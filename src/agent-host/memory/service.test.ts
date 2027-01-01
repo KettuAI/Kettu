@@ -35,7 +35,7 @@ import {
 } from '@shared/plugin-memory'
 import type { InstalledMemoryBackend } from '../plugins/service'
 import { writeFileAtomicExclusive } from '../storage'
-import { BuiltinMarkdownDriver, sha256 } from './builtin-driver'
+import { BuiltinMarkdownDriver, contentKey, sha256 } from './builtin-driver'
 import { ClaudeMemoryCache, claudeMemoryDir, readClaudeMemory } from './claude-import'
 import { isMemoryIndexFile, isReservedMemoryId, isValidBuiltinMemoryId, newId } from './entry-file'
 import { INDEX_BYTES } from './index-text'
@@ -221,6 +221,32 @@ describe('MemoryService store', () => {
     expect(await code(memory.save(scopeOf(), 'missing', draft('X'), BY))).toBe('not_found')
   })
 
+  it.each([
+    ['empty', ''],
+    [
+      'hand-edited',
+      '\uFEFF---\r\n# Keep\r\ntitle: Old\r\ncreated: 2026-01-01\r\n---\r\nCafé  \r\n',
+    ],
+  ])('rolls back an update if the index cannot be written (%s)', async (_, raw) => {
+    const memory = service()
+    const file = path.join(root, 'global', 'note.md')
+    const index = path.join(root, 'global', 'MEMORY.md')
+    await mkdir(index, { recursive: true })
+    await writeFile(file, raw)
+    await utimes(file, new Date(now), new Date(now))
+    const entry = await memory.get(GLOBAL, 'note')
+    const changed = vi.fn()
+    memory.onChange(changed)
+
+    const update = memory.save(GLOBAL, 'note', draft('Release'), BY)
+    await expect(update).rejects.toMatchObject({ syscall: 'rename', dest: index })
+    expect.soft(await readFile(file, 'utf8')).toBe(raw)
+    expect.soft(await memory.list(GLOBAL)).toEqual([entry])
+    expect.soft(await memory.get(GLOBAL, 'note')).toEqual(entry)
+    await expect(lstat(path.join(root, 'undo'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(changed).not.toHaveBeenCalled()
+  })
+
   it('gives unique ids per layer, and random ones for titles without ASCII', async () => {
     const memory = service()
     const a = await memory.save(scopeOf(), null, draft('Build: fast'), BY)
@@ -284,6 +310,21 @@ describe('MemoryService store', () => {
     expect(await readFile(path.join(dir, 'secret.md'), 'utf8')).toContain('Outside')
   })
 
+  it.each([
+    ['secret', `sk-ant-api03-${'aB3'.repeat(10)}`],
+    ['invalid', 'x'.repeat(MEMORY_BODY_CHARS + 1)],
+  ])('rejects a hand-edited project entry on move to global (%s)', async (expected, body) => {
+    const memory = service()
+    const { entry } = await memory.save(scopeOf(), null, draft('Notes', ''), BY)
+    const file = path.join(root, 'projects', projectDirName(project), `${entry.id}.md`)
+    const edited = `${await readFile(file, 'utf8')}${body}\n`
+    await writeFile(file, edited)
+
+    expect(await code(memory.moveToGlobal(project, entry.id))).toBe(expected)
+    expect(await readFile(file, 'utf8')).toBe(edited)
+    expect(await readdir(root)).not.toContain('global')
+  })
+
   it('moves a project entry to global memory', async () => {
     const memory = service()
     await memory.save(GLOBAL, null, draft('Tabs'), USER)
@@ -312,6 +353,26 @@ describe('MemoryService store', () => {
     const index = await readFile(path.join(root, 'global', 'MEMORY.md'), 'utf8')
     expect(index).toContain('(tabs.md)')
     expect(index).toContain('(tabs-2.md)')
+  })
+
+  it('removes only the new copy if a move cannot write the global index', async () => {
+    const memory = service()
+    const { entry: existing } = await memory.save(GLOBAL, null, draft('Tabs'), USER)
+    const { entry } = await memory.save(scopeOf(), null, draft('Tabs', 'Project copy.'), BY)
+    const index = path.join(root, 'global', 'MEMORY.md')
+    await rm(index)
+    await mkdir(index)
+
+    await expect(memory.moveToGlobal(project, entry.id)).rejects.toHaveProperty('syscall', 'rename')
+    expect(await memory.list(scopeOf())).toEqual([entry])
+    expect(await memory.list(GLOBAL)).toEqual([existing])
+
+    await rm(index, { recursive: true })
+    const moved = await memory.moveToGlobal(project, entry.id)
+    expect(moved).toEqual({ ...entry, id: 'tabs-2' })
+    expect(await memory.list(scopeOf())).toEqual([])
+    expect((await memory.list(GLOBAL)).map((item) => item.id).sort()).toEqual(['tabs', 'tabs-2'])
+    expect(await readFile(index, 'utf8')).toContain('(tabs-2.md)')
   })
 
   it('allows body/description edits and undo on duplicate-titled entries while rejecting new title conflicts (#7563)', async () => {
@@ -463,6 +524,14 @@ describe('MemoryService store', () => {
     const moved = await memory.moveToGlobal(project, 'occupied')
     expect(moved.id).toBe('occupied-2')
     expect((await memory.get(GLOBAL, 'occupied-2'))?.body).toBe('From project.')
+  })
+
+  it('dates a new entry now when the time given for it is no date', async () => {
+    for (const at of [Number.NaN, 1e16]) {
+      const draft = { title: `Dated ${at}`, description: '', body: 'A fact.' }
+      const { entry } = await service().save(GLOBAL, null, draft, USER, at)
+      expect([entry.createdAt, entry.updatedAt]).toEqual([now, now])
+    }
   })
 
   it('never overwrites a temporarily unreadable same-name file when creating an entry (#7561)', async () => {
@@ -855,15 +924,19 @@ describe('MemoryService store', () => {
     expect(await code(driver.removeEntry(driver.globalLayer(), 'memory'))).toBe('not_found')
     expect(await driver.delete({ layer: 'global' }, 'memory')).toBe(false)
 
-    // syncUpsert / syncDelete ignore reserved "memory" id without touching MEMORY.md.
-    await memory.syncUpsert(GLOBAL, {
-      id: 'memory',
-      title: 'Memory',
-      description: 'synced reserved',
-      body: 'should not touch index',
-      source: USER,
-      updatedAt: now + 1000,
-    })
+    // A rejected upsert and an idempotent delete must both leave MEMORY.md intact.
+    expect(
+      await code(
+        memory.syncUpsert(GLOBAL, {
+          id: 'memory',
+          title: 'Memory',
+          description: 'synced reserved',
+          body: 'should not touch index',
+          source: USER,
+          updatedAt: now + 1000,
+        }),
+      ),
+    ).toBe('invalid')
     await memory.syncDelete(GLOBAL, 'memory')
     expect(await readFile(path.join(globalDir, 'MEMORY.md'), 'utf8')).toBe(indexBefore)
     expect(await readFile(path.join(projectDir, 'MEMORY.md'), 'utf8')).toBe(projIndexBefore)
@@ -1107,6 +1180,44 @@ describe('MemoryService store', () => {
 })
 
 describe('MemoryService undo', () => {
+  it.each([
+    ['ok', 'Build2026ReleaseCandidate42\nAuthorization schemes include Basic and Bearer'],
+    ['secret', `sk-ant-api03-${'aB3'.repeat(10)}`],
+    ['secret', `---\n# sk-ant-api03-${'aB3'.repeat(10)}\n---\nClean.`],
+    ['secret', `---\nextra: sk-ant-api03-${'aB3'.repeat(10)}\n---\nClean.`],
+    ['invalid', 'x'.repeat(MEMORY_BODY_CHARS + 1)],
+    ['invalid', `---\ntitle: ${'x'.repeat(81)}\n---\nClean.`],
+    ['invalid', `---\ndescription: ${'x'.repeat(201)}\n---\nClean.`],
+  ])('validates hand-edited undo content (%s, %#)', async (expected, edited) => {
+    const memory = service()
+    const { entry } = await memory.save(scopeOf(), null, draft('Notes'), BY)
+    const file = path.join(root, 'projects', projectDirName(project), `${entry.id}.md`)
+    for (const operation of ['update', 'delete']) {
+      await writeFile(file, edited)
+      const { undo } =
+        operation === 'update'
+          ? await memory.save(scopeOf(), entry.id, draft('Notes'), BY)
+          : await memory.remove(scopeOf(), entry.id, BY)
+      const after = await readFile(file, 'utf8').catch(() => null)
+      const indexFile = path.join(path.dirname(file), 'MEMORY.md')
+      const index = await readFile(indexFile, 'utf8')
+      const undoFile = path.join(root, 'undo', `${undo}.json`)
+      const record = await readFile(undoFile, 'utf8')
+      let changes = 0
+      const unsubscribe = memory.onChange(() => changes++)
+      expect(await code(memory.undo(undo))).toBe(expected)
+      expect(await readFile(file, 'utf8').catch(() => null)).toBe(
+        expected === 'ok' ? edited : after,
+      )
+      if (expected !== 'ok') {
+        expect(await readFile(indexFile, 'utf8')).toBe(index)
+        expect(await readFile(undoFile, 'utf8')).toBe(record)
+      }
+      expect(changes).toBe(expected === 'ok' ? 1 : 0)
+      unsubscribe()
+    }
+  })
+
   it('undoes a new entry, then reports the record gone', async () => {
     const memory = service()
     const { undo } = await memory.save(scopeOf(), null, draft('Ports'), BY)
@@ -1261,6 +1372,53 @@ describe('MemoryService undo', () => {
     expect(moved.id).toBe(projSaved.entry.id)
     expect(await memory.get(scopeOf(), projSaved.entry.id)).toBeNull()
     expect((await memory.get(GLOBAL, moved.id))?.body).toBe('Stay safe.')
+  })
+
+  it.each(['removeWithRaw', 'delete'] as const)(
+    'records the deletion when the layer scan misses the entry during %s',
+    async (method) => {
+      const driver = new BuiltinMarkdownDriver({
+        root,
+        log: vi.fn(),
+        projects: () => projects,
+        now: () => now,
+      })
+      const layer = driver.globalLayer()
+      const { entry } = await driver.saveWithRaw(layer, null, draft('Recipe', 'Oven 180'), USER)
+      const read = driver.readEntry.bind(driver)
+      const scan = vi.spyOn(driver, 'readEntry')
+      if (method === 'delete') scan.mockImplementationOnce(read)
+      scan.mockRejectedValueOnce(Object.assign(new Error('read failed'), { code: 'EIO' }))
+
+      if (method === 'removeWithRaw') {
+        const removed = await driver.removeWithRaw(layer, entry.id)
+        expect(removed.before).toContain('Oven 180')
+      } else {
+        expect(await driver.delete({ layer: 'global' }, entry.id)).toBe(true)
+      }
+      expect(await read(layer, entry.id)).toBeNull()
+      expect(await driver.deletions(layer)).toEqual([
+        { id: entry.id, content: sha256(contentKey(entry)) },
+      ])
+    },
+  )
+
+  it('restores a missed entry to the index if deleting its file fails', async () => {
+    const driver = new BuiltinMarkdownDriver({
+      root,
+      log: vi.fn(),
+      projects: () => projects,
+      now: () => now,
+      removeFile: async () => {
+        throw new Error('unlink failed')
+      },
+    })
+    const layer = driver.globalLayer()
+    const { entry } = await driver.saveWithRaw(layer, null, draft('Recipe'), USER)
+    vi.spyOn(driver, 'readEntry').mockRejectedValueOnce(new Error('read failed'))
+    await expect(driver.removeWithRaw(layer, entry.id)).rejects.toThrow('unlink failed')
+    expect(await readFile(path.join(layer.dir, 'MEMORY.md'), 'utf8')).toContain(`(${entry.id}.md)`)
+    expect(await driver.deletions(layer)).toEqual([])
   })
 
   it('rolls back MEMORY.md when unlinking an entry file fails after index update (#7562)', async () => {

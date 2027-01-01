@@ -274,7 +274,9 @@
     "workflow": "Workflow",
     "theme": "Theme",
     "avatarPack": "Bot avatar pack",
-    "card": "Card"
+    "card": "Card",
+    "botTemplate": "Bot template",
+    "role": "Role"
   },
   "toolbar": {
     "search": "Search",
@@ -325,6 +327,11 @@
     "next": "Next page",
     "loadError": "Could not load this page.",
     "retry": "Retry"
+  },
+  "infinite": {
+    "loadingMore": "Loading more…",
+    "loadError": "Could not load more items.",
+    "allShown": "Showing all {{total}} items"
   },
   "notes": {
     "agentPlugins": "Couldn’t read {{agent}}’s plugins: {{error}}",
@@ -4327,9 +4334,10 @@
       "addHint": "Bring something in from outside. Kettu works out what it is."
     },
     "kinds": {
-      "mcp": "MCP servers",
+      "mcp": "MCP",
       "skills": "Skills",
       "workflow": "Workflows",
+      "templates": "Templates",
       "plugins": "Plugins",
       "themes": "Appearance",
       "builtin": "Built in",
@@ -4339,8 +4347,9 @@
       "mcp": "Connect the services you use, so agents can read and write there.",
       "skills": "Teach agents a way of working. They use it when a task calls for it.",
       "workflow": "Split a job into steps that run in order and stop where you decide.",
+      "templates": "Ready-made Bots and agent roles you can start from right away.",
       "plugins": "Give Kettu something new, like answering you in Telegram.",
-      "themes": "Change the theme, or give your Bots new faces.",
+      "themes": "Change the theme, give Bots new faces, or add reply cards.",
       "cards": "What agents can draw in a reply when it fits."
     },
     "one": {
@@ -4350,7 +4359,9 @@
       "plugin": "Plugin",
       "theme": "Theme",
       "avatarPack": "Bot avatars",
-      "card": "Card"
+      "card": "Card",
+      "botTemplate": "Bot template",
+      "role": "Role"
     },
     "do": {
       "connect": "Connect",
@@ -5193,7 +5204,10 @@
       "panels": "Panels",
       "desktop": "Desktop",
       "theme": "Themes",
-      "avatarPack": "Bot avatars"
+      "avatarPack": "Bot avatars",
+      "card": "Cards",
+      "botTemplate": "Bot templates",
+      "role": "Roles"
     },
     "empty": {
       "kind": "Nothing here yet",
@@ -5307,5 +5321,42 @@
       "app": "App"
     },
     "ownGo": "Make a card"
+  },
+  "templates": {
+    "useBotTemplate": "Use this template",
+    "createAnotherBot": "Create another Bot",
+    "createBotShort": "Create Bot",
+    "downloaded": "Downloaded",
+    "usedByBots_one": "Used by {{count}} Bot",
+    "usedByBots_other": "Used by {{count}} Bots",
+    "createdBots": "Bots created from this template",
+    "createdFromVersion": "Created from v{{version}}",
+    "removeCache": "Remove from cache",
+    "botCacheRemoved": "Removed “{{name}}” from cached templates (existing Bots were not touched).",
+    "botWhere": "Find it anytime under Installed › Templates to create Bots.",
+    "roleWhere": "Pick it when starting a new session or manage it in Settings › Roles.",
+    "installFailed": "Could not install this template.",
+    "roleInstructions": "Role instructions (ROLE.md)",
+    "loadingRole": "Loading instructions…",
+    "hasDeliveryRule": "Includes delivery rule",
+    "defaultAgent": "Default engine: {{agent}}",
+    "includedSetup": "Recommended setup",
+    "grantHint": "Suggested access — bind a local project or folder when creating the Bot.",
+    "toolInstalled": "Installed on this computer",
+    "skillRecommended": "Recommended skill",
+    "mcpRecommended": "Recommended MCP server",
+    "routineOffByDefault": "Suggested routine (off by default)",
+    "starters": "Conversation starters",
+    "suggestedConfig": "Suggested agent / model",
+    "copyToCustomize": "Copy to customize",
+    "botUpdateNote": "Updating the template only updates the cached copy; existing Bots keep their current ROLE.md.",
+    "roleUpdateNote": "Review the changes to ROLE.md before updating this role.",
+    "diff": {
+      "title": "Review update for {{name}}",
+      "versions": "v{{from}} → v{{to}}",
+      "loading": "Loading updated instructions…",
+      "noRoleChanges": "No changes in ROLE.md (metadata or settings updated).",
+      "apply": "Apply update"
+    }
   }
 }

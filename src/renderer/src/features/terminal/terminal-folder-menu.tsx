@@ -1,5 +1,10 @@
 import { useMemo } from 'react'
-import { ArrowDown01Icon, Folder01Icon, GitBranchIcon } from '@hugeicons/core-free-icons'
+import {
+  ArrowDown01Icon,
+  ArrowRight01Icon,
+  Folder01Icon,
+  GitBranchIcon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
   DropdownMenu,
@@ -15,6 +20,7 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
+import { ROW_ON } from '@renderer/features/shell/surface-list-rows'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { usePanelProjectOwner } from '@renderer/stores/panel-owner'
 import {
@@ -138,6 +144,38 @@ export function TerminalFolderPicker({
         <TooltipContent>{t('panel.newTerminalIn')}</TooltipContent>
       </Tooltip>
       <DropdownMenuContent align="start" className="w-64">
+        <FolderMenuItems options={options} onPick={onPick} />
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+/**
+ * Row placed in the side panel's blank tab when a project has multiple folders or repositories.
+ * Opens a submenu listing each folder and renders nothing for single-folder projects.
+ */
+export function TerminalFolderRow({
+  projectPath,
+  panel,
+  onPick,
+}: {
+  projectPath: string
+  panel: string | null
+  onPick: (option: TerminalFolderOption) => void
+}) {
+  const { t } = useTranslation('terminal')
+  const options = useTerminalFolderOptions(projectPath, panel)
+  if (options.length === 0) return null
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger render={<button type="button" role="menuitem" className={ROW_ON} />}>
+        <span className="grid shrink-0 text-(--icon-default)">
+          <PaneIcon icon={Folder01Icon} size={16} />
+        </span>
+        <span className="flex-1 truncate">{t('panel.openInFolder')}</span>
+        <PaneIcon icon={ArrowRight01Icon} size={14} className="shrink-0 text-(--text-tertiary)" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side="right" align="start" className="w-64">
         <FolderMenuItems options={options} onPick={onPick} />
       </DropdownMenuContent>
     </DropdownMenu>

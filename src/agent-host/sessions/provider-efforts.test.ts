@@ -36,6 +36,7 @@ function setup(agentId: AgentId = 'claude-code', model = 'relay-model') {
   const options = {
     providerLevelsSeen: vi.fn(),
     dropProviderLevels: vi.fn(),
+    rememberedEffortOf: vi.fn(() => undefined),
     get: () => ({ levels: { 'gpt-6.3-astra': effort('medium', CODEX_LEVELS) } }),
   }
   const host = {
@@ -266,5 +267,67 @@ describe('ProviderEfforts', () => {
     expect(efforts.keep(live)).toBe(false)
     expect(notices).toHaveLength(1)
     expect(saves).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves a chosen thinking level across provider model switches for DeepSeek Harness and Pi (#14811)', async () => {
+    const dsh = setup('deepseek', 'unknown-a')
+    dsh.live.thread.session.config = [effort('high', ['off', 'low', 'high', 'max'])]
+    const dshSwitched = await dsh.efforts.switched(dsh.live, {
+      providerId: 'p',
+      protocol: 'chat',
+      model: 'unknown-b',
+    })
+    expect(dshSwitched.effort.noEffort).toBe(false)
+    expect(dshSwitched.effort.targetOption?.value).toBe('high')
+    expect(dshSwitched.effort.targetOption?.choices?.map((c) => c.value)).toEqual([
+      'off',
+      'low',
+      'high',
+      'max',
+    ])
+    expect(dshSwitched.config?.find((o) => o.category === 'thought_level')?.value).toBe('high')
+
+    // Switching to a model marked as not thinking removes the effort option.
+    const dshNoThink = await dsh.host.deps.agentProviders.getProvider()
+    dshNoThink.models.push({ id: 'plain-model', reasoning: false })
+    const dshDisabled = await dsh.efforts.switched(dsh.live, {
+      providerId: 'p',
+      protocol: 'chat',
+      model: 'plain-model',
+    })
+    expect(dshDisabled.effort.noEffort).toBe(true)
+    expect(dshDisabled.effort.targetOption).toBeNull()
+    expect(dshDisabled.config?.some((o) => o.category === 'thought_level')).toBe(false)
+
+    // Pi keeps chosen high when switching to another model with default off..high levels.
+    const pi = setup('pi', 'unknown-a')
+    pi.live.thread.session.config = [
+      {
+        id: 'thought_level',
+        name: 'Thinking',
+        category: 'thought_level',
+        type: 'select',
+        value: 'high',
+        choices: ['off', 'minimal', 'low', 'medium', 'high'].map((level) => ({
+          value: level,
+          name: level,
+        })),
+      },
+    ]
+    const piSwitched = await pi.efforts.switched(pi.live, {
+      providerId: 'p',
+      protocol: 'chat',
+      model: 'unknown-b',
+    })
+    expect(piSwitched.effort.noEffort).toBe(false)
+    expect(piSwitched.effort.targetOption?.value).toBe('high')
+    expect(piSwitched.effort.targetOption?.choices?.map((c) => c.value)).toEqual([
+      'off',
+      'minimal',
+      'low',
+      'medium',
+      'high',
+    ])
+    expect(piSwitched.config?.find((o) => o.category === 'thought_level')?.value).toBe('high')
   })
 })

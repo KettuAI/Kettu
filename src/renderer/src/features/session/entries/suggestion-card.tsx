@@ -41,6 +41,7 @@ import {
 } from '@shared/permission-modes'
 import {
   canRunWorkflowSteps,
+  canSkipStep,
   DEFAULT_WORKFLOW_STEP_AGENT,
   MAX_WORKFLOW_DURATION_MINUTES,
   MAX_WORKFLOW_ROUNDS,
@@ -88,6 +89,7 @@ import { TurnDots } from '../turn-dots'
 import { usePane } from '@renderer/features/split/pane-context'
 import { chartShown, chartToTask, holdChart } from '@renderer/features/tasks/chart-morph'
 import { WorkflowChart } from '@renderer/features/tasks/workflow-chart'
+import { useHostSupportsWorkflowLeaveOut } from '@renderer/features/tasks/workflow-leave-out'
 import { count, runningFor } from '@renderer/lib/format'
 import { errorMessage, hostAt, sessionHost } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
@@ -149,6 +151,7 @@ import {
 import { WORKTREE_ICON } from '../worktree/worktree-icon'
 import { useSessionView } from '../use-thread'
 import { revealWaiting } from './helpers'
+import { StartedWorkflowCard } from './workflow-run-card'
 import { canEditSuggestion, cardIdOf, suggestionFallbackName } from './workflow-tools'
 
 /**
@@ -258,7 +261,7 @@ function Card({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
 
   switch (answer.kind) {
     case 'started':
-      return <StartedLine card={card} taskId={answer.taskId} agent={agent} />
+      return <StartedWorkflowCard card={card} taskId={answer.taskId} agent={agent} />
     case 'declined':
       return <DeclinedLine card={card} />
     case 'superseded':
@@ -497,7 +500,9 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
   )
   const [manualWorkspace, setManualWorkspace] = useState<WorkspaceWhere | null>(null)
   const [pickedRepos, setPickedRepos] = useState<string[] | undefined>(undefined)
+  const [skippedIds, setSkippedIds] = useState<string[]>([])
   const save = card.purpose === 'save'
+  const supportsLeaveOut = useHostSupportsWorkflowLeaveOut(scope.hostId)
   const project = useProjectsStore((s) =>
     summary && !summary.scratch ? findProjectForSession(s.projects, summary) : undefined,
   )
@@ -588,6 +593,18 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
     origin: summary?.origin,
     worktree: summary?.worktree,
   })
+  // The agent may rewrite the workflow while the card waits, so a step left out counts only while
+  // the workflow still has it and it can be left out.
+  const skipped = useMemo(() => {
+    const kept = new Set<string>()
+    for (const id of skippedIds) {
+      if (canSkipStep(card.workflow, id, kept)) kept.add(id)
+    }
+    return kept
+  }, [skippedIds, card.workflow])
+  const canLeaveOut = supportsLeaveOut && !save && (waiting || failed) && !away
+  const toggleSkip = (stepId: string, skip: boolean) =>
+    setSkippedIds(skip ? [...skipped, stepId] : [...skipped].filter((id) => id !== stepId))
   const name = nameOf(card.workflow, i18n.language)
 
   const edit = () => {
@@ -664,6 +681,7 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
         ...(sendBreaker ? { maxRounds: breakerState.maxRounds } : {}),
         ...(sendBreaker ? { maxDurationMinutes: breakerState.maxDurationMinutes } : {}),
         ...(worktree !== undefined ? { worktree } : {}),
+        ...(kind === 'start' && skipped.size > 0 ? { skip: [...skipped] } : {}),
         ...(language ? { language } : {}),
       })
       useSuggestionsStore.getState().receive(view)
@@ -703,7 +721,7 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
       <ApprovalCard
         className={cn('ks-suggest', editing && waiting && 'ks-suggest--editing')}
         title={save ? t('workflow.card.saveTitle', { name }) : t('workflow.card.title')}
-        description={<Summary card={card} />}
+        description={<Summary card={card} skipped={skipped} />}
         icon={<Icon icon={WORKFLOW_ICON} size={15} />}
         badge={
           !save && (waiting || failed) && !away ? (
@@ -747,7 +765,12 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
         onDeny={() => void answerWith(save ? 'not_save' : 'decline').catch(() => undefined)}
         preview={
           <div className="flex min-w-0 flex-col gap-3">
-            <Chart card={card} agent={agent} />
+            <Chart
+              card={card}
+              agent={agent}
+              skipped={skipped}
+              onToggleSkip={canLeaveOut ? toggleSkip : undefined}
+            />
             {save ? (
               <SaveFacts card={card} />
             ) : (
@@ -865,9 +888,9 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
 }
 
 /** The line under the title: how many steps, what the user sees and what another agent does. */
-function Summary({ card }: { card: WorkflowSuggestion }) {
+function Summary({ card, skipped }: { card: WorkflowSuggestion; skipped?: ReadonlySet<string> }) {
   const { t } = useTranslation('session')
-  const steps = card.workflow.steps
+  const steps = card.workflow.steps.filter((s) => !skipped?.has(s.id))
   const named = (list: WorkflowStep[]) =>
     listOf(list.map((s) => localStepName(card.workflow, s.id)))
   if (card.purpose === 'save') {
@@ -887,7 +910,17 @@ function Summary({ card }: { card: WorkflowSuggestion }) {
 
 // The flowchart.
 
-function Chart({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
+function Chart({
+  card,
+  agent,
+  skipped,
+  onToggleSkip,
+}: {
+  card: WorkflowSuggestion
+  agent: string
+  skipped: ReadonlySet<string>
+  onToggleSkip?: (stepId: string, skip: boolean) => void
+}) {
   const scope = useHostScope()
   return (
     <WorkflowChart
@@ -896,6 +929,8 @@ function Chart({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
       agentName={agent}
       hostId={scope.hostId}
       tools={card.tools}
+      skipped={skipped}
+      onToggleSkip={onToggleSkip}
       chartRef={(el) => chartShown(card.id, el)}
     />
   )
@@ -2027,47 +2062,6 @@ function AnsweredLine({
           {action.label}
         </button>
       )}
-    </div>
-  )
-}
-
-/** The card once its task started: folded into one row that opens the task. */
-function StartedLine({
-  card,
-  taskId,
-  agent,
-}: {
-  card: WorkflowSuggestion
-  taskId: string
-  agent: string
-}) {
-  const { hostId } = useHostScope()
-  const { t, i18n } = useTranslation('session')
-  return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <span className="px-0.5 text-hint text-(--thread-faint)">
-        {t('workflow.card.label', { agent })}
-      </span>
-      <div className="flex min-w-0 items-center gap-2 rounded-xl border border-(--thread-line) px-3 py-2 text-small">
-        <Glyph icon={CheckmarkCircle02Icon} size={15} className="shrink-0 text-success" />
-        <span className="min-w-0 flex-1 truncate">
-          <span className="font-medium text-(--thread-ink)">{t('workflow.card.title')}</span>
-          <span className="text-(--thread-muted)">
-            {' · '}
-            {card.source.kind === 'draft'
-              ? t('workflow.card.startedWritten', { agent })
-              : t('workflow.card.startedAs', { workflow: nameOf(card.workflow, i18n.language) })}
-          </span>
-        </span>
-        <button
-          type="button"
-          onClick={() => openTaskOn(taskId, hostId)}
-          className="inline-flex shrink-0 items-center gap-0.5 text-link hover:underline"
-        >
-          {t('workflow.delivery.openTask')}
-          <Glyph icon={ArrowRight01Icon} size={13} />
-        </button>
-      </div>
     </div>
   )
 }

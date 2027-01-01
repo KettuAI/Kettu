@@ -18,6 +18,7 @@ import type { BotGrantLevel } from '@shared/bots'
 import type { PermissionScope } from '@shared/routines'
 import type {
   AgentId,
+  CompactionTrigger,
   ConfigOption,
   FromDevice,
   FromSession,
@@ -42,6 +43,7 @@ import type { AgentConnection, PermissionAnswer, SessionTarget } from '../connec
 import { pathKey } from '../paths'
 import type { FolderServer, FolderSettings } from '../project-settings'
 import type { AgyAutoCompactState } from '../acp/agy-compact'
+import type { AutoCompactPolicy } from '../auto-compact/effective-window'
 import type { BackgroundCompactTrigger } from './compact-usage'
 import type { LastRequest as SessionLastRequest } from '@shared/model-requests'
 import type { ModeRank, StartedScope } from '../started-mode'
@@ -121,7 +123,7 @@ export function elapsedCancelMs(start: number, end: number): number {
 export function resetWaitSegment(
   turn: Turn,
   now: number,
-  options?: { spontaneous?: boolean },
+  options?: { spontaneous?: boolean; ownerReportTurn?: boolean },
 ): void {
   turn.segmentStartedAt = now
   turn.settledByWait = false
@@ -129,9 +131,42 @@ export function resetWaitSegment(
   turn.reportedByWait = false
   turn.waitingTurnEndId = null
   turn.hadOutput = false
-  if (options?.spontaneous !== true) turn.userAttended = false
+  if (options?.spontaneous !== true) {
+    turn.userAttended = false
+    turn.ownerReportTurn = options?.ownerReportTurn === true
+    turn.delegatedWork = false
+    turn.resumedQuietWhileWaiting = false
+    turn.userSteered = false
+  }
   turn.waitSpontaneousWake =
     options?.spontaneous === true && (turn.waitReported?.size ?? 0) > 0 ? true : undefined
+}
+
+/** Captures the active model, provider, and agent when a turn dispatches its prompt. */
+export function noteTurnModel(
+  live: Live,
+  turn: Turn,
+  model: string | null,
+  codexModel: string | null,
+): void {
+  const activeModel = live.record.provider?.model ?? model ?? live.record.model ?? null
+  turn.ranModel = activeModel?.trim() ? activeModel : null
+  turn.ranProviderId = live.record.provider?.providerId ?? null
+  turn.ranAgentId = live.record.agentId
+  if (codexModel !== null) turn.codexModel = codexModel
+}
+
+/** Optional model/provider/agent fields persisted onto `turn_end` entries. */
+export function turnEndModelFields(turn: Pick<Turn, 'ranModel' | 'ranProviderId' | 'ranAgentId'>): {
+  model?: string
+  providerId?: string
+  agentId?: AgentId
+} {
+  return {
+    ...(turn.ranModel ? { model: turn.ranModel } : {}),
+    ...(turn.ranProviderId ? { providerId: turn.ranProviderId } : {}),
+    ...(turn.ranAgentId ? { agentId: turn.ranAgentId } : {}),
+  }
 }
 
 /** The level a message from outside runs at, with Kettu's gate for it and the one it replaced. */
@@ -203,6 +238,12 @@ export interface Turn {
   portId: string | null
   ended: boolean
   cancelRequested: boolean
+  /** True when the user explicitly stopped this turn (Stop / Esc) rather than an internal cancel. */
+  userCancelled?: boolean
+  /** True when this turn carries an immediate workflow-step stop so trailing queue items stay paused. */
+  stepStopped?: boolean
+  /** Latest own-user message text that started or joined this turn (for workflow stop intent). */
+  lastUserText?: string | null
   /** Whether `connection.prompt(...)` has been dispatched for the current attempt (or an agent turn). */
   promptDispatched?: boolean
   /** Queued item ids that asked to steer before `promptDispatched` became true. */
@@ -257,6 +298,14 @@ export interface Turn {
   hadOutput: boolean
   /** True once the human user directly steered a message in Kettu during this turn. */
   userAttended?: boolean
+  /** True once a direct user prompt steered into this running turn (clears report-turn suppression). */
+  userSteered?: boolean
+  /** True once this turn (or wait segment) started or messaged reporting work. */
+  delegatedWork?: boolean
+  /** True when this turn resumed an interrupted turn that was quiet while waiting on open work. */
+  resumedQuietWhileWaiting?: boolean
+  /** True when this turn was woken by a completion report from the owner's own work/subsession. */
+  ownerReportTurn?: boolean
   /** True once this turn explicitly posted a `failed` item via `post_inbox`. */
   postedFailedInbox?: boolean
   /** Told once it has ended, as an edit from a message waits for the turn it stops. */
@@ -269,6 +318,10 @@ export interface Turn {
   providerTurnId: string | null
   /** Codex model active when this turn dispatched its prompt, for compaction recovery tracking. */
   codexModel?: string | null
+  /** Model, provider, and agent active when this turn dispatched its prompt. */
+  ranModel?: string | null
+  ranProviderId?: string | null
+  ranAgentId?: AgentId
   /** Snapshot and observed events for post-turn prompt cache hit-drop evaluation. */
   cacheCheck: TurnCacheCheck
   /** Kettu-initiated automatic `/compact` turn triggered to recover from context overflow. */
@@ -449,6 +502,7 @@ export interface PendingRestart {
 export interface Live {
   id: string
   record: SessionRecord
+  costFromTurns?: boolean
   /** Bot chat id (`BotChat.id`) used to resolve initial `<kettu-bot-context>` before `chat.sessionId` binds. */
   botChatId?: string
   /** The library as the agent last attached with it, from `SessionMcp.libraryPrint`. */
@@ -471,6 +525,12 @@ export interface Live {
   counter: number
   scope: TurnScope
   replaying: boolean
+  /**
+   * True while an external-sync replay runs over an already-cached thread: suppresses
+   * `status: 'starting'` and buffers `[thread.reset, ...]` patches until replay settles so
+   * watchers render the updated thread atomically without flashing an empty skeleton.
+   */
+  silentReplay: boolean
   turn: Turn | null
   /** For a subagent: whether its own work is running, from its last state. */
   childRunning: boolean
@@ -638,6 +698,10 @@ export interface Live {
   > | null
   /** Linked plan step session ids snapshotted before a replay reset so step-to-child links survive replay. */
   replayPlanItems: PlanItem[] | null
+  /** Compaction trigger/summary metadata snapshotted by user-turn index before a replay reset. */
+  replayCompactions: { turn: number; trigger?: CompactionTrigger; summary: string }[] | null
+  /** Count of non-shown user entries seen so far during the active replay. */
+  replayUserTurns: number
   checkpointTimer: ReturnType<typeof setTimeout> | null
   /** Something was sent or set since it went live; one only opened to read is let go sooner. */
   used: boolean
@@ -830,6 +894,8 @@ export interface Live {
   sendNext: boolean
   /** Urgent inter-session `send_message(..., now: true)` stopped the turn and goes first next. */
   sendNextInterSession: boolean
+  /** Queued item id currently preempting a running workflow step to stop it immediately. */
+  stepStopItemId?: string | null
   /** True while `endTurn` is handing off a `sendNext` cancel directly into the queued follow-up turn. */
   handoffSendNext?: boolean
   /** Inter-session reports and tool messages waiting outside the user-visible composer queue. */
@@ -873,6 +939,8 @@ export interface Live {
   unreadSuggestTurnId: string | null
   /** Latest Codex model confirmed by a completed turn or resumed thread on this live session. */
   codexLastCompletedModel: string | null
+  /** Cached file-based harness auto-compact policy loaded when this session attached. */
+  autoCompactPolicy?: AutoCompactPolicy | null
 }
 
 export interface KettuQueuedMeta {

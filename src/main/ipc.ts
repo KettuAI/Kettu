@@ -150,6 +150,8 @@ import { createLogger } from './log'
 import { parseActionBatch } from './action-records'
 import { clearVerboseRecords } from './app-log'
 import { registerCrashIpc } from './crash-ipc'
+import { markStartupStage, recordMainIpcTiming } from './perf'
+import { registerPerfIpc } from './perf-ipc'
 import { registerGitMenuIpc } from './git-menu'
 import type { MediaGrants } from './media'
 import { copyImage, openExternalMedia, revealMedia, saveMediaAs } from './media-actions'
@@ -162,6 +164,7 @@ import { registerCaretIpc } from './caret-ipc'
 import { registerUnreadFilesIpc } from './unread-files-ipc'
 import { notifyTest, previewNotificationSound } from './notifications'
 import { locateOutsideItem, openLocalFile, showLocalItem } from './open-file'
+import { withOwnFolder } from './own-folders'
 import { registerQuitConfirmationIpc, type QuitFlow } from './quit'
 import type { HostMedia } from './host-media'
 import type { HostSessions } from './host-sessions'
@@ -171,7 +174,8 @@ import {
   validateSettingsPatch,
 } from './settings-schema'
 import { registerPageClipboardIpc } from './remote-desktop/clipboard'
-import { registerScreenWindowIpc, type ScreenWindows } from './remote-desktop/screen-windows'
+import type { ScreenWindows } from './remote-desktop/screen-windows'
+import { registerWindowIpc } from './window-ipc'
 import type { HostPairingListener, RemoteHost } from './remote-host'
 import { listenChoices } from '../remote-host/addresses'
 import type { RemoteOffers } from './remote-offer'
@@ -464,7 +468,7 @@ function handle<C extends IpcInvokeChannel>(
   handler: (caller: Caller, ...args: unknown[]) => IpcInvokeResult<C> | Promise<IpcInvokeResult<C>>,
 ): void {
   ipcMain.handle(channel, async (event, ...args: unknown[]) =>
-    whenSettled(event, (trusted) => {
+    whenSettled(event, async (trusted) => {
       if (!trusted || !mayUse(event, channel)) {
         throw new Error(`Rejected "${channel}" call from untrusted sender`)
       }
@@ -472,7 +476,19 @@ function handle<C extends IpcInvokeChannel>(
         throw new Error(`"${channel}" takes ${arity} argument(s), got ${args.length}`)
       }
       log.debug(channel)
-      return handler({ window: BrowserWindow.fromWebContents(event.sender), event }, ...args)
+      const started = performance.now()
+      let ok = true
+      try {
+        return await handler(
+          { window: BrowserWindow.fromWebContents(event.sender), event },
+          ...args,
+        )
+      } catch (error) {
+        ok = false
+        throw error
+      } finally {
+        recordMainIpcTiming(channel, performance.now() - started, ok)
+      }
     }),
   )
 }
@@ -1504,6 +1520,7 @@ export function registerIpcHandlers({
     return null
   })
   registerCrashIpc(handle, on, quit)
+  registerPerfIpc(handle, on)
 
   handle('diagnostics:clear-verbose', 0, async () => {
     const until = settings.get().diagnostics.verboseUntil
@@ -1549,11 +1566,11 @@ export function registerIpcHandlers({
   }
 
   // Revealing selects the item in the file manager and never runs it, unlike shell.openPath.
-  handle('shell:show-item', 2, (_, target, withinRoot) => {
+  handle('shell:show-item', 2, async (_, target, withinRoot) => {
     if (withinRoot !== undefined) {
       return showLocalItem(target, { withinRoot, allowedWslDistros: allowedWslDistros() })
     }
-    shell.showItemInFolder(absolutePath(target))
+    shell.showItemInFolder(await withOwnFolder(absolutePath(target), app.getPath('userData')))
   })
   handle('shell:locate-item', 1, (_, target) => locateOutsideItem(target))
   // Opens an existing local regular file in its default app after validating it is not a folder or executable.
@@ -2589,7 +2606,7 @@ export function registerIpcHandlers({
     )
   })
   registerPageClipboardIpc(handle, clipboard)
-  registerScreenWindowIpc(handle, on, screenWindows)
+  registerWindowIpc(handle, on, screenWindows)
   on('host-sessions:connect', (event) => {
     hostSessions.connect(event.sender)
     remoteHost.connectWindowEvents(event.sender)
@@ -2703,6 +2720,7 @@ export function registerIpcHandlers({
     const ms = Math.round(process.uptime() * 1000)
     if (launchToInteractiveMs === null) {
       launchToInteractiveMs = ms
+      markStartupStage('firstInteractive')
       log.info(`perf:interactive ${ms} ms after launch`)
     } else {
       log.info(`perf:interactive again (a reload) at ${ms} ms`)

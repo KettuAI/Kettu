@@ -30,6 +30,7 @@ import {
   type TaskSummary,
   type TaskView,
 } from '@shared/workflow'
+import { taskStepPlace } from '@shared/task-steps'
 import type { AgentId } from '@shared/thread'
 import { lineOrigin } from '@renderer/features/agents/model-origins'
 import { resolveProviderChoiceLabel } from '@renderer/features/session/new-session/start-options'
@@ -112,16 +113,19 @@ export function stepRowStatus(
   summary: SessionSummary | undefined,
   round: RoundView | undefined,
 ): RowStatus {
+  // Leaving a step out stops its round, which is no failure or interruption to look at.
+  const kept = !step.skipped
   const asking =
     (summary ? summary.permissionCount : round?.asking ? 1 : 0) || (step.question ? 1 : 0)
   const starting = summary?.status === 'starting'
   const waitingBackground = summary !== undefined && isWaitingBackground(summary)
   return {
     waiting: asking,
-    failed: step.state === 'error' || failed(summary),
+    failed: kept && (step.state === 'error' || failed(summary)),
     running:
-      (step.state === 'running' && !starting && !waitingBackground) || sessionRunning(summary),
-    interrupted: interrupted(summary),
+      (kept && step.state === 'running' && !starting && !waitingBackground) ||
+      sessionRunning(summary),
+    interrupted: kept && interrupted(summary),
     background: joinBackground([summary?.stillRunning]),
     starting,
     unread: summary?.attention === 'unread',
@@ -143,6 +147,16 @@ export function stepTitle(
   return stepName(workflow, stepId, i18n.language)
 }
 
+/** The same from a task's summary, which has every step's name before its view is read. */
+export function taskStepTitle(
+  task: TaskSummary,
+  view: TaskView | undefined,
+  stepId: string,
+): string {
+  const step = task.steps.find((s) => s.id === stepId)
+  return stepTitle(view?.workflow, stepId, step?.displayName ?? step?.name)
+}
+
 /** An outcome's name in the language shown; a step still reports the file's own name. */
 export function outcomeTitle(
   workflow: Workflow | undefined,
@@ -159,8 +173,8 @@ export function workflowTitle(task: TaskSummary, view: TaskView | undefined): st
 
 /** Which step it is on, for step/total: the furthest that started, while the task runs. */
 export function progressText(task: TaskSummary): string | null {
-  if (task.status !== 'running' || task.at === null) return null
-  return t('progress', { at: task.at, total: task.steps.length })
+  const place = task.status === 'running' ? taskStepPlace(task) : null
+  return place && t('progress', place)
 }
 
 /** A model's or an effort's name as its agent lists it, else the value itself. */
@@ -389,6 +403,16 @@ export function stepHostLabel(view: TaskView, stepId: string): string | null {
   return null
 }
 
+/** The id a step's session goes by here; one on another computer is told where it lives first. */
+export function stepSessionId(sessionId: string, stepHostId?: string | null): string {
+  const targetId = stepHostId ? sessionKey(stepHostId, sessionId) : sessionId
+  const { byId } = useSessionsStore.getState()
+  const existing = byId[targetId] ?? byId[sessionId]
+  if (existing) return existing.id
+  if (stepHostId) learnSessionHosts(stepHostId, [sessionId])
+  return targetId
+}
+
 /** 打开任务步骤对应的会话；跨主机步骤先注册会话所在主机再以限定路径打开。 */
 export function openStepSession(
   sessionId: string,
@@ -396,20 +420,12 @@ export function openStepSession(
   stepHostId?: string | null,
   stepProjectPath?: string | null,
 ): void {
-  const targetId = stepHostId ? sessionKey(stepHostId, sessionId) : sessionId
-  const byId = useSessionsStore.getState().byId
-  const existing = byId[targetId] ?? byId[sessionId]
-  if (existing) {
-    openSession(existing.id, existing.projectPath)
-    return
-  }
-  if (stepHostId) {
-    learnSessionHosts(stepHostId, [sessionId])
-    const rawPath = stepProjectPath ? hostPath(stepProjectPath) : ''
-    openSession(targetId, onHost(stepHostId, rawPath))
-    return
-  }
-  openSession(targetId, fallbackProjectPath)
+  const id = stepSessionId(sessionId, stepHostId)
+  const known = useSessionsStore.getState().byId[id]
+  const folder = stepHostId
+    ? onHost(stepHostId, stepProjectPath ? hostPath(stepProjectPath) : '')
+    : fallbackProjectPath
+  openSession(id, known?.projectPath ?? folder)
 }
 
 /** A key for a need, stable while it waits. */
@@ -435,13 +451,16 @@ export type Word =
   | 'needsYou'
   | 'failed'
   | 'waiting'
+  | 'stopped'
+  | 'skipped'
 
 /** The word for a step's state, from its round when the view is read; null for one not reached. */
 export function stepWord(
-  step: Pick<TaskStepSummary, 'id' | 'state'> | undefined,
+  step: Pick<TaskStepSummary, 'id' | 'state' | 'skipped'> | undefined,
   view: TaskView | undefined,
 ): Word | null {
   if (!step) return null
+  if (step.skipped) return 'skipped'
   switch (step.state) {
     case 'done':
       return 'done'
@@ -452,7 +471,7 @@ export function stepWord(
     case 'waiting':
       return 'waiting'
     case 'not_reached':
-      return null
+      return latestRound(view, step.id)?.state === 'stopped' ? 'stopped' : null
     case 'needs_you': {
       const round = latestRound(view, step.id)
       if (!view) return 'needsYou'

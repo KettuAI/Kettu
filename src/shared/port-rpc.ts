@@ -32,13 +32,19 @@ export interface PortError {
 }
 
 export type ToPort =
-  | { type: 'request'; id: number; method: string; params: unknown }
+  /** `cause` is a `WorkCause`, which only this computer's own windows give. */
+  | { type: 'request'; id: number; method: string; params: unknown; cause?: string }
   | { type: 'notify'; method: string; params: unknown }
 
 export type FromPort<Event> =
   | { type: 'response'; id: number; result: unknown }
   | { type: 'error'; id: number; error: PortError }
   | { type: 'event'; event: Event }
+
+/** To a window that connected while the host still started: it answers every request from here. */
+export interface PortReady {
+  type: 'ready'
+}
 
 /**
  * `reconnecting`: the host restarted, or its session is lost, so what the window shows is read

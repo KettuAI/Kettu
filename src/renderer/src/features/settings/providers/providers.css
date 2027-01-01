@@ -672,11 +672,6 @@
   font-weight: var(--weight-semibold);
   line-height: 1.2;
 }
-.kmp-strip__added {
-  flex: none;
-  font-size: var(--text-small);
-  color: color-mix(in srgb, var(--brand-aurora-ink) 74%, transparent);
-}
 /* A ticket: the notches are cut out of its two sides. */
 .kmp-strip__offer {
   --notch: calc(4px * var(--ui-scale));

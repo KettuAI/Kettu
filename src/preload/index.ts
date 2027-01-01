@@ -6,6 +6,7 @@ import { isLocale, type Locale } from '@shared/locale'
 import { TERMINAL_METHODS, type TerminalEvent, type TerminalsApi } from '@shared/terminal-host'
 import { DEVICE_METHODS, type DeviceEvent } from '@shared/device-host'
 import { REMOTE_DESKTOP_METHODS, type RemoteDesktopEvent } from '@shared/remote-desktop'
+import { readSessionWindowArg } from '@shared/session-window'
 import { hostRequestLimit } from '@shared/host-request-limits'
 import { filePaths } from './attachments'
 import { HostsClient } from './hosts-client'
@@ -134,6 +135,8 @@ const onBetaChanged = subscribe('update:beta-changed')
 const onConfirmQuitResolved = subscribe('app:confirm-quit-resolved')
 const onDebugChanged = subscribe('debug:changed')
 const onRecordingChanged = subscribe('report:recording-changed')
+const onPerfSamplingChanged = subscribe('perf:sampling-changed')
+const onPerfRecordingChanged = subscribe('perf:recording-changed')
 const onShortcut = subscribe('app:shortcut')
 const onAttention = subscribe('app:attention')
 const onArtifactBlocked = subscribe('artifact:blocked')
@@ -550,6 +553,12 @@ const api: KettuApi = {
   diagnostics: {
     clearVerbose: () => invoke('diagnostics:clear-verbose'),
     recordActions: (actions) => send('diagnostics:actions', actions),
+    recordPerf: (records) => send('perf:records', records),
+    isPerfSampling: () => invoke('perf:get-sampling'),
+    onPerfSamplingChanged,
+    perfRecording: () => invoke('perf:recording'),
+    recordPerfSession: (on) => invoke('perf:record', on),
+    onPerfRecording: onPerfRecordingChanged,
   },
   storage: {
     scan: () => invoke('storage:scan'),
@@ -746,7 +755,7 @@ const api: KettuApi = {
     onBetaChanged,
   },
   agents: {
-    request: (method, params) => agents.request(method, params),
+    request: (method, params, cause) => agents.request(method, params, cause),
     onEvent: (listener) => agents.onEvent(listener),
     onConnection: (listener) => agents.onConnection(listener),
     onSilent: onSilentHost,
@@ -827,7 +836,22 @@ const api: KettuApi = {
     askBack: (hostId) => send('screen-window:ask-back', hostId),
     close: (hostId) => send('screen-window:close', hostId),
   },
-  caret: { usualBlink: () => invoke('caret:usual-blink') },
+  sessionWindows: {
+    own: readSessionWindowArg(process.argv),
+    list: () => invoke('session-windows:list'),
+    onChanged: subscribe('session-windows:changed'),
+    open: (target) => send('session-window:open', target),
+    show: (sessionId, place) => send('session-window:show', sessionId, place ?? {}),
+    close: (sessionId) => invoke('session-window:close', sessionId),
+    putBack: (sessionId) => send('session-window:put-back', sessionId),
+    pin: (sessionId, pinned) => send('session-window:pin', sessionId, pinned),
+    archive: (subSessions) => send('session-window:archive', subSessions),
+    showInMain: (view) => send('session-window:show-in-main', view),
+  },
+  caret: {
+    usualBlink: () => invoke('caret:usual-blink'),
+    onUsualBlinkChanged: subscribe('caret:usual-blink-changed'),
+  },
   unreadFiles: {
     list: () => invoke('unread-files:list'),
     retry: () => invoke('unread-files:retry'),

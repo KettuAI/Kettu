@@ -1094,4 +1094,24 @@ describe('Transferable 零拷贝辅助与大线程/Blob 回传', () => {
     await store.close()
     await expect(store.shrinkMemory()).resolves.toBeUndefined()
   })
+
+  it('lets a worker drop its page caches half a minute after its last request', () => {
+    holdTimeouts()
+    const shrink = vi.spyOn(ThreadDb.prototype, 'shrinkMemory')
+    const handle = startThreadService({ file: tempFile(), contentDir: null }, () => {})
+    for (let id = 1; id <= 30; id++) {
+      vi.advanceTimersByTime(5_000)
+      handle({ id, op: 'write', sessionId: 's1', change: change('m1') })
+    }
+    expect(shrink).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(30_000)
+    expect(shrink).toHaveBeenCalledTimes(1)
+    vi.advanceTimersByTime(600_000)
+    expect(shrink).toHaveBeenCalledTimes(1)
+
+    handle({ id: 31, op: 'head', sessionId: 's1' })
+    handle({ id: 32, op: 'close' })
+    vi.advanceTimersByTime(60_000)
+    expect(shrink).toHaveBeenCalledTimes(1)
+  })
 })

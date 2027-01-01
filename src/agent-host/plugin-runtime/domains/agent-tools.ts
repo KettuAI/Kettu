@@ -1,7 +1,8 @@
 // The tools Kettu gives agents, called by a plugin: `tools.list`, `tools.call` and `tools.read`.
 
+import { pluginStarter } from '@shared/plugins'
 import type { PluginHostParts } from '../../host/plugin-domains'
-import { options, optionalText, text, whole } from '../args'
+import { flag, options, optionalText, text, whole } from '../args'
 import type { PluginDomain } from '../call'
 import { KettuTools, type PluginToolCallOptions } from '../kettu-tools'
 import { placeEngine, type PlaceEngine } from '../place-engine'
@@ -14,10 +15,11 @@ const PROJECT_CHARS = 4_096
 const ID_CHARS = 200
 
 function callOptions(value: unknown): PluginToolCallOptions {
-  const o = options(value, ['project', 'session'], 'The options')
+  const o = options(value, ['project', 'session', 'asChild'], 'The options')
   const session = o.session === null ? undefined : optionalText(o, 'session', ID_CHARS)
   const project = o.project === null ? null : optionalText(o, 'project', PROJECT_CHARS)
   return {
+    ...(flag(o, 'asChild') ? { asChild: true } : {}),
     ...(project === undefined ? {} : { project }),
     ...(session === undefined ? {} : { session }),
   }
@@ -38,6 +40,15 @@ export function agentToolsDomain(parts: () => PluginHostParts): PluginDomain {
       return projectFolder(ref, projects, projectRefs, platform)
     },
     worksFor: (pluginId, sessionId) => parts().pluginTools.sessionCalls.has(pluginId, sessionId),
+    canParent: (pluginId, sessionId, hasControl) => {
+      const { sessions } = parts()
+      if (sessions.startedBy(pluginStarter(pluginId)).some((s) => s.id === sessionId)) return true
+      try {
+        return hasControl && sessions.steering.reach(sessionId) !== undefined
+      } catch {
+        return false
+      }
+    },
     session: (sessionId) => {
       const { sessions } = parts()
       return {

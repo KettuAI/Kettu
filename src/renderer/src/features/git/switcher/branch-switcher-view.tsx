@@ -1,3 +1,4 @@
+import '@renderer/styles/git.css'
 import {
   useCallback,
   useEffect,

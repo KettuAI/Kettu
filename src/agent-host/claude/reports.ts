@@ -1,13 +1,13 @@
 // What Claude Code answers about the account, its plan limits and a session's context, in
 // Kettu's terms. Claude Code works each out itself, without a request to the model.
 
-import { isAbsolute, relative, sep } from 'node:path'
+import path, { isAbsolute, relative, sep } from 'node:path'
 import type { AgentAccount, ContextBreakdown, ContextList, PlanLimit } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import { getEnv, type Env } from '../find-command'
 import { t } from '../i18n'
 import { WINDOW_LABELS } from '../session-updates'
-import { isObject } from '../settings-file'
+import { isObject, readSettings } from '../settings-file'
 import type { AccountInfo, ContextUsageAnswer, UsageAnswer, UsageWindow } from './sdk'
 
 const EXTERNAL_PROVIDERS: Record<string, string> = {
@@ -84,6 +84,19 @@ export function mergeClaudeSettings(
     }
   }
   return merged
+}
+
+/** 读取并合并目录内的用户级 `settings.json` 与 `settings.local.json`，与 Claude Code 生效优先级一致。 */
+export async function readClaudeSettingsDir(
+  folder: string,
+  platform: Platform = process.platform,
+): Promise<Record<string, unknown>> {
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const [base, local] = await Promise.all([
+    readSettings(p.join(folder, 'settings.json')).catch(() => ({})),
+    readSettings(p.join(folder, 'settings.local.json')).catch(() => ({})),
+  ])
+  return mergeClaudeSettings(base, local)
 }
 
 /** Whether Claude Code's effective environment sets a non-empty `ANTHROPIC_AUTH_TOKEN`. */
@@ -422,9 +435,16 @@ export function mapContextUsage(
     override.autoCompactWindow < size
       ? override.autoCompactWindow
       : undefined
-  const share = (tokens: number): number | null => (size > 0 ? tokens / size : null)
+  const effectiveCap = autoCompactWindow ?? size
+  const sourceCap =
+    typeof answer.maxTokens === 'number' &&
+    Number.isFinite(answer.maxTokens) &&
+    answer.maxTokens > 0
+      ? answer.maxTokens
+      : reportedSize
+  const share = (tokens: number): number | null => (effectiveCap > 0 ? tokens / effectiveCap : null)
   const visible = answer.categories.filter((category) => !category.isDeferred)
-  const resized = size !== reportedSize
+  const resized = effectiveCap !== sourceCap
   const occupied = resized
     ? visible.reduce(
         (sum, category) => sum + (FREE_SPACE.test(category.name) ? 0 : category.tokens),
@@ -433,7 +453,9 @@ export function mapContextUsage(
     : 0
   const categories = visible.map((category) => {
     const tokens =
-      resized && FREE_SPACE.test(category.name) ? Math.max(0, size - occupied) : category.tokens
+      resized && FREE_SPACE.test(category.name)
+        ? Math.max(0, effectiveCap - occupied)
+        : category.tokens
     return {
       name: category.name,
       tokens,

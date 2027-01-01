@@ -219,6 +219,8 @@ export function buildBranchGraphLogArgs(options: BuildBranchGraphLogArgsOptions)
         args.push('--all-match')
       }
       if (authorClause.primaryAuthor !== null) {
+        // Match the raw %an and %ae identities shown in history even when log.mailmap is enabled.
+        args.push('--no-mailmap')
         const pattern = usesEre
           ? escapePosixEre(authorClause.primaryAuthor)
           : authorClause.primaryAuthor

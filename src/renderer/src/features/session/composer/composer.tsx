@@ -1,4 +1,4 @@
-import { lazySoon } from '@renderer/components/lazy-part'
+import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import {
   memo,
@@ -13,7 +13,7 @@ import {
 } from 'react'
 import { Alert02Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { AnimatePresence } from 'motion/react'
+import { VisitPresence } from '@renderer/features/split/each-visit'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { harnessOf, isFullAccessMode } from '@shared/agents'
@@ -50,6 +50,7 @@ import { cacheExpiry, knownExpiry, shouldShowCacheDropNotice } from '@shared/pro
 import { isUsableExistingWorktree, runningSessionsInWorktree } from '@shared/existing-worktree'
 import { visibleRewoundTurns } from '@shared/rewound-header'
 import { DEFAULT_SETTINGS } from '@shared/settings'
+import { parseSideChatCommand, runRunningQueueAction, type RunningQueueAction } from '@shared/slash'
 import type { SwarmMemberInfo } from '@shared/swarm'
 import type { AgentAccount, KettuRole } from '@shared/agent-host'
 import type { BotView } from '@shared/bots'
@@ -105,7 +106,6 @@ import {
   useSessionsStore,
 } from '@renderer/stores/sessions'
 import { beginArchivedSend } from '../send-with-switch'
-import { taskFrom, useTasksStore } from '@renderer/stores/tasks'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import {
   AgentModelPicker,
@@ -132,10 +132,10 @@ import { isSwarmBoardCommand } from '@renderer/features/swarm/swarm-model'
 import { useSwarmModel, type SwarmModelLabel } from '@renderer/features/swarm/use-swarm-model'
 import { SwarmWorkerModelControl } from '@renderer/features/swarm/swarm-worker-bar'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
+import { useStartedTask } from '@renderer/features/tasks/workflow-leave-out'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { openSide } from '@renderer/features/side-window/side-actions'
-import { SideError, SideModelSlot } from '@renderer/features/side-window/side-composer'
-import { useSideComposer } from '@renderer/features/side-window/use-side-composer'
+import { canOpenNewSide, openNewSide } from '@renderer/features/side-window/side-actions'
+import { withSideComposer, type SideComposer } from '@renderer/features/side-window/side-lazy'
 import { ComposerTray } from '../composer-tray'
 import { QueueStack } from '../queue-stack'
 import { settleQueuedRequest } from '../queue-request'
@@ -191,7 +191,6 @@ import {
   expandComposerPrompt,
   expandCrossHostTask,
   expandSideChatQuestion,
-  sideQuestionOf,
 } from './expand-prompt'
 import { mentionSurfacesOf } from './mention-surfaces'
 import { FoldedOptions, OptionMenus } from './control-row'
@@ -201,6 +200,7 @@ import { composerExtraSelectOptions, isSelect, onCycleKeys } from './options'
 import { clearArrived, dismissPendingSend, draftSend, keepDraftSend, runsWith } from './draft-send'
 import { hasMessage } from './drafts'
 import { HistoryHeader } from './history-header'
+import { holdForBots } from './hold-for-bots'
 import { RewoundHeader } from './rewound-header'
 import { dialStops, type SelectOption } from './levels'
 import { nameOfModel, shownChoice } from './model-list'
@@ -249,7 +249,7 @@ import { useOutOfCredit } from './use-out-of-credit'
 import { useSharedAccount } from './use-shared-account'
 import { pickScopeKey, type Select } from './use-pick'
 import { useBlockedEnter } from './use-blocked-enter'
-import { useSlashCommands } from './use-slash-commands'
+import { useSideChatCommands, useSlashCommands } from './use-slash-commands'
 import { BoxReads, useBoxText, usePromptBox, type BoxText, type Taken } from './use-prompt-box'
 import { useProviderDown } from './use-provider-down'
 import { useSessionFolder } from '@renderer/lib/session-folder'
@@ -267,7 +267,7 @@ import { useAgentNewestLimits, useComposerProviderLimits } from './use-agent-pla
 import { useStableCallback } from './use-stable-callback'
 import type { InputHistoryPosition } from './use-input-history'
 
-const CrossHostDelegateDialog = lazySoon(() =>
+const CrossHostDelegateDialog = lazyPart(() =>
   import('./cross-host-delegate-dialog').then((module) => ({
     default: module.CrossHostDelegateDialog,
   })),
@@ -659,7 +659,7 @@ const PromptBoxTop = memo(function PromptBoxTop({
         rewoundTurns !== null && <RewoundHeader sessionId={sessionId} turns={rewoundTurns} />
       )}
       <CommentList sessionId={sessionId} />
-      <AnimatePresence initial={false}>
+      <VisitPresence initial={false}>
         {editingSuggestion && workflowName !== null && (
           <WorkflowEditStrip
             key={editingSuggestion.card.id}
@@ -669,8 +669,8 @@ const PromptBoxTop = memo(function PromptBoxTop({
             onCancel={() => onCancelEditingSuggestion(editingSuggestion.card.id)}
           />
         )}
-      </AnimatePresence>
-      <AnimatePresence initial={false}>
+      </VisitPresence>
+      <VisitPresence initial={false}>
         {outOfCredit && !starting && (
           <OutOfCreditStrip
             key={outOfCredit.id}
@@ -680,9 +680,9 @@ const PromptBoxTop = memo(function PromptBoxTop({
             onSwitchModel={onSwitchModelFromCredit}
           />
         )}
-      </AnimatePresence>
-      <AnimatePresence initial={false}>{heldOutside && <HeldStrip key="held" />}</AnimatePresence>
-      <AnimatePresence initial={false}>
+      </VisitPresence>
+      <VisitPresence initial={false}>{heldOutside && <HeldStrip key="held" />}</VisitPresence>
+      <VisitPresence initial={false}>
         {pending && (
           <SwitchStrip
             key="switch"
@@ -700,8 +700,8 @@ const PromptBoxTop = memo(function PromptBoxTop({
             {...(mustSwitch ? {} : { onUndo: () => setPendingSwitch(sessionId, null) })}
           />
         )}
-      </AnimatePresence>
-      <AnimatePresence initial={false}>
+      </VisitPresence>
+      <VisitPresence initial={false}>
         {!pending && mode?.pending && (
           <ModeSwitchStrip
             key="mode-switch"
@@ -714,7 +714,7 @@ const PromptBoxTop = memo(function PromptBoxTop({
             onCancel={() => onCancelModeSwitch(mode.id, String(mode.value))}
           />
         )}
-      </AnimatePresence>
+      </VisitPresence>
       {selection && <SelectionChip selection={selection} onRemove={() => setPaneSelection(null)} />}
       {mentionedBot && (
         <Notice
@@ -887,11 +887,14 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     }),
   )
   if (!session) return null
-  return <ComposerInner {...props} session={session} />
+  return <SideAwareComposerInner {...props} session={session} />
 })
+
+const SideAwareComposerInner = withSideComposer(ComposerInner)
 
 function ComposerInner({
   session,
+  side,
   agentName: ownName,
   mustSwitch = false,
   archivedRestore = false,
@@ -901,7 +904,7 @@ function ComposerInner({
   trayHostId,
   trayShowComputer = false,
   trayShowBackground = false,
-}: ComposerProps & { session: ComposerSessionSlice }) {
+}: ComposerProps & { session: ComposerSessionSlice; side: SideComposer | null }) {
   const { t, i18n } = useTranslation('composer')
   const { t: tSession } = useTranslation('session')
   const { t: tBots } = useTranslation('bots')
@@ -909,7 +912,6 @@ function ComposerInner({
   const sessionId = session.id
   const isBotMain = session.origin === 'bot_main'
   const isSwarmWorker = Boolean(swarmWorker)
-  const side = useSideComposer()
   const workerModel = useSwarmModel(
     swarmWorker?.coordinatorSessionId,
     swarmWorker && (swarmWorker.model ?? session.subagentModel),
@@ -921,8 +923,6 @@ function ComposerInner({
   const ownBot = useBotsStore((s) =>
     isBotMain && session.bot ? s.byId[session.bot.botId] : undefined,
   )
-  // A task this conversation started still runs; what is said here goes to this agent alone.
-  const taskRunning = useTasksStore((s) => taskFrom(s.summaries, sessionId)?.status === 'running')
   // Workflow suggestion card the user clicked Edit on, while it is still waiting for an answer.
   const editingEntry = useSuggestionsStore((s) => s.editing[sessionId] ?? null)
   const editingCard = useSuggestionsStore((s) =>
@@ -945,6 +945,7 @@ function ComposerInner({
   }, [pendingSatisfied, sessionId, session, mustSwitch])
   // Every agent here is one of the host the session is on.
   const hostId = hostOfSession(session)
+  const startedTask = useStartedTask(sessionId, hostId)
   const pendingEntry = useAgentOptionsStore((s) =>
     pending ? optionsOn(s, hostId)[pending.agentId] : undefined,
   )
@@ -1296,7 +1297,10 @@ function ComposerInner({
     () => builtinCommands(sideOn, t, { hasSwarm: swarmPaneAvailable && swarm.hasSwarm }),
     [sideOn, t, swarmPaneAvailable, swarm.hasSwarm],
   )
-  const commands = useSlashCommands(hostId, builtin, session.commands)
+  const commands = useSlashCommands(hostId, builtin, session.commands, {
+    omitSideChat: Boolean(side),
+  })
+  const activeSideNames = useSideChatCommands(hostId, session.commands)
   // Intercept `/swarm board` locally to open the Swarm pane without sending it to the model.
   const openSwarmBoardLocally = (): boolean => {
     if (!swarmPaneAvailable) return false
@@ -1312,19 +1316,26 @@ function ComposerInner({
     return true
   }
   const askBeside = (): boolean => {
-    if (!sideOn) return false
+    if (!sideOn && !side) return false
     const raw = box.editor.current?.text() ?? box.source.text
-    if (sideQuestionOf(raw) === null) return false
-    if (attachments.length > 0 || artifacts.length > 0 || browserAnnotations.length > 0) {
-      setError(t('attachments.sideNoAttachments'))
+    const parsed = parseSideChatCommand(raw, activeSideNames)
+    if (!parsed) return false
+    if (side) {
+      setError(t('attachments.alreadyInSideChat'))
       return true
     }
+    if (attachments.length > 0 || artifacts.length > 0 || browserAnnotations.length > 0) {
+      setError(t('attachments.sideNoAttachments', { command: `/${parsed.command}` }))
+      return true
+    }
+    if (!canOpenNewSide(sessionId)) return true
     const taken = box.take()
-    openSide(sessionId, {
-      question:
-        expandSideChatQuestion(taken.prompt, { ...taken, includeModelMode: !isBotMain }) ??
-        undefined,
-    })
+    const expanded = expandSideChatQuestion(
+      taken.prompt,
+      { ...taken, includeModelMode: !isBotMain },
+      activeSideNames,
+    )
+    openNewSide(sessionId, { question: expanded ?? undefined })
     return true
   }
   const stash = usePromptStash({
@@ -1634,7 +1645,7 @@ function ComposerInner({
       homes: botsState.homes,
       preferredHostId: hostId,
     })
-    if (!target) return false
+    if (!target) return holdForBots(sessionId, box.source)
     if (attachmentsBlock(attachments, raw)) return false
     const readyAttachments = attachments.filter(
       (item) => item.status === 'ready' && item.attachment !== null,
@@ -2068,7 +2079,7 @@ function ComposerInner({
       mode: selection.mode,
     })
 
-    if (decision.action === 'block-handoff') {
+    if (decision.action === 'block-handoff' && !side) {
       showBlockedHandoffToast(
         decision.reason,
         switchTargetLabel(hostProviders, { target, targetProviderName, targetModel }),
@@ -2273,7 +2284,7 @@ function ComposerInner({
   }
 
   const handleClearRole = () => {
-    if (!rolesEnabled || (!canSwitchAgent && !mustSwitch)) return
+    if (!rolesEnabled || (!side && !canSwitchAgent && !mustSwitch)) return
     setDraftDelegateTarget(sessionId, null)
     if (!currentRole) {
       if (!pending) return
@@ -2312,7 +2323,7 @@ function ComposerInner({
       : (carriedProvider(agentId, chosenProvider, hostProviders, hostProviderConfigs) ?? undefined)
 
   const handleChooseRole = (picked: KettuRole, suggested: AgentId | null) => {
-    if (!rolesEnabled || (!canSwitchAgent && !mustSwitch)) return
+    if (!rolesEnabled || (!side && !canSwitchAgent && !mustSwitch)) return
     if (picked.ref === effectiveRoleRef) {
       handleClearRole()
       return
@@ -2927,7 +2938,7 @@ function ComposerInner({
     hasSide: Boolean(side),
     sideRunningLine: side ? side.runningLine : null,
     runningPlaceholder,
-    taskRunning,
+    startedTask,
     idleLine,
   })
   const placeholder =
@@ -2952,6 +2963,18 @@ function ComposerInner({
     const { canDelegateSend, canSend, canQueue } = can(holds, blocked)
     const sendDisabledReason =
       blocked && holds ? blocked.message : !isSwarmBoardDraft ? pendingSwitchBlockedReason : null
+    const blockedByHandoff = () => {
+      if (providerSwitch?.mode !== 'handoff') return false
+      showStagedHandoffBlocked(providerSwitch)
+      return true
+    }
+    const triggerQueueAction = (action: RunningQueueAction) =>
+      runRunningQueueAction(action, {
+        interceptLocal: () => openSwarmBoardLocally() || askBeside(),
+        blockedByHandoff,
+        queue,
+        hasPendingModelSwitch,
+      })
     return activeDelegate ? (
       blocked && holds ? (
         <Tooltip>
@@ -2989,27 +3012,9 @@ function ComposerInner({
         }
         queueKey={queueKey}
         steerKey={steerKey}
-        onQueue={() => {
-          if (providerSwitch?.mode === 'handoff') {
-            showStagedHandoffBlocked(providerSwitch)
-            return
-          }
-          if (!openSwarmBoardLocally()) queue(false)
-        }}
-        onSteer={() => {
-          if (providerSwitch?.mode === 'handoff') {
-            showStagedHandoffBlocked(providerSwitch)
-            return
-          }
-          if (!openSwarmBoardLocally()) queue(!hasPendingModelSwitch)
-        }}
-        onQuickReply={() => {
-          if (providerSwitch?.mode === 'handoff') {
-            showStagedHandoffBlocked(providerSwitch)
-            return
-          }
-          if (!openSwarmBoardLocally()) queue(hasPendingModelSwitch ? false : 'quickReply')
-        }}
+        onQueue={() => triggerQueueAction('queue')}
+        onSteer={() => triggerQueueAction('steer')}
+        onQuickReply={() => triggerQueueAction('quickReply')}
       />
     ) : sendDisabledReason && (holds || waitingBackground) ? (
       // A disabled button takes no pointer, so the tooltip says why from around it.
@@ -3178,6 +3183,7 @@ function ComposerInner({
     leftName !== null &&
     pending !== null &&
     carriedProvider(pending.agentId, effectiveProvider, hostProviders, hostProviderConfigs) !== null
+  const inSide = side !== null
   const promptBoxTop = useMemo(
     () => (
       <PromptBoxTop
@@ -3193,7 +3199,7 @@ function ComposerInner({
         config={config}
         onSwitchModelFromCredit={stableSwitchModelFromCredit}
         heldOutside={heldOutside}
-        pending={pending}
+        pending={inSide ? null : pending}
         pendingProvider={pendingActiveProvider}
         pendingProviders={pending ? hostProviders : NO_PROVIDERS}
         leftProvider={leftName}
@@ -3222,6 +3228,7 @@ function ComposerInner({
       config,
       stableSwitchModelFromCredit,
       heldOutside,
+      inSide,
       pending,
       pendingActiveProvider,
       hostProviders,
@@ -3286,7 +3293,6 @@ function ComposerInner({
       otherNoticeShown,
     ],
   )
-  const inSide = side !== null
   const topTray = useMemo(
     () => (
       <>
@@ -3440,7 +3446,7 @@ function ComposerInner({
         onRetryProviderDown={stableRetryProviderDown}
         onSwitchModelFromProviderDown={stableSwitchModelFromProviderDown}
         onDismissProviderDown={stableDismissProviderDown}
-        shownProviderSwitch={shownProviderSwitch}
+        shownProviderSwitch={inSide ? null : shownProviderSwitch}
         providerSwitchLabel={
           shownProviderSwitch ? switchTargetLabel(hostProviders, shownProviderSwitch) : ''
         }
@@ -3454,6 +3460,7 @@ function ComposerInner({
       />
       <ComposerQueueSlot sessionId={sessionId} onBeforeOpen={closeTray} closeRef={closeQueueRef} />
       <GoalComposerBar sessionId={sessionId} running={activeRunning} onError={setError} />
+      {side?.banner}
       <ChatComposer
         field={
           <PromptBox
@@ -3532,56 +3539,53 @@ function ComposerInner({
           )
         }
         modelSlot={
-          side ? (
-            <SideModelSlot model={model} effort={effort} scopeKey={optionScopeKey} onSelect={set} />
+          !starting &&
+          (swarmWorker ? (
+            <SwarmWorkerModelSlot
+              sessionId={sessionId}
+              swarmWorker={swarmWorker}
+              hostId={hostId}
+              model={workerModel}
+            />
           ) : (
-            !starting &&
-            (swarmWorker ? (
-              <SwarmWorkerModelSlot
-                sessionId={sessionId}
-                swarmWorker={swarmWorker}
-                hostId={hostId}
-                model={workerModel}
-              />
-            ) : (
-              <AgentModelPicker
-                surface="session"
-                sessionId={sessionId}
-                hostId={hostId}
-                agentId={pending?.agentId ?? (mustSwitch ? null : session.agentId)}
-                agents={railAgents}
-                config={config}
-                originalAgentId={
-                  pending && pending.agentId !== session.agentId && !mustSwitch
-                    ? session.agentId
-                    : null
-                }
-                originalConfig={
-                  pending && pending.agentId !== session.agentId && !mustSwitch
-                    ? session.config
-                    : null
-                }
-                running={activeRunning}
-                switchLocked={!canSwitchAgent && !mustSwitch}
-                lockedAgentId={pending?.agentId ?? session.agentId}
-                pendingSwitch={pending !== null}
-                open={modelMenuOpen}
-                onOpenChange={setModelMenuOpen}
-                outOfCredit={!!outOfCredit}
-                roles={rolesEnabled ? roles : undefined}
-                activeRoleRef={effectiveRoleRef}
-                activeRoleFallback={effectiveRoleFallback}
-                onChooseRole={rolesEnabled ? stableChooseRole : undefined}
-                onClearRole={rolesEnabled ? stableClearRole : undefined}
-                activeProvider={pending ? pendingActiveProvider : effectiveProvider}
-                sessionProvider={pending ? pendingActiveProvider : (session.provider ?? null)}
-                hasTurns={hasTurns}
-                onPickModel={stablePickModel}
-                onChangeOption={stableChangeOption}
-                onPickProvider={stablePickProvider}
-              />
-            ))
-          )
+            <AgentModelPicker
+              surface="session"
+              sessionId={sessionId}
+              hostId={hostId}
+              agentId={pending?.agentId ?? (mustSwitch ? null : session.agentId)}
+              agents={railAgents}
+              config={config}
+              originalAgentId={
+                pending && pending.agentId !== session.agentId && !mustSwitch
+                  ? session.agentId
+                  : null
+              }
+              originalConfig={
+                pending && pending.agentId !== session.agentId && !mustSwitch
+                  ? session.config
+                  : null
+              }
+              running={activeRunning}
+              switchLocked={!side && !canSwitchAgent && !mustSwitch}
+              lockedAgentId={pending?.agentId ?? session.agentId}
+              pendingSwitch={pending !== null}
+              open={modelMenuOpen}
+              onOpenChange={setModelMenuOpen}
+              outOfCredit={!!outOfCredit}
+              roles={rolesEnabled ? roles : undefined}
+              activeRoleRef={effectiveRoleRef}
+              activeRoleFallback={effectiveRoleFallback}
+              onChooseRole={rolesEnabled ? stableChooseRole : undefined}
+              onClearRole={rolesEnabled ? stableClearRole : undefined}
+              activeProvider={pending ? pendingActiveProvider : effectiveProvider}
+              sessionProvider={pending ? pendingActiveProvider : (session.provider ?? null)}
+              hasTurns={hasTurns}
+              {...side?.pickerProps}
+              onPickModel={stablePickModel}
+              onChangeOption={stableChangeOption}
+              onPickProvider={stablePickProvider}
+            />
+          ))
         }
         models={[]}
         voice={false}
@@ -3605,7 +3609,7 @@ function ComposerInner({
           useRecording: t('controls.useRecording'),
         }}
         top={topTray}
-        foot={!side ? footTray : shownError ? <SideError text={shownError} /> : null}
+        foot={side ? side.renderError(shownError) : footTray}
       />
       <SwitchConfirm
         work={switchWork}

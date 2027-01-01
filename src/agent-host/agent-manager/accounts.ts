@@ -29,6 +29,8 @@ interface AccountSnapshot {
   /** OpenCode 已连接服务商的结构化身份快照；本进程尚未完成首次读取或非 OpenCode 时为 null。 */
   openCodeProviders: readonly OpenCodeProviderSnapshot[] | null
   isOpenCode: boolean
+  /** Pi 已探测到的模型供应商快照；非 Pi 或尚未探测时为 null。 */
+  modelProvidersKey: string | null
 }
 
 /**
@@ -86,6 +88,13 @@ export function accountKey({ account }: Slot): string {
 }
 
 export function accountSnapshot(slot: Slot): AccountSnapshot {
+  const modelProvidersKey =
+    slot.def.id === 'pi' && slot.modelProviders !== null
+      ? slot.modelProviders
+          .map((provider) => `${provider.id}:${provider.models}`)
+          .sort()
+          .join(',')
+      : null
   return {
     signIn: slot.signIn,
     kind: slot.account?.kind ?? null,
@@ -95,6 +104,7 @@ export function accountSnapshot(slot: Slot): AccountSnapshot {
     signInMethod: slot.signInMethod,
     openCodeProviders: openCodeProviderSnapshot(slot),
     isOpenCode: slot.def.id === 'opencode',
+    modelProvidersKey,
   }
 }
 
@@ -119,6 +129,13 @@ export function accountIdentityChanged(before: AccountSnapshot, after: AccountSn
   ) {
     return true
   }
+  if (
+    before.modelProvidersKey !== null &&
+    after.modelProvidersKey !== null &&
+    before.modelProvidersKey !== after.modelProvidersKey
+  ) {
+    return true
+  }
   // OpenCode 统一按已连接服务商的结构化凭证快照判别账号切换，避免首次建基线或外部列表波动落入 external.label 误判。
   if (before.isOpenCode || after.isOpenCode) {
     if (before.openCodeProviders === null || after.openCodeProviders === null) {
@@ -132,7 +149,7 @@ export function accountIdentityChanged(before: AccountSnapshot, after: AccountSn
   if (beforeKind !== null && afterKind !== null && beforeKind !== afterKind) return true
   if (beforeKind !== null && afterKind !== null && beforeKind === afterKind) {
     if (before.email !== null && after.email !== null && before.email !== after.email) return true
-    if (before.id !== null && after.id !== null && before.id !== after.id) return true
+    if (before.id && after.id && before.id !== after.id) return true
     if (beforeKind === 'external' && before.label && after.label && before.label !== after.label) {
       return true
     }
@@ -140,6 +157,7 @@ export function accountIdentityChanged(before: AccountSnapshot, after: AccountSn
       beforeKind === 'account' &&
       before.email === null &&
       after.email === null &&
+      (!before.id || !after.id) &&
       before.label &&
       after.label &&
       before.label !== OAUTH_ACCOUNT_LABEL &&
@@ -166,7 +184,11 @@ export function accountModelsMayHaveChanged(
   if (!before || !after) return false
   if (before.kind === 'none' || after.kind === 'none') return false
   if (before.kind !== after.kind) return true
+  // The first nickname read after upgrading can replace an unmarked legacy name.
+  const renamed =
+    slot.def.id === 'codebuddy' && after.nicknameLabel && before.id && before.id === after.id
   if (
+    !renamed &&
     before.label &&
     after.label &&
     before.label !== OAUTH_ACCOUNT_LABEL &&
@@ -176,9 +198,9 @@ export function accountModelsMayHaveChanged(
   }
   if (before.tier && after.tier && before.tier !== after.tier) return true
   if (
-    slot.def.id === 'codex' &&
+    (slot.def.id === 'codex' || slot.def.id === 'codebuddy') &&
     ((before.email !== null && after.email !== null && before.email !== after.email) ||
-      (before.id !== undefined && after.id !== undefined && before.id !== after.id))
+      Boolean(before.id && after.id && before.id !== after.id))
   ) {
     return true
   }

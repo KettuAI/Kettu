@@ -42,7 +42,7 @@ import { AppCard } from './app'
 import { Ask } from './ask'
 import { CardContext, useCard, type CardPlace } from './card-context'
 import { Chart } from './chart'
-import { Checks } from './checks'
+import { Checks, ChecksSum } from './checks'
 import { Choice } from './choice'
 import { Code, PlainCode } from './code'
 import { Compare } from './compare'
@@ -264,7 +264,13 @@ function CardSection({
   if (card.text) {
     if (card.text.length === 0 && !card.set.title) return null
     return (
-      <section ref={box} data-block-frame="" className="rc" data-card="text" data-framed="">
+      <section
+        ref={box}
+        data-block-frame=""
+        className="rc"
+        data-card="text"
+        data-framed={!plain || undefined}
+      >
         <CardContext value={place}>
           {card.set.title && (
             <header className="rc-head">
@@ -291,7 +297,7 @@ function CardSection({
       data-block-frame={large ? undefined : ''}
       className="rc"
       data-card={type.includes('/') ? 'market' : type}
-      data-framed={(type !== 'stats' && !large) || undefined}
+      data-framed={(type !== 'stats' && !plain && !large) || undefined}
       data-narrow={place.narrow || undefined}
       data-live={live || undefined}
       data-folded={folded || undefined}
@@ -303,7 +309,7 @@ function CardSection({
           <Settled card={card} answer={answer} onOpen={() => remember({ open: true })} />
         ) : (
           <>
-            {!large && (
+            {!large && (plain || card.type !== 'ask') && (
               <Head
                 card={card}
                 plain={plain}
@@ -311,7 +317,12 @@ function CardSection({
                 onEnlarge={() => setEnlarged(true)}
               />
             )}
-            <Body card={card} plain={plain} draftName={draftName} />
+            <Body
+              card={card}
+              plain={plain}
+              draftName={draftName}
+              onFold={answer !== null ? () => remember({ open: false }) : undefined}
+            />
             {card.set.note && !WAITS.has(type) && (
               <p className="rc-note">
                 <CardText>{card.set.note}</CardText>
@@ -396,6 +407,8 @@ function Aside({ card }: { card: ReplyCard }): ReactNode {
       const states = stepStates(card)
       return `${states.filter((state) => state === 'ok').length} / ${states.length}`
     }
+    case 'checks':
+      return <ChecksSum card={card} beside />
     case 'files':
       return <FilesTotal card={card} />
     case 'timeline':
@@ -542,10 +555,12 @@ function Body({
   card,
   plain,
   draftName,
+  onFold,
 }: {
   card: ReplyCard
   plain: boolean
   draftName: string | null
+  onFold?: () => void
 }) {
   const { memory } = useCard()
   if (plain) return <PlainBody card={card} />
@@ -591,7 +606,7 @@ function Body({
     case 'choice':
       return <Choice card={card} />
     case 'ask':
-      return <Ask card={card} />
+      return <Ask card={card} onFold={onFold} />
     case 'form':
       return <Form card={card} />
     case 'todo':

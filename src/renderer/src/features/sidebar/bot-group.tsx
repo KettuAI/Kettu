@@ -4,7 +4,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Add01Icon,
-  Archive03Icon,
   ArrowRight01Icon,
   Home01Icon,
   MoreHorizontalIcon,
@@ -97,6 +96,7 @@ import {
   toggleGlobalBotsGroup,
   useViewStore,
 } from '@renderer/stores/view'
+import { archivedChatToast } from './archive-toast'
 import { countBotRunningSessions } from './bot-group-model'
 import {
   isBotHostPinned,
@@ -139,6 +139,7 @@ import { botWorkStatus, hasSessionIndicator, joinBackground, pendingBackground }
 import { useOpenWorkMark } from './open-work-mark'
 import { SubagentBadge } from './subagent-badge'
 import { useBadgeSubagents, waitsOf } from './use-badge-subagents'
+import { useSessionPrefetch } from './use-hover-prefetch'
 import { ThemedRowMenu } from './themed-row-menu'
 import { statusFields } from './themed-rows'
 import { RowEnd, SessionIndicator } from './session-indicator'
@@ -766,6 +767,12 @@ export const BotRow = memo(function BotRow({
   )
   const defaultChatId = botDefaultChat(bot)?.id ?? null
   const activeChatId = shownChatId ?? defaultChatId ?? orderedChats[0]?.id ?? null
+  // The chat a click shows (openBotSmart).
+  const nextChatId = unreadState.latestUnreadChatId ?? activeChatId
+  const sessionPrefetch = useSessionPrefetch(
+    openChats.find((chat) => chat.id === nextChatId)?.sessionId,
+    !away && !viewing,
+  )
   // The chats without a row of their own now, whose marks the Bot's row adds up.
   const foldedChats = useMemo(
     () => (showSubchats ? orderedChats.slice(listedCount) : openChats),
@@ -898,6 +905,7 @@ export const BotRow = memo(function BotRow({
       tabIndex={-1}
       title={bot.name}
       data-bot-row=""
+      data-opens="bot"
       aria-current={current ? 'page' : undefined}
       data-viewing-work={(standsForWork && !holdsWork) || undefined}
       onClick={(event) => {
@@ -1050,6 +1058,9 @@ export const BotRow = memo(function BotRow({
         data-badge-open={badgeOpen || undefined}
         data-draft={hasDraft ? '' : undefined}
         data-expandable={expandable ? (expandCount > 99 ? 'wide' : '') : undefined}
+        onPointerEnter={sessionPrefetch.onPointerEnter}
+        onPointerLeave={sessionPrefetch.onPointerLeave}
+        onPointerDown={sessionPrefetch.onPointerDown}
       >
         <ContextMenu
           onOpenChange={(next) => {
@@ -1126,6 +1137,7 @@ export const BotRow = memo(function BotRow({
                 tabIndex={-1}
                 aria-label={newChatLabel}
                 title={newChatLabel}
+                data-opens="bot"
                 onClick={() => startNewBotChat(bot.id)}
                 className="ui-as-chat-row__tool"
               >
@@ -1152,6 +1164,7 @@ export const BotRow = memo(function BotRow({
           viewing={viewing}
           unreadChatIds={unreadState.unreadChatIds}
           work={openWork}
+          allWork={allOpenWork}
         />
       </SidebarFold>
 
@@ -1359,6 +1372,7 @@ function BotSubChats({
   viewing,
   unreadChatIds,
   work,
+  allWork,
 }: {
   bot: BotView
   home: string | null
@@ -1375,6 +1389,8 @@ function BotSubChats({
   unreadChatIds: ReadonlySet<string>
   /** The Bot's unlisted work sessions under way, listed below its chats. */
   work: readonly BotOpenWork[]
+  /** All open work, with what a project lists. */
+  allWork: readonly BotOpenWork[]
 }) {
   const { t } = useTranslation('bots')
   const archiveChat = useBotsStore((s) => s.archiveChat)
@@ -1430,33 +1446,23 @@ function BotSubChats({
   const handleArchive = useCallback(
     async (target: BotChat) => {
       const wasDefault = isBotDefaultChat(bot, target)
-      const isEmpty = target.sessionId === null
       const title = titleOf(target)
       try {
         const updated = await archiveChat(bot.id, target.id)
         // 空对话直接静默关闭，避免多余提示。
-        if (isEmpty) return
+        if (target.sessionId === null) return
         const nextDefault = wasDefault ? botDefaultChat(updated) : null
-        const message =
-          wasDefault && nextDefault && nextDefault.sessionId !== null
-            ? t('chats.archivedDefaultToast', { title, next: titleOf(nextDefault) })
-            : t('chats.archivedToast', { title })
-        toast(
-          message,
-          {
-            label: t('chats.archivedUndo'),
-            onClick: () =>
-              void restoreChat(bot.id, target.id).catch((error: unknown) =>
-                toast(errorMessage(error), undefined, { tone: 'warning' }),
-              ),
-          },
-          { icon: Archive03Icon },
-        )
+        archivedChatToast({
+          sessionId: target.sessionId,
+          name: title,
+          next: nextDefault && nextDefault.sessionId !== null ? titleOf(nextDefault) : null,
+          restore: () => restoreChat(bot.id, target.id),
+        })
       } catch (error) {
         toast(errorMessage(error), undefined, { tone: 'warning' })
       }
     },
-    [archiveChat, bot, restoreChat, t, titleOf],
+    [archiveChat, bot, restoreChat, titleOf],
   )
 
   const handleSetDefault = useCallback(
@@ -1485,6 +1491,18 @@ function BotSubChats({
     }
     return waiting
   }, [bot, openChats, requests])
+
+  // Only the chat that sent the work: a routine's work just reports to the main chat.
+  const mainSession = defaultChat?.sessionId
+  const workSenders = useMemo(() => {
+    const senders = new Set<string>()
+    for (const { request } of allWork) {
+      if (request?.source.kind !== 'main') continue
+      const sender = request.source.sessionId || mainSession
+      if (sender) senders.add(sender)
+    }
+    return senders
+  }, [allWork, mainSession])
 
   const renderChat = (
     chat: BotChat,
@@ -1530,6 +1548,7 @@ function BotSubChats({
         isWaiting={isWaiting}
         isWorking={isPending}
         isUnread={!selected && unreadChatIds.has(chat.id)}
+        hasOpenWork={Boolean(chat.sessionId && workSenders.has(chat.sessionId))}
         at={at}
         channelView={channelView}
         onRename={setRenameTarget}

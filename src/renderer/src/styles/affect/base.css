@@ -62,18 +62,6 @@
 .ui-apc.ui-apc .ui-apc__btn--primary:not(:focus-visible) {
   box-shadow: none;
 }
-.ui-xcc.ui-xcc {
-  --ui-xcc-primary: var(--primary-from);
-  --ui-xcc-on-primary: var(--primary-foreground);
-}
-.ui-xcc.ui-xcc .ui-xcc__action:hover {
-  background: var(--primary-hover-from);
-  opacity: 1;
-}
-.ui-xcc.ui-xcc .ui-xcc__action .ui-xcc__kbd {
-  background: color-mix(in srgb, var(--ui-xcc-on-primary) 14%, transparent);
-  color: color-mix(in srgb, var(--ui-xcc-on-primary) 72%, transparent);
-}
 
 /* Tabs: the gliding pill marks the current tab, so the tabs carry no ring of their own. */
 .ui-as .ui-as-tabs {
@@ -85,113 +73,197 @@
 
 .ui-ts.ui-ts {
   font-family: inherit;
-  --ui-ts-width: calc(384px * var(--ui-scale));
+  --ui-ts-width: calc(400px * var(--ui-scale));
   --ui-ts-card: var(--toast);
   --ui-ts-line: color-mix(in srgb, var(--toast-foreground) 14%, transparent);
   --ui-ts-ink: var(--toast-foreground);
   --ui-ts-text: color-mix(in srgb, var(--toast-foreground) 80%, var(--toast));
   --ui-ts-muted: var(--toast-muted);
   --ui-ts-faint: color-mix(in srgb, var(--toast-muted) 65%, var(--toast));
-  --ui-ts-button: var(--toast);
-  --ui-ts-button-hover: color-mix(in srgb, var(--toast-foreground) 5%, var(--toast));
+  --ui-ts-button: light-dark(
+    color-mix(in srgb, var(--toast-foreground) 6%, transparent),
+    color-mix(in srgb, var(--toast-foreground) 10%, transparent)
+  );
+  --ui-ts-button-hover: light-dark(
+    color-mix(in srgb, var(--toast-foreground) 9%, transparent),
+    color-mix(in srgb, var(--toast-foreground) 14%, transparent)
+  );
+  --ui-ts-button-press: light-dark(
+    color-mix(in srgb, var(--toast-foreground) 13%, transparent),
+    color-mix(in srgb, var(--toast-foreground) 18%, transparent)
+  );
   --ui-ts-hairline: color-mix(in srgb, var(--toast-foreground) 18%, transparent);
+  --ui-ts-count: color-mix(in srgb, var(--toast-foreground) 42%, transparent);
+  --ui-ts-count-track: color-mix(in srgb, var(--toast-foreground) 9%, transparent);
   --ui-ts-success: var(--toast-success);
   --ui-ts-danger: var(--danger);
   --ui-ts-shadow: var(--elevation-toast);
+  /* A toast with another below it leaves out the wide part, which would gray the gap. */
+  --ui-ts-shadow-stacked: var(
+    --elevation-toast-stacked,
+    0 0 0 1px light-dark(rgb(from var(--scrim) r g b / 8%), rgb(from var(--canvas) r g b / 10%)),
+    0 2px 5px -1px light-dark(rgb(from var(--scrim) r g b / 7%), rgb(from var(--scrim) r g b / 30%)),
+    0 12px 22px -8px transparent,
+    0 26px 40px -20px transparent,
+    inset 0 1px 0 light-dark(transparent, rgb(from var(--canvas) r g b / 4%))
+  );
   --ui-ts-focus: color-mix(in srgb, var(--focus) 50%, transparent);
+  --ui-ts-fold: cubic-bezier(0.32, 0.72, 0, 1);
 }
 @container style(--elevation-toast: none) {
   .ui-ts.ui-ts {
     --ui-ts-shadow: 0 0 0 var(--hairline) var(--ui-ts-line);
+    --ui-ts-shadow-stacked: 0 0 0 var(--hairline) var(--ui-ts-line);
   }
 }
-/* A toast is a card as wide as its text, centred in the stack; those behind it take its width. The
-   stack's empty sides let the pointer through until it is fanned out. */
-.ui-ts:not([data-expanded]) {
-  pointer-events: none;
+/* Every toast is a card of one width, whatever it says; only a narrow window takes some of it. */
+.ui-ts.ui-ts[data-x='center'] {
+  right: auto;
+  left: 50%;
+  width: var(--ui-ts-width);
+  max-width: calc(100% - 24px);
+  transform: translateX(-50%);
 }
+/* Those behind tuck in under the newest; pointed at, they slide out from under it one by one. */
 .ui-ts .ui-ts__toast {
-  width: fit-content;
-  min-width: min(220px, 100%);
-  max-width: 100%;
-  margin-inline: auto;
-  pointer-events: auto;
+  transition:
+    transform 420ms var(--ui-ts-fold),
+    height 420ms var(--ui-ts-fold),
+    opacity 200ms ease;
 }
-.ui-ts[data-x='left'] .ui-ts__toast {
-  margin-inline: 0 auto;
+.ui-ts[data-expanded] .ui-ts__toast[data-depth='1'] {
+  transition-delay: 24ms;
 }
-.ui-ts[data-x='right'] .ui-ts__toast {
-  margin-inline: auto 0;
+.ui-ts[data-expanded] .ui-ts__toast[data-depth='2'] {
+  transition-delay: 48ms;
 }
 .ui-ts .ui-ts__toast[data-removing] {
-  pointer-events: none;
+  transition:
+    transform 200ms ease-in,
+    opacity 200ms ease-in;
+  transition-delay: 0ms;
 }
-@supports (anchor-name: --toast-front) {
-  .ui-ts:not([data-expanded]) .ui-ts__toast:not([data-behind], [data-removing]) {
-    anchor-name: --toast-front;
-  }
-  .ui-ts .ui-ts__toast[data-behind] {
-    left: anchor(--toast-front left, 0px);
-    right: anchor(--toast-front right, 0px);
-    width: auto;
-    min-width: 0;
-  }
-}
+/* Inside of the corners sits an 8 px one, 8 px in. */
 .ui-ts .ui-ts__card {
-  border-radius: var(--radius-card);
+  border-radius: calc(var(--radius) * 8 / 3);
+  transition:
+    box-shadow 300ms ease,
+    background-color 300ms ease;
+}
+/* Only the last card casts the wide shadow, so none falls on the next one, a theme's own too. */
+.ui-ts .ui-ts__toast:not([data-last]) {
+  --ui-ts-shadow: var(--ui-ts-shadow-stacked);
+  --elevation-toast: var(--ui-ts-shadow-stacked);
+}
+.ui-ts .ui-ts__toast[data-behind][data-depth='1'] {
+  --ui-ts-card: color-mix(in srgb, var(--toast-foreground) 1.5%, var(--toast));
+}
+.ui-ts .ui-ts__toast[data-behind][data-depth='2'] {
+  --ui-ts-card: color-mix(in srgb, var(--toast-foreground) 3%, var(--toast));
 }
 .ui-ts .ui-ts__content {
-  padding: 12px 9px 12px 14px;
+  gap: 10px;
+  min-height: calc(28px * var(--ui-scale) + 16px);
+  padding: 8px 8px 8px 14px;
+  transition: opacity 180ms ease 60ms;
+}
+.ui-ts .ui-ts__toast[data-behind] .ui-ts__content {
+  transition-delay: 0ms;
+}
+.ui-ts .ui-ts__text {
+  margin-right: 10px;
+  padding-block: 4px;
+}
+.ui-ts .ui-ts__text:has(> .ui-ts__copy > .ui-ts__desc) {
+  padding-bottom: 5px;
+}
+.ui-ts .ui-ts__ghost {
+  top: 4px;
 }
 .ui-ts .ui-ts__title {
-  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  -webkit-line-clamp: 3;
+  font-size: calc(13px * var(--type-scale-small) * var(--ui-scale));
   font-weight: var(--weight-medium);
-  line-height: calc(18px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
+}
+/* Two actions leave the text little room, and a failure's reason comes last in it. */
+.ui-ts .ui-ts__toast:has([data-multi-action]) .ui-ts__title {
+  -webkit-line-clamp: 6;
+}
+/* A title around a name: one line, with the name cut inside its quotes. */
+.ui-ts .ui-ts__title[data-named] {
+  display: flex;
+  white-space: nowrap;
+}
+.ui-ts .ui-ts__rest {
+  flex: none;
+  color: var(--ui-ts-muted);
+  font-weight: var(--weight-normal);
+  white-space: pre;
+}
+.ui-ts .ui-ts__name {
+  min-width: 0;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
 }
 .ui-ts .ui-ts__desc {
-  margin-top: 3px;
+  -webkit-line-clamp: 2;
+  margin-top: 1px;
   font-size: var(--text-caption);
-  line-height: 1.5;
+  line-height: calc(18px * var(--ui-scale));
 }
 .ui-ts .ui-ts__icon {
-  width: 15px;
-  height: 18px;
+  align-self: flex-start;
+  width: 16px;
+  height: calc(20px * var(--ui-scale));
+  margin-top: 4px;
 }
 .ui-ts .ui-ts__status,
 .ui-ts .ui-ts__icon[data-type='custom'] > * {
-  width: 15px;
-  height: 15px;
-}
-.ui-ts .ui-ts__action {
-  height: calc(26px * var(--ui-scale));
-  padding: 0 12px;
-  border-radius: calc(var(--radius) * 4 / 3);
-  box-shadow: inset 0 0 0 1px var(--ui-ts-line);
-  font-size: var(--text-small);
-  font-weight: var(--weight-medium);
-}
-@container not style(--blur-surface: 0px) {
-  [data-kettu-slot='toast'] .ui-ts__card {
-    backdrop-filter: blur(var(--blur-surface));
-    -webkit-backdrop-filter: blur(var(--blur-surface));
-  }
+  width: 16px;
+  height: 16px;
 }
 .ui-ts .ui-ts__icon[data-type='info'] {
   color: var(--toast-info);
 }
-.ui-ts.ui-ts:has([data-multi-action]) {
-  --ui-ts-width: calc(560px * var(--ui-scale));
-  width: min(560px * var(--ui-scale), calc(100% - 2 * var(--ui-ts-offset)));
-}
-.ui-ts .ui-ts__toast:has([data-multi-action]) .ui-ts__title {
-  display: block;
-  -webkit-line-clamp: unset;
+/* The archive box closes as its toast lands. */
+.ui-ts .ui-ts__icon > [data-lid] {
   overflow: visible;
+}
+.ui-ts .ui-ts__icon > [data-lid] > path:nth-child(2) {
+  animation: toast-lid 340ms cubic-bezier(0.34, 1.4, 0.64, 1) 160ms backwards;
+}
+@keyframes toast-lid {
+  from {
+    transform: translateY(-3.5px);
+  }
+}
+.ui-ts .ui-ts__actions {
+  gap: 4px;
+  margin-right: -6px;
 }
 .ui-ts .ui-ts__action {
   display: inline-flex;
   align-items: center;
   gap: calc(5px * var(--spacing-scale));
+  height: calc(28px * var(--ui-scale));
+  margin: 0;
+  padding: 0 11px;
+  border-radius: calc(var(--radius) * 4 / 3);
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+}
+.ui-ts .ui-ts__action:active {
+  background: var(--ui-ts-button-press);
+}
+.ui-ts .ui-ts__action[data-plain] {
+  background: none;
+  color: var(--ui-ts-muted);
+}
+.ui-ts .ui-ts__action[data-plain]:hover {
+  background: var(--ui-ts-button);
+  color: var(--ui-ts-ink);
 }
 .ui-ts .ui-ts__action-icon {
   display: inline-flex;
@@ -199,21 +271,112 @@
   align-items: center;
   color: var(--ui-ts-text);
 }
+/* The × and the time left are one mark: the ring runs down around it. */
 .ui-ts .ui-ts__close {
-  border-radius: var(--radius);
-  transition:
-    color var(--duration-md) ease,
-    background-color var(--duration-md) ease;
+  align-self: center;
+  width: calc(28px * var(--ui-scale));
+  height: calc(28px * var(--ui-scale));
+  margin: 0;
+  border-radius: 50%;
+  transition: color var(--duration-md) ease;
 }
+.ui-ts .ui-ts__close,
 .ui-ts .ui-ts__close:hover,
 .ui-ts .ui-ts__close:focus-visible {
-  background: color-mix(in srgb, var(--toast-foreground) 8%, transparent);
+  background: none;
 }
-:root[data-reduce-motion='always'] .ui-ts .ui-ts__close {
-  transition: none;
+.ui-ts .ui-ts__close > * {
+  grid-area: 1 / 1;
+}
+.ui-ts .ui-ts__close::before {
+  inset: calc(3px * var(--ui-scale));
+  border-radius: 50%;
+  transition: background-color var(--duration-md) ease;
+}
+.ui-ts .ui-ts__close::after {
+  content: '';
+  position: absolute;
+  inset: -8px -8px -8px 0;
+}
+.ui-ts .ui-ts__close:hover::before {
+  background: var(--ui-ts-button-hover);
+}
+.ui-ts .ui-ts__close:active::before {
+  background: var(--ui-ts-button-press);
+}
+.ui-ts .ui-ts__close:focus-visible {
+  outline-offset: -4px;
+}
+.ui-ts .ui-ts__glyph {
+  position: relative;
+  width: calc(17px * var(--ui-scale));
+  height: calc(17px * var(--ui-scale));
+}
+.ui-ts .ui-ts__count {
+  position: relative;
+  width: calc(28px * var(--ui-scale));
+  height: calc(28px * var(--ui-scale));
+  fill: none;
+  stroke: var(--ui-ts-count-track);
+  stroke-width: 1.5;
+  transform: rotate(-90deg);
+  transition: opacity 160ms ease;
+}
+.ui-ts .ui-ts__count-run {
+  stroke: var(--ui-ts-count);
+  stroke-dasharray: 1;
+  animation: toast-count linear both;
+}
+/* The time waits while the stack is pointed at, and its ring steps back. */
+.ui-ts[data-expanded] .ui-ts__count {
+  opacity: 0;
+}
+@keyframes toast-count {
+  to {
+    stroke-dashoffset: -1;
+  }
+}
+@container not style(--blur-surface: 0px) {
+  [data-kettu-slot='toast'] .ui-ts__card {
+    backdrop-filter: blur(var(--blur-surface));
+    -webkit-backdrop-filter: blur(var(--blur-surface));
+  }
 }
 @media (hover: none) and (pointer: coarse) {
+  .ui-ts .ui-ts__content {
+    min-height: calc(36px * var(--ui-scale) + 16px);
+    padding: 8px 6px 8px 16px;
+  }
   .ui-ts .ui-ts__action {
-    margin: -8px 0;
+    height: calc(36px * var(--ui-scale));
+    padding: 0 14px;
+    border-radius: calc(var(--radius) * 5 / 3);
+    font-size: calc(13px * var(--type-scale-small) * var(--ui-scale));
+  }
+  .ui-ts .ui-ts__close {
+    width: calc(40px * var(--ui-scale));
+    height: calc(40px * var(--ui-scale));
+    margin: -2px 0;
+  }
+  .ui-ts .ui-ts__close::before {
+    inset: calc(9px * var(--ui-scale));
+  }
+}
+/* Reduced motion: toasts fade in place and nothing slides. */
+@media (prefers-reduced-motion: reduce) {
+  .ui-ts.ui-ts .ui-ts__toast.ui-ts__toast {
+    transition: opacity 160ms ease !important;
+  }
+}
+:root[data-reduce-motion='always'] .ui-ts {
+  & .ui-ts__toast,
+  & .ui-ts__swipe {
+    transition: opacity 160ms ease;
+  }
+  & .ui-ts__copy,
+  & .ui-ts__status,
+  & .ui-ts__mark,
+  & [data-lid] > path {
+    animation: none;
   }
 }

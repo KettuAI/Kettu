@@ -103,7 +103,9 @@ export function useSubagentNames(
  * What a session runs on now, by the names its own menus give, for a page without a composer to
  * show them; nothing until those are read.
  */
-export function useSessionNames(summary: SessionSummary): SubagentNames {
+export function useSessionNames(
+  summary: Pick<SessionSummary, 'id' | 'effort' | 'provider' | 'model'>,
+): SubagentNames {
   const menus = useSessionMenus(summary.id)
   const nameModel = useRanModelName(summary.id)
   const effort = useSessionLevelName({ summaryEffort: summary.effort, config: menus?.config })

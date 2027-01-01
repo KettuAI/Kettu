@@ -9,7 +9,7 @@ import { isLocalHost } from '@shared/remote/address'
 import { backTo } from '@renderer/app/history'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useCaptioned, useCornered } from '@renderer/features/shell/corner'
-import { SHEET_HEAD } from '@renderer/features/shell/sheet'
+import { SHEET_HEAD, sheetHeadRef } from '@renderer/features/shell/sheet'
 import { CaptionSpace, CornerControlsSpace } from '@renderer/features/shell/top-bar'
 import { cn } from '@renderer/lib/utils'
 import { useHostsStore } from '@renderer/stores/hosts'
@@ -92,6 +92,7 @@ function InItsWindow({
   return (
     <div data-kettu-region="remote-desktop" className="k-rd-page">
       <header
+        ref={sheetHeadRef}
         data-kettu-region="topbar"
         data-corner-head=""
         className={cn('k-rd-header app-region-drag', SHEET_HEAD)}

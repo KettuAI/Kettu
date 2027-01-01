@@ -571,6 +571,14 @@
     "archivedWithSubs_other": "Archived “{{title}}” and {{count}} sub-sessions",
     "undo": "Undo",
     "openInSplit": "Open in split view",
+    "openInWindow": "Open in its own window",
+    "showWindow": "Show window",
+    "putBack": "Bring back to main window",
+    "pinWindow": "Keep window on top",
+    "closeWindow": "Close window",
+    "inOwnWindow": "In its own window · Click to show",
+    "windowUnsaved": "Files in the side panel have unsaved changes",
+    "windowSave": "Save and open window",
     "referenceCount_one": "Mention {{count}} session in conversation",
     "referenceCount_other": "Mention {{count}} sessions in conversation",
     "splitRight": "To the right",
@@ -647,6 +655,8 @@
     "archiveCount": "Archive {{count}}",
     "archivedCount_one": "Archived {{count}} session",
     "archivedCount_other": "Archived {{count}} sessions",
+    "archivedItems_one": "Archived {{count}} item",
+    "archivedItems_other": "Archived {{count}} items",
     "archivedSome": "Archived {{done}} of {{total}} sessions. {{error}}",
     "deleteCount": "Delete {{count}}…",
     "moreFor": "More for {{title}}",
@@ -1411,8 +1421,21 @@
     "open": "Open Network topology"
   },
   "hostBar": {
+    "thisMac": "This Mac",
+    "thisPc": "This PC",
+    "thisComputer": "This computer"
+  },
+  "computers": {
+    "title": "Computers",
+    "menuLabel": "Choose computer",
+    "totalCount_one": "{{count}}",
+    "totalCount_other": "{{count}}",
     "count_one": "{{count}} computer",
     "count_other": "{{count}} computers",
+    "online_one": "{{count}} online",
+    "online_other": "{{count}} online",
+    "waitingElsewhere_one": "{{count}} waiting elsewhere",
+    "waitingElsewhere_other": "{{count}} waiting elsewhere",
     "labelAll": "Computers: {{name}}",
     "labelOne": "Computer: {{name}}",
     "nudge": ", another computer is waiting for you",
@@ -1421,9 +1444,14 @@
     "running_one": "Running {{count}}",
     "running_other": "Running {{count}}",
     "showAll": "Show all",
-    "thisMac": "This Mac",
-    "thisPc": "This PC",
-    "thisComputer": "This computer"
+    "remoteAccess": "Remote access",
+    "remoteDeviceOnline": "{{name}} online",
+    "remoteOnline_one": "{{count}} online",
+    "remoteOnline_other": "{{count}} online",
+    "remoteOn": "On",
+    "remoteOff": "Off",
+    "remoteStarting": "Starting…",
+    "remoteFailed": "Failed"
   },
   "hostHover": {
     "state": {

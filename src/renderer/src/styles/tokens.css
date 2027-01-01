@@ -271,12 +271,12 @@
   --svg-paper-hover: var(--bg-hover);
   /* Diagram semantic palette for Mermaid flowcharts: soft blue primary nodes on clean surfaces. */
   --diagram-node-bg: #ffffff;
-  --diagram-node-border: #d5dae3;
-  --diagram-primary-bg: #eef4fe;
-  --diagram-primary-border: #adc9f7;
-  --diagram-primary-ink: #164999;
-  --diagram-cluster-bg: #f7f8fa;
-  --diagram-edge: #9ca5b4;
+  --diagram-node-border: #dfe2e8;
+  --diagram-primary-bg: #e2f2ff;
+  --diagram-primary-border: #80afee;
+  --diagram-primary-ink: #224d85;
+  --diagram-cluster-bg: #f8f8f9;
+  --diagram-edge: #8a919e;
   --diagram-label-bg: #ffffff;
   /* A search match marked in its text. */
   --mark: oklch(0.88 0.14 92 / 55%);
@@ -303,15 +303,19 @@
   --media-shade: rgb(from var(--scrim) r g b / 55%);
   --media-badge: rgb(from var(--scrim) r g b / 65%);
   --media-overlay: rgb(from var(--scrim) r g b / 72%);
-  /* A toast, a card of the page: its surface, text and meaning colors in each theme. */
+  /* A toast: its surface and text, its icon by what it reports, and its quiet parts. */
   --toast: #ffffff;
-  --toast-foreground: #383838;
-  /* A toast's icon by what it reports, and its quiet dismiss button. */
+  --toast-foreground: #1f1f1f;
   --toast-success: #2e7550;
   --toast-warning: #936600;
   --toast-info: #48525f;
   --toast-muted: #686868;
-  --elevation-toast: 0 0 0 1px rgb(0 0 0 / 10%), 0 12px 32px rgb(0 0 0 / 14%);
+  --elevation-toast:
+    0 0 0 1px light-dark(rgb(0 0 0 / 8%), rgb(255 255 255 / 10%)),
+    0 2px 5px -1px light-dark(rgb(0 0 0 / 7%), rgb(0 0 0 / 30%)),
+    0 12px 22px -8px light-dark(rgb(0 0 0 / 9%), rgb(0 0 0 / 50%)),
+    0 26px 40px -20px light-dark(rgb(0 0 0 / 16%), rgb(0 0 0 / 70%)),
+    inset 0 1px 0 light-dark(rgb(255 255 255 / 0%), rgb(255 255 255 / 4%));
   /* A deep ink that stays dark in both themes, for avatars, bots, media controls and the drawn
      menu bars, and the warning on a dark tooltip. */
   --night: color-mix(in srgb, var(--kettu-tile) 97.4%, var(--canvas));
@@ -488,6 +492,12 @@
   --brand-aurora-ink: #ffffff;
   --brand-aurora-ticket: #00cc77;
   --brand-aurora-ticket-ink: #04150d;
+  --brand-mkt-bg: light-dark(#eef3fd, #10172b);
+  --brand-mkt-ink: light-dark(#0d1328, #f4f7ff);
+  --brand-mkt-sub: light-dark(#475372, #9aa8c7);
+  --brand-mkt-accent: light-dark(#1c4ed8, #7cb3ff);
+  --brand-mkt-green: light-dark(#059669, #4ade80);
+  --brand-mkt-go-ink: #0d1328;
   --brand-opencode-fill: #e6e5e6;
   /* Pi keeps its three colors in both variants. */
   --brand-pi-coral: #f09082;
@@ -1336,11 +1346,11 @@
     --svg-paper-hover: rgb(from var(--canvas-ink) r g b / 7%);
     --diagram-node-bg: #202026;
     --diagram-node-border: #34363f;
-    --diagram-primary-bg: #1b2538;
-    --diagram-primary-border: #324d78;
-    --diagram-primary-ink: #9bc0fb;
-    --diagram-cluster-bg: #1a1b20;
-    --diagram-edge: #626977;
+    --diagram-primary-bg: #1e3048;
+    --diagram-primary-border: #4b73a8;
+    --diagram-primary-ink: #bcd8ff;
+    --diagram-cluster-bg: #1b1c1d;
+    --diagram-edge: #7f8693;
     --diagram-label-bg: #141416;
     --mark: oklch(0.8 0.13 88 / 32%);
     --checker: rgb(230 236 245 / 7%);
@@ -1355,14 +1365,12 @@
     --tooltip-bg: #2c2c30;
     --tooltip-fg: #f4f4f5;
     --tooltip-border: rgb(255 255 255 / 14%);
-
-    --toast: #212124;
-    --toast-foreground: #d0d0d0;
+    --toast: #2a2a2d;
+    --toast-foreground: #eaeaea;
     --toast-success: #6fbf8f;
     --toast-warning: #d9b463;
     --toast-info: #aeb6c1;
-    --toast-muted: #98989b;
-    --elevation-toast: 0 0 0 1px rgb(255 255 255 / 12%), 0 12px 32px rgb(0 0 0 / 14%);
+    --toast-muted: #a9a9ab;
     --elevation-popover: 0 12px 28px -10px rgb(0 0 0 / 50%), 0 1px 2px rgb(0 0 0 / 40%);
     --elevation-tray-pop: 0 -14px 32px -12px rgb(0 0 0 / 60%);
     --elevation-control: 0 0 #0000;
@@ -2087,11 +2095,11 @@
   --svg-paper-hover: rgb(from var(--canvas-ink) r g b / 7%);
   --diagram-node-bg: #202026;
   --diagram-node-border: #34363f;
-  --diagram-primary-bg: #1b2538;
-  --diagram-primary-border: #324d78;
-  --diagram-primary-ink: #9bc0fb;
-  --diagram-cluster-bg: #1a1b20;
-  --diagram-edge: #626977;
+  --diagram-primary-bg: #1e3048;
+  --diagram-primary-border: #4b73a8;
+  --diagram-primary-ink: #bcd8ff;
+  --diagram-cluster-bg: #1b1c1d;
+  --diagram-edge: #7f8693;
   --diagram-label-bg: #141416;
   --mark: oklch(0.8 0.13 88 / 32%);
   --checker: rgb(230 236 245 / 7%);
@@ -2106,14 +2114,12 @@
   --tooltip-bg: #2c2c30;
   --tooltip-fg: #f4f4f5;
   --tooltip-border: rgb(255 255 255 / 14%);
-
-  --toast: #212124;
-  --toast-foreground: #d0d0d0;
+  --toast: #2a2a2d;
+  --toast-foreground: #eaeaea;
   --toast-success: #6fbf8f;
   --toast-warning: #d9b463;
   --toast-info: #aeb6c1;
-  --toast-muted: #98989b;
-  --elevation-toast: 0 0 0 1px rgb(255 255 255 / 12%), 0 12px 32px rgb(0 0 0 / 14%);
+  --toast-muted: #a9a9ab;
   --elevation-popover: 0 12px 28px -10px rgb(0 0 0 / 50%), 0 1px 2px rgb(0 0 0 / 40%);
   --elevation-tray-pop: 0 -14px 32px -12px rgb(0 0 0 / 60%);
   --elevation-control: 0 0 #0000;

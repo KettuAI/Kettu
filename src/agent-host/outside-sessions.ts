@@ -59,6 +59,11 @@ export interface TranscriptTail {
 
 /** `configDir`: the configuration folder the session belongs to, null for the default. */
 export interface OutsideReader {
+  /**
+   * What `holder` and `tail` of an agent's session wait for before they can look, which is where
+   * the agent keeps its files; null when they can look now.
+   */
+  waiting?(agentId: AgentId): Promise<unknown> | null
   lastRequest(
     agentId: AgentId,
     projectPath: string,
@@ -318,10 +323,32 @@ export async function readCodexTail(
   }
 }
 
+/** Whether an Antigravity `USER_INPUT` line is a bare `/compact` command (no summarization args). */
+function isBareAgyCompactStep(record: Record<string, unknown>): boolean {
+  const raw = stringOr(record.content) ?? stringOr(record.text)
+  if (raw === null) return false
+  const match = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/.exec(raw)
+  const body = (match ? match[1]! : raw).trim()
+  return body === '/compact'
+}
+
+/**
+ * Whether an Antigravity `transcript.jsonl` line represents a conversational turn step that should
+ * advance the outside-sync baseline. Non-conversational records (`GENERIC`, `SYSTEM_MESSAGE`,
+ * `CHECKPOINT`, `ERROR_MESSAGE`) and bare `/compact` commands are ignored so background or native
+ * compactions and async internal log flushes never trigger spurious outside-write reloads.
+ */
+function isAgyConversationStep(record: Record<string, unknown>): boolean {
+  const type = stringOr(record.type)
+  if (type === 'PLANNER_RESPONSE') return true
+  if (type !== 'USER_INPUT') return false
+  return !isBareAgyCompactStep(record)
+}
+
 /**
  * Scans an Antigravity `transcript.jsonl` file backwards and returns a stable tail fingerprint
- * (`<endOffset>:<sha256-prefix>`) for the last valid JSON object line, skipping blank, partial,
- * or malformed trailing lines.
+ * (`<endOffset>:<sha256-prefix>`) for the last conversational turn line (`PLANNER_RESPONSE` or
+ * non-`/compact` `USER_INPUT`), skipping blank, partial, malformed, or non-conversational lines.
  */
 export async function readAgyTail(
   file: string,
@@ -339,7 +366,7 @@ export async function readAgyTail(
       } catch {
         return false
       }
-      if (!isRecord(json)) return false
+      if (!isRecord(json) || !isAgyConversationStep(json)) return false
       const digest = createHash('sha256').update(raw).digest('hex').slice(0, 16)
       uuid = `${endOffset}:${digest}`
       return true
@@ -462,6 +489,8 @@ export function claudeOutside(deps: {
   ownPids?: () => ReadonlySet<number>
   /** Shared bounded cache of resolved Claude transcript file paths. */
   transcriptCache?: ClaudeTranscriptPathCache
+  /** What the environments above still wait for; null once they are given at once. */
+  waiting?: () => Promise<unknown> | null
   log(level: 'info' | 'warn' | 'error', message: string): void
 }): OutsideReader {
   const transcriptCache = deps.transcriptCache ?? createClaudeTranscriptPathCache()
@@ -559,6 +588,9 @@ export function claudeOutside(deps: {
     return file
   }
   return {
+    // Antigravity's files are found without the environment.
+    waiting: (agentId) =>
+      harnessOf(agentId) === 'antigravity' ? null : (deps.waiting?.() ?? null),
     async lastRequest(agentId, projectPath, acpSessionId, configDir) {
       if (harnessOf(agentId) !== 'claude-code') return null
       const file = await resolveClaude(projectPath, acpSessionId, configDir)

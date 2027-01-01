@@ -10,9 +10,16 @@ const NEWS_BYTES = 48_000
 
 const ACCESS: Record<SideAccess, string> = {
   read:
-    'This side chat may only look: read files, search, look things up on the web and run commands ' +
-    'that change nothing. Every other tool is refused, for you and for your subagents. When ' +
-    'something should be changed, say what and how instead of trying; the user can allow it.',
+    'This side chat may only look: read files, search, look things up on the web and run plain ' +
+    'commands that change nothing (without file redirections, substitutions or scripts). Every ' +
+    'other tool call is automatically refused by the side chat (which may appear as a permission ' +
+    'denial or tool error), for you and for your subagents. Do not try to work around a refusal; ' +
+    'use a simpler read-only command, or say what should be changed so the user can allow it.',
+  ask:
+    'This side chat is meant to answer questions rather than make unrequested edits. Ask the ' +
+    'user before modifying files or running commands that change state. The main conversation ' +
+    'works in the same folder at the same moment, so keep to what is asked here and leave its ' +
+    'unfinished changes alone.',
   follow:
     'You may use your tools here and change what the user asks you to change. The main ' +
     'conversation works in the same folder at the same moment, so keep to what is asked here and ' +
@@ -40,6 +47,15 @@ export function sideReminder(access: SideAccess, changed: boolean): string {
   return changed
     ? `The user changed what this side chat may do. ${ACCESS[access]}`
     : '(Side chat: the main conversation goes on by itself; nothing in it is yours to run or finish.)'
+}
+
+/** What goes ahead of the first message after a side chat becomes a standalone session. */
+export function sideKeptNotice(): string {
+  return (
+    'The user turned this side chat into a standalone session of its own. It is no longer a ' +
+    'side chat: the earlier read-only and side-chat restrictions no longer apply, and you may ' +
+    "use your tools and make changes as this session's current permission mode allows."
+  )
 }
 
 /** How far a side chat has read the main thread. */

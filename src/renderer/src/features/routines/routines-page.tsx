@@ -8,17 +8,10 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
 } from 'react'
-import {
-  Alert02Icon,
-  ArrowRight01Icon,
-  Calendar03Icon,
-  PlusSignIcon,
-  TickDouble02Icon,
-} from '@hugeicons/core-free-icons'
+import { Alert02Icon, PlusSignIcon, TickDouble02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { routineBotHostsToLoad } from '@shared/routine-bot'
 import {
@@ -32,7 +25,6 @@ import { Button } from '@renderer/components/affect/button'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { PAGE_TITLE, PageHead } from '@renderer/features/shell/top-bar'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
-import { Pill } from '@renderer/features/settings/controls'
 import { basename } from '@renderer/lib/format'
 import { errorMessage, routineHost } from '@renderer/lib/host'
 import { isMac } from '@renderer/lib/platform'
@@ -43,9 +35,9 @@ import { ONLINE_HOSTS, openRoutine, returnedTo, useViewStore } from '@renderer/s
 import { useActiveHostWorkspace, useHostName, useNamesHosts } from '@renderer/stores/window-host'
 import { openFilledRoutine } from './actions'
 import { DeleteRoutineDialog } from './delete-routine-dialog'
-import { ROUTINE_EXAMPLES, routineExample, type RoutineExampleId } from './examples'
+import { RoutineExampleCards } from './example-cards'
 import { Notice, SettingsStyles } from './kit'
-import { offRoutines, onRoutines, routineUnseenKind, scheduleWords } from './model'
+import { offRoutines, onRoutines, routineUnseenKind } from './model'
 import { RoutineCard, RoutineCardGroup, RoutineCardsLoading } from './routine-card'
 import { RunAnnouncements } from './run-history'
 import { useWindowRoutines } from './window-routines'
@@ -78,19 +70,20 @@ export default function RoutinesPage() {
   }, [])
 
   const otherHostsList = useOtherHosts()
+  const awayHostIds = useMemo(
+    () => new Set(otherHostsList.filter((item) => isAway(item.connection)).map((item) => item.id)),
+    [otherHostsList],
+  )
   const botHostsDep = useMemo(() => {
-    const offlineHosts = new Set(
-      otherHostsList.filter((item) => isAway(item.connection)).map((item) => item.id),
-    )
     const targets = routineBotHostsToLoad({
       windowHostId: hostId,
       windowHostAway: away,
       routines,
       hostOfRoutine: routineHost,
-      isHostOffline: (id) => offlineHosts.has(id),
+      isHostOffline: (id) => awayHostIds.has(id),
     })
     return targets.length === 0 ? null : targets.map((id) => id ?? '').join('\0')
-  }, [hostId, away, routines, otherHostsList])
+  }, [hostId, away, routines, awayHostIds])
 
   useEffect(() => {
     if (botHostsDep === null) return
@@ -131,13 +124,41 @@ export default function RoutinesPage() {
   const on = useMemo(() => onRoutines(filteredRoutines), [filteredRoutines])
   const off = useMemo(() => offRoutines(filteredRoutines), [filteredRoutines])
   const all = useMemo(() => [...on, ...off], [on, off])
-  const unreadIds = useMemo(
+  const onlineUnread = useMemo(
     () =>
-      routines
-        .filter((routine) => routineUnseenKind(routine) !== null)
-        .map((routine) => routine.id),
-    [routines],
+      routines.filter((routine) => {
+        if (routineUnseenKind(routine) === null) return false
+        const routineHostId = routineHost(routine.id)
+        return routineHostId === null || !awayHostIds.has(routineHostId)
+      }),
+    [routines, awayHostIds],
   )
+  const unreadIds = useMemo(() => onlineUnread.map((routine) => routine.id), [onlineUnread])
+  const seenAttemptedRef = useRef<Map<string, string>>(new Map())
+
+  // Opening the Routines page counts visible online routines' unseen runs as read so the sidebar
+  // dot clears immediately; cards still display their failed/ended last-run status.
+  useEffect(() => {
+    const activeIds = new Set(onlineUnread.map((routine) => routine.id))
+    for (const id of [...seenAttemptedRef.current.keys()]) {
+      if (!activeIds.has(id)) seenAttemptedRef.current.delete(id)
+    }
+    if (!loaded || away || onlineUnread.length === 0) return
+    const toMark: string[] = []
+    for (const routine of onlineUnread) {
+      const signature = `${routine.unseen.failed}:${routine.unseen.ended}`
+      if (seenAttemptedRef.current.get(routine.id) === signature) continue
+      seenAttemptedRef.current.set(routine.id, signature)
+      toMark.push(routine.id)
+    }
+    if (toMark.length === 0) return
+    useRoutinesStore
+      .getState()
+      .markAllSeen(toMark)
+      .catch((failure: unknown) => {
+        console.warn(`Could not mark routines seen: ${errorMessage(failure)}`)
+      })
+  }, [loaded, away, onlineUnread])
   const tabStop = active && all.some((routine) => routine.id === active) ? active : all[0]?.id
   // With nothing to list, the empty state holds the one New routine; with a notice, the header.
   const empty = loaded && routines.length === 0 && !problem && !loadError && !away
@@ -391,40 +412,8 @@ function Examples() {
       </div>
       <SectionHead title={t('examples.heading')} />
       <p className="ui-sg-hint k-rex__hint">{t('examples.hint')}</p>
-      <div className="k-rex">
-        {ROUTINE_EXAMPLES.map((id, i) => (
-          <ExampleCard key={id} id={id} index={i} />
-        ))}
-      </div>
+      <RoutineExampleCards rise onSelect={(id) => openFilledRoutine({ example: id })} />
     </>
-  )
-}
-
-function ExampleCard({ id, index }: { id: RoutineExampleId; index: number }) {
-  const { t } = useTranslation('routines')
-  const example = routineExample(id)
-  const level = t(`permission.level.${example.scope.level}.name`)
-  return (
-    <button
-      type="button"
-      aria-label={t('examples.open', { name: example.name })}
-      onClick={() => openFilledRoutine({ example: id })}
-      className="ui-sg-card k-rex__card ui-as-rise"
-      style={{ '--i': index } as CSSProperties}
-    >
-      <b>{example.name}</b>
-      <p>{example.prompt}</p>
-      <span className="k-rex__badges">
-        <Pill>
-          <Icon icon={Calendar03Icon} size={12} />
-          {scheduleWords(example.schedule)}
-        </Pill>
-        <Pill>{example.scope.web ? t('examples.web', { level }) : level}</Pill>
-      </span>
-      <span aria-hidden className="k-rex__use">
-        {t('examples.use')} <Icon icon={ArrowRight01Icon} size={13} />
-      </span>
-    </button>
   )
 }
 

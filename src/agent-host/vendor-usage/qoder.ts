@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { StringDecoder } from 'node:string_decoder'
 import type { AgentAccount, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
@@ -424,8 +425,12 @@ function buildQoderAccount(fields: {
     label = tier ?? username ?? 'Qoder'
   }
 
+  const usernameId =
+    !email && username
+      ? createHash('sha256').update(['qoder', username.toLowerCase()].join('\0')).digest('hex')
+      : undefined
   return {
-    account: { kind: 'account', label, email },
+    account: { kind: 'account', label, email, ...(usernameId ? { id: usernameId } : {}) },
     tier,
     username,
   }
@@ -1217,6 +1222,7 @@ export async function readQoderStatus(
         ...(status.tier ? { tier: status.tier } : {}),
         limits: [],
         balances: [],
+        authoritativeEmpty: true,
       },
       signedOut: false,
       quotaError: null,

@@ -138,7 +138,8 @@
       "terminal": "Terminal",
       "git": "Git"
     },
-    "sideChat": "Open or hide the side chat"
+    "sideChat": "Hide or restore side chat windows",
+    "newSideChat": "New side chat"
   },
   "topBar": {
     "showSidebar": "Show sidebar",
@@ -210,12 +211,14 @@
   },
   "surfaces": {
     "tabs": "Side panel tabs",
-    "add": "Open in the side panel",
+    "add": "New tab",
+    "newTab": "New tab",
     "recording": "Recording",
     "kinds": {
       "terminal": "Terminals",
       "browser": "Pages",
       "devices": "Devices",
+      "side": "Side chats",
       "panes": "Panels"
     },
     "empty": {
@@ -224,6 +227,7 @@
     },
     "cards": {
       "noChanges": "No changes",
+      "resumeSide": "Resume a side chat",
       "off": {
         "noProject": "No project",
         "firstMessage": "Send a message",
@@ -240,6 +244,7 @@
     "list": {
       "terminal": "Terminal",
       "browser": "Page",
+      "side": "Side chat",
       "devices": "Mobile device",
       "files": "Files",
       "git": "Git",

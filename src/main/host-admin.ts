@@ -127,6 +127,7 @@ import { t } from './i18n'
 import type { AgentStatus } from '@shared/agent-host'
 import { createLogger } from './log'
 import { MarketKeysError } from './market-keys'
+import { RemoteStatusPace } from './remote-status-pace'
 import { SshSecretsError } from './ssh-secrets'
 import type { SettingsStore } from './settings'
 import {
@@ -394,6 +395,8 @@ export interface AdminDiagnostics {
   status(): DiagnosticsStatus
   startRecording?(): DiagnosticsStatus
   stopRecording?(): DiagnosticsStopRecordingResult
+  startPerfRecording?(): DiagnosticsStatus
+  stopPerfRecording?(): DiagnosticsStopRecordingResult
   clearVerbose?(): Promise<void>
   restartNormally?(): void
 }
@@ -501,8 +504,9 @@ export class HostAdmin {
   /** Pairing code ids opened remotely, mapped to the owning paired desktop device id. */
   private readonly codes = new Map<number, string>()
   private sentSettings: string
-  private sentRemote: string | null = null
+  private readonly statusPace = new RemoteStatusPace((event, to) => this.deps.send(event, to))
   private sentDiagnostics: string | null = null
+  private sentSync: string | null = null
   /** Paired devices currently connected, tracked so newly connected native clients catch pending discovery requests. */
   private online = new Set<string>()
   /** Themes a device's install showed, which its answer tells it to show. */
@@ -620,10 +624,8 @@ export class HostAdmin {
     ) {
       void this.deps.updates?.refreshConfirmation?.()
     }
-    const sent = JSON.stringify(status)
-    if (sent === this.sentRemote) return
-    this.sentRemote = sent
-    this.deps.send({ type: 'remote.changed', status }, null)
+    // A device that connected since may lack the sync state, so its next report goes out again.
+    if (this.statusPace.changed(status)) this.sentSync = null
   }
 
   /**
@@ -955,6 +957,7 @@ export class HostAdmin {
         return this.deps.marketKeys.setAgentEnv(agentId, variable, value)
       }
       case 'remote.status':
+        this.statusPace.read(deviceId)
         return this.remoteStatusFor(deviceId)
       case 'remote.pair': {
         if (!this.canPairDevice(deviceId)) {
@@ -1051,6 +1054,7 @@ export class HostAdmin {
         remote.retryRelay()
         return null
       case 'remote.measureRelays':
+        this.statusPace.read(deviceId)
         await remote.measureRelays()
         return null
       case 'remote.useOwnRelay': {
@@ -1408,6 +1412,18 @@ export class HostAdmin {
         }
         return this.deps.diagnostics.stopRecording()
       }
+      case 'diagnostics.startPerfRecording': {
+        if (!this.deps.diagnostics?.startPerfRecording) {
+          throw new AdminError('unavailable', t('hostAdmin.noPerfRecording'))
+        }
+        return this.deps.diagnostics.startPerfRecording()
+      }
+      case 'diagnostics.stopPerfRecording': {
+        if (!this.deps.diagnostics?.stopPerfRecording) {
+          throw new AdminError('unavailable', t('hostAdmin.noPerfRecording'))
+        }
+        return this.deps.diagnostics.stopPerfRecording()
+      }
       case 'diagnostics.clearVerbose': {
         if (!this.deps.diagnostics?.clearVerbose) {
           throw new AdminError('unavailable', t('hostAdmin.noDiagnostics'))
@@ -1470,7 +1486,7 @@ export class HostAdmin {
         await this.deps.themes.remove(fields(params).id)
         return null
       case 'themes.path':
-        return this.deps.themes.fileOf(fields(params).id)
+        return this.deps.themes.refresh().then(() => this.deps.themes.fileOf(fields(params).id))
       case 'themes.installMarketplace': {
         const { listingId, update, use } = fields(params)
         return this.answered(
@@ -1975,8 +1991,10 @@ export class HostAdmin {
     }
   }
 
-  /** Broadcasts updated Cloud Sync state to paired owner devices. */
+  /** Broadcasts updated Cloud Sync state to paired owner devices when they do not have it yet. */
   syncChanged(state: ConfigSyncState): void {
-    this.deps.send({ type: 'sync.changed', state }, null)
+    const sent = JSON.stringify(state)
+    if (sent !== this.sentSync) this.deps.send({ type: 'sync.changed', state }, null)
+    this.sentSync = sent
   }
 }

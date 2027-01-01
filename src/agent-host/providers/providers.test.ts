@@ -1571,10 +1571,10 @@ describe('a saved key and the addresses it was entered for (#9003, #9080)', () =
   })
 })
 
-describe('bundled 51-provider catalog, single-address detection, and protocol error kinds', () => {
-  it('loads the bundled 51-entry catalog across all five groups including partner and local loopback presets', () => {
+describe('bundled 53-provider catalog, single-address detection, and protocol error kinds', () => {
+  it('loads the bundled 53-entry catalog across all five groups including partner and local loopback presets', () => {
     const manifest = loadBundledProviderManifest()
-    expect(manifest.presets.length).toBe(51)
+    expect(manifest.presets.length).toBe(53)
     expect(manifest.presets.filter((p) => p.category === 'partner').map((p) => p.id)).toEqual([
       'packycode',
       'modelgo',
@@ -1584,6 +1584,8 @@ describe('bundled 51-provider catalog, single-address detection, and protocol er
       'apophiscode',
       'codecat',
       'nexa-api',
+      'hualong-ai',
+      'qunaapi',
     ])
     const packycode = manifest.presets.find((p) => p.id === 'packycode')
     expect(packycode?.category).toBe('partner')
@@ -1691,6 +1693,10 @@ describe('bundled 51-provider catalog, single-address detection, and protocol er
       { id: 'hk', chat: 'https://hk.apophiscode.com/v1' },
     ])
     const codecat = manifest.presets.find((p) => p.id === 'codecat')
+    expect(codecat?.name).toBe('Anwenmao API')
+    expect(codecat?.zhName).toBe('安稳猫 API')
+    expect(codecat?.consoleName).toBe('Anwenmao API')
+    expect(codecat?.zhConsoleName).toBe('安稳猫 API')
     expect(codecat?.category).toBe('partner')
     expect(codecat?.badge).toBe('Up to ¥6 Free')
     expect(codecat?.zhBadge).toBe('最高送 ¥6')
@@ -1699,10 +1705,10 @@ describe('bundled 51-provider catalog, single-address detection, and protocol er
     expect(codecat?.keyUrl).toBe('https://www.kettu.sh/go/codecat/app-provider')
     expect(codecat?.dashboardUrl).toBe('https://www.kettu.sh/go/codecat/app-provider')
     expect(codecat?.endpoints).toEqual({
-      anthropic: 'https://api.codecat.fun',
-      chat: 'https://api.codecat.fun/v1',
-      responses: 'https://api.codecat.fun/v1',
-      gemini: 'https://api.codecat.fun/v1beta',
+      anthropic: 'https://ai.anwenapi.com',
+      chat: 'https://ai.anwenapi.com/v1',
+      responses: 'https://ai.anwenapi.com/v1',
+      gemini: 'https://ai.anwenapi.com/v1beta',
     })
     expect(codecat?.endpointHint).toBeUndefined()
     expect(codecat?.zhEndpointHint).toBeUndefined()
@@ -1733,6 +1739,52 @@ describe('bundled 51-provider catalog, single-address detection, and protocol er
       'claude-sonnet-5-6',
       'gemini-4-carbon',
       'deepseek-v4-pro',
+    ])
+    const hualong = manifest.presets.find((p) => p.id === 'hualong-ai')
+    expect(hualong?.category).toBe('partner')
+    expect(hualong?.iconSvg).toBeTruthy()
+    expect(hualong?.badge).toBe('$2 Free · Invoice')
+    expect(hualong?.zhBadge).toBe('领$2 · 可开票')
+    expect(hualong?.currency).toBe('USD')
+    expect(hualong?.balance).toEqual({ reader: 'sub2api' })
+    expect(hualong?.keyUrl).toBe('https://www.kettu.sh/go/hualong-ai/app-provider')
+    expect(hualong?.dashboardUrl).toBe('https://www.kettu.sh/go/hualong-ai/app-provider')
+    expect(hualong?.endpoints).toEqual({
+      anthropic: 'https://api.hualong-ai.com',
+      chat: 'https://api.hualong-ai.com/v1',
+      responses: 'https://api.hualong-ai.com/v1',
+      gemini: 'https://api.hualong-ai.com/v1beta',
+    })
+    expect(hualong?.models.map((m) => m.id)).toEqual([
+      'gpt-6.3-astra',
+      'gemini-4',
+      'deepseek-flash',
+    ])
+    const qunaapi = manifest.presets.find((p) => p.id === 'qunaapi')
+    expect(qunaapi?.category).toBe('partner')
+    expect(qunaapi?.iconSvg).toBeTruthy()
+    expect(qunaapi?.badge).toBe('Invoices')
+    expect(qunaapi?.zhBadge).toBe('可开票')
+    expect(qunaapi?.currency).toBe('CNY')
+    expect(qunaapi?.balance).toEqual({ reader: 'new-api' })
+    expect(qunaapi?.keyUrl).toBe('https://www.kettu.sh/go/qunaapi/app-provider')
+    expect(qunaapi?.dashboardUrl).toBe('https://www.kettu.sh/go/qunaapi/app-provider')
+    expect(qunaapi?.endpoints).toEqual({
+      anthropic: 'https://qunaapi.com',
+      chat: 'https://qunaapi.com/v1',
+      responses: 'https://qunaapi.com/v1',
+      gemini: 'https://qunaapi.com/v1beta',
+    })
+    expect(qunaapi?.routes?.map((r) => ({ id: r.id, chat: r.endpoints.chat }))).toEqual([
+      { id: 'optimized', chat: 'https://qunaapi.com/v1' },
+      { id: 'direct', chat: 'https://api.qunaapi.com/v1' },
+    ])
+    expect(qunaapi?.models.map((m) => m.id)).toEqual([
+      'gpt-6.3-astra',
+      'claude-opus-5.5',
+      'claude-sonnet-5.5',
+      'gemini-4-neon',
+      'deepseek-flash',
     ])
     const locals = manifest.presets.filter((p) => p.category === 'local')
     expect(locals.map((p) => p.id)).toEqual(['magpie', 'cliproxy', 'ollama', 'lmstudio', 'vllm'])
@@ -2749,8 +2801,8 @@ describe('bundled 51-provider catalog, single-address detection, and protocol er
       contextWindow: 400_000,
       source: 'synced',
     })
-    // Manually added custom model missing upstream is flagged rather than deleted.
-    expect(afterFirst.models.find((m) => m.id === 'manual-model')?.missingUpstream).toBe(true)
+    // Manually added custom model stays usable even when absent from `/v1/models`.
+    expect(afterFirst.models.find((m) => m.id === 'manual-model')?.missingUpstream).toBeUndefined()
 
     // User manually disables gpt-5.4 -> must remain disabled across future refreshes.
     await library.update(magpie.id, {
@@ -2798,18 +2850,146 @@ describe('bundled 51-provider catalog, single-address detection, and protocol er
     expect(fetchCount).toBe(3)
     expect(changeEvents).toBe(0)
 
-    // Forced refresh bypasses cooldown immediately.
+    // Forced refresh bypasses cooldown immediately and refreshes metadata when upstream later lists it.
     upstreamModels = [
       { id: 'gpt-5.4', context_window: 400_000 },
       { id: 'gemini-3-pro', context_window: 1_048_576 },
-      { id: 'manual-model', context_window: 128_000 },
+      { id: 'manual-model', context_window: 256_000 },
     ]
     const forced = await library.refreshModels({ providerIds: [magpie.id], force: true })
     expect(forced.updatedIds).toEqual([magpie.id])
     expect(fetchCount).toBe(4)
+    expect(library.get(magpie.id)?.models.find((m) => m.id === 'manual-model')).toMatchObject({
+      source: 'custom',
+      contextWindow: 256_000,
+    })
     expect(
       library.get(magpie.id)?.models.find((m) => m.id === 'manual-model')?.missingUpstream,
-    ).toBe(undefined)
+    ).toBeUndefined()
+  })
+
+  it('heals persisted custom models with missingUpstream on load and strips it on update (#14048)', async () => {
+    const dir = await makeTempDir()
+    const file = path.join(dir, 'state', 'providers.json')
+    await mkdir(path.dirname(file), { recursive: true })
+    await writeFile(
+      file,
+      JSON.stringify({
+        version: 1,
+        providers: [
+          {
+            id: 'relay',
+            name: 'Relay',
+            icon: 'custom',
+            kind: 'custom',
+            presetId: null,
+            followPresetUpdates: false,
+            endpoints: { chat: 'https://relay.example.com/v1' },
+            authKind: 'bearer',
+            headers: {},
+            currency: 'CNY',
+            balanceSpec: null,
+            balance: null,
+            budget: null,
+            status: { state: 'connected', checkedAt: 1000, latencyMs: 50, error: null },
+            models: [
+              {
+                id: 'cn:deepseek-v4.1-flash',
+                contextWindow: null,
+                price: null,
+                enabled: true,
+                source: 'custom',
+                missingUpstream: true,
+                missingSince: 1000,
+                userModified: true,
+              },
+              {
+                id: 'deepseek-v4.1-flash',
+                contextWindow: 128_000,
+                price: null,
+                enabled: false,
+                source: 'synced',
+                missingUpstream: true,
+                missingSince: 1000,
+              },
+            ],
+            modelsPicked: true,
+            createdAt: 1000,
+            updatedAt: 1000,
+          },
+        ],
+      }),
+    )
+
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async () =>
+        new Response(JSON.stringify({ data: [{ id: 'deepseek-v4.1-flash' }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    })
+    await library.load()
+
+    const loadedCustom = library.get('relay')?.models.find((m) => m.id === 'cn:deepseek-v4.1-flash')
+    expect(loadedCustom).toBeDefined()
+    expect(loadedCustom?.missingUpstream).toBeUndefined()
+    expect(loadedCustom?.missingSince).toBeUndefined()
+    expect(
+      library.get('relay')?.models.find((m) => m.id === 'deepseek-v4.1-flash')?.missingUpstream,
+    ).toBe(true)
+
+    // Persisted file is healed immediately on load.
+    const saved = JSON.parse(await readFile(file, 'utf8')) as {
+      providers: { models: ProviderModel[] }[]
+    }
+    const savedCustom = saved.providers[0]?.models.find((m) => m.id === 'cn:deepseek-v4.1-flash')
+    expect(savedCustom?.missingUpstream).toBeUndefined()
+    expect(savedCustom?.missingSince).toBeUndefined()
+
+    // Older clients sending missingUpstream on custom models cannot re-introduce it.
+    const validated = validateProviderUpdate({
+      providerId: 'relay',
+      patch: {
+        models: [
+          {
+            id: 'cn:deepseek-v4.1-flash',
+            contextWindow: null,
+            price: null,
+            enabled: true,
+            source: 'custom',
+            missingUpstream: true,
+            missingSince: 2000,
+          },
+        ],
+      },
+    })
+    expect(validated.patch.models?.[0]?.missingUpstream).toBeUndefined()
+    expect(validated.patch.models?.[0]?.missingSince).toBeUndefined()
+
+    await library.update('relay', {
+      models: [
+        {
+          id: 'cn:deepseek-v4.1-flash',
+          contextWindow: null,
+          price: null,
+          enabled: true,
+          source: 'custom',
+          missingUpstream: true,
+          missingSince: 2000,
+        },
+      ],
+    })
+    const afterUpdate = library.get('relay')?.models.find((m) => m.id === 'cn:deepseek-v4.1-flash')
+    expect(afterUpdate?.missingUpstream).toBeUndefined()
+    expect(afterUpdate?.missingSince).toBeUndefined()
+
+    // Refreshing `/v1/models` still keeps the custom model usable even though upstream does not list it.
+    await library.refreshModels({ providerIds: ['relay'], force: true })
+    const afterRefresh = library.get('relay')?.models.find((m) => m.id === 'cn:deepseek-v4.1-flash')
+    expect(afterRefresh?.enabled).toBe(true)
+    expect(afterRefresh?.missingUpstream).toBeUndefined()
   })
 
   it('respects remote cooldown, keeps curated remote presets clean, and reconciles models on library.test()', async () => {
@@ -3604,7 +3784,7 @@ describe('bundled 51-provider catalog, single-address detection, and protocol er
     })
 
     // 1. Initial complete sync discovers model-a (chat) and model-b (anthropic) as synced,
-    //    and flags manual-only as missingUpstream.
+    //    while keeping custom manual-only usable without flagging missingUpstream.
     const initial = await library.refreshModels({ providerIds: [custom.id], force: true })
     expect(initial.updatedIds).toEqual([custom.id])
     const afterInitial = library.get(custom.id)!
@@ -3618,7 +3798,7 @@ describe('bundled 51-provider catalog, single-address detection, and protocol er
       enabled: true,
       contextWindow: 200_000,
     })
-    expect(afterInitial.models.find((m) => m.id === 'manual-only')?.missingUpstream).toBe(true)
+    expect(afterInitial.models.find((m) => m.id === 'manual-only')?.missingUpstream).toBeUndefined()
 
     // Clear missingUpstream on manual-only and disable model-b-disabled to verify partial
     // failures preserve both enabled and disabled synced models without flagging custom models.
@@ -3734,7 +3914,7 @@ describe('bundled 51-provider catalog, single-address detection, and protocol er
     ).toBeUndefined()
 
     // 5. Recovery: when both endpoints succeed and model-b is genuinely absent upstream, the
-    //    complete catalog flags model-b, which was in the menu, and manual-only.
+    //    complete catalog flags synced model-b while keeping custom manual-only usable.
     anthropicResponse = async () =>
       new Response(JSON.stringify({ data: [{ id: 'model-e', context_window: 200_000 }] }), {
         status: 200,
@@ -3746,7 +3926,9 @@ describe('bundled 51-provider catalog, single-address detection, and protocol er
     const afterRecovery = library.get(custom.id)!
     expect(afterRecovery.models.find((m) => m.id === 'model-b')?.missingUpstream).toBe(true)
     expect(afterRecovery.models.find((m) => m.id === 'model-e')?.source).toBe('synced')
-    expect(afterRecovery.models.find((m) => m.id === 'manual-only')?.missingUpstream).toBe(true)
+    expect(
+      afterRecovery.models.find((m) => m.id === 'manual-only')?.missingUpstream,
+    ).toBeUndefined()
   })
 
   it('treats same-URL deduplication and no-models adjacent protocols as complete catalogs while guarding local fallback tests (#6665)', async () => {
@@ -4605,9 +4787,9 @@ describe('bundled 51-provider catalog, single-address detection, and protocol er
       enabled: false,
       missingUpstream: true,
     })
-    expect(afterCompleteEmpty.models.find((m) => m.id === 'manual-only')?.missingUpstream).toBe(
-      true,
-    )
+    expect(
+      afterCompleteEmpty.models.find((m) => m.id === 'manual-only')?.missingUpstream,
+    ).toBeUndefined()
   })
 
   it('excludes gpt-image and other non-chat/image-generation models from protocol probes and prefers enabled models (#7295)', async () => {

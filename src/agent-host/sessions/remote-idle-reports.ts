@@ -1,17 +1,83 @@
 // Ordering and deferred idle-report tracking for cross-host dispatches.
 
 import type { SessionSummary } from '@shared/agent-host'
+import type { AgentId } from '@shared/agents'
 import {
   ACTIVE_DISPATCH_STATUSES,
   summarizeReportPendingWork,
   type RemoteSessionInspect,
 } from '@shared/host-dispatch'
+import type { Platform } from '@shared/platform'
 import type { SessionEndedFailure } from '@shared/session-failure'
-import type { StopReason } from '@shared/thread'
+import type { SessionStatus, StopReason } from '@shared/thread'
+import { cutText } from '@shared/whole-text'
 import { classifyRemoteSessionFailure } from '../session-failure'
-import type { PersistedRemoteDispatch } from '../session-dispatcher'
 
-function maxTimestamp(...values: (number | null | undefined)[]): number | null {
+/** One cross-host dispatch in the ledger the host persists. */
+export interface PersistedRemoteDispatch {
+  id: string
+  kind: 'agent' | 'manual'
+  originSessionId: string
+  targetHostId: string
+  targetHostName: string
+  targetHostPlatform?: Platform
+  targetSessionId: string
+  targetProjectPath: string | null
+  targetProjectName: string | null
+  targetAgentId: AgentId
+  targetAgentName: string
+  targetTitle: string
+  report: boolean
+  startedAt: number
+  sawActive: boolean
+  /** Target's last turn end before the dispatch, to tell a new turn of an existing session. */
+  baseLastTurnAt: number | null
+  /** Execution order among unsettled dispatches targeting the same remote session. */
+  queueOrder?: number
+  /** Head dispatch id whose running turn absorbed this steered follow-up. */
+  steeredIntoDispatchId?: string
+  /** True for an interrupted dispatch until the cancelled prior turn snapshot passes. */
+  skipPriorCancel?: boolean
+  /** Interrupted turn start timestamp, to detect a new turn if the cancel snapshot was dropped. */
+  baseTurnStartedAt?: number | null
+  settled: boolean
+  settledAt?: number
+  /** True after a "not idle" report was delivered and one final idle/terminal report is owed. */
+  awaitingIdle?: boolean
+  status: SessionStatus
+  round: number
+  /** Whether someone else's text set off the turn that sent it; absent before 0.1.97. */
+  outside?: boolean
+}
+
+export function clampLine(text: string, maxChars: number): string {
+  const cleaned = text.replace(/\s+/g, ' ').trim()
+  if (cleaned.length <= maxChars) return cleaned
+  return `${cutText(cleaned, maxChars - 1).trimEnd()}…`
+}
+
+export function basenameOf(filePath: string): string {
+  const trimmed = filePath.replace(/[\\/]+$/, '')
+  const sep = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+  return sep >= 0 ? trimmed.slice(sep + 1) : trimmed
+}
+
+export function isLocalHostRef(value: string | null | undefined, localName: string): boolean {
+  if (value === undefined || value === null) return true
+  const norm = value.trim().toLowerCase()
+  if (norm === '' || norm === 'local' || norm === 'self' || norm === 'this') return true
+  return localName.trim() !== '' && norm === localName.trim().toLowerCase()
+}
+
+export function dispatchRootId(id: string): string {
+  return id.replace(/(?:-r\d+)+$/, '') || id
+}
+
+export function normalizedDispatchRound(round: number): number {
+  return Number.isFinite(round) && round >= 1 ? Math.floor(round) : 1
+}
+
+export function maxTimestamp(...values: (number | null | undefined)[]): number | null {
   let max: number | null = null
   for (const value of values) {
     if (typeof value === 'number' && Number.isFinite(value)) {
@@ -346,6 +412,45 @@ export function evaluateAwaitingIdleSummary(
   return { kind: 'still_busy', dirty }
 }
 
+/**
+ * Whether `originSessionId` still has an unsettled reporting agent dispatch or an in-flight
+ * remote report being delivered to it. Excludes `report: false` and manual delegations.
+ */
+export function hasOpenReportingDispatch(
+  dispatches: Iterable<PersistedRemoteDispatch>,
+  deliveringReports: ReadonlyMap<string, number>,
+  originSessionId: string,
+): boolean {
+  if ((deliveringReports.get(originSessionId) ?? 0) > 0) return true
+  for (const item of dispatches) {
+    if (
+      !item.settled &&
+      item.kind === 'agent' &&
+      item.report &&
+      item.originSessionId === originSessionId
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+/** Counts an in-flight remote report delivery until `release` runs (idempotent). */
+export function trackDeliveringReport(
+  deliveringReports: Map<string, number>,
+  originSessionId: string,
+): () => void {
+  deliveringReports.set(originSessionId, (deliveringReports.get(originSessionId) ?? 0) + 1)
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    const left = (deliveringReports.get(originSessionId) ?? 1) - 1
+    if (left > 0) deliveringReports.set(originSessionId, left)
+    else deliveringReports.delete(originSessionId)
+  }
+}
+
 export interface RemoteIdleCoordinatorHost {
   dispatches(): Iterable<PersistedRemoteDispatch>
   now(): number
@@ -355,6 +460,7 @@ export interface RemoteIdleCoordinatorHost {
     item: PersistedRemoteDispatch,
     outcome: 'completed' | 'failed' | 'stopped',
   ): boolean
+  beginDeliveringReport?(originSessionId: string): () => void
   persistAndSync(): void
   notifyFinal(
     item: PersistedRemoteDispatch,
@@ -401,6 +507,7 @@ export class RemoteIdleCoordinator {
       stopReason: StopReason | null
       errorText: string
       failure: SessionEndedFailure | null
+      release?: () => void
     }[] = []
     const toCheckIdle: { item: PersistedRemoteDispatch; stopReason: StopReason }[] = []
 
@@ -411,7 +518,11 @@ export class RemoteIdleCoordinator {
         if (verdict.dirty) dirty = true
       } else if (verdict.kind === 'settle') {
         if (this.host.commitSettleDispatch(item, verdict.outcome)) {
-          toSettle.push({ item, ...verdict })
+          const release =
+            item.kind === 'agent' && item.report
+              ? this.host.beginDeliveringReport?.(item.originSessionId)
+              : undefined
+          toSettle.push({ item, ...verdict, release })
         }
       } else {
         toCheckIdle.push({ item, stopReason: verdict.stopReason })
@@ -420,11 +531,22 @@ export class RemoteIdleCoordinator {
 
     if (toSettle.length > 0) {
       this.host.persistAndSync()
-      for (const entry of toSettle) {
-        await this.host.notifyFinal(entry.item, entry.outcome, entry.stopReason, entry.errorText, {
-          failure: entry.failure,
-          summary,
-        })
+      try {
+        for (const entry of toSettle) {
+          try {
+            await this.host.notifyFinal(
+              entry.item,
+              entry.outcome,
+              entry.stopReason,
+              entry.errorText,
+              { failure: entry.failure, summary },
+            )
+          } finally {
+            entry.release?.()
+          }
+        }
+      } finally {
+        for (const entry of toSettle) entry.release?.()
       }
     } else if (dirty) {
       this.host.persistAndSync()
@@ -459,7 +581,11 @@ export class RemoteIdleCoordinator {
       })
       if (pendingWork !== null) return
 
-      const settledNow: { item: PersistedRemoteDispatch; stopReason: StopReason }[] = []
+      const settledNow: {
+        item: PersistedRemoteDispatch
+        stopReason: StopReason
+        release?: () => void
+      }[] = []
       for (const { item, stopReason } of candidates) {
         if (
           item.settled ||
@@ -469,7 +595,11 @@ export class RemoteIdleCoordinator {
           continue
         }
         if (this.host.commitSettleDispatch(item, 'completed')) {
-          settledNow.push({ item, stopReason })
+          const release =
+            item.kind === 'agent' && item.report
+              ? this.host.beginDeliveringReport?.(item.originSessionId)
+              : undefined
+          settledNow.push({ item, stopReason, release })
         }
       }
       if (settledNow.length === 0) return
@@ -478,11 +608,19 @@ export class RemoteIdleCoordinator {
         ...latestSummary,
         pinnedAt: latestSummary.pinnedAt ?? summary.pinnedAt,
       }
-      for (const { item, stopReason } of settledNow) {
-        await this.host.notifyFinal(item, 'completed', stopReason, null, {
-          summary: finalSummary,
-          inspected,
-        })
+      try {
+        for (const { item, stopReason, release } of settledNow) {
+          try {
+            await this.host.notifyFinal(item, 'completed', stopReason, null, {
+              summary: finalSummary,
+              inspected,
+            })
+          } finally {
+            release?.()
+          }
+        }
+      } finally {
+        for (const { release } of settledNow) release?.()
       }
     } finally {
       this.checksInFlight.delete(key)

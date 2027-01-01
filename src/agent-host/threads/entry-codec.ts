@@ -1,5 +1,5 @@
 // Transparent three-format codec for `entries` rows in threads.db:
-// 1. Binary zstd in `entries.json_zstd` (with `entries.json = ''`), enabled only when opted in.
+// 1. Binary zstd in `entries.json_zstd` (with `entries.json = ''`), what new rows are written as.
 // 2. Legacy gzip+base64 (`KTGZ:` prefix) in `entries.json` for entries without stored blob refs.
 // 3. Plaintext UTF-8 JSON in `entries.json`.
 

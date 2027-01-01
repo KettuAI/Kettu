@@ -1,29 +1,17 @@
 import type { IconSvgElement } from '@hugeicons/react'
-import {
-  BrowserIcon,
-  ComputerIcon,
-  ComputerPhoneSyncIcon,
-  ComputerTerminal01Icon,
-  DashboardSquare02Icon,
-  GitBranchIcon,
-  ShapesIcon,
-  StackStarIcon,
-} from '@hugeicons/core-free-icons'
+import { ShapesIcon } from '@hugeicons/core-free-icons'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { botWorkVisibility } from '@shared/bots'
 import { isSummaryBotWorkReadOnly, useBotsStore } from '@renderer/stores/bots'
 import { KIND_ICON } from '@renderer/features/artifacts/kinds'
-import { FILES_ICON } from '@renderer/features/files/files-icon'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
 import { artifactKind } from '@renderer/features/artifacts/model'
 import { threadArtifacts, type BoardArtifact } from '@renderer/features/board/board-model'
-import { REQUESTS_ICON } from '@renderer/features/requests/icon'
 import { readsModelRequests } from '@renderer/features/requests/support'
 import { effectiveBrowserPanelEngine } from '@shared/browser'
 import { countSwarmActivity } from '@shared/swarm'
-import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { useSwarmApprovals } from '@renderer/features/swarm/use-swarm-approvals'
 import { hintArtifactHost, sessionHost } from '@renderer/lib/host'
@@ -36,12 +24,22 @@ import { useDevicesStore } from '@renderer/stores/devices'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { usePluginSurfaces, type PluginSurface } from '@renderer/stores/plugin-surfaces'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
+import { hasSideChats } from '@renderer/stores/sides'
+import {
+  finishSurfaceRestore,
+  replaceSurfaceKey,
+  stageSurfaceKeys,
+  surfaceKey,
+} from '@renderer/stores/surface-tabs'
 import { createTerminal } from '@renderer/stores/terminals'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { openSideInPanel } from '@renderer/features/side-window/side-actions'
 import {
   botOfPanel,
   isBoardFloatingNow,
   isNewSessionPanel,
+  isTaskPanel,
+  NEW_TAB_KEY,
   newSessionPanelHost,
   panelBrowserSession,
   panelSession,
@@ -52,35 +50,18 @@ import {
   toggleSidePane,
   toggleTerminal,
   useViewStore,
-  type SingleTab,
 } from '@renderer/stores/view'
 import { usePhoneWindow } from './narrow'
+import { SURFACE_ICON, type SurfaceRowId } from './surface-icons'
 
-export type SurfaceRowId =
-  | 'terminal'
-  | 'browser'
-  | 'devices'
-  | 'files'
-  | 'git'
-  | 'board'
-  | 'swarm'
-  | 'artifacts'
-  | 'requests'
-  | 'computer'
-
-/** The icon of each kind, on its tab, in the list and on the bar. */
-export const SURFACE_ICON: Record<SurfaceRowId | SingleTab, IconSvgElement> = {
-  terminal: ComputerTerminal01Icon,
-  browser: BrowserIcon,
-  devices: ComputerPhoneSyncIcon,
-  files: FILES_ICON,
-  git: GitBranchIcon,
-  board: DashboardSquare02Icon,
-  swarm: SWARM_ICON,
-  artifacts: StackStarIcon,
-  requests: REQUESTS_ICON,
-  computer: ComputerIcon,
-}
+export {
+  focusSurfaceList,
+  MENU_ITEM,
+  requestSurfaceListFocus,
+  SURFACE_ICON,
+  takePendingSurfaceListFocus,
+  type SurfaceRowId,
+} from './surface-icons'
 
 /**
  * The rows in the order the list shows them: the kinds a session opens several of, then the ones
@@ -89,6 +70,7 @@ export const SURFACE_ICON: Record<SurfaceRowId | SingleTab, IconSvgElement> = {
 const ROWS: { id: SurfaceRowId; key: string | null; group: 0 | 1 }[] = [
   { id: 'terminal', key: 'T', group: 0 },
   { id: 'browser', key: 'P', group: 0 },
+  { id: 'side', key: 'S', group: 0 },
   { id: 'devices', key: 'D', group: 0 },
   { id: 'files', key: 'F', group: 1 },
   { id: 'git', key: 'G', group: 1 },
@@ -160,7 +142,7 @@ export function useSurfaceRows(panel: string, projectPath: string | null): Surfa
         ? newSessionPanelHost(panel)
         : null
   const remote = hostId !== null
-  const { isLocalSummary, agentId, origin, botId, botVisibility } = useSessionsStore(
+  const { isLocalSummary, agentId, origin, botId, botVisibility, canSideChat } = useSessionsStore(
     useShallow((s) => {
       const summary = sessionId ? s.byId[sessionId] : undefined
       return {
@@ -169,6 +151,7 @@ export function useSurfaceRows(panel: string, projectPath: string | null): Surfa
         origin: summary?.origin,
         botId: summary?.bot?.botId,
         botVisibility: summary?.bot?.visibility,
+        canSideChat: hasSideChats(summary),
       }
     }),
   )
@@ -207,12 +190,16 @@ export function useSurfaceRows(panel: string, projectPath: string | null): Surfa
         : { showWorkInProjects: botWorkShowInProjects },
     ) === 'bot_private'
   const bot = botOfPanel(panel) !== null || origin === 'bot_main'
+  const newSession = isNewSessionPanel(panel)
+  const task = isTaskPanel(panel)
+  const showSide = !bot && !subagent && !botWork && !task && (newSession || canSideChat)
   // Bot main chats always dock Board in the side panel.
   const boardFloating = useViewStore((s) => !bot && isBoardFloatingNow(s, panel, phone))
 
   const reasons: Record<SurfaceRowId, OffReason | null> = {
     terminal: !hasProject ? 'noProject' : terminal ? null : 'terminal',
     browser: isWeb ? 'webBrowser' : browserSessionId ? null : 'firstMessage',
+    side: !sessionId ? 'firstMessage' : null,
     devices: !sessionId
       ? 'firstMessage'
       : remote
@@ -231,6 +218,7 @@ export function useSurfaceRows(panel: string, projectPath: string | null): Surfa
   const swarmShortcut = useFormattedShortcut('toggleSwarm')
   return ROWS.filter(
     (row) =>
+      (row.id !== 'side' || showSide) &&
       (row.id !== 'swarm' || swarm.hasSwarm) &&
       (!subagent || row.id !== 'board') &&
       (!botWork || (row.id !== 'terminal' && row.id !== 'browser' && row.id !== 'devices')) &&
@@ -353,16 +341,24 @@ export function startArtifact(panel: string, id: string): void {
   openArtifactTab(panel, id, { preview: true })
 }
 
-/** Opens the row: a new terminal or page, the devices tab's list, or the kind's one tab. */
+/** Opens the row: a new terminal, page or side chat, devices, or the kind's one tab. */
 export function startSurface(panel: string, projectPath: string | null, id: SurfaceRowId): void {
   const sessionId = panelSession(panel)
   const summary = sessionId ? useSessionsStore.getState().byId[sessionId] : undefined
   const botWork = isSummaryBotWorkReadOnly(summary)
   const botMain = botOfPanel(panel) !== null || summary?.origin === 'bot_main'
+  const fromBlank = useViewStore.getState().sidePane[panel] === 'surfaces'
   if (id === 'terminal') {
     if (botWork || !projectPath) return
+    const staged = fromBlank ? stageSurfaceKeys(panel, [NEW_TAB_KEY]) : []
     toggleTerminal(panel, true)
-    void createTerminal(projectPath, panel)
+    void createTerminal(projectPath, panel).then((info) => {
+      if (info && staged[0]) replaceSurfaceKey(panel, staged[0], surfaceKey('terminal', info.id))
+      finishSurfaceRestore(panel, staged)
+    })
+  } else if (id === 'side') {
+    if (!sessionId || !hasSideChats(summary)) return
+    openSideInPanel(sessionId)
   } else if (id === 'files' || id === 'git') {
     if (!projectPath) return
     toggleSidePane(panel, id, true)
@@ -376,10 +372,15 @@ export function startSurface(panel: string, projectPath: string | null, id: Surf
       toggleSidePane(panel, 'browser', true)
       return
     }
+    const staged = fromBlank ? stageSurfaceKeys(panel, [NEW_TAB_KEY]) : []
     toggleSidePane(panel, 'browser', true)
     void window.kettu.browser
       .newTab(browserSessionId)
+      .then((tabId) => {
+        if (tabId && staged[0]) replaceSurfaceKey(panel, staged[0], surfaceKey('browser', tabId))
+      })
       .catch((error: unknown) => console.error('Could not open a tab', error))
+      .finally(() => finishSurfaceRestore(panel, staged))
   } else if (id === 'devices' || id === 'requests' || id === 'computer' || id === 'swarm') {
     if (sessionId) toggleSidePane(panel, id, true)
   } else if (id === 'board') {
@@ -387,31 +388,4 @@ export function startSurface(panel: string, projectPath: string | null, id: Surf
     if (botMain) toggleBoard(panel, true, { allowFloating: false })
     else toggleBoard(panel, true)
   } else toggleSidePane(panel, id, true)
-}
-
-/** The list's rows that can be picked. */
-export const MENU_ITEM = '[role="menuitem"]:not([aria-disabled="true"])'
-
-/** Puts the keyboard's focus on the list's first row that can be picked. */
-export function focusSurfaceList(panel: string): boolean {
-  const list = document.querySelector<HTMLElement>(`[data-surface-list="${CSS.escape(panel)}"]`)
-  const row = list?.querySelector<HTMLElement>(MENU_ITEM)
-  row?.focus()
-  return !!row
-}
-
-// The bar opens the panel before the list is drawn, so its request waits here for a moment.
-let pendingFocus: { panel: string; at: number } | null = null
-const PENDING_MS = 1000
-
-/** Asks the list of this panel to take the keyboard's focus as soon as it shows. */
-export function requestSurfaceListFocus(panel: string): void {
-  if (!focusSurfaceList(panel)) pendingFocus = { panel, at: Date.now() }
-}
-
-/** Takes a waiting request to focus this panel's list, if it is still fresh. */
-export function takePendingSurfaceListFocus(panel: string): void {
-  if (pendingFocus?.panel !== panel || Date.now() - pendingFocus.at > PENDING_MS) return
-  pendingFocus = null
-  focusSurfaceList(panel)
 }

@@ -61,4 +61,48 @@ describe('Context usage percentage clamping (#12887)', () => {
     expect(percentEl?.textContent).toBe('100%')
     guard.expectNoCrash('ContextButton with over-window usage')
   })
+
+  it('bases displayed cap, percentage, and tray meter on autoCompactWindow when configured below model max', async () => {
+    const cappedUsage = {
+      used: 467_000,
+      size: 1_000_000,
+      autoCompactWindow: 500_000,
+      cost: null,
+      tokens: null,
+    }
+
+    const summary = contextSummary(cappedUsage, null)
+    expect(summary.cap).toBe(500_000)
+    expect(summary.modelCap).toBe(1_000_000)
+    expect(summary.autoCompactWindow).toBe(500_000)
+    expect(summary.percent).toBe(93)
+    expect(summary.free).toBe(33_000)
+    expect(summary.level).toBe('warn')
+    expect(contextShare(cappedUsage)).toBeCloseTo(467_000 / 500_000)
+
+    const { container } = render(
+      <TooltipProvider>
+        <ContextButton
+          sessionId="s2"
+          agentId="claude-code"
+          idle={false}
+          closed={false}
+          reports={false}
+          direct={false}
+          live={false}
+          usage={cappedUsage}
+          limits={[]}
+          holding={[]}
+          account={null}
+          model="Opus 5.6"
+        />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+
+    const percentEl = container.querySelector('.kettu-tray-meter__percent')
+    expect(percentEl?.textContent).toBe('93%')
+    guard.expectNoCrash('ContextButton with narrower autoCompactWindow')
+  })
 })

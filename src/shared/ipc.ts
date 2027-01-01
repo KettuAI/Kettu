@@ -159,6 +159,7 @@ import type {
 } from './remote-desktop'
 import type * as gitMenu from './git-menu'
 import type * as screens from './screen-window'
+import type * as sessionWindows from './session-window'
 import type * as unread from './unread-files'
 import type { PreparedReport, ReportFileView, ReportRequest, ReportSubmitResult } from './report'
 import type {
@@ -175,8 +176,9 @@ import type { NativePluginId, NativePluginRecord, NativePluginsSnapshot } from '
 import type { PluginSlotKey } from './plugin-slot-key'
 import type { AgentId, HarnessId } from './thread'
 import type * as tray from './tray'
-import type { CaretPart } from './caret-blink'
+import type { CaretEvents, CaretPart } from './caret-blink'
 import type { CrashInvokes, CrashSends, GraphicsApi } from './crashes'
+import type { PerfEvents, PerfInvokes, PerfSends, RendererPerfRecord } from './perf'
 import type { WindowMainKind, WindowSideKind } from './window-content'
 import type {
   BetaVerificationSnapshot,
@@ -338,9 +340,13 @@ export type AppCommand =
   /** Cmd+W: the page closes the part used last, else the shown session, else the window. */
   | { kind: 'close'; browser?: true }
   /** Report a problem, from the Help menu or the end of a recording, with its span then. */
-  | { kind: 'report-problem'; span?: { from: number; to: number } }
+  | { kind: 'report-problem'; span?: { from: number; to: number }; perf?: true }
   /** A computer's screen comes back from the window of its own that shows it. */
   | { kind: 'show-screen'; handover: screens.ScreenHandover }
+  /** A session whose own window closed to have it archived here. */
+  | { kind: 'archive-session'; sessionId: string; hostId?: string; subSessions: boolean }
+  /** A view that a session's own window has no place for. */
+  | { kind: 'show-view'; view: sessionWindows.SessionWindowView }
   /** An area capture finished, which `area-capture:take` hands over. */
   | { kind: 'area-captured' }
   /** 主窗口因关闭隐藏、隐藏、最小化、失焦超时或 macOS 应用隐藏而不可见，当前页会话不计为前台已读。 */
@@ -453,6 +459,7 @@ export type AppIconBundleStatus =
 export interface IpcInvokeContract
   extends
     screens.ScreenWindowInvokes,
+    sessionWindows.SessionWindowInvokes,
     unread.UnreadFilesInvokes,
     SharingPageInvokes,
     CrashInvokes,
@@ -582,6 +589,9 @@ export interface IpcInvokeContract
     result: GrantedAttachment[] | null
   }
   'diagnostics:clear-verbose': { args: []; result: void }
+  'perf:get-sampling': PerfInvokes['perf:get-sampling']
+  'perf:recording': PerfInvokes['perf:recording']
+  'perf:record': PerfInvokes['perf:record']
   'storage:scan': { args: []; result: StorageScanResult }
   'storage:clean': { args: [categories: CleanableStorageCategoryId[]]; result: StorageCleanResult }
   'debug:get': { args: []; result: DebugStatus }
@@ -1157,7 +1167,12 @@ export type IpcInvokeArgs<C extends IpcInvokeChannel> = IpcInvokeContract[C]['ar
 export type IpcInvokeResult<C extends IpcInvokeChannel> = IpcInvokeContract[C]['result']
 
 /** Events main sends to the renderer, keyed by channel name. */
-export interface IpcEventContract extends screens.ScreenWindowEvents, unread.UnreadFilesEvents {
+export interface IpcEventContract
+  extends
+    screens.ScreenWindowEvents,
+    sessionWindows.SessionWindowEvents,
+    unread.UnreadFilesEvents,
+    CaretEvents {
   'settings:changed': SettingsFile
   'themes:changed': ThemesState
   'power:changed': PowerState
@@ -1177,6 +1192,8 @@ export interface IpcEventContract extends screens.ScreenWindowEvents, unread.Unr
   /** The window gained or lost the system's focus. */
   'window:focus': boolean
   'report:recording-changed': ReportRecording | null
+  'perf:sampling-changed': PerfEvents['perf:sampling-changed']
+  'perf:recording-changed': PerfEvents['perf:recording-changed']
   'app:shortcut': ForwardedKey
   'artifact:blocked': ArtifactBlockedEvent
   'artifact:stopped': ArtifactStoppedEvent
@@ -1258,7 +1275,12 @@ export interface RemotePairingEvent {
 
 /** Messages the renderer sends to main without waiting for an answer. */
 export interface IpcSendContract
-  extends screens.ScreenWindowSends, CrashSends, gitMenu.GitMenuSends, tray.TraySends {
+  extends
+    screens.ScreenWindowSends,
+    sessionWindows.SessionWindowSends,
+    CrashSends,
+    gitMenu.GitMenuSends,
+    tray.TraySends {
   'agent-host:connect': []
   'terminal-host:connect': []
   'device-host:connect': []
@@ -1272,6 +1294,7 @@ export interface IpcSendContract
   /** The window's port to the sessions on other hosts, as `host-sessions:port`. */
   'host-sessions:connect': []
   'perf:interactive': []
+  'perf:records': PerfSends['perf:records']
   'diagnostics:actions': [actions: ActionReport[]]
   /** The page has no `onConfirmQuit` listener, so main asks with a native dialog instead. */
   'app:confirm-quit-unhandled': [id: number]
@@ -1323,7 +1346,9 @@ export interface HostSilentEvent {
 
 /** Messages main sends to the preload alone; they are never forwarded to the page. */
 export interface PreloadEventContract {
-  'agent-host:port': [] // the MessagePort travels in the event's ports
+  // The MessagePort travels in the event's ports. `early`: the host still starts, and says on the
+  // port when it is ready.
+  'agent-host:port': { early: true } | null
   'agent-host:reset': HostResetEvent
   'agent-host:silent': HostSilentEvent
   'terminal-host:port': []
@@ -1364,6 +1389,7 @@ export interface WebLockApi {
 export interface KettuApi
   extends
     screens.ScreenWindowsPart,
+    sessionWindows.SessionWindowsPart,
     unread.UnreadFilesPart,
     CaretPart,
     gitMenu.GitMenuPart,
@@ -1957,6 +1983,18 @@ export interface KettuApi
     clearVerbose(): Promise<void>
     /** Adds what the user did to the log, in batches. */
     recordActions(actions: ActionReport[]): void
+    /** Sends batched local-only renderer performance metrics to main's log folder. */
+    recordPerf(records: RendererPerfRecord[]): void
+    /** Whether L1 local performance sampling is active in this run. */
+    isPerfSampling(): Promise<boolean>
+    /** Fires when L1 local performance sampling turns on or off. */
+    onPerfSamplingChanged(listener: (on: boolean) => void): () => void
+    /** Active independent local performance recording, or null when idle. */
+    perfRecording(): Promise<ReportRecording | null>
+    /** Starts or stops independent local performance recording; stopping opens the report dialog. */
+    recordPerfSession(on: boolean): Promise<ReportRecording | null>
+    /** Fires when independent local performance recording starts or stops. */
+    onPerfRecording(listener: (recording: ReportRecording | null) => void): () => void
   }
   /** Lossless local storage scan and safe cleanup (never modifies threads.db). */
   storage: {

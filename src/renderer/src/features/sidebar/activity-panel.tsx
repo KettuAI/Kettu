@@ -41,8 +41,8 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { Skeleton } from '@renderer/components/ui/skeleton'
+import { HostScopeBar } from '@renderer/features/account/host-scope-bar'
 import { HostSwitchBar } from '@renderer/features/account/host-switch'
-import { HostFootBar } from '@renderer/features/account/host-foot-bar'
 import { HostSwitcher } from '@renderer/features/account/host-switcher'
 import { projectNameHints } from '@renderer/features/session/project-names'
 import { TurnDots } from '@renderer/features/session/turn-dots'
@@ -59,6 +59,7 @@ import {
   useOtherHost,
   useOtherHosts,
 } from '@renderer/stores/hosts'
+import { useLaunchLists } from '@renderer/stores/launch-lists'
 import {
   activeProjects,
   canManageProjectGroups,
@@ -107,7 +108,7 @@ import { BotList, GlobalBotList } from './bot-group'
 import { useBotsSectionSummary, useNewBotTarget } from './bot-group-hooks'
 import { useBotViewHead } from './bot-view-head'
 import { NewBotSlot } from './new-bot-button'
-import { HostEmpty, HostStateText } from './host-groups'
+import { HostEmpty, NoMatches } from './host-groups'
 import { HostHover } from './host-hover'
 import { openSessionImportDialog } from '@renderer/stores/session-import'
 import { CreateProjectGroupDialog } from './project-group-dialog'
@@ -433,7 +434,7 @@ function useProjectsFoldedSignals({
 /**
  * Explorer panel displayed beside the Activity bar: collapsible Bot and Projects views (one
  * Projects view holding every computer's heading in the By computer arrangement) separated by
- * draggable sashes with independent scroll regions, and notices plus the computer bar at the foot.
+ * draggable sashes with independent scroll regions, and notices at the foot.
  */
 export function ActivityPanel() {
   const { t } = useTranslation(['sidebar', 'bots', 'common'])
@@ -447,7 +448,10 @@ export function ActivityPanel() {
   const nameHints = useMemo(() => projectNameHints(visibleProjects), [visibleProjects])
   const projectsLoaded = useProjectsStore((s) => s.loaded)
   const sessionsLoaded = useSessionsStore((s) => s.loaded)
-  const loaded = projectsLoaded && sessionsLoaded
+  const choosing = useLaunchLists((s) => s.choosing)
+  const loaded = projectsLoaded && sessionsLoaded && !choosing
+  // Activity mixes in the tasks and Bots.
+  const reading = useLaunchLists((s) => s.reading)
   const loadError = useProjectsStore((s) => s.error)
   const sessionsError = useSessionsStore((s) => s.error)
   const sidebarView = useViewStore((s) => s.sidebarView)
@@ -876,6 +880,7 @@ export function ActivityPanel() {
       )}
       <HostSwitchBar />
       {loaded && <UnreadHosts hosts={shownHostList} />}
+      <HostScopeBar />
 
       {!loaded && (loadError || sessionsError) ? (
         <div className="ui-as-side__empty mt-4 flex flex-col items-start gap-2">
@@ -884,7 +889,7 @@ export function ActivityPanel() {
             {t('common:actions.retry')}
           </Button>
         </div>
-      ) : !loaded ? (
+      ) : !loaded || (sidebarView === 'activity' && reading) ? (
         <div className="ui-as-side__group">
           <span data-kettu-slot="sidebar-group" className="ui-as-side__label">
             <Skeleton className="h-3 w-16" />
@@ -1059,13 +1064,6 @@ export function ActivityPanel() {
                     />
                   }
                   headerContextMenu={byHost ? undefined : projectsHeadingMenu()}
-                  headerEnd={
-                    showSingleHostState && singleRemoteHost ? (
-                      <span className="kettu-projects-state ml-auto">
-                        <HostStateText host={singleRemoteHost} />
-                      </span>
-                    ) : undefined
-                  }
                   tools={
                     showSingleHostState ? undefined : (
                       <ProjectsHeadingTools
@@ -1087,9 +1085,7 @@ export function ActivityPanel() {
                   {byHost && hosts ? (
                     <div className="ui-as-side__group">
                       <SidebarFilterBar className="kettu-filter-bar--multi" />
-                      {!hasProjectsViewMatches && (
-                        <span className="ui-as-side__empty">{t('view.noMatches')}</span>
-                      )}
+                      {!hasProjectsViewMatches && <NoMatches />}
                       <SortableList
                         className="kettu-side-hosts"
                         onMove={handleMoveHost}
@@ -1117,9 +1113,7 @@ export function ActivityPanel() {
                     <div className="ui-as-side__group" role="group" aria-label={t('nav.projects')}>
                       {flatHosts ? (
                         <>
-                          {!hasProjectsViewMatches && (
-                            <span className="ui-as-side__empty">{t('view.noMatches')}</span>
-                          )}
+                          {!hasProjectsViewMatches && <NoMatches />}
                           {flatHosts.map((h) => (
                             <FlatHostProjects
                               key={h ?? THIS_COMPUTER}
@@ -1138,9 +1132,7 @@ export function ActivityPanel() {
                       ) : (
                         <>
                           {statusMatches
-                            ? !hasProjectsViewMatches && (
-                                <span className="ui-as-side__empty">{t('view.noMatches')}</span>
-                              )
+                            ? !hasProjectsViewMatches && <NoMatches />
                             : singleHostProjects.length === 0 &&
                               singleHostGroups.length === 0 &&
                               !singleScratch &&
@@ -1180,7 +1172,6 @@ export function ActivityPanel() {
         <RequestBar variant="activity" />
         <CompletedSelectionBar />
         <SidebarNotices />
-        <HostFootBar />
       </div>
 
       {archiving && (

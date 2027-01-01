@@ -7,6 +7,7 @@ import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useBotsStore } from '@renderer/stores/bots'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useRoutinesStore } from '@renderer/stores/routines'
+import { inOwnWindow } from '@renderer/stores/session-windows'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { taskGone } from '@renderer/stores/task-absence'
 import { useTasksStore } from '@renderer/stores/tasks'
@@ -44,7 +45,7 @@ export function historyKey(platform: string): 'y' | 'h' {
  * not deleted for good.
  */
 export function canShow(view: HistoryView): boolean {
-  if (view.kind === 'session') return listed(view.sessionId)
+  if (view.kind === 'session') return listed(view.sessionId) && !inOwnWindow(view.sessionId)
   if (view.kind === 'new') return !view.parentId || listed(view.parentId)
   if (view.kind === 'routine') {
     const { byId, loaded } = useRoutinesStore.getState()

@@ -38,6 +38,7 @@ import type { DriverOverrides } from '../drivers'
 import type { Env } from '../find-command'
 import type { ManifestFetchOptions } from '../harness-manifest'
 import type { BundledVersions } from '../harness-versions'
+import type { LaunchWork } from '../host/launch-work'
 import type { CliVersions, CliProbe } from '../installed-cli'
 import type {
   InstalledManifestBinary,
@@ -296,6 +297,8 @@ export interface AgentManagerDeps extends DriverOverrides {
   hiddenUsage?(agentId: AgentId, turn: CollectedTurn, sessionId: string): void
   launcher: AgentLauncher
   settings(): HostSettings
+  /** Holds back what nobody waits for while the app launches; a test may leave it out. */
+  launchWork?: Pick<LaunchWork, 'holds' | 'later'>
   /** The gateways the agents' own configurations name; a test may leave them out. */
   gateways?: Pick<AgentGateways, 'offered' | 'view'>
   /** Whether a plugin looks at tools before they run; a test may leave it out. */

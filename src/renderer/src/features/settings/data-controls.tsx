@@ -116,6 +116,73 @@ export function RecordSteps() {
   )
 }
 
+/**
+ * Starts or stops independent local performance recording (no restart, no debug ports, no prompts
+ * or code, never uploaded automatically) on the shown host.
+ */
+export function RecordPerformance() {
+  const { t } = useTranslation('settings')
+  const scope = useHostScope()
+  const stepsRecording = scope.useDiagnosticsStore((s) => s.status?.recording ?? null)
+  const perfRecording = scope.useDiagnosticsStore((s) => s.status?.perfRecording ?? null)
+  const [now, setNow] = useState(() => Date.now())
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    if (!perfRecording) return
+    const timer = setBeatInterval(() => setNow(Date.now()), 1000)
+    return () => clearBeat(timer)
+  }, [perfRecording])
+  const toggle = () => {
+    setError(null)
+    setBusy(true)
+    if (perfRecording) {
+      scope.api.diagnostics
+        .stopPerfRecording()
+        .then(
+          (result) => {
+            if (scope.hostId !== null && result.span) {
+              void openReport({
+                hostId: scope.hostId,
+                origin: 'perf',
+                range: { kind: 'span', ...result.span },
+                extras: [],
+              })
+            }
+          },
+          (e: unknown) => setError(errorMessage(e)),
+        )
+        .finally(() => setBusy(false))
+      return
+    }
+    setNow(Date.now())
+    scope.api.diagnostics
+      .startPerfRecording()
+      .catch((e: unknown) => setError(errorMessage(e)))
+      .finally(() => setBusy(false))
+  }
+  return (
+    <>
+      <ControlError error={error} />
+      {stepsRecording ? (
+        <span className="k-value">{t('advanced.perfRecord.includedInSteps')}</span>
+      ) : (
+        perfRecording && (
+          <span className="k-value k-num">{formatElapsed(now - perfRecording.startedAt)}</span>
+        )
+      )}
+      <SetButton
+        loading={busy}
+        disabled={Boolean(stepsRecording)}
+        onClick={toggle}
+        data-perf-record-button=""
+      >
+        {t(perfRecording ? 'advanced.perfRecord.stop' : 'advanced.perfRecord.start')}
+      </SetButton>
+    </>
+  )
+}
+
 const HOUR_MS = 60 * 60 * 1000
 
 const DAY_MS = 24 * HOUR_MS

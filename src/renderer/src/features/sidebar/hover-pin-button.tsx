@@ -13,29 +13,18 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { PinIcon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { PinIcon, PinOffIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { PinMenuPlan, PinPlace } from '@shared/sidebar-pin-model'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { attachGlideFill, supportsFineHover } from '@renderer/lib/glide-fill'
 import { formatShortcut } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useViewStore } from '@renderer/stores/view'
+import { placeIcon, placeLabelKey } from './pin-menu-meta'
 
 const OPEN_REST_MS = 140
 const CLOSE_LEAVE_MS = 200
-
-function placeLabelKey(
-  place: PinPlace,
-): 'pinned.pinInProject' | 'pinned.pinOnComputer' | 'pinned.pinGlobally' {
-  switch (place) {
-    case 'project':
-      return 'pinned.pinInProject'
-    case 'host':
-      return 'pinned.pinOnComputer'
-    case 'sidebar':
-      return 'pinned.pinGlobally'
-  }
-}
 
 export function HoverPinButton({
   plan,
@@ -111,6 +100,21 @@ export function HoverPinButton({
   }, [])
 
   useEffect(() => clearTimers, [clearTimers])
+
+  // One fill glides across the popover rows on pointer hover and keyboard focus.
+  useLayoutEffect(() => {
+    if (!open) return
+    const menu = menuRef.current
+    if (!menu || !supportsFineHover()) return
+    return attachGlideFill(menu, {
+      resolve: (target) => {
+        const item = target.closest('.kettu-pin-pop__item')
+        if (item && menu.contains(item)) return item.matches(':disabled') ? null : item
+        return target.closest('.kettu-pin-pop__sep') ? undefined : null
+      },
+      followFocus: true,
+    })
+  }, [open])
 
   // Position the popover directly under the row (or above when there is not enough room below).
   useLayoutEffect(() => {
@@ -276,6 +280,7 @@ export function HoverPinButton({
             aria-label={t('pinned.pin')}
             data-pin-popover=""
             data-above={pos?.above ? '' : undefined}
+            data-ready={pos ? '' : undefined}
             className="kettu-pin-pop"
             style={
               pos
@@ -301,6 +306,11 @@ export function HoverPinButton({
                   className={cn('kettu-pin-pop__item', showReason && 'kettu-pin-pop__item--tall')}
                   onClick={() => pick(opt.place)}
                 >
+                  <Glyph
+                    icon={placeIcon(opt.place)}
+                    size={15}
+                    className={cn('kettu-pin-pop__icon shrink-0 text-icon', showReason && 'mt-0.5')}
+                  />
                   <span className="flex min-w-0 flex-1 flex-col text-left">
                     <span className="truncate">{t(placeLabelKey(opt.place))}</span>
                     {showReason && (
@@ -332,6 +342,11 @@ export function HoverPinButton({
                   className="kettu-pin-pop__item"
                   onClick={() => pick(null)}
                 >
+                  <Glyph
+                    icon={PinOffIcon}
+                    size={15}
+                    className="kettu-pin-pop__icon shrink-0 text-icon"
+                  />
                   <span className="min-w-0 flex-1 truncate text-left">{t('pinned.unpin')}</span>
                   {plan.unpinShortcut && (
                     <kbd className="kettu-pin-pop__key">{formatShortcut(plan.unpinShortcut)}</kbd>

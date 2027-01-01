@@ -362,9 +362,16 @@
       "wide": "宽屏默认打开",
       "last": "记忆上次状态"
     },
+    "questionLayout": {
+      "name": "多个问题的展示方式",
+      "description": "智能体一次问几个问题时，一题一题来，还是全部列在一张卡片里。",
+      "keywords": "问答 卡片 展示方式 一步一步 全部平铺 单题 多题 列表 question layout steps all",
+      "steps": "一步一步",
+      "all": "全部平铺"
+    },
     "guidedQuestions": {
-      "name": "单选自动推进并汇总确认",
-      "description": "单选后自动跳下一题，答完先汇总确认再提交。",
+      "name": "单选后自动到下一题",
+      "description": "选好就跳到下一题，全部答完先看一遍再提交。",
       "keywords": "问答 卡片 单选 自动 下一题 汇总 确认 回顾 ask question auto advance review"
     },
     "autoTranslateThoughts": {
@@ -1313,7 +1320,7 @@
       "disconnect": "断开连接",
       "recheck": "重新检测",
       "connectedSummary": "已连接 {{browser}}（{{version}}）· 端口 {{port}}",
-      "readySummary": "已检测到 DevToolsActivePort（端口 {{port}}）· 点击“测试连接”完成授权",
+      "readySummary": "已检测到远程调试端口 {{port}} · 点击“测试连接”完成授权",
       "notReadySummary": "尚未检测到 DevToolsActivePort。请打开 Chrome 144+ 并按上方步骤启用远程调试。",
       "errors": {
         "notConnected": "未连接到桌面 Chrome。请打开 Chrome 144+，前往 chrome://inspect/#remote-debugging 开启远程调试后重试。",
@@ -1428,6 +1435,13 @@
       "empty": "尚未记住任何站点。",
       "remove": "移除",
       "removed": "已移除 {{site}}"
+    },
+    "imageSites": {
+      "group": "回复里的图片",
+      "name": "自动加载图片的网站",
+      "description": "回复里来自这些网站的图片，滚到时自动加载。",
+      "keywords": "图片 外部图片 网站 自动 加载 始终 移除 image picture external site always load remove",
+      "empty": "还没有。在图片的「加载」菜单里可以添加。"
     },
     "allowedSites": {
       "name": "始终允许的站点",
@@ -1686,6 +1700,14 @@
       "start": "开始录制",
       "recording": "录制中…",
       "stop": "结束并报告"
+    },
+    "perfRecord": {
+      "name": "性能记录",
+      "description": "免重启在本地采样帧率、事件循环与切换耗时，最长 30 分钟；不开调试端口、不录对话和代码，绝不自动上报。",
+      "keywords": "性能 卡顿 慢 帧率 诊断 采样 performance perf stutter lag slow",
+      "start": "开始记录",
+      "stop": "结束并报告",
+      "includedInSteps": "已随复现步骤记录"
     },
     "logs": {
       "name": "日志",
@@ -2054,7 +2076,7 @@
         "trigger": "累积到多少 token 时由 {{harness}} 自动压缩；Auto 由其自定。项目设置优先，下个会话生效。",
         "percent": "上下文用到多少比例时由 {{harness}} 自动压缩；Auto 由其自定。项目设置优先，下个会话生效。",
         "reserve": "上下文中留出多少 token，不足时由 {{harness}} 自动压缩；Auto 由其自定。项目设置优先，下个会话生效。",
-        "kettuThreshold": "回合结束后上下文达到此比例时自动发送 /compact（默认 85%）。"
+        "kettuThreshold": "可选：回合结束后上下文达到此比例时自动发送 /compact（默认关闭，由 Antigravity 自行管理压缩）。"
       },
       "off": "关闭",
       "older": "{{host}} 需要升级到 Kettu {{version}} 或更高版本才能修改此项。",
@@ -6831,8 +6853,12 @@
         "description": "将键盘焦点切回会话消息输入框。"
       },
       "sideChat": {
-        "name": "开关侧聊",
-        "description": "打开侧聊小窗，已打开时收起。"
+        "name": "收起或放回侧聊浮窗",
+        "description": "收起全部侧聊浮窗，再按一次原样放回。"
+      },
+      "newSideChat": {
+        "name": "新侧聊",
+        "description": "在默认位置新开一段侧聊。"
       },
       "toggleTerminal": {
         "name": "显示或隐藏终端",
@@ -6912,7 +6938,7 @@
       "none": "暂无",
       "sites": {
         "name": "网站",
-        "description": "智能体无需询问即可打开的网站，以及已记住的链接打开方式。"
+        "description": "智能体无需询问即可打开的网站、已记住的链接打开方式，以及自动加载图片的网站。"
       },
       "devices": {
         "name": "模拟器与设备",
@@ -7050,6 +7076,24 @@
       "autoClearFooterWithSize": "完成后自动清理迁移器缓存（{{size}}）",
       "confirmMigration": "确认迁移",
       "applyFailedTitle": "写入迁移数据失败",
+      "applyingTitle": "正在从 {{tool}} 迁移",
+      "applyingSubtitle": "正在将所选内容导入 Kettu，原目录保持不变。",
+      "cancellingSubtitle": "正在停止迁移，当前条目完成后结束…",
+      "applyingPhaseProjects": "正在添加项目…",
+      "applyingPhaseSessions": "正在导入历史会话…",
+      "applyingPhaseBots": "正在创建独立 Bot…",
+      "applyingPhaseScripts": "正在保存仓库初始化脚本…",
+      "applyingPhaseCleanup": "正在收尾…",
+      "cancellingPhase": "正在停止剩余队列…",
+      "applyCounter": "{{processed}} / {{total}}",
+      "applyingImportedLabel": "已导入",
+      "applyingSkippedLabel": "已在 Kettu 中",
+      "applyingFailedLabel": "未能导入",
+      "applyingFooterNote": "取消后已导入的条目会保留",
+      "cancellingFooterNote": "等待当前条目完成…",
+      "cancellingButton": "正在停止…",
+      "cancelledTitle": "已停止从 {{tool}} 迁移",
+      "cancelledSubtitle": "已提前停止，此前已导入的内容已保留。",
       "doneTitle": "已完成从 {{tool}} 迁移",
       "doneSubtitle": "所选数据已导入 Kettu。",
       "doneSubtitleCacheCleared": "所选数据已导入 Kettu，本地缓存已清理。",
@@ -7087,7 +7131,11 @@
     "keywords": "角色 role roles 身份 提示词 模板 自定义",
     "groups": {
       "custom": "自定义角色",
+      "marketplace": "来自市场的角色",
       "plugins": "来自插件的角色"
+    },
+    "marketplace": {
+      "description": "从 Kettu 市场安装的角色，可随时开关、卸载或复制为自定义角色。"
     },
     "custom": {
       "description": "保存在本机 marketplace/roles/*.md，支持云同步。",
@@ -7103,13 +7151,18 @@
     "needsMcp": "MCP：{{items}}",
     "actions": {
       "openFolder": "打开文件夹",
+      "getFromMarketplace": "从市场获取更多",
       "new": "新建角色",
       "edit": "编辑",
       "copyAsCustom": "复制为自定义",
+      "publishToMarketplace": "发布到市场",
+      "viewInMarketplace": "在市场中查看",
+      "uninstall": "卸载",
       "duplicate": "复制",
       "delete": "删除",
       "moreAria": "{{title}} 的更多操作"
     },
+    "publishWarnings": "发布前请先检查敏感信息提示",
     "editor": {
       "newTitle": "新建角色",
       "editTitle": "编辑角色",
@@ -7164,7 +7217,8 @@
     "toast": {
       "created": "已创建角色",
       "updated": "已保存角色",
-      "deleted": "已删除角色"
+      "deleted": "已删除角色",
+      "uninstalled": "已卸载角色"
     },
     "templates": {
       "reviewer": {

@@ -7,6 +7,8 @@ import {
   AUTO_EXPAND_DEPTHS,
   AUTO_EXPAND_TOOLS,
   DEFAULT_SETTINGS,
+  QUESTION_LAYOUTS,
+  questionLayoutOf,
   RUNNING_SENDS,
   THOUGHT_EXPAND_MODES,
 } from '@shared/settings'
@@ -355,6 +357,26 @@ export function NewSessionBoard() {
       ]}
       onChange={(v) => setNewSessionBoardMode(v)}
     />
+  )
+}
+
+export function QuestionLayoutChoice({ label }: { label: string }) {
+  const { t } = useTranslation('settings')
+  const value = questionLayoutOf(useSettings().thread.questionLayout)
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <Segmented
+        label={label}
+        value={value}
+        options={QUESTION_LAYOUTS.map((layout) => ({
+          value: layout,
+          label: t(`conversation.questionLayout.${layout}`),
+        }))}
+        onChange={(v) => apply({ thread: { questionLayout: v } })}
+      />
+    </>
   )
 }
 

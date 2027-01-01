@@ -54,7 +54,7 @@ export function Files({ card }: { card: ReplyCard }) {
         {shown.map((file, i) => (
           <FileRow key={i} file={file} top={top} counted={counted} />
         ))}
-        {!card.done && <WaitRows count={Math.max(0, 3 - files.length)} height={46} />}
+        {!card.done && <WaitRows count={Math.max(0, 3 - files.length)} height={28} />}
       </GlideList>
       {folds && (
         <More
@@ -119,6 +119,7 @@ function FileRow({ file, top, counted }: { file: ChangedFile; top: number; count
       role="button"
       tabIndex={0}
       title={dest}
+      data-opens="pane:files"
       onClick={(event) => {
         // A link in the note opens itself.
         if ((event.target as Element).closest('a, button')) return

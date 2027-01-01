@@ -16,6 +16,13 @@ export const UNSEEN_DAYS = 90
 /** In its last days before removal, a device's row says when. */
 export const UNSEEN_NOTICE_DAYS = 7
 
+/**
+ * How long a client that read the status hears of new round trips and byte counters at once. Where
+ * nothing else changed, any other hears of them within a minute, so a page that shows them reads
+ * the status again before this is over.
+ */
+export const STATUS_LIVE_MS = 30_000
+
 const DAY = 24 * 60 * 60 * 1000
 
 /** When a device not seen since will be removed. */

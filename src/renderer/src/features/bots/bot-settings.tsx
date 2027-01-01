@@ -2118,6 +2118,8 @@ function ComputerSection({
   )
 }
 
+import { BotTemplateLifecycleRows } from './bot-template-lifecycle'
+
 // ---------- 8. Pause, export or delete ----------
 
 function LifecycleSection({ bot }: { bot: BotView }) {
@@ -2161,6 +2163,7 @@ function LifecycleSection({ bot }: { bot: BotView }) {
             {bot.paused ? t('resume') : t('pause')}
           </SetButton>
         </PlainRow>
+        <BotTemplateLifecycleRows bot={bot} />
         <PlainRow name={t('manage.exportTitle', { name: bot.name })} line={t('manage.exportHint')}>
           <SetButton
             icon={<Icon icon={Download04Icon} size={14} />}

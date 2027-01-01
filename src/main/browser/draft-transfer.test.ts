@@ -83,6 +83,10 @@ class FakeWebContents extends EventEmitter {
     return false
   }
 
+  isCurrentlyAudible(): boolean {
+    return false
+  }
+
   isFocused(): boolean {
     return this.focused
   }

@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
+import { measureSnapshotApply as timeSnap, recordPatchFlush } from '@renderer/lib/perf-spans'
 import {
   cleanupSettledCardDrafts,
   pruneThreadCardDrafts,
@@ -56,6 +57,7 @@ import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibi
 import { sessionFolder } from '@renderer/lib/session-folder'
 import {
   flushFrame,
+  flushWhenFree,
   registerThreadFrameFlush,
   scheduleFrameFlush,
   type ThreadFlushMode,
@@ -479,11 +481,12 @@ function fetchSnapshot(
   const clear = (): void => {
     if (snapshotsInFlight.get(sessionId) === entry) snapshotsInFlight.delete(sessionId)
   }
+  const t0 = performance.now()
   const run = request
     .then((snapshot) => {
       clear()
       if (!isCurrentReplicaGen(sessionId, gen)) return
-      receiveSnapshot(sessionId, snapshot, gen, preserveGap)
+      timeSnap(sessionId, t0, () => receiveSnapshot(sessionId, snapshot, gen, preserveGap))
     })
     .catch((error: unknown) => {
       clear()
@@ -657,7 +660,7 @@ function ensureBackgroundTimer(): void {
   }
   backgroundTimer = setTimeout(() => {
     backgroundTimer = null
-    flushFrame('all')
+    flushWhenFree('all')
   }, BACKGROUND_FLUSH_MS)
 }
 
@@ -848,6 +851,7 @@ function flush(mode: ThreadFlushMode = 'all'): void {
   }
 
   if (next) useThreadsStore.setState({ replicas: next })
+  if (batches.length > 0) recordPatchFlush(batches, performance.now() - now, refetch.size)
   for (const [sessionId, thought] of finished) translateFinishedThought(sessionId, thought)
   scheduleWritingStallCheck(now)
   for (const sessionId of resynced) {

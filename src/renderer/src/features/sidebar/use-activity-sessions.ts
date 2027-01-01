@@ -7,12 +7,13 @@ import {
   useHostsStore,
   useOtherHosts,
 } from '@renderer/stores/hosts'
+import { useLaunchLists } from '@renderer/stores/launch-lists'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { activityBucketVersion, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { shownSides, useSidesStore } from '@renderer/stores/sides'
+import { isSideNarrow, shownSides, topFloatId, useSidesStore } from '@renderer/stores/sides'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { shownLayoutSessions, useViewStore } from '@renderer/stores/view'
+import { shownDoc, shownLayoutSessions, shownPanel, useViewStore } from '@renderer/stores/view'
 import {
   activityItems,
   countActivityItems,
@@ -57,17 +58,81 @@ interface ActivityOptions {
   requestsById: ReturnType<typeof useBotsStore.getState>['requestsById']
 }
 
-/** Stable newline-joined key of side chats open over `activeKey` sessions. */
+type OtherHosts = ReturnType<typeof otherHosts>
+
+const hostsShown = (
+  others: OtherHosts,
+  hostFilter: ActivityInputs['hostFilter'],
+  hostOrder: ActivityInputs['hostOrder'],
+  hostWorkspaces: ActivityInputs['hostWorkspaces'],
+): (string | null)[] | null =>
+  others.length > 0 ? shownHosts(others, hostFilter, hostOrder, hostWorkspaces) : null
+
+const awayHostIds = (others: OtherHosts): string[] =>
+  others.filter((host) => isAway(host.connection)).map((host) => host.id)
+
+/** The sessions in front, their side chats in view and the shown Bot chat, as one set. */
+function activeIdSet(
+  activeKey: string,
+  activeSideKey: string,
+  activeBotSessionId: string,
+): ReadonlySet<string> | undefined {
+  const ids = activeKey ? activeKey.split('\n') : []
+  if (activeSideKey) {
+    for (const sideId of activeSideKey.split('\n')) {
+      if (sideId) ids.push(sideId)
+    }
+  }
+  if (activeBotSessionId) ids.push(activeBotSessionId)
+  return ids.length > 0 ? new Set(ids) : undefined
+}
+
+const taskIdSet = (activeTaskKey: string): ReadonlySet<string> | undefined =>
+  activeTaskKey ? new Set([activeTaskKey]) : undefined
+
+function panelSideVisibilityKey(state: ReturnType<typeof useViewStore.getState>): string {
+  if (state.settings.open) return ''
+  const panel = shownPanel(state)
+  if (!panel) return ''
+  const pane = state.sidePane[panel] ?? ''
+  const doc = pane === 'side' ? (state.sideDoc[panel] ?? '') : ''
+  return `${panel}\0${pane}\0${doc}\0${state.sidePaneMaximized ? '1' : '0'}`
+}
+
+/** Stable newline-joined key of side chats visible over `activeKey` sessions (floats or active panel tab). */
 function activeSideIdsKey(
   activeKey: string,
   bySession: ReturnType<typeof useSidesStore.getState>['bySession'],
+  view: ReturnType<typeof useViewStore.getState>,
 ): string {
   if (!activeKey) return ''
   const ids = activeKey.split('\n')
+  const activePanel = view.settings.open ? null : shownPanel(view)
+  const panelOpen = activePanel !== null && view.sidePane[activePanel] !== undefined
+  const narrow = isSideNarrow()
+  const floatsCovered = panelOpen && (view.sidePaneMaximized || narrow)
   const openSides: string[] = []
   for (const id of ids) {
-    const win = bySession[id]
-    if (win?.open && win.shown !== null) openSides.push(win.shown)
+    if (!floatsCovered) {
+      const win = bySession[id]
+      if (win) {
+        const floatList = narrow
+          ? (() => {
+              const top = topFloatId(win)
+              return top ? [top] : []
+            })()
+          : win.floats
+        for (const sideId of floatList) {
+          if (!openSides.includes(sideId)) openSides.push(sideId)
+        }
+      }
+    }
+    if (activePanel === id) {
+      const doc = shownDoc(view, id)
+      if (doc?.kind === 'side' && !openSides.includes(doc.id)) {
+        openSides.push(doc.id)
+      }
+    }
   }
   return openSides.join('\n')
 }
@@ -82,7 +147,11 @@ function useActivityOptions(): ActivityOptions {
   const hostOrder = useViewStore((s) => s.hostOrder)
   const hostWorkspaces = useSettingsStore((s) => s.settings.hostWorkspaces)
   const activeKey = useViewStore(activeSessionIdsKey)
-  const activeSideKey = useSidesStore((s) => activeSideIdsKey(activeKey, s.bySession))
+  const panelSideKey = useViewStore(panelSideVisibilityKey)
+  const activeSideKey = useSidesStore((s) => {
+    void panelSideKey
+    return activeSideIdsKey(activeKey, s.bySession, useViewStore.getState())
+  })
   const activeTaskKey = useViewStore(activeTaskIdKey)
   const activeBotId = useViewStore(activeBotIdKey)
   const activeBotSessionId = useBotsStore((s) =>
@@ -90,27 +159,15 @@ function useActivityOptions(): ActivityOptions {
   )
 
   const hosts = useMemo(
-    () => (others.length > 0 ? shownHosts(others, hostFilter, hostOrder, hostWorkspaces) : null),
+    () => hostsShown(others, hostFilter, hostOrder, hostWorkspaces),
     [others, hostFilter, hostOrder, hostWorkspaces],
   )
-  const away = useMemo(
-    () => others.filter((host) => isAway(host.connection)).map((host) => host.id),
-    [others],
+  const away = useMemo(() => awayHostIds(others), [others])
+  const activeIds = useMemo(
+    () => activeIdSet(activeKey, activeSideKey, activeBotSessionId),
+    [activeKey, activeSideKey, activeBotSessionId],
   )
-  const activeIds = useMemo(() => {
-    const ids = activeKey ? activeKey.split('\n') : []
-    if (activeSideKey) {
-      for (const sideId of activeSideKey.split('\n')) {
-        if (sideId) ids.push(sideId)
-      }
-    }
-    if (activeBotSessionId) ids.push(activeBotSessionId)
-    return ids.length > 0 ? new Set(ids) : undefined
-  }, [activeKey, activeSideKey, activeBotSessionId])
-  const activeTaskIds = useMemo(
-    () => (activeTaskKey ? new Set([activeTaskKey]) : undefined),
-    [activeTaskKey],
-  )
+  const activeTaskIds = useMemo(() => taskIdSet(activeTaskKey), [activeTaskKey])
   return useMemo(
     () => ({ projects, hosts, away, activeIds, activeTaskIds, bots, requestsById }),
     [projects, hosts, away, activeIds, activeTaskIds, bots, requestsById],
@@ -160,14 +217,16 @@ export function useActivitySessions(): {
   }
 }
 
-interface SharedCountsCache {
+/** All that decides what Activity lists, as the stores hold it now. */
+export interface ActivityInputs {
+  /** Moves with every change of a session that can change its bucket or whether it is listed. */
   bucketVersion: number
   tasks: ReturnType<typeof useTasksStore.getState>['summaries']
   taskHosts: ReturnType<typeof useTasksStore.getState>['hosts']
   projects: ReturnType<typeof useProjectsStore.getState>['projects']
   bots: ReturnType<typeof useBotsStore.getState>['byId']
   requestsById: ReturnType<typeof useBotsStore.getState>['requestsById']
-  others: ReturnType<typeof otherHosts>
+  others: OtherHosts
   hostFilter: ReturnType<typeof useViewStore.getState>['hostFilter']
   hostOrder: ReturnType<typeof useViewStore.getState>['hostOrder']
   hostWorkspaces: ReturnType<typeof useSettingsStore.getState>['settings']['hostWorkspaces']
@@ -175,109 +234,105 @@ interface SharedCountsCache {
   activeSideKey: string
   activeTaskKey: string
   activeBotSessionId: string
-  hosts: (string | null)[] | null
-  away: string[]
-  counts: ActivityCounts
 }
 
-let sharedCountsCache: SharedCountsCache | null = null
+let lastInputs: ActivityInputs | null = null
+
+/** Read from the stores outside React; the same object until one of its parts changes. */
+export function activityInputs(): ActivityInputs {
+  const { summaries: tasks, hosts: taskHosts } = useTasksStore.getState()
+  const { byId: bots, requestsById, chatShown } = useBotsStore.getState()
+  const view = useViewStore.getState()
+  const activeKey = activeSessionIdsKey(view)
+  const activeBotId = activeBotIdKey(view)
+  const next: ActivityInputs = {
+    bucketVersion: activityBucketVersion(useSessionsStore.getState().byId),
+    tasks,
+    taskHosts,
+    projects: useProjectsStore.getState().projects,
+    bots,
+    requestsById,
+    others: otherHosts(useHostsStore.getState()),
+    hostFilter: view.hostFilter,
+    hostOrder: view.hostOrder,
+    hostWorkspaces: useSettingsStore.getState().settings.hostWorkspaces,
+    activeKey,
+    activeSideKey: activeSideIdsKey(activeKey, useSidesStore.getState().bySession, view),
+    activeTaskKey: activeTaskIdKey(view),
+    activeBotSessionId: activeBotId
+      ? (shownBotChatSessionId(bots[activeBotId], chatShown) ?? '')
+      : '',
+  }
+  const last = lastInputs
+  const keys = Object.keys(next) as (keyof ActivityInputs)[]
+  if (last && keys.every((key) => last[key] === next[key])) return last
+  lastInputs = next
+  return next
+}
+
+/** Calls back on every change of a store that `activityInputs` reads. */
+export function subscribeActivityInputs(listener: () => void): () => void {
+  const unsubs = [
+    useSessionsStore.subscribe(listener),
+    useSidesStore.subscribe(listener),
+    useTasksStore.subscribe(listener),
+    useProjectsStore.subscribe(listener),
+    useBotsStore.subscribe(listener),
+    useHostsStore.subscribe(listener),
+    useSettingsStore.subscribe(listener),
+    useViewStore.subscribe(listener),
+  ]
+  return () => {
+    for (const unsub of unsubs) unsub()
+  }
+}
+
+/** The list `useActivitySessions` gives for these inputs, and the hosts it covers. */
+export function activityListOf(inputs: ActivityInputs): {
+  items: ActivityItem[]
+  hosts: (string | null)[] | null
+  away: string[]
+} {
+  const { tasks, taskHosts, projects, bots, requestsById, others } = inputs
+  const hosts = hostsShown(others, inputs.hostFilter, inputs.hostOrder, inputs.hostWorkspaces)
+  const away = awayHostIds(others)
+  const items = activityItems(useSessionsStore.getState().byId, tasks, projects, {
+    hosts,
+    away,
+    activeIds: activeIdSet(inputs.activeKey, inputs.activeSideKey, inputs.activeBotSessionId),
+    activeTaskIds: taskIdSet(inputs.activeTaskKey),
+    taskHosts,
+    bots,
+    requestsById,
+  })
+  return { items, hosts, away }
+}
+
+let sharedCounts: { inputs: ActivityInputs; counts: ActivityCounts } | null = null
 
 function getSharedActivityCounts(): ActivityCounts {
-  const byId = useSessionsStore.getState().byId
-  const bucketVersion = activityBucketVersion(byId)
-  const tasksState = useTasksStore.getState()
-  const tasks = tasksState.summaries
-  const taskHosts = tasksState.hosts
-  const projects = useProjectsStore.getState().projects
-  const botsState = useBotsStore.getState()
-  const bots = botsState.byId
-  const requestsById = botsState.requestsById
-  const others = otherHosts(useHostsStore.getState())
-  const viewState = useViewStore.getState()
-  const hostFilter = viewState.hostFilter
-  const hostOrder = viewState.hostOrder
-  const hostWorkspaces = useSettingsStore.getState().settings.hostWorkspaces
-  const activeKey = activeSessionIdsKey(viewState)
-  const activeSideKey = activeSideIdsKey(activeKey, useSidesStore.getState().bySession)
-  const activeTaskKey = activeTaskIdKey(viewState)
-  const activeBotId = activeBotIdKey(viewState)
-  const activeBotSessionId = activeBotId
-    ? (shownBotChatSessionId(bots[activeBotId], botsState.chatShown) ?? '')
-    : ''
+  const inputs = activityInputs()
+  const prev = sharedCounts
+  if (prev?.inputs === inputs) return prev.counts
 
-  const prev = sharedCountsCache
-  if (
-    prev &&
-    prev.bucketVersion === bucketVersion &&
-    prev.tasks === tasks &&
-    prev.taskHosts === taskHosts &&
-    prev.projects === projects &&
-    prev.bots === bots &&
-    prev.requestsById === requestsById &&
-    prev.others === others &&
-    prev.hostFilter === hostFilter &&
-    prev.hostOrder === hostOrder &&
-    prev.hostWorkspaces === hostWorkspaces &&
-    prev.activeKey === activeKey &&
-    prev.activeSideKey === activeSideKey &&
-    prev.activeTaskKey === activeTaskKey &&
-    prev.activeBotSessionId === activeBotSessionId
-  ) {
-    return prev.counts
-  }
-
-  const hosts =
-    prev &&
-    prev.others === others &&
-    prev.hostFilter === hostFilter &&
-    prev.hostOrder === hostOrder &&
-    prev.hostWorkspaces === hostWorkspaces
-      ? prev.hosts
-      : others.length > 0
-        ? shownHosts(others, hostFilter, hostOrder, hostWorkspaces)
-        : null
-  const away =
-    prev && prev.others === others
-      ? prev.away
-      : others.filter((host) => isAway(host.connection)).map((host) => host.id)
-  const activeList = activeKey ? activeKey.split('\n') : []
+  const { tasks, taskHosts, projects, bots, requestsById, others } = inputs
+  const activeList = inputs.activeKey ? inputs.activeKey.split('\n') : []
   if (activeList.length > 0) {
     for (const sideId of shownSides(activeList)) activeList.push(sideId)
   }
-  if (activeBotSessionId) activeList.push(activeBotSessionId)
-  const activeIds = activeList.length > 0 ? new Set(activeList) : undefined
-  const activeTaskIds = activeTaskKey ? new Set([activeTaskKey]) : undefined
+  if (inputs.activeBotSessionId) activeList.push(inputs.activeBotSessionId)
 
-  const computed = countActivityItems(byId, tasks, projects, {
-    hosts,
-    away,
-    activeIds,
-    activeTaskIds,
+  const computed = countActivityItems(useSessionsStore.getState().byId, tasks, projects, {
+    hosts: hostsShown(others, inputs.hostFilter, inputs.hostOrder, inputs.hostWorkspaces),
+    away: awayHostIds(others),
+    activeIds: activeList.length > 0 ? new Set(activeList) : undefined,
+    activeTaskIds: taskIdSet(inputs.activeTaskKey),
     taskHosts,
     bots,
     requestsById,
   })
   const counts = prev && sameActivityCounts(prev.counts, computed) ? prev.counts : computed
-
-  sharedCountsCache = {
-    bucketVersion,
-    tasks,
-    taskHosts,
-    projects,
-    bots,
-    requestsById,
-    others,
-    hostFilter,
-    hostOrder,
-    hostWorkspaces,
-    activeKey,
-    activeSideKey,
-    activeTaskKey,
-    activeBotSessionId,
-    hosts,
-    away,
-    counts,
-  }
+  sharedCounts = { inputs, counts }
   return counts
 }
 
@@ -298,19 +353,7 @@ function subscribeActivityCounts(listener: () => void): () => void {
   activityCountListeners.add(listener)
   if (!unsubActivityCounts) {
     lastEmittedActivityCounts = getSharedActivityCounts()
-    const unsubs = [
-      useSessionsStore.subscribe(notifyActivityCountListeners),
-      useSidesStore.subscribe(notifyActivityCountListeners),
-      useTasksStore.subscribe(notifyActivityCountListeners),
-      useProjectsStore.subscribe(notifyActivityCountListeners),
-      useBotsStore.subscribe(notifyActivityCountListeners),
-      useHostsStore.subscribe(notifyActivityCountListeners),
-      useSettingsStore.subscribe(notifyActivityCountListeners),
-      useViewStore.subscribe(notifyActivityCountListeners),
-    ]
-    unsubActivityCounts = () => {
-      for (const unsub of unsubs) unsub()
-    }
+    unsubActivityCounts = subscribeActivityInputs(notifyActivityCountListeners)
   }
   return () => {
     activityCountListeners.delete(listener)
@@ -322,15 +365,33 @@ function subscribeActivityCounts(listener: () => void): () => void {
   }
 }
 
+const NOTHING_COUNTED: ActivityCounts = {
+  waiting: 0,
+  interrupted: 0,
+  running: 0,
+  background: 0,
+  completed: 0,
+  unreadCompleted: 0,
+  total: 0,
+}
+
 /**
  * The unified activity counts (sessions + workflow tasks) for the sidebar's head,
  * derived once per commit and shared across every mounted caller so toolbar buttons
- * only re-render when a count actually changes.
+ * only re-render when a count actually changes. None while a launch still reads what they count.
  */
 export function useActivityCounts(): ActivityCounts {
-  return useSyncExternalStore(
+  const counts = useSyncExternalStore(
     subscribeActivityCounts,
     getSharedActivityCounts,
     getSharedActivityCounts,
   )
+  return useLaunchLists((s) => s.reading) ? NOTHING_COUNTED : counts
+}
+
+const unreadCompleted = (): number => getSharedActivityCounts().unreadCompleted
+
+/** The unread ones among the completed alone, for what shows no other count. */
+export function useUnreadCompleted(): number {
+  return useSyncExternalStore(subscribeActivityCounts, unreadCompleted, unreadCompleted)
 }

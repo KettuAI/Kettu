@@ -14,7 +14,11 @@ import { SessionManager } from '../sessions'
 import { returnedFile, sessionsFile } from '../storage'
 import { FakeAppServer, turn } from '../testing/fake-app-server'
 import type { SessionEvents } from './deps'
-import { isDirectKettuUserPrompt, unattendedQuestionReason } from './unattended-questions'
+import {
+  isDirectKettuUserPrompt,
+  isOwnerWorkReportPrompt,
+  unattendedQuestionReason,
+} from './unattended-questions'
 
 const CODEX_SPEC = {
   command: '/opt/codex/bin/codex',
@@ -72,7 +76,12 @@ afterEach(async () => {
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
 
-async function createCodexBotHarness(options: { servingHandoff?: () => boolean } = {}) {
+async function createCodexBotHarness(
+  options: {
+    servingHandoff?: () => boolean
+    botChannelChat?: (sessionId: string) => boolean
+  } = {},
+) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-unattended-q-'))
   tempDirs.push(dir)
   const workspaceDir = path.join(dir, 'bots', 'bot-codex-12283', 'workspace')
@@ -154,6 +163,7 @@ async function createCodexBotHarness(options: { servingHandoff?: () => boolean }
     events: new Proxy({}, { get: () => () => {} }) as SessionEvents,
     settings: () => ({ startModes: {}, startedSessions: { reports: null } }) as never,
     ...(options.servingHandoff ? { botMainServingHandoff: options.servingHandoff } : {}),
+    ...(options.botChannelChat ? { botMainChannelChat: options.botChannelChat } : {}),
   })
   managers.push(sessions)
   await sessions.load()
@@ -337,10 +347,10 @@ describe('Interactive question cards after mid-turn user steer (#12283)', () => 
       expect((await h.sessions.snapshot(sessionId)).session.status).toBe('ready'),
     )
 
-    // Start a fresh unattended turn via an automatic Bot work report.
+    // Start a fresh unattended turn via a work-permission wakeup (`from.event`, no `ended`).
     await h.sessions.queue(
       sessionId,
-      [{ type: 'text', text: '[Bot work report — 1 item finished]' }],
+      [{ type: 'text', text: '[Work session needs approval]' }],
       undefined,
       undefined,
       undefined,
@@ -349,7 +359,8 @@ describe('Interactive question cards after mid-turn user steer (#12283)', () => 
         from: {
           sessionId: 'work-unattended',
           title: 'Work Unattended',
-          ended: { agent: 'Codex', stopReason: 'end_turn', completedAt: Date.now() },
+          report: false,
+          event: { kind: 'work_asks', ask: 'permission', label: 'Run command' },
         },
       },
     )
@@ -371,6 +382,7 @@ describe('Interactive question cards after mid-turn user steer (#12283)', () => 
       const card = await h.findTool(sessionId, 'q-peer')
       expect(card?.permission).toBeNull()
       expect(card?.permissionResult).toBe('withdrawn')
+      expect(card?.questionEnd).toBe('unavailable')
     })
     await vi.waitFor(() => expect(h.steered.length).toBeGreaterThan(steersBeforePeerReject))
     const rejectionSteer = h.steered.slice(steersBeforePeerReject).at(-1)!
@@ -392,6 +404,7 @@ describe('Interactive question cards after mid-turn user steer (#12283)', () => 
       const card = await h.findTool(sessionId, 'q-report')
       expect(card?.permission).toBeNull()
       expect(card?.permissionResult).toBe('withdrawn')
+      expect(card?.questionEnd).toBe('unavailable')
     })
 
     // c. A Kettu-originated internal prompt (`kettu: true`) is steered in.
@@ -413,6 +426,7 @@ describe('Interactive question cards after mid-turn user steer (#12283)', () => 
       const card = await h.findTool(sessionId, 'q-kettu')
       expect(card?.permission).toBeNull()
       expect(card?.permissionResult).toBe('withdrawn')
+      expect(card?.questionEnd).toBe('unavailable')
     })
 
     // d. Steering an `approval: true` reply into an already-unattended turn must NOT turn it into
@@ -428,6 +442,7 @@ describe('Interactive question cards after mid-turn user steer (#12283)', () => 
       const card = await h.findTool(sessionId, 'q-approval-unattended')
       expect(card?.permission).toBeNull()
       expect(card?.permissionResult).toBe('withdrawn')
+      expect(card?.questionEnd).toBe('unavailable')
     })
 
     // e. An external channel message (direct DM or group) is steered in.
@@ -457,6 +472,7 @@ describe('Interactive question cards after mid-turn user steer (#12283)', () => 
       const card = await h.findTool(sessionId, 'q-channel')
       expect(card?.permission).toBeNull()
       expect(card?.permissionResult).toBe('withdrawn')
+      expect(card?.questionEnd).toBe('unavailable')
     })
 
     // e. Only when the human user directly steers in Kettu (no channel/from/kettu/approval)
@@ -501,6 +517,7 @@ describe('Interactive question cards after mid-turn user steer (#12283)', () => 
       const card = await h.findTool(sessionId, 'q-channel-after')
       expect(card?.permission).toBeNull()
       expect(card?.permissionResult).toBe('withdrawn')
+      expect(card?.questionEnd).toBe('unavailable')
     })
 
     h.completeTurn(threadId, turnId)
@@ -542,6 +559,7 @@ describe('Interactive question cards after mid-turn user steer (#12283)', () => 
       const card = await h.findTool(routine.id, 'q-routine-1')
       expect(card?.permission).toBeNull()
       expect(card?.permissionResult).toBe('withdrawn')
+      expect(card?.questionEnd).toBe('unavailable')
     })
 
     // Human user steers directly in Kettu during the running routine -> card is now allowed.
@@ -589,6 +607,7 @@ describe('Interactive question cards after mid-turn user steer (#12283)', () => 
       const card = await h.findTool(handoffSessionId, 'q-handoff')
       expect(card?.permission).toBeNull()
       expect(card?.permissionResult).toBe('withdrawn')
+      expect(card?.questionEnd).toBe('unavailable')
     })
     h.completeTurn(handoffTurn.threadId, handoffTurn.turnId)
     servingHandoff = false
@@ -626,6 +645,7 @@ describe('Interactive question cards after mid-turn user steer (#12283)', () => 
       const card = await h.findTool(groupId, 'q-group-1')
       expect(card?.permission).toBeNull()
       expect(card?.permissionResult).toBe('withdrawn')
+      expect(card?.questionEnd).toBe('unavailable')
     })
 
     const ownerInGroup = await h.sessions.queue(groupId, [
@@ -649,7 +669,104 @@ describe('Interactive question cards after mid-turn user steer (#12283)', () => 
     h.completeTurn(groupTurn.threadId, groupTurn.turnId)
   })
 
-  it('classifies direct Kettu prompts and keeps headless AutoFix sessions rejected', () => {
+  it('allows interactive question cards on owner-direct bot_main work-report wakeups and keeps channel chats rejected (#11249)', async () => {
+    const channelChatIds = new Set<string>()
+    const h = await createCodexBotHarness({
+      botChannelChat: (sid) => channelChatIds.has(sid),
+    })
+    const bot = makeBot()
+    const { sessionId: mainId } = await h.sessions.createBotMainSession({
+      bot,
+      workspaceDir: h.workspaceDir,
+      workspaceScoped: true,
+      title: bot.name,
+    })
+
+    // 1. Personal bot_main woken via deliverBotReport (inter-session completion report) allows
+    //    interactive question cards, and answering card #1 keeps card #2 interactive.
+    const delivered = await h.sessions.deliverBotReport(
+      mainId,
+      '[Bot work report — 1 item finished]\n- Build passed',
+      {
+        sessionId: 'work-11249',
+        title: 'Build',
+        ended: { agent: 'Codex', stopReason: 'end_turn', completedAt: Date.now() },
+      },
+    )
+    expect(delivered).toBe(true)
+    await vi.waitFor(() => expect(h.startedTurns).toHaveLength(1))
+    const reportTurn = h.startedTurns[0]!
+
+    h.emitAsyncQuestion(reportTurn.threadId, reportTurn.turnId, 'q-rep-1', 'Ship v1.4.2 now?')
+    await vi.waitFor(async () => {
+      const card = await h.findTool(mainId, 'q-rep-1')
+      expect(card?.permission?.requestId).toBeTruthy()
+      expect(card?.permissionResult).toBeNull()
+    })
+    const card1 = await h.findTool(mainId, 'q-rep-1')
+    await h.sessions.respond(mainId, card1!.permission!.requestId, {
+      answers: [{ question: 0, choices: [0] }],
+    })
+    await vi.waitFor(() =>
+      expect(h.steered.some((s) => s.text.includes('"question":"Ship v1.4.2 now?"'))).toBe(true),
+    )
+
+    h.emitAsyncQuestion(reportTurn.threadId, reportTurn.turnId, 'q-rep-2', 'Also update README?')
+    await vi.waitFor(async () => {
+      const card = await h.findTool(mainId, 'q-rep-2')
+      expect(card?.permission?.requestId).toBeTruthy()
+      expect(card?.permissionResult).toBeNull()
+    })
+
+    // 2. If a non-report Kettu internal prompt steers into that turn, cards are rejected again.
+    const kettuSteer = await h.sessions.queue(
+      mainId,
+      [{ type: 'text', text: 'Internal housekeeping' }],
+      undefined,
+      undefined,
+      undefined,
+      { kettu: true },
+    )
+    await h.sessions.steer(mainId, kettuSteer.itemId!)
+    await vi.waitFor(() =>
+      expect(h.steered.some((s) => s.text.includes('Internal housekeeping'))).toBe(true),
+    )
+    h.emitAsyncQuestion(reportTurn.threadId, reportTurn.turnId, 'q-rep-after-kettu', 'Ask again?')
+    await vi.waitFor(async () => {
+      const card = await h.findTool(mainId, 'q-rep-after-kettu')
+      expect(card?.permission).toBeNull()
+      expect(card?.permissionResult).toBe('withdrawn')
+      expect(card?.questionEnd).toBe('unavailable')
+    })
+    h.completeTurn(reportTurn.threadId, reportTurn.turnId)
+
+    // 3. Bound external channel owner DM (`botChannelChat === true`, no `outside` flag) woken by
+    //    a completion report stays rejected so channel replies never stall on a Kettu-only card.
+    const { sessionId: dmId } = await h.sessions.createBotMainSession({
+      bot,
+      workspaceDir: h.workspaceDir,
+      workspaceScoped: true,
+      title: 'Feishu DM',
+    })
+    channelChatIds.add(dmId)
+    await h.sessions.deliverBotReport(dmId, '[Bot work report — 1 item finished]', {
+      sessionId: 'work-dm',
+      title: 'DM Build',
+      ended: { agent: 'Codex', stopReason: 'end_turn', completedAt: Date.now() },
+    })
+    await vi.waitFor(() => expect(h.startedTurns).toHaveLength(2))
+    const dmTurn = h.startedTurns[1]!
+    h.emitAsyncQuestion(dmTurn.threadId, dmTurn.turnId, 'q-dm-report', 'Ask in DM report?')
+    await vi.waitFor(async () => {
+      const card = await h.findTool(dmId, 'q-dm-report')
+      expect(card?.permission).toBeNull()
+      expect(card?.permissionResult).toBe('withdrawn')
+      expect(card?.questionEnd).toBe('unavailable')
+    })
+    h.completeTurn(dmTurn.threadId, dmTurn.turnId)
+  })
+
+  it('classifies direct Kettu prompts, owner work reports, and keeps headless AutoFix sessions rejected', () => {
     expect(isDirectKettuUserPrompt({})).toBe(true)
     expect(isDirectKettuUserPrompt({ approval: true })).toBe(false)
     expect(isDirectKettuUserPrompt({ kettu: true })).toBe(false)
@@ -665,6 +782,60 @@ describe('Interactive question cards after mid-turn user steer (#12283)', () => 
         },
       }),
     ).toBe(false)
+
+    const ended = { agent: 'Codex', stopReason: 'end_turn' as const, completedAt: 1000 }
+    expect(isOwnerWorkReportPrompt({ from: { sessionId: 'w-1', title: 'W', ended } })).toBe(true)
+    expect(
+      isOwnerWorkReportPrompt({ from: { sessionId: 'w-1', title: 'W', ended, outside: true } }),
+    ).toBe(false)
+    expect(
+      isOwnerWorkReportPrompt({ from: { sessionId: 'w-1', title: 'W', ended, role: 'member' } }),
+    ).toBe(false)
+    expect(
+      isOwnerWorkReportPrompt({
+        from: {
+          sessionId: 'w-1',
+          title: 'W',
+          report: false,
+          event: { kind: 'work_asks', ask: 'permission', label: 'Edit' },
+        },
+      }),
+    ).toBe(false)
+    expect(isOwnerWorkReportPrompt({ from: { sessionId: 'w-1', title: 'W' } })).toBe(false)
+
+    expect(
+      unattendedQuestionReason(
+        {
+          record: { origin: 'bot_main', turnOrigin: 'unattended' } as never,
+          turn: { ended: false, ownerReportTurn: true } as never,
+          userTurn: false,
+          channelTurn: false,
+        },
+        { autoFix: false, routineRunActive: false, servingHandoff: false, botChannelChat: false },
+      ),
+    ).toBeNull()
+    expect(
+      unattendedQuestionReason(
+        {
+          record: { origin: 'bot_main', turnOrigin: 'unattended' } as never,
+          turn: { ended: false, ownerReportTurn: true } as never,
+          userTurn: false,
+          channelTurn: false,
+        },
+        { autoFix: false, routineRunActive: false, servingHandoff: false, botChannelChat: true },
+      ),
+    ).toContain('unattended Bot turns')
+    expect(
+      unattendedQuestionReason(
+        {
+          record: { origin: 'bot_main', turnOrigin: 'outside' } as never,
+          turn: { ended: false, ownerReportTurn: true } as never,
+          userTurn: false,
+          channelTurn: false,
+        },
+        { autoFix: false, routineRunActive: false, servingHandoff: false, botChannelChat: false },
+      ),
+    ).toContain('unattended Bot turns')
 
     expect(
       unattendedQuestionReason(

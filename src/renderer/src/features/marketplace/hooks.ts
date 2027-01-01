@@ -1,4 +1,3 @@
-import { useInstalledText } from './use-item-text'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import {
@@ -18,23 +17,18 @@ import {
   deriveMarketplaceUpdateSummary,
   type MarketplaceUpdateSummary,
 } from '@shared/marketplace-updates'
+import { marketplaceCatalogEnabled } from '@shared/settings'
+import { collectAllowedThemeIds, readThemeMix } from '@shared/theme-mix'
 import { isWeb } from '@renderer/lib/platform'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useNativePlugins } from './native-plugin-hooks'
+import { useSkippedUpdates } from './skipped-updates-store'
 import { useHostWorkflows } from '@renderer/stores/workflows'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useMarketplaceStore } from '@renderer/stores/marketplace'
 import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { errorMessage } from '@renderer/lib/host'
-import {
-  catalogEntry,
-  fromCatalog,
-  fromKept,
-  matchesQuery,
-  matchesText,
-  oauthFlow,
-  type Listing,
-} from './model'
+import { catalogEntry, fromCatalog, fromKept, oauthFlow, type Listing } from './model'
 
 /** An agent's name on the host the page shows. */
 export function useAgentName(): (agentId: AgentId) => string {
@@ -99,6 +93,8 @@ function useAttentionSummaryForScope(scope: HostScope): AttentionSummary {
   const { entries: workflows } = useHostWorkflows(scope.hostId)
   const { plugins: nativePlugins } = useNativePlugins()
   const themesState = useThemesStore((s) => s.state)
+  const appearance = useSettingsStore((s) => s.settings.appearance)
+  const skippedUpdates = useSkippedUpdates(scope.hostId)
   const catalogOff = useMarketplaceCatalogOffHere()
   const locale = currentLocale()
 
@@ -113,6 +109,14 @@ function useAttentionSummaryForScope(scope: HostScope): AttentionSummary {
           marketplace: item.marketplace ?? null,
         }))
       : []
+    const activeThemeIds = includeLocalThemes
+      ? collectAllowedThemeIds(
+          themesState.chosen,
+          readThemeMix(appearance),
+          themesState.installed.map((item) => item.id),
+          Boolean(themesState.failed),
+        )
+      : null
 
     const core = deriveMarketplaceUpdateSummary({
       locale,
@@ -129,8 +133,10 @@ function useAttentionSummaryForScope(scope: HostScope): AttentionSummary {
       workflows,
       standings: communityInstalled?.standings ?? null,
       installedThemes,
+      activeThemeIds,
       themeFailed: Boolean(scope.hostId === null && themesState.failed),
       includeLocalThemes,
+      skippedUpdates,
     })
 
     const mcpDiscovered = (discovery?.servers ?? []).filter(
@@ -170,7 +176,10 @@ function useAttentionSummaryForScope(scope: HostScope): AttentionSummary {
     workflows,
     communityInstalled,
     themesState.installed,
+    themesState.chosen,
     themesState.failed,
+    appearance,
+    skippedUpdates,
     includeLocalThemes,
     scope.hostId,
   ])
@@ -197,11 +206,13 @@ export function useLocalMarketplaceSummary(): MarketplaceUpdateSummary {
   const { entries: workflows } = useHostWorkflows(null)
   const { plugins: nativePlugins } = useNativePlugins()
   const themesState = useThemesStore((s) => s.state)
-  const cloudEnabled = useSettingsStore((s) => s.settings.cloud.enabled)
+  const appearance = useSettingsStore((s) => s.settings.appearance)
+  const cloud = useSettingsStore((s) => s.settings.cloud)
+  const skippedUpdates = useSkippedUpdates(null)
   const locale = currentLocale()
 
   const includeLocalNative = !isWeb
-  const includeLocalThemes = cloudEnabled
+  const includeLocalThemes = marketplaceCatalogEnabled(cloud)
 
   return useMemo(() => {
     const installedThemes = includeLocalThemes
@@ -211,6 +222,14 @@ export function useLocalMarketplaceSummary(): MarketplaceUpdateSummary {
           marketplace: item.marketplace ?? null,
         }))
       : []
+    const activeThemeIds = includeLocalThemes
+      ? collectAllowedThemeIds(
+          themesState.chosen,
+          readThemeMix(appearance),
+          themesState.installed.map((item) => item.id),
+          Boolean(themesState.failed),
+        )
+      : null
 
     return deriveMarketplaceUpdateSummary({
       locale,
@@ -227,8 +246,10 @@ export function useLocalMarketplaceSummary(): MarketplaceUpdateSummary {
       workflows,
       standings: communityInstalled?.standings ?? null,
       installedThemes,
+      activeThemeIds,
       themeFailed: Boolean(themesState.failed),
       includeLocalThemes,
+      skippedUpdates,
     })
   }, [
     locale,
@@ -245,7 +266,10 @@ export function useLocalMarketplaceSummary(): MarketplaceUpdateSummary {
     workflows,
     communityInstalled,
     themesState.installed,
+    themesState.chosen,
     themesState.failed,
+    appearance,
+    skippedUpdates,
     includeLocalThemes,
   ])
 }
@@ -298,28 +322,6 @@ export function useKettuSwitches() {
       .catch((e: unknown) => setError(errorMessage(e)))
   }
   return { agents, off, error, set }
-}
-
-export function useKeptServers(query: string): { server: MarketServer; listing: Listing }[] {
-  const scope = useHostScope()
-  const { useSettingsStore, useMarketplaceStore } = scope
-  const kept = useSettingsStore((s) => s.settings.marketplace.mcp)
-  // The catalog gives a kept server its mark, badge and line once it has answered.
-  useMarketplaceStore((s) => s.catalog)
-  const texts = useInstalledText()
-  const named = useMemo(
-    () =>
-      kept.map((server) => {
-        const title = texts.server(server).name
-        return title === server.title ? server : { ...server, title }
-      }),
-    [kept, texts],
-  )
-  return named
-    .map((server) => ({ server, listing: listingOf(scope, server) }))
-    .filter(
-      ({ listing, server }) => matchesQuery(listing, query) || matchesText([server.name], query),
-    )
 }
 
 export function listingOf(scope: HostScope, server: MarketServer): Listing {

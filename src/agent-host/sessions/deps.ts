@@ -652,6 +652,8 @@ export interface SessionManagerDeps {
    * it open; without it a session is imported and attached unchecked.
    */
   outside?: OutsideReader
+  /** Resolves once the host has started; null when it has. */
+  starting?(): Promise<void> | null
   /** 删除墓碑保留上限（默认 `SESSION_LIST_TOMBSTONE_LIMIT`），便于测试覆盖窗口溢出回退。 */
   listTombstoneLimit?: number
   /** When idle Claude Code sessions let their agent go; without it they follow `timings`. */
@@ -748,6 +750,8 @@ export interface SessionManagerDeps {
   botMainHasActiveWork?(sessionId: string): boolean
   /** Whether `sessionId` is currently answering a cross-Bot or `@handle` hand-off turn. */
   botMainServingHandoff?(sessionId: string): boolean
+  /** Whether `sessionId` is a Bot chat bound to an external channel (group or direct DM). */
+  botMainChannelChat?(sessionId: string): boolean
   /**
    * Local `bot_work` session IDs whose work belonged to `sessionId` (or was handed off from it)
    * and has settled/reported back, so user continuation can resolve residual auto inbox cards.
@@ -767,6 +771,10 @@ export interface SessionManagerDeps {
   botWorkReportsTo?(workSessionId: string, callerSessionId: string): boolean
   /** Whether a workflow, a Bot, another computer or the inbox still waits on the session. */
   sessionInUse?(sessionId: string): boolean
+  /** Whether a session still waits on reporting work started on another computer. */
+  hasOpenReportingDispatchFrom?(sessionId: string): boolean
+  /** Whether a session still waits on reporting Bot work or outgoing Bot handoffs. */
+  hasOpenReportingBotWorkFrom?(sessionId: string): boolean
   /** Whether a terminal of the session is open that ending it would take from the user. */
   terminalsOpen?(sessionId: string): Promise<boolean>
   /** Whether an SSH card of the session has an outcome that has not reached it yet. */

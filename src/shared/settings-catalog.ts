@@ -7,6 +7,7 @@ import { isFullAccessMode, isUnrestrictedSandboxMode, takesOptionalPermissionMod
 import { atLimitEntries } from './settings-catalog-at-limit'
 import { compactEntries } from './settings-catalog-compact'
 import { guardrailEntries } from './settings-catalog-guardrail'
+import { ROLE_SETTINGS_CATALOG } from './settings-catalog-roles'
 import { IN_APP_TOAST_DURATIONS } from './attention-toast'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from './autofix'
 import {
@@ -29,6 +30,7 @@ import type { Platform } from './platform'
 import type { PluginSetting } from './plugin-settings'
 import { modelLineEntries } from './settings-catalog-model-line'
 import { pluginSettingEntries } from './settings-catalog-plugins'
+import { questionSettingEntries } from './settings-catalog-questions'
 import { remoteDesktopEntries } from './settings-catalog-remote-desktop'
 import { replyCardEntries } from './settings-catalog-reply-cards'
 import {
@@ -917,17 +919,7 @@ const ENTRIES = {
     part: 'desktop',
     kind: 'info',
   },
-  'conversation.guided-questions': {
-    section: 'conversation',
-    row: 'guided-questions',
-    group: 'conversation.groups.question',
-    name: 'conversation.guidedQuestions.name',
-    description: 'conversation.guidedQuestions.description',
-    keywords: 'conversation.guidedQuestions.keywords',
-    part: 'desktop',
-    access: 'change',
-    ...flag('thread', 'guidedQuestions', (file) => file.thread.guidedQuestions),
-  },
+  ...questionSettingEntries,
   'conversation.restore-prompt-on-cancel': {
     section: 'conversation',
     row: 'restore-prompt-on-cancel',
@@ -1401,7 +1393,7 @@ const ENTRIES = {
       'appearance',
       'sidebarArrangement',
       (file) => file.appearance.sidebarArrangement,
-      choices(SIDEBAR_ARRANGEMENTS, (mode) => `appearance.sidebarArrangement.${mode}`),
+      choices(SIDEBAR_ARRANGEMENTS, (mode) => `appearance.sidebarArrangement.${mode}.name`),
     ),
   },
   'appearance.sidebar-overview': sidebarPage('overview'),
@@ -2377,6 +2369,17 @@ const ENTRIES = {
     kind: 'list',
     get: (file) => Object.keys(file.thread.alwaysOpenIn).length,
   },
+  'browser.image-sites': {
+    section: 'permissions',
+    row: 'image-sites',
+    group: 'permissions.groups.alwaysAllow',
+    name: 'browser.imageSites.name',
+    description: 'browser.imageSites.description',
+    keywords: 'browser.imageSites.keywords',
+    part: 'desktop',
+    kind: 'list',
+    get: (file) => file.thread.autoLoadImagesFrom.length,
+  },
   'browser.clear-data': {
     section: 'browser',
     row: 'clear-data',
@@ -2618,26 +2621,7 @@ const ENTRIES = {
     part: 'host',
     kind: 'info',
   },
-  'agents.user-roles': {
-    section: 'roles',
-    row: 'roles-custom',
-    group: 'roles.groups.custom',
-    name: 'roles.groups.custom',
-    description: 'pages.roles',
-    keywords: 'roles.keywords',
-    part: 'host',
-    kind: 'list',
-  },
-  'roles.plugins': {
-    section: 'roles',
-    row: 'roles-plugins',
-    group: 'roles.groups.plugins',
-    name: 'roles.groups.plugins',
-    description: 'roles.plugins.description',
-    keywords: 'roles.keywords',
-    part: 'host',
-    kind: 'list',
-  },
+  ...ROLE_SETTINGS_CATALOG,
   'agents.account': {
     section: 'agents',
     row: 'account',
@@ -3941,6 +3925,16 @@ const ENTRIES = {
     part: 'desktop',
     kind: 'action',
   },
+  'advanced.record-perf': {
+    section: 'advanced',
+    row: 'record-perf',
+    group: 'advanced.groups.data',
+    name: 'advanced.perfRecord.name',
+    description: 'advanced.perfRecord.description',
+    keywords: 'advanced.perfRecord.keywords',
+    part: 'host',
+    kind: 'action',
+  },
   'advanced.detailed-records': {
     section: 'advanced',
     row: 'detailed-records',
@@ -4281,6 +4275,7 @@ const ENTRIES = {
   'shortcuts.toggleSwarm': customShortcut('toggleSwarm'),
   'shortcuts.focusComposer': customShortcut('focusComposer'),
   'shortcuts.sideChat': customShortcut('sideChat'),
+  'shortcuts.newSideChat': customShortcut('newSideChat'),
   'shortcuts.toggleTerminal': customShortcut('toggleTerminal'),
   'shortcuts.gitCommit': customShortcut('gitCommit'),
   'shortcuts.gitCommitAndPush': customShortcut('gitCommitAndPush'),

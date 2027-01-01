@@ -5,7 +5,12 @@ import type { TFunction } from 'i18next'
 import { encodeProviderModelChoice } from '@shared/agent-providers'
 import { applyProviderModelToggle } from '@shared/provider-mutation-queue'
 import { seriesSuccessor } from '@shared/provider-new-models'
-import type { ModelProvider, ProviderModel, ProviderProtocol } from '@shared/providers'
+import {
+  isModelMissingUpstream,
+  type ModelProvider,
+  type ProviderModel,
+  type ProviderProtocol,
+} from '@shared/providers'
 import type { PickerModel } from '@renderer/components/affect/model-picker'
 import { originText, providerOrigins } from '@renderer/features/agents/model-origins'
 import { ProviderModelMark } from '@renderer/features/session/composer/model-mark'
@@ -59,7 +64,7 @@ export function providerTrouble(
 
 /** The model of `provider` that takes the place of one it no longer has. */
 export function modelSuccessor(provider: ModelProvider, modelId: string): ProviderModel | null {
-  const listed = provider.models.filter((model) => !model.missingUpstream)
+  const listed = provider.models.filter((model) => !isModelMissingUpstream(model))
   const id = seriesSuccessor(
     modelId,
     listed.map((model) => model.id),
@@ -94,7 +99,7 @@ export function offMenuRows(
     .flatMap((provider) => {
       const origins = providerOrigins(provider)
       return provider.models
-        .filter((model) => !model.enabled && !model.missingUpstream)
+        .filter((model) => !model.enabled && !isModelMissingUpstream(model))
         .map((model) => ({
           id: encodeProviderModelChoice(provider.id, model.id),
           name: model.name || model.id,

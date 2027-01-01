@@ -14,6 +14,7 @@ import {
   DataFolderText,
   DetailedRecords,
   LogsFolderActions,
+  RecordPerformance,
   RecordSteps,
   ReportProblem,
   RestartApp,
@@ -51,6 +52,7 @@ export function buildAdvancedSection({
   const supportsStorage = !remote || info?.storage === true
   const showLogs = !remote || Boolean(info?.logsPath)
   const showRecordSteps = !remote || (supportsDiagnostics && diagnostics?.canRecord === true)
+  const showRecordPerf = !remote || (supportsDiagnostics && diagnostics?.canPerfRecord === true)
   const showDetailedRecords = supportsDiagnostics
   const showDebugMode = !remote || (supportsDiagnostics && diagnostics !== null)
   const debugOn = diagnostics?.debug.on === true
@@ -102,6 +104,16 @@ export function buildAdvancedSection({
               setting: 'advanced.record-steps',
               group: data,
               render: () => <RecordSteps />,
+            } satisfies RowDef,
+          ]
+        : []),
+      ...(showRecordPerf
+        ? [
+            {
+              id: 'record-perf',
+              setting: 'advanced.record-perf',
+              group: data,
+              render: () => <RecordPerformance />,
             } satisfies RowDef,
           ]
         : []),

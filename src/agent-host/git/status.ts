@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto'
 import { lstat, stat, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { GIT_STATUS_COMMIT_LIMIT, type CommitSummary, type GitStatus } from '@shared/git'
 import {
   CommandError,
@@ -56,16 +56,36 @@ export interface CachedRefsState {
   headMerge?: boolean
 }
 
+/** A list of untracked files that was too long to read, and what its length depended on. */
+interface UntrackedOverflow {
+  at: number
+  folders: readonly string[]
+  /** How many files status named one by one, outside those folders. */
+  files: number
+  ignoreSignature: string
+}
+
 /** What survives between refreshes of one project. */
 export interface RepoCache {
   repo: RepoInfo | null
+  /** Git found no repository here. That holds until a `.git` appears in the folder or above it. */
+  outside: boolean
   config: { signature: string; entries: [string, string][] } | null
   refs: CachedRefsState | null
   untrackedLines: Map<string, UntrackedLineCacheEntry>
+  /** Cleared to have the untracked files listed again at the next refresh. */
+  untrackedOverflow: UntrackedOverflow | null
 }
 
 export function createRepoCache(): RepoCache {
-  return { repo: null, config: null, refs: null, untrackedLines: new Map() }
+  return {
+    repo: null,
+    outside: false,
+    config: null,
+    refs: null,
+    untrackedLines: new Map(),
+    untrackedOverflow: null,
+  }
 }
 
 export interface StatusContext {
@@ -92,6 +112,9 @@ export const FINGERPRINT_FILES = 1000
 // Caps simultaneous lstat calls so a dirty repo cannot saturate Node's libuv threadpool.
 export const FINGERPRINT_STAT_CONCURRENCY = 32
 const UNTRACKED_LIST_MAX_BUFFER = 1024 * 1024
+/** How long a list of untracked files that did not fit the buffer is not asked for again. */
+const UNTRACKED_OVERFLOW_MS = 10 * 60_000
+const IGNORE_SIGNATURE_FOLDERS = 100
 
 export function emptyStatus(projectPath: string, now: number): GitStatus {
   return {
@@ -388,7 +411,7 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
     ctx.cache.untrackedLines.clear()
   }
 
-  const changedCount = entries.paths.length + fingerprintRead.untrackedCount
+  const { changedCount } = fingerprintRead
 
   return {
     status: {
@@ -428,6 +451,7 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
 
 interface FingerprintRead {
   fingerprint: string
+  changedCount: number
   untracked: string[]
   untrackedCount: number
   untrackedExact: boolean
@@ -482,15 +506,7 @@ async function readFingerprint(
   let untrackedExact = true
   if (entries.folders.length > 0) {
     // Status lists an untracked folder as one entry, so its files come from their own listing.
-    const listed = await ctx.exec('git', ['ls-files', '--others', '--exclude-standard', '-z'], {
-      cwd: info.root,
-      timeoutMs: GIT_TIMEOUT_MS,
-      maxBuffer: UNTRACKED_LIST_MAX_BUFFER,
-    })
-    const expanded =
-      listed.failure === null && listed.code === 0
-        ? listed.stdout.split('\0').filter(Boolean)
-        : null
+    const expanded = await listUntrackedFiles(ctx, info, entries)
     if (expanded !== null && expanded.length > 0) {
       untracked = expanded
       untrackedExact = !expanded.some((entry) => entry.endsWith('/'))
@@ -521,10 +537,67 @@ async function readFingerprint(
   }
   return {
     fingerprint: hash.digest('hex'),
+    changedCount: new Set(paths).size,
     untracked: untrackedExact ? untracked : [],
     untrackedCount: untracked.length,
     untrackedExact,
   }
+}
+
+/** Every untracked file, or null when they cannot be listed or are known to be too many. */
+async function listUntrackedFiles(
+  ctx: StatusContext,
+  info: RepoInfo,
+  { folders, untrackedPaths }: PorcelainEntries,
+): Promise<string[] | null> {
+  const files = untrackedPaths.length
+  if (await stillOverflows(ctx, info, folders, files)) return null
+  const at = ctx.now()
+  // Read before the listing, so an ignore file that changes meanwhile counts as changed.
+  const ignoreSignature = await readIgnoreSignature(info, folders)
+  const listed = await ctx.exec('git', ['ls-files', '--others', '--exclude-standard', '-z'], {
+    cwd: info.root,
+    timeoutMs: GIT_TIMEOUT_MS,
+    maxBuffer: UNTRACKED_LIST_MAX_BUFFER,
+  })
+  ctx.cache.untrackedOverflow =
+    listed.failure === 'max-buffer' ? { at, folders, files, ignoreSignature } : null
+  return listed.failure === null && listed.code === 0
+    ? listed.stdout.split('\0').filter(Boolean)
+    : null
+}
+
+/** Whether the last listing was too long and nothing is known to have made it shorter since. */
+async function stillOverflows(
+  ctx: StatusContext,
+  info: RepoInfo,
+  folders: readonly string[],
+  files: number,
+): Promise<boolean> {
+  const known = ctx.cache.untrackedOverflow
+  if (known === null || files < known.files) return false
+  const age = ctx.now() - known.at
+  if (age < 0 || age >= UNTRACKED_OVERFLOW_MS) return false
+  const present = new Set(folders)
+  if (!known.folders.every((folder) => present.has(folder))) return false
+  return (await readIgnoreSignature(info, known.folders)) === known.ignoreSignature
+}
+
+/** Changes with the ignore files of the repository, of `folders` and of the folders above them. */
+async function readIgnoreSignature(info: RepoInfo, folders: readonly string[]): Promise<string> {
+  const paths = new Set([join(info.commonDir, 'info', 'exclude'), join(info.root, '.gitignore')])
+  for (const folder of folders.slice(0, IGNORE_SIGNATURE_FOLDERS)) {
+    const names = folder.split('/').filter(Boolean)
+    for (let depth = 1; depth <= names.length; depth++) {
+      paths.add(join(info.root, ...names.slice(0, depth), '.gitignore'))
+    }
+  }
+  const signatures = await mapWithConcurrency(
+    [...paths],
+    FINGERPRINT_STAT_CONCURRENCY,
+    fileSignature,
+  )
+  return signatures.join('|')
 }
 
 function git(ctx: StatusContext, args: string[]): Promise<ExecResult> {
@@ -540,10 +613,21 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
+/** Whether `folder` or one above it holds a `.git`, as every folder of a repository does. */
+async function hasGitAbove(folder: string): Promise<boolean> {
+  for (let at = resolve(folder); ; at = dirname(at)) {
+    if (await exists(join(at, '.git'))) return true
+    if (dirname(at) === at) return false
+  }
+}
+
 async function resolveRepo(ctx: StatusContext): Promise<RepoInfo | null> {
   const cached = ctx.cache.repo
   if (cached && (await exists(join(cached.gitDir, 'HEAD')))) return cached
   ctx.cache.repo = null
+  // Every command of an agent asks again, and starting Git costs far more than a look.
+  if (ctx.cache.outside && !(await hasGitAbove(ctx.projectPath))) return null
+  ctx.cache.outside = false
 
   const result = await git(ctx, [
     'rev-parse',
@@ -553,6 +637,7 @@ async function resolveRepo(ctx: StatusContext): Promise<RepoInfo | null> {
   ])
   if (result.failure === 'cwd-missing') return null
   if (result.failure === null && result.code !== 0 && NOT_A_REPOSITORY.test(result.stderr)) {
+    ctx.cache.outside = true
     return null
   }
   expectOk('git rev-parse', result)

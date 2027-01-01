@@ -1,6 +1,9 @@
-// The example routines the empty Routines page offers; each opens New routine filled in.
+// The example routines offered on the empty Routines page and at the top of New routine.
 
+import type { WorkflowPermissionMode } from '@shared/permission-modes'
+import { localClockOfInstant } from '@shared/routine-schedule-editor'
 import type { PermissionScope, Schedule } from '@shared/routines'
+import { scheduleTimeZone } from '@shared/schedule'
 import { i18n } from '@renderer/lib/i18n'
 
 export const ROUTINE_EXAMPLES = [
@@ -70,4 +73,72 @@ export function routineExample(id: RoutineExampleId): RoutineExample {
     schedule: scheduleOf(id),
     scope: scopeOf(id),
   }
+}
+
+function sameEveryAnchor(
+  a: Extract<Schedule, { kind: 'every' }>,
+  b: Extract<Schedule, { kind: 'every' }>,
+): boolean {
+  if (a.minutes !== b.minutes) return false
+  if (localClockOfInstant(a.from) !== localClockOfInstant(b.from)) return false
+  const intervalMs = a.minutes * 60_000
+  if (intervalMs <= 0) return a.from === b.from
+  return (((a.from - b.from) % intervalMs) + intervalMs) % intervalMs === 0
+}
+
+function sameExampleSchedule(a: Schedule, b: Schedule): boolean {
+  if (a.kind !== b.kind) return false
+  switch (a.kind) {
+    case 'weekly': {
+      if (
+        b.kind !== 'weekly' ||
+        a.time !== b.time ||
+        a.days.length !== b.days.length ||
+        scheduleTimeZone(a) !== scheduleTimeZone(b)
+      ) {
+        return false
+      }
+      const left = [...a.days].sort((x, y) => x - y)
+      const right = [...b.days].sort((x, y) => x - y)
+      return left.every((day, index) => day === right[index])
+    }
+    case 'every':
+      return b.kind === 'every' && sameEveryAnchor(a, b)
+    case 'once':
+      return b.kind === 'once' && a.at === b.at && scheduleTimeZone(a) === scheduleTimeZone(b)
+    case 'cron':
+      return (
+        b.kind === 'cron' &&
+        a.expression === b.expression &&
+        scheduleTimeZone(a) === scheduleTimeZone(b)
+      )
+  }
+}
+
+/** Returns the example id whose fields match the current New routine form, or `null`. */
+export function matchingRoutineExampleId(fields: {
+  name: string
+  prompt: string
+  schedule: Schedule
+  scope: PermissionScope
+  permissionMode: WorkflowPermissionMode | null
+  allowSubsessions: boolean
+  readRoots: readonly string[]
+}): RoutineExampleId | null {
+  if (fields.permissionMode !== null || fields.allowSubsessions || fields.readRoots.length > 0) {
+    return null
+  }
+  for (const id of ROUTINE_EXAMPLES) {
+    const example = routineExample(id)
+    if (
+      fields.name === example.name &&
+      fields.prompt === example.prompt &&
+      fields.scope.level === example.scope.level &&
+      fields.scope.web === example.scope.web &&
+      sameExampleSchedule(fields.schedule, example.schedule)
+    ) {
+      return id
+    }
+  }
+  return null
 }

@@ -316,6 +316,42 @@ describe('Cross-harness sign-in callback and refresh flows', () => {
     expect(signedInEvents).toContain('mistral-vibe')
   })
 
+  it.each([
+    {
+      command: 'node',
+      args: ['/Kettu Data/kimi/dist/main.mjs', 'acp'],
+      expected: "node '/Kettu Data/kimi/dist/main.mjs' login",
+    },
+    { command: '/usr/bin/kimi', args: ['acp'], expected: '/usr/bin/kimi login' },
+  ])(
+    'runs the Kimi login subcommand via $command (#14391)',
+    async ({ command, args, expected }) => {
+      const { agents, authCommands } = await createTestHarness({
+        def: KIMI,
+        version: '2.11.1',
+        platform: 'darwin',
+        display: { command, args, env: {} },
+        createConnection: () =>
+          ({
+            closed: new Promise<void>(() => {}),
+            isClosed: false,
+            initialize: async () => ({
+              name: 'Kimi Code',
+              version: '2.11.1',
+              capabilities: BASE_CAPS,
+              authMethods: [{ id: 'login', name: 'Login', type: 'terminal', args: [], env: {} }],
+              raw: {},
+            }),
+            close: () => {},
+          }) as unknown as AgentConnection,
+      })
+
+      await agents.ensureReady('kimi')
+      expect(agents.status('kimi').authMethods[0]?.command).toBe(expected)
+      expect(authCommands()).toContain(expected)
+    },
+  )
+
   it('refreshes limits and flips signIn via storedSignInReader after terminal sign-in for !reportsAccount harnesses (Kimi)', async () => {
     const kimiHome = path.join(await tempFolder('kettu-kimi-home-'), '.kimi-code')
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
@@ -1378,7 +1414,7 @@ process.stdin.on('data', (chunk) => {
       'utf8',
     )
 
-    const { agents } = await createTestHarness({
+    const { agents, launches } = await createTestHarness({
       def: COPILOT,
       version: '1.0.121',
       display: { command: process.execPath, args: [scriptPath, '--acp'], env: {} },
@@ -1399,13 +1435,15 @@ process.stdin.on('data', (chunk) => {
         }) as unknown as AgentConnection,
     })
 
-    // 首次刷新：应通过 --headless --no-auto-update --stdio 同时读出账号与配额。
+    // 首次刷新：应通过 --headless --no-auto-update --stdio 同时读出账号与配额，且无需冷启 copilot --acp。
     await agents.refreshAccount('copilot', { force: true })
+    expect(launches()).toBe(0)
     expect(agents.status('copilot').signIn).toBe('signed-in')
     expect(agents.status('copilot').account).toEqual({
       kind: 'account',
       label: 'Copilot Pro · @octocat',
       email: null,
+      id: expect.any(String),
     })
     expect(agents.status('copilot').limits[0]).toMatchObject({
       window: 'monthly',
@@ -1423,6 +1461,7 @@ process.stdin.on('data', (chunk) => {
       kind: 'account',
       label: 'Copilot Pro · @octocat',
       email: null,
+      id: expect.any(String),
     })
     expect(agents.status('copilot').limitsError).toBe('quota temporarily unavailable')
 

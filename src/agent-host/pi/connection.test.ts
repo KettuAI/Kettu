@@ -3,6 +3,7 @@
 
 import type { ChildProcess } from 'node:child_process'
 import type { ModelProvider } from '@shared/agent-host'
+import type { ModelProvider as CustomModelProvider } from '@shared/providers'
 import { EventEmitter } from 'node:events'
 import {
   access,
@@ -42,6 +43,7 @@ import {
   type ToolStop,
 } from '../connection'
 import type { HostedSpawnOptions } from '../driver'
+import { buildSessionProviderLaunch } from '../providers/adapters'
 import { newTurnScope, type MapperEffect } from '../session-updates'
 import {
   dialogTimeout,
@@ -3727,6 +3729,170 @@ describe('Pi enforced permission gate for Routines and workflow steps', () => {
         },
       },
     })
+    expect(plain.config.find((opt) => opt.id === 'thought_level')).toBeUndefined()
+    await connection.closeSession(plain.sessionId)
+  })
+
+  it('offers off..high for unspecified provider models, sends chosen level via set_thinking_level, and hides reasoning:false (#14811)', async () => {
+    const provider: CustomModelProvider = {
+      id: 'relay',
+      name: 'Relay',
+      icon: 'custom',
+      kind: 'custom',
+      presetId: null,
+      followPresetUpdates: false,
+      isLocal: false,
+      endpoints: { chat: 'https://relay.example.com/v1' },
+      authKind: 'bearer',
+      headers: {},
+      key: { set: true, last4: '1234' },
+      currency: null,
+      balanceSpec: null,
+      balance: null,
+      budget: null,
+      models: [
+        {
+          id: 'unknown-a',
+          name: 'Unknown A',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'synced',
+        },
+        {
+          id: 'unknown-b',
+          name: 'Unknown B',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'synced',
+        },
+        {
+          id: 'non-thinking',
+          name: 'Non Thinking',
+          contextWindow: 64_000,
+          reasoning: false,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+      status: { state: 'connected', checkedAt: 1, latencyMs: 10, error: null },
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const unknownLaunch = buildSessionProviderLaunch({
+      harnessId: 'pi',
+      provider,
+      binding: { providerId: provider.id, mainModel: 'unknown-a' },
+      protocol: 'chat',
+      model: 'unknown-a',
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: 'sk-relay',
+    })
+    const plainLaunch = buildSessionProviderLaunch({
+      harnessId: 'pi',
+      provider,
+      binding: { providerId: provider.id, mainModel: 'non-thinking' },
+      protocol: 'chat',
+      model: 'non-thinking',
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: 'sk-relay',
+    })
+    expect(unknownLaunch.effortLevels).toEqual(['off', 'minimal', 'low', 'medium', 'high'])
+    expect(unknownLaunch.piProvider?.models[0]).toMatchObject({ id: 'unknown-a', reasoning: true })
+    expect(unknownLaunch.piProvider?.models[0]?.thinkingLevelMap).toBeUndefined()
+    expect(plainLaunch.effortLevels).toEqual([])
+    expect(plainLaunch.piProvider?.models.find((m) => m.id === 'non-thinking')).toMatchObject({
+      reasoning: false,
+    })
+
+    const piModels = [
+      { provider: 'example', id: 'small-model', name: 'Small' },
+      {
+        provider: 'kettu_relay',
+        id: 'unknown-a',
+        name: 'Unknown A',
+        reasoning: true,
+        contextWindow: 128_000,
+      },
+      {
+        provider: 'kettu_relay',
+        id: 'unknown-b',
+        name: 'Unknown B',
+        reasoning: true,
+        contextWindow: 128_000,
+      },
+      {
+        provider: 'kettu_relay',
+        id: 'non-thinking',
+        name: 'Non Thinking',
+        reasoning: false,
+        contextWindow: 64_000,
+      },
+    ]
+    const promptLevels: string[] = []
+    const { connection, cwd, spawned } = await connect({
+      script: (pi) => {
+        pi.models = piModels
+        pi.state = { ...pi.state, thinkingLevel: 'medium' }
+        pi.handlers.get_available_thinking_levels = () => ({
+          levels: ['off', 'minimal', 'low', 'medium', 'high'],
+        })
+        pi.handlers.set_model = (command) => {
+          const found = piModels.find(
+            (m) => m.provider === command.provider && m.id === command.modelId,
+          )
+          if (!found) throw new Error(`Model not found: ${String(command.modelId)}`)
+          pi.state = { ...pi.state, model: found }
+          return found
+        }
+        pi.handlers.prompt = () => {
+          promptLevels.push(String(pi.state.thinkingLevel))
+          setImmediate(() => {
+            pi.send(
+              { type: 'agent_start' },
+              {
+                type: 'message_end',
+                message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+              },
+              { type: 'agent_settled' },
+            )
+          })
+          return { disposition: 'started' }
+        }
+      },
+    })
+
+    const opened = await connection.newSession(cwd, { providerLaunch: unknownLaunch })
+    const initialEffort = opened.config.find((opt) => opt.id === 'thought_level')
+    expect(initialEffort?.choices?.map((c) => c.value)).toEqual([
+      'off',
+      'minimal',
+      'low',
+      'medium',
+      'high',
+    ])
+
+    const updated = await connection.setConfigOption(opened.sessionId, 'thought_level', 'high')
+    expect(spawned[0]!.sent('set_thinking_level')).toEqual([
+      expect.objectContaining({ type: 'set_thinking_level', level: 'high' }),
+    ])
+    expect(updated.find((opt) => opt.id === 'thought_level')?.value).toBe('high')
+
+    await connection.prompt(opened.sessionId, [{ type: 'text', text: 'hello' }])
+    expect(promptLevels).toEqual(['high'])
+
+    // Switching to another model that also offers high keeps high on the session.
+    const switched = await connection.setConfigOption(
+      opened.sessionId,
+      'model',
+      'kettu_relay/unknown-b',
+    )
+    expect(switched.find((opt) => opt.id === 'thought_level')?.value).toBe('high')
+    await connection.closeSession(opened.sessionId)
+
+    const plain = await connection.newSession(cwd, { providerLaunch: plainLaunch })
     expect(plain.config.find((opt) => opt.id === 'thought_level')).toBeUndefined()
     await connection.closeSession(plain.sessionId)
   })

@@ -107,6 +107,18 @@ export function tasksValidators(
     'roles.listEditable': none,
     'roles.save': roleSave,
     'roles.delete': (params) => ({ slug: roleSlug(fields(params), 'slug') }),
+    'roles.listMarket': none,
+    'roles.previewMarketplace': (params) => ({ id: string(fields(params), 'id', 64) }),
+    'roles.installMarketplace': (params) => ({ id: string(fields(params), 'id', 64) }),
+    'roles.installFolder': (params) => ({
+      path: absolutePath(fields(params), 'path', platform),
+    }),
+    'roles.setMarketEnabled': (params) => {
+      const o = fields(params)
+      return { id: string(o, 'id', 64), enabled: flag(o, 'enabled') }
+    },
+    'roles.uninstallMarket': (params) => ({ id: string(fields(params), 'id', 64) }),
+    'roles.preparePublish': (params) => ({ slug: roleSlug(fields(params), 'slug') }),
     'workflows.list': none,
     'workflows.read': (params) => ({ workflowId: workflowId(fields(params)) }),
     'workflows.add': workflowAddSource,
@@ -217,6 +229,21 @@ export function tasksValidators(
         ...(outcome === undefined ? {} : { outcome }),
         ...(attachments === undefined ? {} : { attachments }),
         ...optionalRequestId(o),
+      }
+    },
+    'tasks.skipStep': (params) => {
+      const o = fields(params)
+      return { taskId: taskId(o), stepId: stepId(o), skip: flag(o, 'skip') }
+    },
+    'tasks.finishEarly': (params) => ({ taskId: taskId(fields(params)) }),
+    'tasks.changeOutcome': (params) => {
+      const o = fields(params)
+      const note = optionalNote(o, 'note', TASK_NOTE_CHARS)
+      return {
+        taskId: taskId(o),
+        stepId: stepId(o),
+        outcome: string(o, 'outcome', 60),
+        ...(note === undefined ? {} : { note }),
       }
     },
     'tasks.retry': (params) => {

@@ -17,8 +17,8 @@ import { useThisComputerName } from './use-account'
 
 /**
  * The hosted web client's read-only mark at the top of the sidebar while it knows one computer
- * alone: its name, its system and whether it is connected. Several computers are picked in the bar
- * at the sidebar's foot instead, as in the desktop app, and the direct web client names its host
+ * alone: its name, its system and whether it is connected. Several computers are switched from the
+ * computer button's panel instead, as in the desktop app, and the direct web client names its host
  * in the account row.
  */
 export function HostSwitcher() {

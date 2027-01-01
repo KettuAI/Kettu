@@ -10,8 +10,9 @@ import type { AgentDefinition } from '../catalog'
 import { antigravityLimitsExpectMultipleModels } from '../vendor-usage/antigravity'
 import { fingerprintZCodeProviderConfig } from '../zcode/credentials'
 import type { ConfigWatch, ConfigWatchHost } from './config-watch'
-import { activeSessionCount, busySessionCount } from './hidden-activity'
+import { activeSessionCount, busySessionCount, liveSessionCount } from './hidden-activity'
 import type { ModelListCheck } from './model-lists'
+import { limitsUnderWay } from './read-turns'
 import type {
   ClaudeConfigCheck,
   CodexConfigCheck,
@@ -380,7 +381,7 @@ export const CURSOR_OPTIONS_FRESHNESS: OptionsFreshness = {
   async readFirst({ watch, host }, slot, { force, known, log }) {
     if (slot.h.detection === null) await host.detectAll()
     await host.afterOpenings(slot)
-    await slot.limitsRun?.catch(() => {})
+    await limitsUnderWay(slot)?.catch(() => {})
     await slot.optionsRun?.catch(() => {})
     if ((!force && !(await watch.cursor.due(slot))) || slot.signIn === 'required') return
     if (!slot.runtime && !(slot.h.detection?.state === 'available' && slot.h.detection.spec)) {
@@ -412,10 +413,11 @@ export const CURSOR_OPTIONS_FRESHNESS: OptionsFreshness = {
 }
 
 export const HERMES_OPTIONS_FRESHNESS: OptionsFreshness = {
+  refreshAfterAccountCheck: true,
   manualRefreshRead: ({ host }, slot) => host.hooks().optionsKnown(slot.id),
   async readFirst({ host }, slot, { log }) {
     await host.afterOpenings(slot)
-    await slot.limitsRun?.catch(() => {})
+    await limitsUnderWay(slot)?.catch(() => {})
     await slot.optionsRun?.catch(() => {})
     if (slot.signIn === 'required') return
     const stale = await host.usageLimits.hasStaleHermesConfig(slot)
@@ -428,6 +430,17 @@ export const HERMES_OPTIONS_FRESHNESS: OptionsFreshness = {
     return await host.usageLimits.readHermesConfigModels(slot, log)
   },
   isStale: ({ host }, slot) => host.usageLimits.hasStaleHermesConfig(slot),
+  async syncExternal({ host }, slot) {
+    const stale = await host.usageLimits.hasStaleHermesConfig(slot)
+    if (!stale) return false
+    const log = (message: string): void =>
+      host.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
+    await host.usageLimits.readHermesConfigModels(slot, log)
+    if (slot.runtime && liveSessionCount(slot, host.hooks()) === 0) {
+      await host.stopProcess(slot)
+    }
+    return true
+  },
   async noteObserved({ host }, slot) {
     const fingerprint = await fingerprintHermesConfig(host.usageLimits.hermesConfigOptions(slot))
     slot.hermesConfigFingerprint = fingerprint
@@ -440,7 +453,7 @@ export const ZCODE_OPTIONS_FRESHNESS: OptionsFreshness = {
   async readFirst({ host }, slot) {
     if (slot.h.detection === null) await host.detectAll()
     await host.afterOpenings(slot)
-    await slot.limitsRun?.catch(() => {})
+    await limitsUnderWay(slot)?.catch(() => {})
     await slot.optionsRun?.catch(() => {})
     if (slot.signIn === 'required') return
     const check = await host.usageLimits.inspectZCodeConfig(slot)

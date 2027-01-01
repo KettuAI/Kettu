@@ -5,6 +5,7 @@
 import type { IconSvgElement } from '@hugeicons/react'
 import type { OwnSidebarPage } from '@shared/settings'
 import type { SearchAction } from '@renderer/features/search/search-model'
+import type { PartName } from '@renderer/features/shell/parts'
 import type { MainView } from '@renderer/stores/view'
 
 export interface OwnPage {
@@ -12,6 +13,8 @@ export interface OwnPage {
   icon: IconSvgElement
   label: () => string
   open: () => void
+  /** What `open` needs the code of. */
+  part: PartName
   /** Whether the main area shows it. */
   shows: (main: MainView) => boolean
   /** A hook that tells whether the page is there; one without it always is. */

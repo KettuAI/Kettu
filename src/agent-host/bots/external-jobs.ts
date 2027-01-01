@@ -265,6 +265,7 @@ export class ExternalJobs {
       throw error
     }
     this.sent.add(record.id)
+    if (!own && !from.remoteSource) sessions.noteWorkDelegated?.(params.sessionId)
     // The agent that hands a job over gets no session: those conversations are the user's.
     return { botSessionId: own ? chatSessionId : null, entryId, handoffId: record.id }
   }

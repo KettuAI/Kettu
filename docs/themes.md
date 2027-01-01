@@ -69,7 +69,7 @@ Each key `<name>` in `THEME_VALUE_TOKENS` (`src/shared/theme-tokens.ts`) maps to
 | `elevation-float`         | `shadow` | `0 1px 2px rgb(0 0 0 / 5%), 0 10px 24px -10px rgb(0 0 0 / 14%)` | Floating toolbars and composer lift |
 | `elevation-popover`       | `shadow` | `0 12px 28px -10px rgb(0 0 0 / 16%), 0 1px 2px rgb(0 0 0 / 5%)` | Popovers, menus, and hover cards    |
 | `elevation-dialog`        | `shadow` | `0 24px 56px -16px rgb(0 0 0 / 22%), 0 1px 2px rgb(0 0 0 / 5%)` | Dialogs and settings modal          |
-| `elevation-toast`         | `shadow` | `0 0 0 1px rgb(0 0 0 / 10%), 0 12px 32px rgb(0 0 0 / 14%)`      | Toast stack notifications           |
+| `elevation-toast`         | `shadow` | A hairline and three soft layers, see [Toasts](#12-toasts)      | Toast stack notifications           |
 | `elevation-primary`       | `shadow` | `0 2px 4px rgb(0 0 0 / 10%)`                                    | Primary action elevation            |
 | `elevation-thumb`         | `shadow` | `0 1px 3px rgb(0 0 0 / 22%)`                                    | Switch and slider thumb shadow      |
 | `elevation-sunk`          | `shadow` | `0 0 #0000`                                                     | Pressed or recessed controls        |
@@ -273,7 +273,7 @@ Kettu draws every scrollbar itself, the same on each platform: nothing at rest, 
 ### 12. Toasts
 
 - **Value tokens**:
-  - `elevation-toast` (`shadow`, default `0 0 0 1px rgb(0 0 0 / 10%), 0 12px 32px rgb(0 0 0 / 14%)`)
+  - `elevation-toast` (`shadow`, default `0 0 0 1px rgb(0 0 0 / 8%), 0 2px 5px -1px rgb(0 0 0 / 7%), 0 12px 22px -8px rgb(0 0 0 / 9%), 0 26px 40px -20px rgb(0 0 0 / 16%)`). Without it, the cards above the last one of a stack leave the widest two layers out; a theme's own shadow is on every card.
   - `blur-surface` (`length`, `0..40`, default `0`)
 - **Color tokens**: `toast` (fallback `bg-surface` when a theme defines `bg-surface`), `toast-foreground` (`text-primary`), `toast-success` (`success`), `toast-warning` (`warning`), `toast-info` (`info`), `toast-muted` (`text-tertiary`).
 - **Selectors**: `[data-kettu-slot="toast"]` (with `[data-toast-placement="bottom" | "top"]`). Toasts show above every dialog. Themed toast CSS can never cover trust decisions: toasts sit below elevated inline trust cards on the page, and take the built-in theme over a trust dialog.

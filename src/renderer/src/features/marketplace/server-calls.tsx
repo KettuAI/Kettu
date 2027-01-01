@@ -227,7 +227,9 @@ function CallRow({
               {call.agentId && (
                 <AgentMark agent={call.agentId} size={14} hostId={hostId} dot={null} />
               )}
-              <span>{session?.title ?? t('mcp.page.aSession')}</span>
+              <span className="k-mcp-session-title">
+                {session?.title ?? t('mcp.page.aSession')}
+              </span>
             </button>
           ) : call.agentId ? (
             <span

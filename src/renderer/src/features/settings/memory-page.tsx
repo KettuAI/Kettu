@@ -455,7 +455,7 @@ function SessionLink({ sessionId }: { sessionId: string }) {
         aria-label={t('memory.entry.openSession', { title })}
         onClick={() => openSession(summary.id, summary.projectPath)}
       >
-        <span>{title}</span>
+        <span className="k-mem__session-title">{title}</span>
         <Icon icon={ArrowUpRight01Icon} size={12} />
       </button>
     </>

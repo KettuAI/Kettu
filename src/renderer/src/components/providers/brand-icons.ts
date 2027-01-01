@@ -47,6 +47,7 @@ const BRAND_ICON_KEYS = [
   'groq',
   'hailuo',
   'hrouter',
+  'hualong',
   'huawei',
   'huggingface',
   'hunyuan',
@@ -104,6 +105,7 @@ const BRAND_ICON_KEYS = [
   'ppio',
   'qianfan',
   'qiniu',
+  'qunaapi',
   'qwen',
   'recraft',
   'reka',
@@ -171,6 +173,10 @@ const BRAND_ALIASES: Readonly<Record<string, string>> = {
   allenai: 'ai2',
   amazon: 'bedrock',
   antgroup: 'ling',
+  'anwenapi-com': 'codecat',
+  anwenmao: 'codecat',
+  'anwenmao-api': 'codecat',
+  'anwenmao-com': 'codecat',
   'apophiscode-com': 'apophiscode',
   'arcee-ai': 'arcee',
   'ark-coding': 'ark',
@@ -213,6 +219,9 @@ const BRAND_ALIASES: Readonly<Record<string, string>> = {
   'google-vertex': 'vertex',
   hf: 'huggingface',
   'hrouter-net': 'hrouter',
+  'hualong-ai': 'hualong',
+  'hualong-ai-com': 'hualong',
+  hualongai: 'hualong',
   huaweicloud: 'huawei',
   'hugging-face': 'huggingface',
   'ibm-granite': 'ibm',
@@ -253,6 +262,8 @@ const BRAND_ALIASES: Readonly<Record<string, string>> = {
   'one-api': 'newapi',
   oneapi: 'newapi',
   'openai-codex': 'codex',
+  'quna-api': 'qunaapi',
+  'qunaapi-com': 'qunaapi',
   'qwen-cn': 'qwen',
   'qwen-code': 'qwen',
   'qwen-token-plan': 'qwen',
@@ -498,6 +509,7 @@ const AGGREGATOR_BRAND_KEYS = new Set([
   'fireworks',
   'github',
   'groq',
+  'hualong',
   'hyperbolic',
   'infistar',
   'leptonai',
@@ -516,6 +528,7 @@ const AGGREGATOR_BRAND_KEYS = new Set([
   'ppio',
   'qiniu',
   'qoder',
+  'qunaapi',
   'replicate',
   'sambanova',
   'siliconflow',
@@ -529,32 +542,59 @@ const AGGREGATOR_BRAND_KEYS = new Set([
   'zenmux',
 ])
 
-export function brandKeyForModelFamily(nameOrId: string): string | null {
-  const trimmed = nameOrId.trim()
-  if (!trimmed) return null
-  const slash = trimmed.indexOf('/')
-  const leaf = (slash >= 0 ? trimmed.slice(trimmed.lastIndexOf('/') + 1) : trimmed).replace(
-    /^(?:us|eu|apac|global|au|jp)\./i,
-    '',
-  )
-
-  const dot = leaf.indexOf('.')
+function brandKeyForLeaf(leaf: string): string | null {
+  const stripped = leaf.replace(/^(?:us|eu|apac|global|au|jp)\./i, '')
+  const dot = stripped.indexOf('.')
   if (dot > 0) {
-    const dotVendor = resolveBrandKey(leaf.slice(0, dot))
+    const dotVendor = resolveBrandKey(stripped.slice(0, dot))
     if (dotVendor) {
-      const afterDot = leaf.slice(dot + 1)
+      const afterDot = stripped.slice(dot + 1)
       const byModel = MODEL_FAMILY_BRANDS.find(([re]) => re.test(afterDot))
       if (byModel) return byModel[1]
       if (!AGGREGATOR_BRAND_KEYS.has(dotVendor)) return dotVendor
     }
   }
+  const match = MODEL_FAMILY_BRANDS.find(([re]) => re.test(stripped))
+  return match ? match[1] : null
+}
 
-  const match = MODEL_FAMILY_BRANDS.find(([re]) => re.test(leaf))
-  if (match) return match[1]
+function nonAggregatorBrandKey(raw: string): string | null {
+  const direct = resolveBrandKey(raw)
+  if (direct) return AGGREGATOR_BRAND_KEYS.has(direct) ? null : direct
+  let colon = raw.indexOf(':')
+  while (colon > 0 && colon < raw.length - 1) {
+    const after = resolveBrandKey(raw.slice(colon + 1))
+    if (after) return AGGREGATOR_BRAND_KEYS.has(after) ? null : after
+    colon = raw.indexOf(':', colon + 1)
+  }
+  return null
+}
+
+export function brandKeyForModelFamily(nameOrId: string): string | null {
+  const trimmed = nameOrId.trim()
+  if (!trimmed) return null
+  const slash = trimmed.indexOf('/')
+  const leaf = slash >= 0 ? trimmed.slice(trimmed.lastIndexOf('/') + 1) : trimmed
+
+  const direct = brandKeyForLeaf(leaf)
+  if (direct) return direct
+
+  // Strip relay/channel routing prefixes like `cn:deepseek-v4.1-flash` or `vip:us:claude-opus-4-6`.
+  let colon = leaf.indexOf(':')
+  while (colon > 0 && colon < leaf.length - 1) {
+    const byAfter = brandKeyForLeaf(leaf.slice(colon + 1))
+    if (byAfter) return byAfter
+    colon = leaf.indexOf(':', colon + 1)
+  }
+  const firstColon = leaf.indexOf(':')
+  if (firstColon > 0 && firstColon < leaf.length - 1) {
+    const colonVendor = nonAggregatorBrandKey(leaf.slice(0, firstColon))
+    if (colonVendor) return colonVendor
+  }
 
   if (slash > 0) {
-    const prefix = resolveBrandKey(trimmed.slice(0, slash))
-    if (prefix && !AGGREGATOR_BRAND_KEYS.has(prefix)) return prefix
+    const prefix = nonAggregatorBrandKey(trimmed.slice(0, slash))
+    if (prefix) return prefix
   }
   return null
 }

@@ -9,6 +9,9 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.ui-ss-select.k-select > .k-select__value--placeholder {
+  color: var(--muted);
+}
 /* A model with its effort or where it comes from: the field takes more room, and the name is cut
    last. The parts stand in the order the user gave them. */
 .ui-ss-select.k-select:not(.k-select--full):has(> :is(.kmp-prov, .k-select__effort)) {

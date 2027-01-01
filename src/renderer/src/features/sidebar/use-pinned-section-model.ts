@@ -36,10 +36,6 @@ import {
 import {
   hostOfSession,
   hostsWithNoProjectSessions,
-  pinnedSummaries,
-  pinnedTree,
-  sideChatsForSummaries,
-  sortedSidebarRows,
   useSessionsStore,
   type SidebarRow,
 } from '@renderer/stores/sessions'
@@ -51,6 +47,7 @@ import {
   useBotFoldStates,
   type BotFoldState,
 } from './bot-group-hooks'
+import { pinnedLiveTree, useLiveRows, type LiveTree } from './live-rows'
 import { usePinDragStore } from './pin-drag-drop'
 import type { SidebarStatusMatches } from './use-sidebar-status-matches'
 
@@ -70,6 +67,8 @@ export interface PinnedSectionModel {
   projectGroups: PinnedProjectGroupRow[]
   folders: PinnedFolder[]
   rows: SidebarRow[]
+  /** Where the rows take their sessions from as they are now. */
+  live: LiveTree
   count: number
   /** Strongest status across all pinned items, for the folded header. */
   foldedState: BotFoldState | null
@@ -309,22 +308,15 @@ export function usePinnedSectionModel({
   ])
 
   // ── 3. Sessions & tasks block ──
-  const summaries = useSessionsStore(useShallow((s) => pinnedSummaries(s.byId)))
-  const sideChats = useSessionsStore(
-    useShallow((s) => sideChatsForSummaries(s.byId, pinnedSummaries(s.byId))),
-  )
-  const tree = useMemo(() => {
+  const live = useMemo(() => {
     const scopeMatch = hasHostLayer ? isSidebarPinned : isGloballyPinned
-    return pinnedTree(
-      Object.fromEntries([...summaries, ...sideChats].map((x) => [x.id, x])),
-    ).filter(
-      (node) =>
-        scopeMatch(node.summary) &&
-        hosts.includes(hostOfSession(node.summary)) &&
-        !isSessionInArchivedProject(node.summary, allProjects),
+    return pinnedLiveTree(
+      (session) =>
+        scopeMatch(session) &&
+        hosts.includes(hostOfSession(session)) &&
+        !isSessionInArchivedProject(session, allProjects),
     )
-  }, [summaries, sideChats, hasHostLayer, hosts, allProjects])
-
+  }, [hasHostLayer, hosts, allProjects])
   const tasks = useTasksStore(
     useShallow((s) => {
       const scopeMatch = hasHostLayer ? isSidebarPinned : isGloballyPinned
@@ -337,8 +329,12 @@ export function usePinnedSectionModel({
     }),
   )
 
+  const { rows: ordered } = useLiveRows(live, tasks, {
+    mode: sessSortMode,
+    custom: sessOrder,
+    unlisted: 'bottom',
+  })
   const rows = useMemo(() => {
-    const ordered = sortedSidebarRows(tree, tasks, sessSortMode, sessOrder, 'bottom')
     if (!hasStatusFilters) return ordered
     return filterSidebarRowsByStatus(ordered, sessionStatusFilters, {
       away: (row) => {
@@ -351,7 +347,7 @@ export function usePinnedSectionModel({
         return h !== null && awaySet.has(h)
       },
     })
-  }, [tree, tasks, sessSortMode, sessOrder, hasStatusFilters, sessionStatusFilters, awaySet])
+  }, [ordered, hasStatusFilters, sessionStatusFilters, awaySet])
 
   // ── Strongest folded status across pinned Bots, sessions, and tasks ──
   const allPinnedBotEntries = useMemo(() => {
@@ -409,6 +405,7 @@ export function usePinnedSectionModel({
     projectGroups,
     folders,
     rows,
+    live,
     count,
     foldedState,
     showDropSlot,

@@ -1,4 +1,5 @@
 import type { AtLimitRule, AtLimitSettings } from './at-limit'
+import { normalizeProxyCredential } from './proxy-text'
 import type { BrowserEngineMode, BrowserIdleDetachMode } from './browser'
 import type { ComputerUseSettings } from './computer-use'
 import {
@@ -10,11 +11,7 @@ import {
 import { DEFAULT_CLI_SETTINGS, type CliAgentsSettings, type CliSettings } from './cli-agents'
 import { DEFAULT_EXTERNAL_MCP_SETTINGS, type ExternalMcpSettings } from './external-mcp'
 import { AUTOFIX_MAX_FAILURES } from './autofix'
-import {
-  AGY_AUTO_COMPACT_DEFAULT_PERCENT,
-  AGY_AUTO_COMPACT_SPEC,
-  inCompactRange,
-} from './auto-compact'
+import { AGY_AUTO_COMPACT_SPEC, inCompactRange } from './auto-compact'
 import { DEFAULT_BOT_GLOBAL_SETTINGS, type BotGlobalSettings } from './bots'
 import type { IdleArchiveDays } from './idle-archive'
 import {
@@ -213,6 +210,15 @@ export type AutoExpandTools = (typeof AUTO_EXPAND_TOOLS)[number]
 export const AUTO_EXPAND_DEPTHS = ['groups', 'details', 'full'] as const
 export type AutoExpandDepth = (typeof AUTO_EXPAND_DEPTHS)[number]
 
+/** How a round of several questions is shown: one at a time or all at once. */
+export const QUESTION_LAYOUTS = ['steps', 'all'] as const
+export type QuestionLayout = (typeof QUESTION_LAYOUTS)[number]
+
+/** Returns a valid question layout, falling back to the default for missing or unknown values. */
+export function questionLayoutOf(value: unknown): QuestionLayout {
+  return value === 'all' ? 'all' : 'steps'
+}
+
 /** Whether thinking blocks in a thread start collapsed or expanded. */
 export const THOUGHT_EXPAND_MODES = ['collapsed', 'expanded'] as const
 export type ThoughtExpandMode = (typeof THOUGHT_EXPAND_MODES)[number]
@@ -338,6 +344,8 @@ export interface SettingsFile {
   startedSessionsLimitsVersion?: 1
   /** Set once Usage on this computer was turned on for a file from when it defaulted to off. */
   usageLogsVersion?: 1
+  /** Set once closing the side panel with its last tab was turned on for a file from when it defaulted to off. */
+  closeSidePanelWithLastTabVersion?: 1
   /** The changes of a project's folder the settings have followed, by id. */
   projectMoves?: string[]
   initialSetup: InitialSetup
@@ -396,6 +404,7 @@ export interface SettingsFile {
     outlineSummaries: boolean // a small model titles the outline's messages
     promptCacheExpiryNotice: boolean // warn above the composer when starting a message on an expired prompt cache
     promptCacheDropNotice: boolean // warn after a turn when measured prompt cache hits drop sharply
+    questionLayout: QuestionLayout // show several questions one at a time or all at once
     guidedQuestions: boolean // single-select advances questions and multi-question cards open a review step
     autoHideFloatingBoard: boolean // temporarily collapse the floating board rail while the right side panel is open
     restorePromptOnCancel: boolean // restore the last sent prompt into the composer when stopping a turn
@@ -410,6 +419,8 @@ export interface SettingsFile {
     alwaysOpenIn: Record<string, LinkDestination>
     autoTranslateThoughts: boolean // translate each finished thought that is not in the app's language
     webLinkPreviews: boolean // automatically fetch Open Graph previews for public web links in replies
+    // Whole hosts whose pictures in replies load by themselves. Only the user adds one.
+    autoLoadImagesFrom: string[]
   }
   browser: {
     defaultEngine: BrowserEngineMode // built-in by default; sessions may switch on demand
@@ -498,7 +509,7 @@ export interface SettingsFile {
   // configDir: 历史遗留的默认 Agent 自定义配置目录。
   // autoUpdate: 设为 false 时不再自动跟随 Registry 更新内置安装。
   // permissionModes: when true, inject Kettu-managed permission modes into interactive Pi sessions (off by default).
-  // autoCompactThreshold: Antigravity only — context share (%) at which Kettu sends `/compact` while idle, or false to disable (defaults to 85 when omitted).
+  // autoCompactThreshold: Antigravity only — optional context share (%) at which Kettu sends `/compact` after a turn (off by default when omitted or false).
   agents: Partial<
     Record<
       HarnessId,
@@ -1336,13 +1347,16 @@ export function checkCustomProxyUrl(raw: string): CustomProxyUrlIssue | null {
 }
 
 /**
- * Normalizes a custom proxy URL for storage by trimming whitespace and removing a single trailing
- * slash when the URL is otherwise valid.
+ * Normalizes valid custom proxy URLs by trimming whitespace, escaping literal credential percents,
+ * and removing a single trailing slash.
  */
 export function normalizeCustomProxyUrl(raw: string): string {
   const trimmed = raw.trim()
   if (checkCustomProxyUrl(trimmed) !== null) return trimmed
-  return trimmed.endsWith('/') ? trimmed.slice(0, -1) : trimmed
+  const normalized = trimmed.replace(/\/\/([^/?#\\]*@)/, (_, auth: string) => {
+    return `//${normalizeProxyCredential(auth)}`
+  })
+  return normalized.endsWith('/') ? normalized.slice(0, -1) : normalized
 }
 
 /**
@@ -1454,6 +1468,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   remoteDirectVersion: 1,
   startedSessionsLimitsVersion: 1,
   usageLogsVersion: 1,
+  closeSidePanelWithLastTabVersion: 1,
   initialSetup: { done: false },
   general: {
     language: 'system',
@@ -1494,6 +1509,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     outlineSummaries: true,
     promptCacheExpiryNotice: true,
     promptCacheDropNotice: false,
+    questionLayout: 'steps',
     guidedQuestions: false,
     autoHideFloatingBoard: true,
     restorePromptOnCancel: false,
@@ -1507,6 +1523,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     alwaysOpenIn: {},
     autoTranslateThoughts: false,
     webLinkPreviews: true,
+    autoLoadImagesFrom: [],
   },
   browser: {
     defaultEngine: 'builtin',
@@ -1548,7 +1565,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     sidebarHover: true,
     sidebarAutoFollow: true,
     sidebarActivityTime: true,
-    closeSidePanelWithLastTab: false,
+    closeSidePanelWithLastTab: true,
     sidebarArrangement: 'byHost',
     projectSort: 'manual',
     thisComputerName: 'thisComputer',
@@ -1945,17 +1962,16 @@ export function piPermissionModesEnabled(
 
 /**
  * Context-window share (%) at which Kettu automatically sends `/compact` after a completed
- * Antigravity turn. Returns `null` when explicitly disabled (`false`), or the default `85` when
- * omitted.
+ * Antigravity turn. Returns `null` (off) when omitted or `false`, because Antigravity manages
+ * auto-compaction natively, or the configured whole percent (`10..100`) when opted in.
  */
 export function antigravityAutoCompactThreshold(
   settings:
     Partial<Pick<SettingsFile, 'agents'>> | Partial<Pick<HostSettings, 'agents'>> | undefined,
 ): number | null {
   const raw = settings?.agents?.antigravity?.autoCompactThreshold
-  if (raw === false) return null
   if (typeof raw === 'number' && inCompactRange(AGY_AUTO_COMPACT_SPEC, raw)) return raw
-  return AGY_AUTO_COMPACT_DEFAULT_PERCENT
+  return null
 }
 
 /** The part of the settings the terminal host receives. */

@@ -6,6 +6,7 @@ import { readdir } from 'node:fs/promises'
 import path from 'node:path'
 import type { FileAccessReopenFile, FileAccessStatus } from '@shared/file-access'
 import type { HostToMain } from '@shared/host-control'
+import { writePerfRecord } from '@shared/log/process-log'
 import type { Platform } from '@shared/platform'
 import type { ProjectFolderChangeResult, ProjectFolderMove } from '@shared/project-move'
 import type { UpdateResumeFile } from '@shared/update-resume'
@@ -114,11 +115,20 @@ export async function snapshotDirEntries(dir: string): Promise<string[]> {
   }
 }
 
+let codeReadAt: number | null = null
+
+/** Notes that the process has read its own code, after which it waits for its first message. */
+export function noteCodeRead(): void {
+  codeReadAt ??= Math.round(process.uptime() * 1000)
+}
+
 export class StartupRunner {
   readonly timings: StartupTimings
   private readonly now: () => number
   private readonly startedAt: number
   private readonly steps: StartupStepRecord[] = []
+  /** What every step took, also the quick ones of a phase, which the summary leaves out. */
+  private readonly took: Record<string, number> = {}
 
   constructor(private readonly options: StartupRunnerOptions) {
     this.timings = {
@@ -164,6 +174,14 @@ export class StartupRunner {
     }
   }
 
+  /** Measures a step that waits for nothing. */
+  measureSync<T>(step: string, fn: () => T): T {
+    const began = this.now()
+    const value = fn()
+    this.record(safeStepName(step), this.elapsed(began), 'ok')
+    return value
+  }
+
   /**
    * Measures a parallel sub-step inside a broader startup phase. Only adds an entry to the
    * summary when slow or failing so the ready log stays compact while still pinpointing bottlenecks.
@@ -174,6 +192,7 @@ export class StartupRunner {
     try {
       const value = await fn()
       const ms = this.elapsed(began)
+      this.took[name] = ms
       if (ms >= this.timings.slowStepWarnMs) this.record(name, ms, 'ok')
       return value
     } catch (error) {
@@ -302,6 +321,15 @@ export class StartupRunner {
     )
     const line = `Startup ready in ${totalMs} ms (${parts.join(', ')})`
     this.options.log('info', line)
+    const beganAt = Math.max(0, Math.round(process.uptime() * 1000) - totalMs)
+    const loadMs = Math.min(codeReadAt ?? beganAt, beganAt)
+    writePerfRecord('agent-host', 'startup', {
+      // The process first reads its own code, then waits for what the steps go by.
+      loadMs,
+      waitMs: beganAt - loadMs,
+      totalMs,
+      took: { ...this.took },
+    })
     return line
   }
 
@@ -317,6 +345,7 @@ export class StartupRunner {
     error?: unknown,
   ): void {
     this.steps.push({ step, ms, outcome })
+    this.took[step] = ms
     if (outcome === 'timeout') {
       this.options.log(
         'warn',
@@ -636,10 +665,10 @@ export function loadStartupStores(
       startup.run('store.scratch', loaders.scratchReady, { quick: true, emitProgress: false }),
       startup.subStep('store.projects', loaders.projects),
       startup.subStep('store.sessions', loaders.sessions),
-      loaders.remembered(),
-      loaders.updates(),
-      loaders.registryListing(),
-      loaders.harnessManifest(),
+      startup.subStep('store.agents', loaders.remembered),
+      startup.subStep('store.agent-updates', loaders.updates),
+      startup.subStep('store.registry', loaders.registryListing),
+      startup.subStep('store.harness-manifest', loaders.harnessManifest),
       startup
         .bounded(
           'store.update-resume',
@@ -651,23 +680,23 @@ export function loadStartupStores(
           },
         )
         .then((result) => result.value),
-      loaders.agentProviders(),
-      loaders.trees(),
-      loaders.agentOptions(),
-      loaders.gateways(),
-      loaders.preparedRecords(),
-      loaders.mcpAnswers(),
-      loaders.mcpToolChanges(),
+      startup.subStep('store.agent-providers', loaders.agentProviders),
+      startup.subStep('store.process-trees', loaders.trees),
+      startup.subStep('store.agent-options', loaders.agentOptions),
+      startup.subStep('store.gateways', loaders.gateways),
+      startup.subStep('store.prepared', loaders.preparedRecords),
+      startup.subStep('store.mcp-answers', loaders.mcpAnswers),
+      startup.subStep('store.mcp-tool-changes', loaders.mcpToolChanges),
       startup.run('store.bridge', loaders.findBridge, { quick: true, emitProgress: false }),
-      loaders.attachments(),
+      startup.subStep('store.attachments', loaders.attachments),
       startup.subStep('store.artifact-service', loaders.artifactService),
       startup.subStep('store.routines', loaders.routines),
-      loaders.memory(),
-      loaders.workflowLibrary(),
+      startup.subStep('store.memory', loaders.memory),
+      startup.subStep('store.workflows', loaders.workflowLibrary),
       startup.subStep('store.plugins', loaders.plugins),
-      loaders.workflowSuggestions(),
+      startup.subStep('store.workflow-suggestions', loaders.workflowSuggestions),
       startup.subStep('store.providers', loaders.providerLibrary),
-      loaders.agentInbox(),
+      startup.subStep('store.agent-inbox', loaders.agentInbox),
     ])
     return { remembered, updates, listing, manifest, pendingUpdateResume, loadedAgentProviders }
   })

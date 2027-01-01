@@ -7,7 +7,7 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
-import type { SessionSummary } from '@shared/agent-host'
+import { effectiveContextWindow } from '@shared/context'
 import {
   assignSwarmMemberColors,
   swarmMemberColorOf,
@@ -32,11 +32,14 @@ import { ModelParts, ModelWords } from '@renderer/features/agents/model-words'
 import { backToSession, botOfChatSession } from '@renderer/features/bots/open-bot-chat'
 import { TrayStyles } from '@renderer/features/session/composer/affect-styles'
 import { ContextButton } from '@renderer/features/session/composer/usage'
+import type { SessionHead } from '@renderer/features/session/session-head'
 import { AgentWorktreeLine } from '@renderer/features/session/worktree/worktree-tag'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { openBotSwarm } from '@renderer/stores/bot-panel'
 import { cn } from '@renderer/lib/utils'
+import type { SteadySummary } from '@renderer/stores/session-nodes'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
+import { useThreadsStore } from '@renderer/stores/threads'
 import { toggleSidePane, useViewStore } from '@renderer/stores/view'
 import { SwarmMemberAvatar } from './swarm-avatar'
 import { useSwarmContext } from './use-swarm'
@@ -215,8 +218,8 @@ export function SwarmWorkerKilledBar({
   session,
   swarmMember,
 }: {
-  summary: SessionSummary
-  session: SessionView | undefined
+  summary: SteadySummary
+  session: SessionHead | undefined
   swarmMember: SwarmMemberInfo
 }) {
   const { t } = useTranslation('session')
@@ -229,7 +232,8 @@ export function SwarmWorkerKilledBar({
     swarmMember.coordinatorSessionId,
     swarmMember.model ?? session?.subagent?.model,
   )
-  const usage = session?.usage && session.usage.size > 0 ? session.usage : null
+  const used = useThreadsStore((s) => s.replicas[summary.id]?.state?.session.usage)
+  const usage = used && effectiveContextWindow(used) > 0 ? used : null
   const hostId = hostOfSession(summary)
 
   return (

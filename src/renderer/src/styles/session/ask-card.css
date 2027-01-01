@@ -1,0 +1,762 @@
+/* Shared question card for agent questions (stepped and all-at-once), permission option asks,
+   and `ui ask` reply cards. All colors come from tokens so light, dark, and themes follow. */
+
+.ks-ask {
+  position: relative;
+  border-radius: var(--radius-card);
+  background: var(--bg-surface);
+  box-shadow:
+    0 0 0 var(--hairline) var(--border-default),
+    var(--elevation-card);
+  font-family: var(--font-sans);
+  font-size: var(--ui-size);
+  line-height: calc(20px * var(--ui-scale));
+  color: var(--text-primary);
+  text-align: start;
+  container-type: inline-size;
+  outline: 0;
+}
+[data-theme='dark'] .ks-ask {
+  box-shadow: 0 0 0 var(--hairline) var(--border-default);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .ks-ask {
+    box-shadow: 0 0 0 var(--hairline) var(--border-default);
+  }
+}
+:where(.ks-ask button) {
+  font: inherit;
+  color: inherit;
+}
+.ks-ask :is(button, textarea, input) {
+  outline: 0;
+}
+.ks-ask button:focus-visible {
+  box-shadow: 0 0 0 var(--border-width-focus) var(--focus-ring-color);
+}
+.ks-ask__row:focus-visible {
+  box-shadow:
+    inset 0 0 0 var(--hairline) var(--border-strong),
+    0 0 0 var(--border-width-focus) var(--focus-ring-color);
+}
+
+/* Reply cards of kind `ask` use `.ks-ask` as their sole frame when open. */
+.rc[data-card='ask'][data-framed]:not([data-folded]) {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+/* Header: who asks (or the reply card title) on the left, progress once on the right. */
+.ks-ask__head {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+  min-height: calc(44px * var(--ui-scale));
+  padding: 4px 14px 0 16px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.ks-ask__mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+}
+.ks-ask__who {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ks-ask__spacer {
+  flex: 1;
+}
+.ks-ask__count {
+  flex: none;
+  min-width: 26px;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ks-ask__seg {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-inline-end: 2px;
+}
+.ks-ask__seg button {
+  position: relative;
+  flex: 0 1 24px;
+  width: 24px;
+  min-width: 10px;
+  height: 24px;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.ks-ask__seg button:disabled {
+  cursor: default;
+}
+.ks-ask__seg button::after {
+  content: '';
+  position: absolute;
+  inset-inline: 2px;
+  top: 10.5px;
+  height: 3px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--text-primary) 14%, transparent);
+  transition:
+    background-color var(--duration-frame-rise) ease,
+    transform var(--duration-frame-rise) var(--ease);
+}
+.ks-ask__seg button[data-given]::after {
+  background: color-mix(in srgb, var(--text-primary) 42%, transparent);
+}
+.ks-ask__seg button[aria-current]::after {
+  background: var(--thread-ink);
+}
+.ks-ask__seg button:not([aria-current], :disabled):hover::after {
+  background: color-mix(in srgb, var(--text-primary) 58%, transparent);
+}
+
+/* Body & stepped height animation clip. */
+.ks-ask__clip {
+  overflow: hidden;
+}
+.ks-ask--all .ks-ask__clip {
+  overflow: visible;
+}
+.ks-ask__body {
+  padding: 2px 16px 0;
+}
+.ks-ask--all .ks-ask__body {
+  padding-bottom: 16px;
+}
+.ks-ask__title {
+  display: block;
+  margin: 0;
+  padding: 0;
+  font-size: calc(15px * var(--type-scale-heading) * var(--ui-scale));
+  line-height: calc(23px * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  color: var(--thread-ink);
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+.ks-ask--all .ks-ask__title {
+  font-size: calc(14px * var(--type-scale-heading) * var(--ui-scale));
+  line-height: calc(21px * var(--ui-scale));
+}
+.ks-ask__title small {
+  margin-inline-start: 8px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  font-weight: var(--weight-normal);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.ks-ask__detail {
+  margin: 4px 0 0;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-secondary);
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+.ks-ask__pre {
+  max-height: min(240px * var(--ui-scale), 32vh);
+  margin: 9px 0 2px;
+  padding: 9px 12px;
+  overflow-y: auto;
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: var(--bg-code-block);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(19px * var(--ui-scale));
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Option rows: one gliding hover fill behind outlined boxes, nothing changes size. */
+.ks-ask__rows {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
+  display: grid;
+  gap: calc(6px * var(--spacing-scale));
+  margin-top: 11px;
+}
+.ks-ask__row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) calc(20px * var(--ui-scale));
+  column-gap: 14px;
+  align-items: center;
+  width: 100%;
+  min-height: calc(42px * var(--ui-scale));
+  padding: 10px 12px 10px 14px;
+  border-radius: calc(var(--radius) * 1.5);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
+  text-align: start;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-sm) ease,
+    box-shadow var(--duration-sm) ease;
+}
+.ks-ask__row:disabled {
+  cursor: default;
+}
+.ks-ask__row:not(:disabled):hover {
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-strong);
+}
+.ks-ask__text {
+  display: block;
+  min-width: 0;
+}
+.ks-ask__label {
+  display: block;
+  font-size: calc(13.5px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
+  color: var(--thread-ink);
+  overflow-wrap: anywhere;
+}
+.ks-ask__tag {
+  font-style: normal;
+  font-size: calc(12px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--text-tertiary);
+  margin-inline-start: 5px;
+  white-space: nowrap;
+}
+.ks-ask__desc {
+  display: block;
+  margin-top: 1px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-tertiary);
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+/* Picked option or filled own-answer row: inset 1.5px ring and light blue tint, zero size shift. */
+:is(.ks-ask__row[aria-checked='true'], .ks-ask__row[data-picked]) {
+  background: light-dark(
+    color-mix(in srgb, var(--control-on) 4%, var(--bg-surface)),
+    color-mix(in srgb, var(--control-on) 12%, var(--bg-surface))
+  );
+  box-shadow: inset 0 0 0 var(--border-width-strong) var(--control-on);
+}
+:is(.ks-ask__row[aria-checked='true'], .ks-ask__row[data-picked]):not(:disabled):hover {
+  box-shadow: inset 0 0 0 var(--border-width-strong) var(--control-on);
+}
+
+/* End mark: round for single choice, rounded square for multi-select; holds key digit until picked. */
+.ks-ask__end {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: calc(20px * var(--ui-scale));
+  height: calc(20px * var(--ui-scale));
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-strong);
+  color: var(--text-tertiary);
+  font-size: calc(11px * var(--type-scale-caption) * var(--ui-scale));
+  font-variant-numeric: tabular-nums;
+  transition:
+    background-color var(--duration-sm) ease,
+    box-shadow var(--duration-sm) ease;
+}
+.ks-ask__rows[data-many] .ks-ask__end {
+  border-radius: var(--radius);
+}
+.ks-ask__end > * {
+  grid-area: 1 / 1;
+  transition:
+    opacity var(--duration-sm) ease,
+    transform var(--duration-slow) var(--ease);
+}
+.ks-ask__end kbd {
+  font-family: var(--font-sans);
+  line-height: 1;
+}
+.ks-ask__end svg {
+  color: light-dark(var(--on-fill), var(--night));
+  opacity: 0;
+  transform: scale(0.5);
+}
+:is(.ks-ask__row[aria-checked='true'], .ks-ask__row[data-picked]) .ks-ask__end {
+  background: var(--control-on);
+  box-shadow: none;
+}
+:is(.ks-ask__row[aria-checked='true'], .ks-ask__row[data-picked]) .ks-ask__end svg {
+  opacity: 1;
+  transform: none;
+}
+:is(.ks-ask__row[aria-checked='true'], .ks-ask__row[data-picked]) .ks-ask__end kbd {
+  opacity: 0;
+  transform: scale(0.5);
+}
+
+/* Own-answer row: visually a text field set apart with a pencil (or lock) and no circle/square ring. */
+.ks-ask__own {
+  grid-template-columns: 16px minmax(0, 1fr) calc(20px * var(--ui-scale));
+  column-gap: 9px;
+  margin-top: 4px;
+  padding-inline-start: 13px;
+  background: color-mix(in srgb, var(--bg-code-block) 42%, var(--bg-surface));
+  cursor: text;
+}
+.ks-ask__own:not([data-picked]) .ks-ask__end {
+  box-shadow: none;
+}
+.ks-ask__own-icon {
+  display: inline-flex;
+  align-self: start;
+  margin-top: 2px;
+  color: var(--icon-default);
+  transition: color var(--duration-sm) ease;
+}
+.ks-ask__own .ks-ask__end {
+  align-self: start;
+}
+.ks-ask__own :is(textarea, input) {
+  display: block;
+  width: 100%;
+  min-height: calc(20px * var(--ui-scale));
+  max-height: calc(140px * var(--ui-scale));
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  resize: none;
+  field-sizing: content;
+  font-family: var(--font-sans);
+  font-size: calc(13.5px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
+  color: var(--thread-ink);
+  caret-color: var(--control-on);
+}
+.ks-ask__own ::placeholder {
+  color: var(--text-tertiary);
+  opacity: 1;
+}
+.ks-ask__own:focus-within {
+  background: light-dark(var(--bg-surface), var(--bg-app));
+  box-shadow: inset 0 0 0 var(--border-width-strong) var(--control-on);
+}
+.ks-ask__own:focus-within:hover {
+  box-shadow: inset 0 0 0 var(--border-width-strong) var(--control-on);
+}
+.ks-ask__own:is(:focus-within, [data-picked]) .ks-ask__own-icon {
+  color: var(--control-on);
+}
+.ks-ask__own--only {
+  grid-template-columns: 16px minmax(0, 1fr);
+  margin-top: 0;
+}
+.ks-ask__tip {
+  margin: 8px 0 0;
+  font-size: calc(12px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+
+/* Review step (when auto-advance is enabled). */
+.ks-ask__review .ks-ask__row {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.ks-ask__review .ks-ask__desc {
+  margin: 0 0 1px;
+}
+.ks-ask__review .ks-ask__label {
+  font-weight: var(--weight-medium);
+  color: var(--thread-ink);
+  white-space: pre-wrap;
+}
+.ks-ask__review .ks-ask__label--quiet {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: var(--weight-normal);
+  color: var(--text-tertiary);
+}
+.ks-ask__edit {
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--text-tertiary);
+  transition: color var(--duration-xs) ease;
+}
+.ks-ask__review .ks-ask__row:hover .ks-ask__edit {
+  color: var(--thread-ink);
+}
+
+/* All-at-once layout: sections separated by subtle hairlines and sticky bottom footer. */
+.ks-ask__q + .ks-ask__q {
+  margin-top: 18px;
+  padding-top: 17px;
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+
+/* Reply card all-at-once chips: fixed width on toggle, check slides in on the left. */
+.ks-ask__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 9px;
+}
+.ks-ask__chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-height: calc(30px * var(--ui-scale));
+  padding: 4px 17px;
+  border-radius: calc(var(--radius) * 4 / 3);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
+  line-height: calc(20px * var(--ui-scale));
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-xs) ease,
+    box-shadow var(--duration-xs) ease;
+}
+.ks-ask__chip:disabled {
+  cursor: default;
+}
+.ks-ask__chip:not(:disabled):hover {
+  background: var(--bg-hover);
+}
+.ks-ask__chip-check {
+  position: absolute;
+  inset-inline-start: 8px;
+  display: inline-flex;
+  color: var(--control-on);
+  opacity: 0;
+  transform: scale(0.6);
+  transition:
+    opacity var(--duration-sm) ease,
+    transform var(--duration-slow) var(--ease);
+}
+.ks-ask__chip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: transform var(--duration-slow) var(--ease);
+}
+.ks-ask__chip[aria-checked='true'] {
+  background: light-dark(
+    color-mix(in srgb, var(--control-on) 4%, var(--bg-surface)),
+    color-mix(in srgb, var(--control-on) 12%, var(--bg-surface))
+  );
+  box-shadow: inset 0 0 0 var(--border-width-strong) var(--control-on);
+  color: var(--thread-ink);
+}
+.ks-ask__chip[aria-checked='true']:not(:disabled):hover {
+  background: light-dark(
+    color-mix(in srgb, var(--control-on) 4%, var(--bg-surface)),
+    color-mix(in srgb, var(--control-on) 12%, var(--bg-surface))
+  );
+}
+.ks-ask__chip[aria-checked='true'] .ks-ask__chip-check {
+  opacity: 1;
+  transform: none;
+}
+.ks-ask__chip[aria-checked='true'] .ks-ask__chip-text {
+  transform: translateX(7px);
+}
+.ks-ask__chip--other {
+  gap: 6px;
+  padding: 4px 13px 4px 10px;
+  color: var(--text-secondary);
+}
+.ks-ask__chip--other svg {
+  flex: none;
+  color: var(--icon-default);
+}
+input.ks-ask__chip {
+  width: calc(210px * var(--ui-scale));
+  height: calc(30px * var(--ui-scale));
+  padding: 0 12px;
+  border: 0;
+  background: light-dark(var(--bg-surface), var(--bg-app));
+  box-shadow: inset 0 0 0 var(--border-width-strong) var(--control-on);
+  font-family: var(--font-sans);
+  font-size: var(--ui-size);
+  color: var(--thread-ink);
+  cursor: text;
+}
+input.ks-ask__chip::placeholder {
+  color: var(--text-tertiary);
+  opacity: 1;
+}
+
+/* Inline submit error banner. */
+.ks-ask__err {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 16px;
+  padding-top: 11px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.ks-ask__err svg {
+  flex: none;
+  color: var(--danger);
+}
+.ks-ask__err b {
+  font-weight: var(--weight-medium);
+  color: var(--danger);
+}
+
+/* Footer: buttons stay in place from question to question; sticky in all-at-once mode. */
+.ks-ask__foot {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: calc(58px * var(--ui-scale));
+  padding: 0 16px;
+}
+.ks-ask--all .ks-ask__foot {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  height: calc(54px * var(--ui-scale));
+  border-top: var(--hairline) solid var(--border-subtle);
+  border-radius: 0 0 var(--radius-card) var(--radius-card);
+  background: var(--bg-surface);
+}
+.ks-ask__ghost {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  height: calc(30px * var(--ui-scale));
+  padding: 0 10px;
+  border-radius: calc(var(--radius) * 4 / 3);
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+.ks-ask__ghost:not(:disabled):hover {
+  background: var(--bg-hover);
+  color: var(--thread-ink);
+}
+.ks-ask__ghost:disabled {
+  opacity: 0.42;
+  cursor: default;
+  pointer-events: none;
+}
+.ks-ask__back {
+  gap: 4px;
+  margin-inline: -8px 6px;
+  padding-inline: 5px 9px;
+}
+.ks-ask__hint {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  overflow: hidden;
+  font-size: calc(12px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ks-ask__hint-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ks-ask__kb {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+}
+.ks-ask__kb kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 4.5px;
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
+  font-family: var(--font-sans);
+  font-size: calc(10.5px * var(--type-scale-caption) * var(--ui-scale));
+  line-height: 1;
+  color: var(--text-secondary);
+}
+.ks-ask__kb-text {
+  margin-inline-start: 3px;
+}
+.ks-ask__primary {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: calc(30px * var(--ui-scale));
+  min-width: calc(88px * var(--ui-scale));
+  margin-inline-start: 4px;
+  padding: 0 9px 0 13px;
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: var(--primary-from);
+  font-weight: var(--weight-medium);
+  color: var(--primary-foreground);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    opacity var(--duration-md) ease,
+    background-color var(--duration-xs) ease;
+}
+.ks-ask__primary:not(:disabled):hover {
+  background: var(--primary-hover-from);
+}
+.ks-ask__primary:disabled {
+  opacity: 0.42;
+  cursor: default;
+  pointer-events: none;
+}
+.ks-ask__enter {
+  position: relative;
+  top: 1px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: 1;
+  opacity: 0.6;
+}
+.ks-ask__spin {
+  animation: ks-ask-spin var(--duration-spin) linear infinite;
+}
+@keyframes ks-ask-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+/* Busy submitting: dim head/body and disable ghost actions while keeping primary width steady. */
+.ks-ask[data-busy] :is(.ks-ask__body, .ks-ask__head) {
+  opacity: 0.55;
+  pointer-events: none;
+}
+.ks-ask[data-busy] .ks-ask__ghost {
+  opacity: 0.42;
+  pointer-events: none;
+}
+
+/* Answered summary: question on the left, answer on the right; single column on narrow widths. */
+.ks-ask-done {
+  min-width: 0;
+  padding: 11px 16px 12px;
+  border-radius: var(--radius-card);
+  background: var(--bg-code-block);
+  font-family: var(--font-sans);
+  font-size: var(--ui-size);
+  line-height: calc(20px * var(--ui-scale));
+  container-type: inline-size;
+}
+.ks-ask-done__head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 7px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  font-weight: var(--weight-normal);
+  color: var(--text-tertiary);
+}
+.ks-ask-done__head svg {
+  flex: none;
+}
+.ks-ask-done__device {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ks-ask-done__list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 7px 24px;
+  margin: 0;
+}
+.ks-ask-done__list dt {
+  min-width: 0;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.ks-ask-done__list dd {
+  min-width: 0;
+  margin: 0;
+  font-weight: var(--weight-medium);
+  color: var(--thread-ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ks-ask-done__list dd.ks-ask-done__quiet {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: var(--weight-normal);
+  color: var(--text-tertiary);
+}
+
+/* Phone width: taller rows and buttons, hide key caps/hints, stack answered summary. */
+@container (max-width: 480px) {
+  .ks-ask__title {
+    font-size: calc(15.5px * var(--type-scale-heading) * var(--ui-scale));
+  }
+  .ks-ask__row {
+    min-height: calc(46px * var(--ui-scale));
+    padding-block: 12px;
+  }
+  .ks-ask__row .ks-ask__end kbd,
+  .ks-ask__hint .ks-ask__kb,
+  .ks-ask__primary .ks-ask__enter {
+    display: none;
+  }
+  .ks-ask__ghost,
+  .ks-ask__primary {
+    height: calc(36px * var(--ui-scale));
+  }
+  .ks-ask__primary {
+    padding-inline: 13px;
+  }
+  .ks-ask-done__list {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+  .ks-ask-done__list dd + dt {
+    margin-top: 9px;
+  }
+}
+
+/* Touch devices: hide keyboard shortcut hints regardless of width. */
+@media (hover: none), (pointer: coarse) {
+  .ks-ask__row .ks-ask__end kbd,
+  .ks-ask__hint .ks-ask__kb,
+  .ks-ask__primary .ks-ask__enter {
+    display: none;
+  }
+}
+
+/* Respect both OS and in-app reduced motion. */
+@media (prefers-reduced-motion: reduce) {
+  .ks-ask,
+  .ks-ask *,
+  .ks-ask *::before,
+  .ks-ask *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+:root[data-reduce-motion='always'] .ks-ask,
+:root[data-reduce-motion='always'] .ks-ask *,
+:root[data-reduce-motion='always'] .ks-ask *::before,
+:root[data-reduce-motion='always'] .ks-ask *::after {
+  animation: none !important;
+  transition: none !important;
+}

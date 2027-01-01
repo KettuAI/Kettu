@@ -81,6 +81,23 @@ afterEach(() => {
   setLocale('en')
 })
 
+it('shows a recent Bot work reply as idle while keeping failures and active work visible', () => {
+  const host = makeHost([
+    makeSession('done', { origin: 'bot_work', attention: 'unread' }),
+    makeSession('chat', { origin: 'bot_main', attention: 'unread' }),
+    makeSession('failed', { origin: 'bot_work', status: 'failed', attention: 'error' }),
+    makeSession('running', { origin: 'bot_work', status: 'running' }),
+    makeSession('starting', { origin: 'bot_work', status: 'starting' }),
+  ])
+  const { view } = buildView([host], NOW)
+  const row = (id: string) => view.rows.find((s) => s.sessionId === id)
+  expect(row('done')).toMatchObject({ group: 'idle', status: 'idle' })
+  expect(row('chat')).toMatchObject({ group: 'finished', status: 'unread' })
+  expect(row('failed')).toMatchObject({ group: 'finished', status: 'failed' })
+  expect(row('running')).toMatchObject({ group: 'running', status: 'running' })
+  expect(row('starting')?.status).toBe('starting')
+})
+
 describe('Dynamic Island buildView for waiting_background sessions (#7220)', () => {
   it('counts a waiting_background session with 5 active sub-agents as running alongside a direct session', () => {
     const sessionA = makeSession('sess-a', {

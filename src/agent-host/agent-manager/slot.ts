@@ -15,13 +15,13 @@ import type {
   ProviderBalance,
   ResetsError,
 } from '@shared/agent-host'
-import type { GrokCliIdentity } from '../vendor-usage/grok'
+import type { GrokCliIdentity, GrokSignIn } from '../vendor-usage/grok'
 import type { AddedAgent } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import type { AgentRun, ExitInfo } from '../agent-process'
 import type { Provider as DshRoute } from '../dsh/credentials'
 import type { ClaudeConfigSnapshot } from '../claude/config-fingerprint'
-import type { CodexCatalogSnapshot } from '../codex/originator'
+import type { CodexAuthSnapshot, CodexCatalogSnapshot } from '../codex/originator'
 import type { GlobalInstall, InstallPlan } from '../binary-install'
 import type { AgentDefinition, AgentProtocol, Detection, LaunchSpec } from '../catalog'
 import type { AgentInit } from '../connection'
@@ -31,6 +31,7 @@ import type { ProviderUsage } from '../opencode/provider-usage'
 import { TextRing } from '../ring'
 import type { AgentsFile, AgentUpdatesFile, RememberedInit } from '../storage'
 import { compareVersions, normalizeVersion } from '../versions'
+import type { LiveAnswer } from './antigravity-live'
 import type { AgentRuntime, RunningConfig } from './deps'
 import { keptLimitsOwner, type LimitsOwner } from './limits-owner'
 import type { ModelListCheck } from './model-lists'
@@ -96,6 +97,8 @@ export class Harness {
   installedCli: string | null = null
   /** How the user's CLI was installed, told by where it lives. */
   cliMethod: ProgramMethod | null = null
+  /** The file selected with the update route, before a launcher can switch Node versions. */
+  cliInstallTarget: string | null = null
   /** The package manager's global install it lies in, and the folder its commands name. */
   cliGlobal: GlobalInstall | null = null
   /** The Homebrew cask token the user's CLI lives under in Caskroom (e.g. `claude-code@latest`). */
@@ -163,6 +166,9 @@ export interface OpenCodeConfigCheck {
 
 export interface CodexConfigCheck {
   snapshot: CodexCatalogSnapshot
+  auth: CodexAuthSnapshot
+  authRuntimeChanged: boolean
+  configRuntimeChanged: boolean
   optionsChanged: boolean
   runtimeStale: boolean
   stale: boolean
@@ -170,6 +176,30 @@ export interface CodexConfigCheck {
   list: ModelListCheck
   /** The options are to be read again: the configuration changed, or the model list is stale. */
   needsRead: boolean
+}
+
+export interface CodexLocalSyncOptions {
+  /** Clear a stale `gateway` account when `config.toml` no longer configures a gateway. */
+  clearGatewayWhenRemoved?: boolean
+  /** Stop or defer-restart a running `codex app-server` when its config/auth is stale. */
+  reconcileRuntime?: boolean
+  /** Ignore hidden sessions when stopping a stale running `codex app-server`. */
+  ignoreHidden?: boolean
+  /** Suppress `setAccount`'s automatic background `refreshLimits` trigger. */
+  skipAutoLimitsRefresh?: boolean
+}
+
+export interface CodexLocalSyncResult {
+  /** Custom non-OpenAI gateway configured in `config.toml`, if any. */
+  gateway: AgentAccount | null
+  /** Local auth snapshot read from `$CODEX_HOME/auth.json`. */
+  auth: CodexAuthSnapshot | null
+  /** True when the account identity/kind or sign-in state changed during this sync. */
+  changed: boolean
+  /** True when a running Codex `app-server` had stale credentials or config (stopped or deferred). */
+  runtimeStale: boolean
+  /** True when a stale running `app-server` was stopped during this sync. */
+  runtimeRestarted: boolean
 }
 
 /** Claude Code 外部配置文件变更检查结果，覆盖用户级与可选项目级 settings*.json。 */
@@ -214,6 +244,10 @@ export class Slot {
   launchAbort: AbortController | null = null
   /** True while main/daemon is removing this agent's managed folder; blocks starts and refreshes. */
   removing = false
+  /** Last teardown, including any earlier stops that must finish before a restart. */
+  removalRun: Promise<void> | undefined
+  /** Teardowns queued through this run were cancelled by a release. */
+  releasedRemoval: Promise<void> | undefined
   /** In-flight `refreshAccount` runs for this slot, awaited before trashing its managed folder. */
   accountRefreshRuns = new Set<Promise<void>>()
   intentionalStop = false
@@ -233,6 +267,8 @@ export class Slot {
   providersNextReadAt = 0
   modelProviders: ModelProvider[] | null = null
   providerActionRun: Promise<void> | null = null
+  /** Invalidate account clients before replacing the CLI or removing this agent's folder. */
+  openCodeAccountAbort: AbortController | null = null
   /** DeepSeek Harness's balance at DeepSeek, on an API key or a DeepSeek account. */
   balance: ProviderUsage | null = null
   /** The DeepSeek Harness sign-in route the balance was read for. */
@@ -257,11 +293,25 @@ export class Slot {
   limitsReadVoid = false
   /** Kettu handed the harness an API key for this agent, which it never reads back. */
   apiKey = false
+  /** SHA-256 hash of the last observed GLM API key, to detect external key rotations and renewal. */
+  glmCredentialHash: string | null = null
+  /** SHA-256 hash of the last observed DeepSeek Harness local credentials (`.credentials.yaml` + `.env`). */
+  dshCredentialHash: string | null = null
+  /** Non-sensitive fingerprint of the last observed ZCode sign-in state and credentials file. */
+  zcodeCredentialKey: string | null = null
+  /** SHA-256 hash of the last observed Codebuddy CLI credential file + logout marker state. */
+  codebuddyCredHash: string | null = null
+  /** SHA-256 hash of the last observed isolated Antigravity token file, for same-email renewal detection. */
+  agyOwnHomeTokenHash: string | null = null
+  /** Fresh Grok sign-in captured during cold launch so immediate `readGrokLimits` avoids a duplicate RPC. */
+  grokFreshSignIn: { run: AgentRun | null; signIn: GrokSignIn } | null = null
   /** The capabilities of the last `initialize`, from this run or an earlier one. */
   initRecord: RememberedInit | null = null
   /** The account, limits and capabilities as last remembered, so only a change is written. */
   remembered = ''
   limitsRun: Promise<void> | null = null
+  /** `limitsRun` still waits for its turn to start a program. */
+  limitsQueued = false
   /** The `agy usage` read in flight; `done` settles once its token copies are gone. */
   agyUsageRead: { abort: AbortController; done: Promise<void> } | null = null
   /** Whether the in-flight `limitsRun` already probes Antigravity's plan tier. */
@@ -290,6 +340,10 @@ export class Slot {
   limitsDeferredAfterAcpUntil = 0
   /** Timestamp of the last deferred-limits diagnostic event; 0 when not currently deferred. */
   limitsDeferredLoggedAt = 0
+  /** The question to the running Antigravity connection in flight, shared by all who ask. */
+  agyLiveRun: Promise<LiveAnswer> | null = null
+  /** The connection could not tell the limits, so it is not asked again before this (epoch ms). */
+  agyLiveHeldUntil = 0
   claudeAuthStatusRun: Promise<void> | null = null
   claudeAuthStatusReadAt = 0
   /** Upgrades an in-flight `claude auth status` probe to report signed-out state when refreshAccount joins it. */
@@ -298,6 +352,10 @@ export class Slot {
   claudeAuthStatusOAuthToken = false
   /** True when `slot.account.email` was observed live from auth status or SDK, not restored from disk. */
   claudeTokenIdentityAuthoritative = false
+  /** SHA-256 hash of Claude Code's effective auth-related env/settings values. */
+  claudeConfiguredAuthHash: string | null = null
+  /** Account kind last applied directly from Claude Code's settings/env overrides. */
+  claudeConfiguredKind: AgentAccount['kind'] | null = null
   /** Why the last limits read failed; null once one succeeds. */
   limitsError: string | null = null
   /** Structured recovery details paired with `limitsError`, such as account verification. */
@@ -376,7 +434,13 @@ export class Slot {
   codexOptionsFingerprint: string | null = null
   /** 当前运行中的 Codex app-server 启动前捕获的配置与 model_catalog_json 指纹。 */
   codexRuntimeFingerprint: string | null = null
-  /** 外部目录变更时因有运行中会话而延后重启 Codex app-server 的标记。 */
+  /** 当前运行中的 Codex app-server 启动或认证时捕获的语义凭据键（忽略同账号令牌轮换）。 */
+  codexRuntimeAuthKey: string | null = null
+  /** 当前运行中的 Codex app-server 对应的原始凭据哈希，仅在凭据失效后识别同账号重新登录。 */
+  codexRuntimeAuthCredHash: string | null = null
+  /** 最近一次从本地 auth.json 观测到的凭据哈希，用于在无运行进程时识别失效凭据的外部更新。 */
+  codexLastAuthCredHash: string | null = null
+  /** 外部目录或凭据变更时因有运行中会话而延后重启 Codex app-server 的标记。 */
   codexRestartPending = false
   /** 标记 Codex 缓存模型列表已脏，需要在空闲重启后重新读取。 */
   codexOptionsDirty = false
@@ -494,6 +558,9 @@ export class Slot {
   /** It refused its account as one of its `movedAccounts`, until a sign-in or session succeeds. */
   accountRefused = false
   idleTimer: ReturnType<typeof setTimeout> | null = null
+  /** The process was started to read the quota, and nothing else has asked for it since. */
+  quotaOnly = false
+  quotaOnlyTimer: ReturnType<typeof setTimeout> | null = null
   progressTimer: ReturnType<typeof setTimeout> | null = null
   lastStatus = ''
 

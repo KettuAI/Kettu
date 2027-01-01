@@ -22,6 +22,8 @@ import type { DiscoverEntry } from './discover-model'
 import { useDiscoverSources } from './discover-sources'
 import { ItemFrame, ItemGone, ItemUnread } from './item-frame'
 import type { TalkAbout } from './item-social'
+import { MarketInfiniteFooter } from './infinite-scroll'
+import { DEFAULT_MARKET_BATCH_SIZE, useMarketInfiniteScroll } from './infinite-scroll-model'
 import { useListMemory } from './list-memory'
 import { entryKind, useMakerWorks, type MakerKey, type MakerWorks } from './maker-works'
 import { useMyMaker } from './use-my-account'
@@ -240,7 +242,11 @@ function Works({ id, entries }: { id: string; entries: readonly DiscoverEntry[] 
       )}
       <div className="mkt-list">
         {only || kinds.length === 1 ? (
-          <Cards entries={of(only ?? kinds[0]!)} />
+          <InfiniteAuthorCards
+            list={`author.${id}`}
+            scopeKey={only ?? kinds[0] ?? 'all'}
+            entries={of(only ?? kinds[0]!)}
+          />
         ) : (
           kinds.map((kind) => {
             const all = of(kind)
@@ -263,6 +269,44 @@ function Works({ id, entries }: { id: string; entries: readonly DiscoverEntry[] 
           })
         )}
       </div>
+    </>
+  )
+}
+
+function InfiniteAuthorCards({
+  list,
+  scopeKey,
+  entries,
+}: {
+  list: string
+  scopeKey: string
+  entries: readonly DiscoverEntry[]
+}) {
+  const infinite = useMarketInfiniteScroll({
+    list,
+    scopeKey,
+    entries,
+    totalCount: entries.length,
+    totalIsOpen: false,
+    hasMorePages: false,
+    loadingMore: false,
+    moreError: null,
+    batchSize: DEFAULT_MARKET_BATCH_SIZE,
+    localCount: entries.length,
+    loadedCommunityCount: 0,
+  })
+  return (
+    <>
+      <Cards entries={infinite.shown} />
+      <MarketInfiniteFooter
+        shownCount={infinite.shown.length}
+        totalCount={infinite.totalCount}
+        hasMore={infinite.hasMore}
+        loading={infinite.loadingNext}
+        error={infinite.moreError}
+        sentinelRef={infinite.sentinelRef}
+        onRetry={infinite.retryLoad}
+      />
     </>
   )
 }
@@ -314,7 +358,12 @@ function MoreShelf({ who, page, about }: { who: MakerKey; page: string; about: T
   const listing = about.listing ? itemKey({ kind: 'community', id: about.listing }) : null
   const isThis = (entry: DiscoverEntry): boolean => entry.key === here || entry.key === listing
   const others = entries.filter((entry) => !isThis(entry))
-  const kind = about.kind === 'theme' || about.kind === 'avatarPack' ? 'themes' : KIND[about.kind]
+  const kind =
+    about.kind === 'theme' || about.kind === 'avatarPack' || about.kind === 'card'
+      ? 'themes'
+      : about.kind === 'botTemplate' || about.kind === 'role'
+        ? 'templates'
+        : KIND[about.kind]
   const same = others.filter((entry) => entryKind(entry) === kind)
   const shown = (
     same.length > 2 ? same : [...same, ...others.filter((entry) => !same.includes(entry))]
@@ -341,5 +390,5 @@ const KIND = {
   skill: 'skills',
   workflow: 'workflow',
   plugin: 'plugins',
-  card: 'cards',
+  card: 'themes',
 } as const

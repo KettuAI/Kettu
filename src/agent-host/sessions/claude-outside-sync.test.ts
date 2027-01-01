@@ -3,8 +3,8 @@
 import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { ConfigOption, StopReason, ThreadEntry } from '@shared/thread'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ConfigOption, Patch, PatchBatch, StopReason, ThreadEntry } from '@shared/thread'
 import type { AgentManager } from '../agents'
 import type { AgentConnection, SessionSetup, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
@@ -140,11 +140,20 @@ function setupHarness(options: {
   getEntries: () => ThreadEntry[]
   promptGate?: () => Promise<{ stopReason: StopReason }>
   memoryStore?: ReturnType<typeof createMemoryThreadStore>
+  /** The login shell's read, which says where Claude Code keeps its files. */
+  shell?: Promise<void>
 }) {
   const memory = options.memoryStore ?? createMemoryThreadStore()
   const targets = new Map<string, SessionTarget>()
   const loadCalls: string[] = []
   const resumeCalls: string[] = []
+  /** What reached the agent, in order. */
+  const agentCalls: ('load' | 'prompt')[] = []
+  const patches: Patch[] = []
+  let shell = options.shell ?? null
+  void shell?.then(() => {
+    shell = null
+  })
 
   const connection = {
     isClosed: false,
@@ -162,6 +171,7 @@ function setupHarness(options: {
     },
     async loadSession(sessionId: string): Promise<SessionSetup> {
       loadCalls.push(sessionId)
+      agentCalls.push('load')
       const target = targets.get(sessionId)
       if (target) {
         for (const entry of options.getEntries()) {
@@ -179,6 +189,7 @@ function setupHarness(options: {
       return claudeDefaults()
     },
     async prompt(): Promise<{ stopReason: StopReason }> {
+      agentCalls.push('prompt')
       if (options.promptGate) return options.promptGate()
       return { stopReason: 'end_turn' }
     },
@@ -224,7 +235,8 @@ function setupHarness(options: {
   const events = new Proxy(
     {},
     {
-      get() {
+      get(_target, name) {
+        if (name === 'patches') return (batch: PatchBatch) => void patches.push(...batch.patches)
         return () => {}
       },
     },
@@ -233,7 +245,11 @@ function setupHarness(options: {
   const outside = claudeOutside({
     platform: process.platform === 'win32' ? 'win32' : 'darwin',
     home: tempRoot,
-    env: async () => ({ CLAUDE_CONFIG_DIR: claudeConfigDir }),
+    env: async () => {
+      await shell
+      return { CLAUDE_CONFIG_DIR: claudeConfigDir }
+    },
+    waiting: () => shell,
     ownPids: () => new Set(),
     log: () => {},
   })
@@ -264,7 +280,52 @@ function setupHarness(options: {
   })
   managers.push(sessions)
 
-  return { sessions, memory, loadCalls, resumeCalls }
+  return { sessions, memory, loadCalls, resumeCalls, agentCalls, patches }
+}
+
+/** A stored session of Claude Code's, as an earlier run of the host left it. */
+async function storedSession(id: string, entries: readonly ThreadEntry[]) {
+  const memory = createMemoryThreadStore()
+  await memory.store.write(id, {
+    head: { agentId: 'claude-code', acpSessionId: CLAUDE_SESSION_ID },
+    replace: true,
+    session: {
+      title: 'Stored session',
+      config: claudeDefaults(),
+      commands: [],
+      usage: null,
+      subagent: null,
+      context: null,
+      sideChat: null,
+      speed: null,
+      lastRequest: null,
+    },
+    entries: entries.map((entry, pos) => ({ pos, entry })),
+    setAside: [],
+  })
+  const file = sessionsFile(tempRoot, () => {})
+  file.save({
+    version: 1,
+    sessions: [
+      {
+        id,
+        agentId: 'claude-code',
+        acpSessionId: CLAUDE_SESSION_ID,
+        projectPath: repo,
+        parentId: null,
+        origin: 'user',
+        title: 'Stored session',
+        description: null,
+        createdAt: 1_000,
+        updatedAt: 1_500,
+        lastViewedAt: 1_500,
+        branch: null,
+        hasMessages: true,
+      },
+    ],
+  })
+  await file.flush()
+  return memory
 }
 
 function transcriptMessage(uuid: string, type: 'user' | 'assistant', entrypoint: string): string {
@@ -528,5 +589,84 @@ describe('Claude Code outside-write resync for sdk-cli sessions (#11818)', () =>
     const afterRelease = await h.sessions.open('sess-held')
     expect(afterRelease.session.heldOutside).not.toBe(true)
     expect(h.loadCalls).toHaveLength(1)
+  })
+})
+
+describe('A stored session shown while the login shell is still read', () => {
+  const stored: ThreadEntry[] = [
+    { kind: 'user', id: '1', content: [{ type: 'text', text: 'First prompt' }], at: 1_000 },
+    { kind: 'agent', id: '2', markdown: 'First reply', attachments: [], streaming: false },
+  ]
+  const continued: ThreadEntry[] = [
+    ...stored,
+    { kind: 'user', id: '3', content: [{ type: 'text', text: 'In the terminal' }], at: 2_000 },
+    { kind: 'agent', id: '4', markdown: 'Terminal reply', attachments: [], streaming: false },
+  ]
+
+  it('sends nothing to the agent before it has what a terminal wrote', async () => {
+    await writeFile(
+      transcriptFile,
+      [
+        transcriptMessage('uuid-1', 'user', 'kettu'),
+        transcriptMessage('uuid-2', 'assistant', 'kettu'),
+        transcriptMessage('uuid-3', 'user', 'cli'),
+        transcriptMessage('uuid-4', 'assistant', 'cli'),
+      ].join('\n') + '\n',
+    )
+    const shell = deferred<void>()
+    const h = setupHarness({
+      getEntries: () => continued,
+      memoryStore: await storedSession('sess-early', stored),
+      shell: shell.promise,
+    })
+    await h.sessions.load()
+
+    const shown = await h.sessions.openStored('sess-early')
+    expect(shown?.entries.map((entry) => entry.id)).toEqual(['1', '2'])
+
+    const sent = h.sessions.prompt('sess-early', [{ type: 'text', text: 'Go on' }])
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(h.agentCalls).toEqual([])
+
+    shell.resolve()
+    await sent
+    await vi.waitFor(() => expect(h.agentCalls).toContain('prompt'))
+    expect(h.agentCalls).toEqual(['load', 'prompt'])
+    const { entries } = await h.sessions.snapshot('sess-early')
+    expect(entries.filter((entry) => entry.kind === 'user')).toHaveLength(3)
+  })
+
+  it('says that a terminal has the session as soon as that can be told', async () => {
+    await writeFile(transcriptFile, `${transcriptMessage('uuid-1', 'user', 'kettu')}\n`)
+    await writeFile(
+      path.join(sessionsLockDir, `${process.pid}.json`),
+      JSON.stringify({ pid: process.pid, sessionId: CLAUDE_SESSION_ID, entrypoint: 'cli' }),
+    )
+    const shell = deferred<void>()
+    const h = setupHarness({
+      getEntries: () => stored,
+      memoryStore: await storedSession('sess-held', stored),
+      shell: shell.promise,
+    })
+    await h.sessions.load()
+    // As a client that only follows the session, without saying that it shows it.
+    h.sessions.watch('sess-held', 'phone')
+
+    const shown = await h.sessions.openStored('sess-held')
+    expect(shown?.entries).toHaveLength(2)
+    expect(shown?.session.heldOutside).not.toBe(true)
+
+    shell.resolve()
+    await vi.waitFor(() =>
+      expect(h.patches).toContainEqual(
+        expect.objectContaining({
+          op: 'session.update',
+          changes: expect.objectContaining({ heldOutside: true }),
+        }),
+      ),
+    )
+    // From now on the session opens as ever, with who has it.
+    expect(await h.sessions.openStored('sess-held')).toBeNull()
+    expect((await h.sessions.open('sess-held')).session.heldOutside).toBe(true)
   })
 })

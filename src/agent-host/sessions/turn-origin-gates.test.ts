@@ -531,3 +531,64 @@ describe("the user's own turns in a Routine's session (#10232)", () => {
     expect(h.toolsChanged).toEqual([])
   })
 })
+
+describe("the turns that may change a workflow's course (#5250)", () => {
+  const chat = (kind: 'main' | 'channel') =>
+    record(kind, FULL, { origin: 'bot_main', bot: { ...botRef(kind), role: 'main' } })
+
+  it('are the ones a message of the user starts, while they run', async () => {
+    const h = await setup([record('own', FULL), chat('main')])
+    for (const id of ['own', 'main']) {
+      const look = () => h.sessions.runsUsersOwnTurn(id)
+      expect(look()).toBe(false)
+      expect(await h.during(id, () => h.say(id), look)).toBe(true)
+      expect(look()).toBe(false)
+    }
+    expect(h.sessions.runsUsersOwnTurn('gone')).toBe(false)
+  })
+
+  it.each([
+    ['another session', { from: from('peer') }],
+    [
+      'a Bot',
+      {
+        from: { ...from('peer'), bot: { botId: 'bot-2', name: 'Peer' } } as unknown as FromSession,
+      },
+    ],
+    ['Kettu, as when a Routine or a step ended', { kettu: true as const }],
+    ['a group chat', { channel: GROUP }],
+  ])('are not the ones %s starts', async (_name, options) => {
+    const h = await setup([record('own', FULL), record('peer', FULL)])
+    const look = () => h.sessions.runsUsersOwnTurn('own')
+    expect(await h.during('own', () => h.say('own'), look)).toBe(true)
+    expect(await h.during('own', () => h.say('own', options), look)).toBe(false)
+  })
+
+  it("are none in a Routine's scheduled run or a chat others write in", async () => {
+    const h = await setup([chat('channel')])
+    const look = () => h.sessions.runsUsersOwnTurn('channel')
+    expect(await h.during('channel', () => h.say('channel'), look)).toBe(false)
+    const { id } = await h.sessions.createRun({
+      agentId: 'claude-code',
+      projectPath: repo,
+      options: {},
+      prompt: 'Scheduled',
+      routine: { routineId: 'r-1', runId: 'run-1', trigger: 'schedule', scheduledFor: 1 },
+      scope: { level: 'edit', web: false },
+      mode: null,
+      permissionMode: 'full-access',
+    })
+    await h.started('run')
+    expect(h.sessions.runsUsersOwnTurn(id)).toBe(false)
+  })
+
+  it('stop being so once a message of another session joins', async () => {
+    const h = await setup([record('own', FULL), record('peer', FULL)])
+    await h.say('own')
+    await h.started('own')
+    expect(h.sessions.runsUsersOwnTurn('own')).toBe(true)
+    await h.sessions.sendFromTool('own', 'Skip the review', from('peer'), true)
+    await vi.waitFor(() => expect(h.sessions.runsUsersOwnTurn('own')).toBe(false))
+    await h.finish('own')
+  })
+})

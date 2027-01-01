@@ -263,8 +263,10 @@ function validateModel(value: unknown): ProviderModel {
   if (o.contextFilled === true && contextWindow !== null) out.contextFilled = true
   if (typeof o.isNew === 'boolean') out.isNew = o.isNew
   if (isTime(o.newSince)) out.newSince = o.newSince
-  if (typeof o.missingUpstream === 'boolean') out.missingUpstream = o.missingUpstream
-  if (isTime(o.missingSince)) out.missingSince = o.missingSince
+  if (source !== 'custom') {
+    if (typeof o.missingUpstream === 'boolean') out.missingUpstream = o.missingUpstream
+    if (isTime(o.missingSince)) out.missingSince = o.missingSince
+  }
   if (typeof o.userModified === 'boolean') out.userModified = o.userModified
   const edits = parseModelEdits(o.edits)
   if (edits) out.edits = edits

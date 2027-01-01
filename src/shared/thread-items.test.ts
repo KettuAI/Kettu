@@ -418,23 +418,22 @@ describe('SSH commands (#9295)', () => {
 })
 
 describe('rounds that background work sets off (#10219)', () => {
-  it('keeps the reply before the line out of the folded steps, with or without a turn end', () => {
-    for (const signature of ['utabtae', 'utaebtae']) {
+  it('keeps the reply before the round break out of folded steps and hides legacy background-ended dividers', () => {
+    for (const signature of ['utabtae', 'utaebtae', 'utaetae']) {
       const order = [...signature].map((char, i) => `${char}${i}`)
-      const second = signature.indexOf('b')
+      const lastAgent = order[signature.lastIndexOf('a')]!
       const items = buildItems(order, signature, false, true)
       expect(items.map((item) => (item.type === 'entry' ? item.id : item.type))).toEqual([
         'u0',
         'turn_steps',
         'a2',
         'reply',
-        `b${second}`,
         'turn_steps',
-        `a${second + 2}`,
+        lastAgent,
         'reply',
       ])
       const replies = items.flatMap((item) => (item.type === 'reply' ? [item.agentIds] : []))
-      expect(replies).toEqual([['a2'], [`a${second + 2}`]])
+      expect(replies).toEqual([['a2'], [lastAgent]])
     }
   })
 
@@ -653,5 +652,35 @@ describe('finished replies before steered messages', () => {
       type: 'turn_steps',
       ids: ['h5'],
     })
+  })
+})
+
+describe('workflow cards (#14724)', () => {
+  const rows = (order: string[], signature: string, live: boolean) =>
+    buildItems(order, signature, live, false).map((item) =>
+      item.type === 'entry' ? item.id : item.type,
+    )
+
+  it('shows the card after what its agent says, while it still writes as once it ended', () => {
+    expect(rows(['u1', 'f1', 'a1'], 'ufa', true).slice(0, 3)).toEqual(['u1', 'a1', 'f1'])
+    const items = buildItems(['u1', 'a1', 'f1', 'a2', 'e1'], 'uafae', false, false)
+    expect(items.slice(0, 4)).toMatchObject([
+      { id: 'u1' },
+      { id: 'a1' },
+      { id: 'a2' },
+      { id: 'f1', char: 'f' },
+    ])
+    expect(findItemForEntry(items, 'f1')).toBe(3)
+  })
+
+  it('keeps the card above what the user writes next', () => {
+    const order = ['u1', 'f1', 'a1', 'e1', 'u2', 'a2', 'e2']
+    expect(rows(order, 'ufaeuae', false).filter((id) => /^[uaf]/.test(id))).toEqual([
+      'u1',
+      'a1',
+      'f1',
+      'u2',
+      'a2',
+    ])
   })
 })

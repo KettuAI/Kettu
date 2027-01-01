@@ -40,6 +40,7 @@ import { cn } from '@renderer/lib/utils'
 import { isSelect } from '@renderer/features/session/composer/options'
 import { startConfig } from '@renderer/features/session/new-session/start-options'
 import { useStartConfig } from '@renderer/features/session/new-session/use-start-config'
+import { useSessionHead, useSteadySummary } from '@renderer/features/session/session-head'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import {
   ensureHostModelProviders,
@@ -52,13 +53,16 @@ import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { refreshExternalQuotas } from '@renderer/stores/external-quotas'
 import { botEmptyStartKey, resolveBotEmptyStart, useBotsStore } from '@renderer/stores/bots'
 import { useOverlayPresence } from '@renderer/stores/overlays'
-import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { useThreadsStore } from '@renderer/stores/threads'
 import { planLimitWays, readLimitsThrough } from '@renderer/stores/usage'
 import { useViewStore } from '@renderer/stores/view'
 import { useHostName, useShownHostAgents, useWindowHost } from '@renderer/stores/window-host'
-import { closeAccountMenu } from './menu-close'
+import {
+  closeFootPopovers,
+  closeHoverFootPopovers,
+  hasOtherFootPopoverOpen,
+  useFootPopover,
+} from './menu-close'
 import {
   balanceTotal,
   hasRingDisplay,
@@ -159,10 +163,8 @@ function useShownPlanTarget(): ShownPlanTarget {
     emptyStartKey ? (s.emptyStart?.[emptyStartKey] ?? null) : null,
   )
   const targetSessionId = resolveShownSessionId(main, botChat)
-  const summary = useSessionsStore((s) => (targetSessionId ? s.byId[targetSessionId] : undefined))
-  const threadSession = useThreadsStore((s) =>
-    targetSessionId ? s.replicas[targetSessionId]?.state?.session : undefined,
-  )
+  const summary = useSteadySummary(targetSessionId)
+  const threadSession = useSessionHead(targetSessionId)
   const pendingSwitch = useAgentSwitchStore((s) =>
     targetSessionId ? (s.pending[targetSessionId] ?? null) : null,
   )
@@ -429,6 +431,8 @@ export function PlanRing({
   const view = useLimitView()
   const [open, setOpen] = useState(false)
   const [hoverOpen, setHoverOpen] = useState(false)
+  const closePlanPopover = useMemo(() => () => setOpen(false), [])
+  useFootPopover('plan', open, closePlanPopover, true)
   const [kept, setKept] = useState<RingCardRef | null>(
     () => resolvePlanRingCard(cards, shownKey, null, hasAgent, activeModelValue).kept,
   )
@@ -556,7 +560,7 @@ export function PlanRing({
 
   const toggle = () => {
     if (!open) {
-      closeAccountMenu()
+      closeFootPopovers('plan')
       setHoverOpen(false)
     }
     setOpen(!open)
@@ -566,7 +570,16 @@ export function PlanRing({
     <span className={inBar ? 'ui-as-anchor kettu-ab-ring-anchor' : 'kettu-plan-ring'}>
       <HoverCard
         open={hoverOpen && !open}
-        onOpenChange={(next) => setHoverOpen(open ? false : next)}
+        onOpenChange={(next) => {
+          if (next) {
+            if (open || hasOtherFootPopoverOpen('plan', true)) {
+              setHoverOpen(false)
+              return
+            }
+            closeHoverFootPopovers('plan')
+          }
+          setHoverOpen(open ? false : next)
+        }}
       >
         <HoverCardTrigger
           delay={350}

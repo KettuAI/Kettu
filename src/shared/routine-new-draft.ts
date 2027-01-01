@@ -691,6 +691,7 @@ export function transitionNewRoutineHostScope(
       scope: { ...currentForm.scope },
       readRoots: [...currentForm.readRoots],
       schedule: cloneRoutineSchedule(currentForm.schedule),
+      carried: currentForm.carried && { ...currentForm.carried },
     })
   }
 

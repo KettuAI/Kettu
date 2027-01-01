@@ -477,7 +477,20 @@ export class ClineConnection implements AgentConnection {
       this.initialAuthRead = false
       return
     }
-    const hello = await this.call<HelloResult>(METHOD.hello)
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const pending = this.call<HelloResult>(METHOD.hello)
+    const hello = await Promise.race([
+      pending,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          pending.catch(() => {})
+          reject(new Error('Cline auth status timed out'))
+        }, HELLO_TIMEOUT_MS)
+        timer.unref?.()
+      }),
+    ]).finally(() => {
+      if (timer) clearTimeout(timer)
+    })
     this.providers = hello.providers
     this.reportAccount()
   }

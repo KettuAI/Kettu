@@ -5,9 +5,18 @@ import http from 'node:http'
 import { PassThrough } from 'node:stream'
 import type { ChildProcess } from 'node:child_process'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { logSecrets } from '@shared/log/process-log'
 import { OPENCODE } from '../agents/opencode'
 import type { HostedContext, HostedSpawnOptions } from '../driver'
-import { ServerError, SseParser, httpApi, listeningUrl, locationQuery, startServer } from './server'
+import {
+  ServerError,
+  SseParser,
+  httpApi,
+  listeningUrl,
+  locationQuery,
+  startAccountServer,
+  startServer,
+} from './server'
 import type { ServerEvent } from './protocol'
 
 describe('the event stream', () => {
@@ -389,7 +398,7 @@ describe('startServer', () => {
   })
 })
 
-describe('a server that does not start', () => {
+describe('server startup and cleanup', () => {
   const URL_LINE = '{"url":"http://127.0.0.1:4096"}\n'
 
   afterEach(() => {
@@ -398,7 +407,12 @@ describe('a server that does not start', () => {
   })
 
   /** A child that ignores the end of its stdin and only ends once its spawn signal aborts. */
-  function stuckServer(): { context: HostedContext; child: ChildProcess; stopped: () => boolean } {
+  function stuckServer(): {
+    context: HostedContext
+    child: ChildProcess
+    stopped: () => boolean
+    passwordMasked: () => boolean
+  } {
     const child = Object.assign(new EventEmitter(), {
       stdin: new PassThrough(),
       stdout: new PassThrough(),
@@ -406,6 +420,7 @@ describe('a server that does not start', () => {
       pid: 1234,
     }) as unknown as ChildProcess
     let stopped = false
+    let password: string | undefined
     const context: HostedContext = {
       def: OPENCODE,
       hooks: {
@@ -423,7 +438,8 @@ describe('a server that does not start', () => {
         display: { command: 'opencode', args: ['acp'], env: {} },
       },
       env: {},
-      spawn: ({ signal }) => {
+      spawn: ({ signal, env }) => {
+        password = env.OPENCODE_PASSWORD
         signal?.addEventListener('abort', () => {
           stopped = true
           child.emit('exit', null, 'SIGTERM')
@@ -431,7 +447,9 @@ describe('a server that does not start', () => {
         return child
       },
     }
-    return { context, child, stopped: () => stopped }
+    // A full log mask list can evict an unrelated value when this password is added.
+    const passwordMasked = () => !!password && new Set(logSecrets()).has(password)
+    return { context, child, stopped: () => stopped, passwordMasked }
   }
 
   it('stops the process and its output reader when the address never comes', async () => {
@@ -472,6 +490,79 @@ describe('a server that does not start', () => {
     child.emit('exit', 1, null)
     await vi.advanceTimersByTimeAsync(1_000)
     expect(stopped()).toBe(false)
+  })
+
+  it.each([false, true])(
+    'keeps a temporary password masked only while stderr can drain (spawned: %s)',
+    async (spawned) => {
+      vi.useFakeTimers()
+      const { context, child, passwordMasked } = stuckServer()
+      if (!spawned) Object.assign(child, { pid: undefined })
+      const starting = startAccountServer(context)
+      expect(passwordMasked()).toBe(true)
+      child.emit('error', new Error('process error'))
+      await expect(starting).rejects.toThrow('process error')
+      expect(passwordMasked()).toBe(spawned)
+      child.emit('close', -1, null)
+      expect(passwordMasked()).toBe(false)
+    },
+  )
+
+  it('stops waiting for the account server address on cancellation', async () => {
+    vi.useFakeTimers()
+    const { context, child, stopped } = stuckServer()
+    const cancel = new AbortController()
+    const starting = startAccountServer(context, cancel.signal).catch((error: unknown) => error)
+    expect(child.stdout!.listenerCount('data')).toBe(1)
+    cancel.abort()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(child.stdout!.listenerCount('data')).toBe(0)
+    expect(await starting).toBe(cancel.signal.reason)
+    expect(child.stdin!.writableEnded).toBe(true)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(stopped()).toBe(true)
+    child.emit('close', null, 'SIGTERM')
+  })
+
+  it('aborts the account server version request during shutdown', async () => {
+    vi.useFakeTimers()
+    const { context, child, stopped } = stuckServer()
+    const quit = new AbortController()
+    const requested = Promise.withResolvers<AbortSignal>()
+    const reply = Promise.withResolvers<Response>()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_, init) => {
+      requested.resolve(init!.signal!)
+      return reply.promise
+    })
+    const starting = startAccountServer(context, quit.signal)
+    child.stdout!.emit('data', URL_LINE)
+    const signal = await requested.promise
+    quit.abort()
+    reply.reject(quit.signal.reason)
+    await expect(starting).rejects.toThrow()
+    await vi.advanceTimersByTimeAsync(1_000)
+    child.emit('close', null, 'SIGTERM')
+    expect(signal.aborted).toBe(true)
+    expect(stopped()).toBe(true)
+  })
+
+  it('stops a temporary account server even if it ignores EOF after a successful start', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{"version":"2.6.7"}'))
+    const { context, child, stopped, passwordMasked } = stuckServer()
+    const starting = startAccountServer(context)
+    child.stdout!.emit('data', URL_LINE)
+    const server = await starting
+    expect(passwordMasked()).toBe(true)
+    server.stop()
+    expect(child.stdin!.writableEnded).toBe(true)
+    expect(stopped()).toBe(false)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(stopped()).toBe(true)
+    await server.exited
+    expect(passwordMasked()).toBe(true)
+    child.emit('close', null, 'SIGTERM')
+    expect(passwordMasked()).toBe(false)
   })
 
   it('keeps a server that started running', async () => {

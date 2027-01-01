@@ -76,8 +76,19 @@ const isLong = (model: ModelInfo): boolean =>
 export function claudeModelsOn(
   own: readonly ModelInfo[],
   gateway: GatewayModelList | null,
+  env?: (name: string) => string | null,
 ): ModelInfo[] {
   if (!gateway) return [...own]
+  const custom = env?.('ANTHROPIC_CUSTOM_MODEL_OPTION')
+  const configured = own.filter(({ value, displayName }) => {
+    if (!displayName.trim()) return false
+    if (value === custom) return displayName === env?.('ANTHROPIC_CUSTOM_MODEL_OPTION_NAME')
+    const alias = canonicalClaudeModel(value).toUpperCase()
+    return (
+      ['FABLE', 'OPUS', 'SONNET', 'HAIKU'].includes(alias) &&
+      displayName === env?.(`ANTHROPIC_DEFAULT_${alias}_MODEL_NAME`)
+    )
+  })
   const served = servedIds(gateway.known)
   const named = new Set([...gateway.named].map(canonicalClaudeModel))
   const offered = new Set(gateway.offered.map((model) => model.id))
@@ -108,12 +119,14 @@ export function claudeModelsOn(
     const short = ordered.find((entry) => !isLong(entry))
     const both = long !== undefined && short !== undefined
     const head = short ?? long
-    const words = (entry: ModelInfo | undefined) => {
-      const from = entry && spelled(entry) ? entry : first
-      return {
-        displayName: from?.displayName ?? nameOf(model),
-        description: from?.description ?? '',
-      }
+    const labelFor = (entry: ModelInfo) => {
+      if (spelled(entry)) return entry
+      if (first) return first
+      if (configured.includes(entry)) return entry
+      return configured.find(
+        (one) =>
+          served(one.resolvedModel ?? one.value) === model.id && isLong(one) === isLong(entry),
+      )
     }
     const levels = providerModelEffortLevels('claude-code', model)
     const itself: ModelInfo = {
@@ -128,19 +141,22 @@ export function claudeModelsOn(
     }
     const main = head?.value ?? model.id
     heads.set(model.id, { short: main, long: both ? long.value : main })
+    const label = labelFor(head ?? itself) ?? itself
     const row: ModelInfo[] = [
       {
         ...(head ?? itself),
-        ...words(head),
+        displayName: label.displayName,
+        description: label.description,
         gateway: { ...rowOf(model), ...(both ? { contextWindow: STANDARD_CONTEXT } : {}) },
       },
     ]
     if (both) {
-      const { displayName, description } = words(long)
-      const same = displayName === row[0]!.displayName
+      const longLabel = labelFor(long)
+      const { displayName, description } = longLabel ?? itself
+      const needsSize = !longLabel || displayName === label.displayName
       row.push({
         ...long,
-        displayName: same ? `${displayName} (1M context)` : displayName,
+        displayName: needsSize ? `${displayName} (1M context)` : displayName,
         description,
         gateway: {},
       })

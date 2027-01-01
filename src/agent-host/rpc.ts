@@ -3,7 +3,6 @@
 
 import {
   HOST_METHODS,
-  REMOVED_PLUGIN_METHODS,
   type DeviceResult,
   type HostEvent,
   type HostMethod,
@@ -19,16 +18,20 @@ import {
 import { hostRequestLimit } from '@shared/host-request-limits'
 import { PatchPacer } from '@shared/patch-pacer'
 import type { PortChannel } from '@shared/port-channel'
+import { isWorkCause, type WorkCause } from '@shared/perf'
 import type { FromPort, PortError } from '@shared/port-rpc'
 import { withOperation, writeLog } from '@shared/log/process-log'
 import { isReadMethod, logDeviceAnswer, logRequest } from '@shared/log/requests'
 import { forbiddenToDevices } from '@shared/remote/allow-list'
 import type { PortDevice } from '@shared/remote/device'
 import { findPlaces, isBinary } from '@shared/remote/places'
+import { REMOVED_PLUGIN_METHODS } from '@shared/removed-methods'
 import type { DigestedThreadEntry, ThreadEntry } from '@shared/thread'
 import { HostError, isHostError } from './errors'
 import { t } from './i18n'
+import { recordHostPacerFlush, recordHostRpcTiming, rpcOpRing } from './perf'
 import { eventWithoutPluginAgents, resultWithoutPluginAgents } from './plugin-runtime/older-clients'
+import { because } from './spawn-counts'
 
 export interface RequestContext {
   portId: string
@@ -53,8 +56,12 @@ export interface PortHubDeps {
   closed(portId: string): void
   /** Sees every event broadcast, whether or not a port is open. */
   broadcasted?(event: HostEvent): void
-  /** Notifies when in-flight RPC request count changes. */
-  onRequestActivity?(activeRequests: number): void
+  /** A request of this method was answered, whatever the answer. */
+  onRequestEnd?(method: string): void
+  /** A request is about to run, and what it was made for. */
+  requested?(method: HostMethod, cause: WorkCause): void
+  /** Whether nobody can see the window or the device of a port, told as it opens and changes. */
+  hidden?(portId: string, hidden: boolean): void
   log(level: 'info' | 'warn' | 'error', message: string): void
 }
 
@@ -74,6 +81,9 @@ export const DEVICE_WAITING = 256
 /** Places for the requests in `LIVE_METHODS`, apart from `DEVICE_RUNNING`'s. */
 export const DEVICE_LIVE_RUNNING = 8
 
+/** Places for interactive session opens/turns, apart from both `normal` and `live`. */
+export const DEVICE_INTERACTIVE_RUNNING = 8
+
 /**
  * The requests that follow a session or settle what it waits for, with places of their own so a
  * session page that opens, or an answer, never waits behind reads that take seconds. Only quick
@@ -83,6 +93,14 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'sessions.watch',
   'sessions.unwatch',
   'sessions.show',
+  'sessions.snapshot',
+  'sessions.page',
+  'sessions.pageWindow',
+  'sessions.entry',
+  'sessions.requests',
+  'sessions.list',
+  'sessions.summary',
+  'sessions.outline',
   'bots.show',
   'host.load.watch',
   'host.load.unwatch',
@@ -151,6 +169,26 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'ssh.answerSignIn',
 ])
 
+/**
+ * User-initiated session open and turn-sending calls that may wake an agent process. They run on
+ * their own bounded lane so background directory/git scans never stall opening or messaging a
+ * session, while slow agent startup never blocks `LIVE_METHODS` cancellations or approvals.
+ */
+const INTERACTIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
+  'sessions.open',
+  'sessions.prompt',
+  'sessions.send',
+  'sessions.steer',
+  'sessions.queue',
+  'sessions.sendNow',
+])
+
+/** What a request was made for, as its window says; devices and older windows do not say. */
+function causeOf(given: unknown, method: string): WorkCause {
+  if (isWorkCause(given)) return given
+  return INTERACTIVE_METHODS.has(method) ? 'user' : 'other'
+}
+
 /** Reads that tell the host something of the port, which each request must reach. */
 const UNSHARED_READS = new Set(['watch', 'unwatch', 'waiting'])
 
@@ -174,6 +212,7 @@ interface DeviceLoad {
   closed: boolean
   normal: Lane
   live: Lane
+  interactive: Lane
   /** Reads in flight by method and params, whose answer every identical request gets. */
   shared: Map<string, Promise<Outcome>>
 }
@@ -359,16 +398,26 @@ export class PortHub {
         closed: false,
         normal: { limit: DEVICE_RUNNING, running: 0, waiting: [] },
         live: { limit: DEVICE_LIVE_RUNNING, running: 0, waiting: [] },
+        interactive: { limit: DEVICE_INTERACTIVE_RUNNING, running: 0, waiting: [] },
         shared: new Map(),
       })
+      this.deps.hidden?.(portId, false)
     } else if (typeof windowId === 'number' && Number.isSafeInteger(windowId) && windowId > 0) {
       this.windowIds.set(portId, windowId)
-      const pacer = new PatchPacer((event) => {
-        this.ports.get(portId)?.send({ type: 'event', event })
-      })
+      const pacer = new PatchPacer(
+        (event) => {
+          this.ports.get(portId)?.send({ type: 'event', event })
+        },
+        {
+          onEmit: ({ rawPatches, coalescedPatches, bytes }) =>
+            recordHostPacerFlush(rawPatches, coalescedPatches, bytes),
+        },
+      )
       const pace = this.windowPaces.get(windowId) ?? 0
       if (pace > 0) pacer.setPace(pace)
       this.pacers.set(portId, pacer)
+      // The menu bar panel's port, which takes only some events, stays open while nobody sees it.
+      if (!events) this.deps.hidden?.(portId, pace > 0)
     }
     channel.onMessage((data) => void this.receive(portId, channel, data))
     channel.onClose(() => {
@@ -391,7 +440,9 @@ export class PortHub {
     if (next === 0) this.windowPaces.delete(windowId)
     else this.windowPaces.set(windowId, next)
     for (const [portId, wid] of this.windowIds) {
-      if (wid === windowId) this.pacers.get(portId)?.setPace(next)
+      if (wid !== windowId) continue
+      this.pacers.get(portId)?.setPace(next)
+      this.deps.hidden?.(portId, next > 0)
     }
   }
 
@@ -544,7 +595,14 @@ export class PortHub {
     channel: PortChannel<FromPort<HostEvent>>,
     data: unknown,
   ): Promise<void> {
-    const message = data as { type?: unknown; id?: unknown; method?: unknown; params?: unknown }
+    const message = data as Partial<
+      Record<'type' | 'id' | 'method' | 'params' | 'cause' | 'ms', unknown>
+    >
+    // A device asks for a pace while it is in the background, and for none in the foreground.
+    if (message?.type === 'pace' && this.devices.has(portId)) {
+      this.deps.hidden?.(portId, typeof message.ms === 'number' && message.ms > 0)
+      return
+    }
     if (typeof message !== 'object' || message === null || message.type !== 'request') {
       this.deps.log('warn', `Port ${portId} sent a message that is not a request`)
       return
@@ -621,14 +679,23 @@ export class PortHub {
     }
     const op = `${portId}.${id}`
     const ctx = { portId, device: device ?? null }
+    const clientLabel = device ? device.id : 'window'
+    const ringToken = rpcOpRing.start(method, clientLabel, op, arrived)
+    let finishedRing = false
+    const finishRing = (errorCode?: string): void => {
+      if (finishedRing) return
+      finishedRing = true
+      rpcOpRing.finish(ringToken, performance.now(), errorCode)
+    }
     this.activeRequests++
-    this.deps.onRequestActivity?.(this.activeRequests)
     try {
       let ran = arrived
       const run = (): Promise<Outcome> => {
         ran = performance.now()
-        return withOperation(op, () =>
-          this.dispatch(method as HostMethod, message.params, ctx),
+        const cause = causeOf(message.cause, method)
+        this.deps.requested?.(method as HostMethod, cause)
+        return because(cause, () =>
+          withOperation(op, () => this.dispatch(method as HostMethod, message.params, ctx)),
         ).then(
           (result): Outcome => ({ ok: true, result }),
           (error: unknown): Outcome => ({ ok: false, error }),
@@ -641,18 +708,33 @@ export class PortHub {
           : { outcome: run(), shared: false }
       const answer = (response: FromPort<HostEvent>): void => {
         const sent = reply(response)
-        if (!sent || !device) return
         const done = performance.now()
-        withOperation(op, () =>
-          logDeviceAnswer(method, {
-            device: device.id,
-            ms: Math.round(done - arrived),
-            waitedMs: Math.round(ran - arrived),
-            bytes: responseBytes(sent),
-            shared,
-            ...(sent.type === 'error' ? { error: sent.error.code } : {}),
-          }),
-        )
+        const errorCode = sent && sent.type === 'error' ? sent.error.code : undefined
+        finishRing(errorCode)
+        if (!sent) return
+        const totalMs = done - arrived
+        const queueMs = Math.max(0, ran - arrived)
+        const bytes = device ? responseBytes(sent) : 0
+        withOperation(op, () => {
+          recordHostRpcTiming({
+            method,
+            client: clientLabel,
+            totalMs,
+            queueMs,
+            bytes,
+            ...(errorCode ? { error: errorCode } : {}),
+          })
+          if (device) {
+            logDeviceAnswer(method, {
+              device: device.id,
+              ms: Math.round(totalMs),
+              waitedMs: Math.round(queueMs),
+              bytes,
+              shared,
+              ...(errorCode ? { error: errorCode } : {}),
+            })
+          }
+        })
       }
       const settled = await outcome
       if (settled === 'busy') {
@@ -681,8 +763,9 @@ export class PortHub {
       }
       answer({ type: 'error', id, error: portError })
     } finally {
+      finishRing()
       this.activeRequests--
-      this.deps.onRequestActivity?.(this.activeRequests)
+      this.deps.onRequestEnd?.(method)
     }
   }
 
@@ -704,7 +787,11 @@ export class PortHub {
       return { outcome: inFlight, shared: true }
     }
     if (hostRequestLimit(method) === null) return { outcome: run(), shared: false }
-    const lane = LIVE_METHODS.has(method) ? load.live : load.normal
+    const lane = LIVE_METHODS.has(method)
+      ? load.live
+      : INTERACTIVE_METHODS.has(method)
+        ? load.interactive
+        : load.normal
     if (lane.running >= lane.limit && lane.waiting.length >= DEVICE_WAITING) {
       return { outcome: Promise.resolve('busy'), shared: false }
     }

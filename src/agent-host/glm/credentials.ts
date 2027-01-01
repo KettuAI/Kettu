@@ -2,6 +2,7 @@
 // `glm-acp-agent --setup` or Kettu's API key dialog, with `Z_AI_API_KEY` in the environment taking
 // precedence over the file. Kettu never retains or logs the secret value itself.
 
+import { createHash } from 'node:crypto'
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
@@ -38,16 +39,45 @@ export function glmCredentialsFile(env: Env, home: string, platform: Platform): 
 }
 
 /** Checks whether `credentials.json` holds a non-empty `z_ai_api_key` without exposing its value. */
-export async function hasGlmFileKey(file: string): Promise<boolean> {
+async function readGlmFileKeyRaw(file: string): Promise<string | null> {
   try {
     const raw = await readFile(file, 'utf8')
     const parsed: unknown = JSON.parse(raw)
-    if (!isObject(parsed)) return false
+    if (!isObject(parsed)) return null
     const key = parsed[CREDENTIAL_FIELD]
-    return typeof key === 'string' && key.trim().length > 0
+    if (typeof key !== 'string') return null
+    const trimmed = key.trim()
+    return trimmed.length > 0 ? trimmed : null
   } catch {
-    return false
+    return null
   }
+}
+
+/** Checks whether `credentials.json` holds a non-empty `z_ai_api_key` without exposing its value. */
+export async function hasGlmFileKey(file: string): Promise<boolean> {
+  return (await readGlmFileKeyRaw(file)) !== null
+}
+
+/**
+ * Returns a SHA-256 digest of the effective GLM credential (`Z_AI_API_KEY` or `credentials.json`),
+ * or null when no key is configured. Never exposes or retains the raw key.
+ */
+export async function hashGlmCredential(input: {
+  env: Env
+  home: string
+  platform: Platform
+  hasEnvKey?: boolean
+}): Promise<string | null> {
+  const envValue = getEnv(input.env, GLM_API_KEY_VAR, input.platform)?.trim()
+  if (envValue) {
+    return createHash('sha256').update(['glm', 'env', envValue].join('\0')).digest('hex')
+  }
+  const file = glmCredentialsFile(input.env, input.home, input.platform)
+  const fileValue = await readGlmFileKeyRaw(file)
+  if (fileValue) {
+    return createHash('sha256').update(['glm', 'file', fileValue].join('\0')).digest('hex')
+  }
+  return input.hasEnvKey === true ? 'env:present' : null
 }
 
 /**

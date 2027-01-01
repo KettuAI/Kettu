@@ -8,10 +8,9 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
-import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import { isActivelyRunning, type SessionSummary } from '@shared/agent-host'
+import { isActivelyRunning } from '@shared/agent-host'
 import { isWorktreeUnreadable } from '@shared/git'
 import { explicitHostOfProjectPath, hostOfSessionKey } from '@shared/session-keys'
 import type { AgentId } from '@shared/thread'
@@ -35,11 +34,12 @@ import { SHEET_INSIDE_RADIUS } from '@renderer/features/shell/sheet'
 import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { useSideChat } from '@renderer/features/side-window/side-context'
 import { useLoadedSides } from '@renderer/features/side-window/use-sides'
-import { EachVisit } from '@renderer/features/split/each-visit'
+import { EachVisit, VisitPresence } from '@renderer/features/split/each-visit'
 import { PaneContext, usePane } from '@renderer/features/split/pane-context'
 import { StepSentBack } from '@renderer/features/tasks/step-crumb'
 import { ProjectConfigSkippedBanner } from './project-config-banner'
 import { RestartBanner } from './restart-banner'
+import { useFollows } from '@renderer/hooks/use-follows'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
 import { errorMessage, host, resolveSessionHost } from '@renderer/lib/host'
 import { dispatchGoalAction } from '@renderer/lib/remote-session-compat'
@@ -49,7 +49,12 @@ import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { useMissingCopy } from '@renderer/features/settings/harness-install'
 import { agentName, agentsOn, isAgentRemoved, useAgentsStore } from '@renderer/stores/agents'
 import { openBotSwarm } from '@renderer/stores/bot-panel'
-import { ensureFiles, ensureFreshFiles, keepFilesFresh, refreshFiles } from '@renderer/stores/files'
+import {
+  ensureFiles,
+  ensureFreshFiles,
+  keepFilesFresh,
+  retryFileLists,
+} from '@renderer/stores/files'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import {
   findProjectForSession,
@@ -57,6 +62,7 @@ import {
   useProjectsStore,
 } from '@renderer/stores/projects'
 import { hydrateSessionSummaryResult } from '@renderer/stores/archived-sessions'
+import type { SteadySummary } from '@renderer/stores/session-nodes'
 import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useSidesStore, useSideWindow } from '@renderer/stores/sides'
 import { useHostSshState } from '@renderer/stores/ssh-vault'
@@ -83,6 +89,7 @@ import { ExtensionStatusBar, ExtensionWidgets } from './extension-ui'
 import { InterruptedRow } from './interrupted-row'
 import { preloadRenderers, useRenderersReady } from './markdown/preload'
 import { LinkSessionContext } from './open-link'
+import { useSessionHead, useSteadySummary } from './session-head'
 import { SessionHeader } from './session-header'
 import {
   AccountMovedRow,
@@ -112,11 +119,13 @@ import { ThreadWidthGrips } from './thread-width-grips'
 import { isPlainEscapeEvent } from '@shared/shortcuts'
 import { handleStopSessionKey, resetStopSessionArm } from './stop-session-shortcut'
 import { awaitsAnswer } from './turn-phase'
-import { useSessionView } from './use-thread'
 import { useWaitingPause } from './use-waiting-pause'
 import { firstWaiting, pressWaitingCard } from './waiting-card'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { WorktreeGoneComposer, WorktreeState } from './worktree/worktree-state'
+
+/** The longest a loaded conversation waits for its turn while other updates keep coming. */
+const THREAD_LIMIT_MS = 600
 
 /** A session: its thread, and the composer or the subagent bar under it. */
 export function SessionView({
@@ -147,7 +156,7 @@ export function SessionView({
 }) {
   const { t } = useTranslation('session')
   const pane = usePane()
-  const summary = useSessionsStore((s) => s.byId[sessionId])
+  const summary = useSteadySummary(sessionId)
   const embeddedHostId = hostOfSessionKey(sessionId)
   const paneHostId =
     embeddedHostId !== null
@@ -283,7 +292,7 @@ function SessionBody({
   embedded,
   blank,
 }: {
-  summary: SessionSummary
+  summary: SteadySummary
   header?: ReactNode
   archivedBar?: ReactNode
   awayBar?: ReactNode
@@ -297,8 +306,10 @@ function SessionBody({
   const replicaStatus = useThreadsStore((s) => s.replicas[sessionId]?.status ?? 'loading')
   const replicaError = useThreadsStore((s) => s.replicas[sessionId]?.error ?? null)
   const empty = useThreadsStore((s) => (s.replicas[sessionId]?.state?.order.length ?? 0) === 0)
-  const session = useSessionView(sessionId)
+  const session = useSessionHead(sessionId)
   const renderersReady = useRenderersReady()
+  // The composer and the thread in one go would hold the window up when a conversation has loaded.
+  const showsThread = useFollows(!!session && renderersReady, THREAD_LIMIT_MS)
   const hostId = hostOfSession(summary)
   const name = agentName(summary.agentId, hostId)
   const agentRemoved = useAgentsStore((s) => isAgentRemoved(s, summary.agentId, hostId))
@@ -369,19 +380,18 @@ function SessionBody({
     }
   }, [workspaceRootsKey])
 
-  const wasRunningRef = useRef(false)
+  const before = useRef({ key: workspaceRootsKey, running })
   useEffect(() => {
     const roots = workspaceRootsKey.split('\0').filter(Boolean)
-    const turnEnded = wasRunningRef.current && !running
-    wasRunningRef.current = running
+    const sameRoots = before.current.key === workspaceRootsKey
+    // The end of a turn refreshes the lists it changed by itself, whether the session shows or not.
+    const turnEnded = sameRoots && before.current.running && !running
+    if (!sameRoots) retryFileLists(roots)
+    before.current = { key: workspaceRootsKey, running }
     if (roots.length === 0) return
-    if (turnEnded) {
-      for (const root of roots) refreshFiles(root)
-      return
-    }
     return scheduleAfterPaintIdle(() => {
       for (const root of roots) {
-        if (running) ensureFiles(root)
+        if (running || turnEnded) ensureFiles(root)
         else ensureFreshFiles(root)
       }
     })
@@ -400,10 +410,9 @@ function SessionBody({
       ? resolveSwarmWorkerBarMode({ swarmMember, archived, away: Boolean(away) })
       : null
   const swarmDirect = swarmWorkerMode === 'direct'
-  const hasOwnSwarm = !isSubagent && Boolean(session?.swarm || summary.swarm)
-  const swarmActive = session?.swarm
-    ? session.swarm.status === 'active'
-    : (summary.swarm?.activeCount ?? 0) > 0
+  const swarmStatus = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.swarm?.status)
+  const hasOwnSwarm = !isSubagent && Boolean(swarmStatus || summary.swarm)
+  const swarmActive = swarmStatus ? swarmStatus === 'active' : (summary.swarm?.activeCount ?? 0) > 0
   const botId = summary.bot?.botId ?? null
   const phone = usePhoneWindow()
   // Reveal Swarm on first activation. For Bot chats, only auto-open while Swarm is active so
@@ -642,7 +651,7 @@ function SessionBody({
         )}
       </ColumnScroller>
     )
-  } else if (!renderersReady) {
+  } else if (!showsThread) {
     body = (
       <ColumnScroller>
         <ThreadSkeleton />
@@ -839,7 +848,7 @@ function SessionBody({
             </div>
           </FloatingBoardStage>
         </PaneContext>
-        <AnimatePresence>
+        <VisitPresence>
           {lit && (
             <SurfaceLight
               key="computer"
@@ -848,10 +857,14 @@ function SessionBody({
               radius={SHEET_INSIDE_RADIUS}
             />
           )}
-        </AnimatePresence>
-        <EachVisit>
-          <Announcer summary={summary} name={name} />
-        </EachVisit>
+        </VisitPresence>
+        {/* In a box of its own: an element that comes or goes right in the session's can have the
+            browser restyle the whole session. */}
+        <div className="contents">
+          <EachVisit>
+            <Announcer summary={summary} name={name} />
+          </EachVisit>
+        </div>
         <PausedTitle pause={waitingPause.keys} />
         {sides && <SideChats sessionId={sessionId} connected={!away} />}
       </div>
@@ -859,24 +872,26 @@ function SessionBody({
   )
 }
 
-const SideWindow = lazyPart(() => import('@renderer/features/side-window/side-window'))
+const SideFloats = lazyPart(() => import('@renderer/features/side-window/side-floats'))
 
-/** The side chats of the session on screen, and their window while it is open. */
+/** The side chats of the session on screen, and their floating windows while any are open. */
 function SideChats({ sessionId, connected }: { sessionId: string; connected: boolean }) {
   useLoadedSides(sessionId, connected)
-  const open = useSideWindow(sessionId, (window) => window.open)
-  if (!open) return null
+  const hasOpen = useSideWindow(
+    sessionId,
+    (window) =>
+      window.floats.length > 0 || window.pending.length > 0 || window.cannotAskHome === 'float',
+  )
+  if (!hasOpen) return null
   return (
-    <div className="ks-side-area">
-      <PartBoundary>
-        <SideWindow sessionId={sessionId} />
-      </PartBoundary>
-    </div>
+    <PartBoundary>
+      <SideFloats sessionId={sessionId} />
+    </PartBoundary>
   )
 }
 
 /** An aria-live region for permission requests, questions and turn ends, which happen out of view. */
-function Announcer({ summary, name }: { summary: SessionSummary; name: string }) {
+function Announcer({ summary, name }: { summary: SteadySummary; name: string }) {
   const { t } = useTranslation('session')
   const [event, setEvent] = useState<'approval' | 'question' | 'finished' | null>(null)
   const asked = useThreadsStore((s) => awaitsAnswer(s.replicas[summary.id]?.state))

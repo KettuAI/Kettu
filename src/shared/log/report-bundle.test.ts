@@ -291,7 +291,10 @@ describe('buildReportFiles and personal details', () => {
               name: "Ann's MacBook",
               direct: { addresses: [{ host: 'home.example.com', port: 60021 }] },
             },
-            thread: { alwaysOpenIn: { 'bank.example.com': 'browser' } },
+            thread: {
+              alwaysOpenIn: { 'bank.example.com': 'browser' },
+              autoLoadImagesFrom: ['photos.example.com'],
+            },
             appearance: { theme: 'dark' },
           },
         }),
@@ -362,7 +365,10 @@ describe('buildReportFiles and personal details', () => {
       .map((line) => JSON.parse(line))
     expect(main[0].data.patch.appearance).toEqual({ theme: 'dark' })
     expect(main[0].data.patch.remote.name).toBe('<set>')
-    expect(main[0].data.patch.thread.alwaysOpenIn).toEqual({ count: 1 })
+    expect(main[0].data.patch.thread).toEqual({
+      alwaysOpenIn: { count: 1 },
+      autoLoadImagesFrom: { count: 1 },
+    })
     expect(main[1].data.patch.proxy.url).toBe('http://<redacted>@proxy.example.com:8080')
     expect(main[1].data.by).toBe('agent')
     expect(main[2].data.item).toBe('p/notes/~%2Fwork%2Facme')
@@ -658,4 +664,46 @@ describe('writeReport permissions', () => {
       expect((await stat(built.file)).mode & 0o777).toBe(0o600)
     },
   )
+
+  it('includes in-range perf logs and generates perf-summary.json in report bundles', async () => {
+    const base = await parts([])
+    const perfFile = path.join(base.logDir!, 'perf-agent-host.log')
+    const oldTs = new Date(NOW - 3 * 3_600_000).toISOString()
+    const inTs = new Date(NOW - 5 * 60_000).toISOString()
+    const lines = [
+      JSON.stringify({
+        time: oldTs,
+        mono: 100,
+        process: 'agent-host',
+        cat: 'rpc.slow',
+        method: 'stale.op',
+        ms: 999,
+      }),
+      JSON.stringify({
+        time: inTs,
+        mono: 200,
+        process: 'agent-host',
+        cat: 'rpc.slow',
+        method: 'sessions.open',
+        client: 'window',
+        ms: 620,
+      }),
+    ].join('\n')
+    await writeFile(perfFile, `${lines}\n`)
+    await utimes(perfFile, new Date(NOW), new Date(NOW))
+
+    const files = await buildReportFiles(base)
+    const rawPerf = files.get('logs/perf-agent-host.log') as string
+    expect(rawPerf).toContain('sessions.open')
+    expect(rawPerf).not.toContain('stale.op')
+
+    const summaryRaw = files.get('perf-summary.json') as string
+    expect(summaryRaw).toBeDefined()
+    const summary = JSON.parse(summaryRaw) as {
+      recordCount: number
+      hotPaths: { rpc: { key: string; maxMs: number }[] }
+    }
+    expect(summary.recordCount).toBe(1)
+    expect(summary.hotPaths.rpc[0]).toMatchObject({ key: 'sessions.open', maxMs: 620 })
+  })
 })

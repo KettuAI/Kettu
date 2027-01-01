@@ -68,6 +68,7 @@
     "heldOutside": "这个会话还开在终端里。先在那边输入 /exit 再试，或者复制一份在 Kettu 里接着做。",
     "cannotList": "{{agent}} 无法列出它的会话",
     "notInAgent": "{{agent}} 在这个文件夹里没有这个会话，它可能已被删除。",
+    "internalNotResumable": "这条 {{agent}} 内部会话（子代理或审阅）不支持原生热接续。",
     "configBetweenTurns": "{{option}} 只能在两轮对话之间更改",
     "providerHandoffWhileRunning": "跨协议或跨官方服务商切换需要交接新建原生会话，请等待当前回合结束或新建会话后再切换。",
     "ultracodeDescription": "大型任务的工作流",
@@ -514,7 +515,6 @@
       "title": "已批准工作流「{{name}}」{{version}}",
       "description": "这个会话是完全访问，智能体带来的这一版没有问你就批准了。"
     },
-    "backgroundEnded": "后台任务结束",
     "restarted": {
       "title": "会话已重启",
       "fewer_other": "少了 {{count}} 个工具",
@@ -2179,7 +2179,7 @@
     "done": "{{title}} 做完了",
     "dropped": "{{title}} 结束了，没有做",
     "cancelled": "{{title}} 已取消",
-    "endedBody": "{{workflow}} · {{steps}} 步",
+    "endedBody_other": "{{workflow}} · {{count}} 步",
     "liveReviewing": "等待审阅",
     "livePerson": "等待你的回答",
     "liveAwaitingUser": "等待你的回复",
@@ -2196,7 +2196,15 @@
     "crossReviewSwitched": "交叉审查已自动切换为 {{agent}}，避免使用同一模型审查",
     "crossReviewSwitchedModel": "交叉审查已自动切换为 {{agent}}（{{model}}），避免使用同一模型审查",
     "crossReviewNoOtherInPool": "Auto 候选池中没有其他可用模型，继续由同一模型审查",
-    "crossReviewNoOtherInAuto": "Auto 允许的智能体中没有其他可用模型，继续由同一模型审查"
+    "crossReviewNoOtherInAuto": "Auto 允许的智能体中没有其他可用模型，继续由同一模型审查",
+    "cannotSkip": "“{{step}}”不能跳过",
+    "skipAlreadyDone": "“{{step}}”已经做完了，不能跳过",
+    "skipUncommitted": "这一步的文件夹里还有 {{count}} 个文件没有提交，跳过后下一步拿不到这些改动。请先提交，或保留这一步。",
+    "finishEarlyNoDone": "还没有做完的步骤，请改用停止。",
+    "changeOutcomeNotDone": "只有最近一轮已经做完的步骤才能改选结果",
+    "changeOutcomeSame": "结果已经是“{{outcome}}”，请选择另一个结果",
+    "changeOutcomeUncommitted": "这一步的文件夹里还有 {{count}} 个文件没有提交，改选后后面的步骤拿不到这些改动。请先提交，或保留原来的结果。",
+    "changeOutcomeCancelled": "已停止的需求不能改选步骤结果"
   },
   "marketPublish": {
     "writeNoAgent": "没有可用来写条目文字的智能体。请先开启可用智能体，或在「设置 › 通用 › 轻量任务的模型」中检查配置。",
@@ -3107,7 +3115,8 @@
     "fileTooLarge": "文件超过 {{mb}} MB。",
     "scheduleUnsupported": "Kettu 不支持它的定时规则：{{schedule}}",
     "scriptProjectMissing": "它所属的项目不在 Kettu 中：{{path}}",
-    "scriptInvalid": "Kettu 无法保存这个脚本：{{reason}}"
+    "scriptInvalid": "Kettu 无法保存这个脚本：{{reason}}",
+    "memoryFull_other": "这个 Bot 的记忆已满，从“{{title}}”起有 {{count}} 条未导入。"
   },
   "bot": {
     "external": {
@@ -3153,6 +3162,7 @@
       "targetNeedsUpdate": "请先把 {{name}} 上的 Kettu 更新到 {{version}} 或更高版本，再把 Bot 搬过去。两边都没有改动。",
       "unverifiedKept": "「{{name}}」已搬到 {{host}}，但对方未返回文件核对结果。本机原目录保留在 {{path}}。",
       "verifyFailedKept": "「{{name}}」已搬到 {{host}}，但文件核对不一致（{{detail}}）。本机原目录保留在 {{path}}。",
+      "fileChanged": "读取「{{path}}」时文件发生了变化，请重试。",
       "unsupportedEntry": "无法搬运不支持的文件类型「{{path}}」，已保留本机原目录。",
       "symlinkWindowsPermission": "无法在 Windows 上创建符号链接「{{path}}」：权限不足。请开启 Windows 开发者模式或以管理员身份运行后再试。",
       "symlinkFailed": "无法创建符号链接「{{path}}」：{{reason}}。"

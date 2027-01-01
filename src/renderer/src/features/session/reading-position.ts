@@ -65,6 +65,31 @@ export function leaveThread(sessionId: string, position: ReadingPosition | null)
   }
 }
 
+// How each thread in view reads its own place, for what cannot wait until the thread is left.
+const readers = new Map<string, () => ReadingPosition | null | undefined>()
+
+/**
+ * Follows where the thread in view is read: `read` gives its place, null at its end and undefined
+ * before it has one. The place is kept once the returned function ends it.
+ */
+export function followReading(
+  sessionId: string,
+  read: () => ReadingPosition | null | undefined,
+): () => void {
+  readers.set(sessionId, read)
+  return () => {
+    if (readers.get(sessionId) === read) readers.delete(sessionId)
+    const left = read()
+    if (left !== undefined) leaveThread(sessionId, left)
+  }
+}
+
+/** Where the session is read now, or was when it was left; null at its end. */
+export function currentReading(sessionId: string): ReadingPosition | null {
+  const now = readers.get(sessionId)?.()
+  return now === undefined ? (positions.get(sessionId) ?? null) : now
+}
+
 export function forgetReadingPosition(sessionId: string): void {
   positions.delete(sessionId)
 }
@@ -332,14 +357,13 @@ export function itemAtTop(
   content: HTMLElement,
   options: ItemAtTopOptions = {},
 ): { item: string; offset: number } | null {
+  const scrollableEnd =
+    viewport.getAttribute('data-scrollable')?.split(' ').includes('end') ?? false
+  if (!scrollableEnd && !options.detached) return null
   const edgeThreshold = options.edgeThreshold ?? STICK_TO_BOTTOM_THRESHOLD
   const distance = distanceFromEnd(viewport, content)
   if (distance !== null && distance <= edgeThreshold) return null
-  const scrollableEnd =
-    viewport.getAttribute('data-scrollable')?.split(' ').includes('end') ?? false
-  if (!scrollableEnd && !(options.detached && distance !== null && distance > edgeThreshold)) {
-    return null
-  }
+  if (!scrollableEnd && distance === null) return null
   const box = viewport.getBoundingClientRect()
   const hit = hitTopItem(content, box)
   if (hit && hit.dataset.messageId) {
@@ -575,10 +599,15 @@ export function attachScaleHold({
 
   const read = (): void => {
     readTimer = null
-    if (viewport.clientHeight <= 0 || paused?.() || scaleNow() !== scale) return
+    if (paused?.() || scaleNow() !== scale) return
+    if (following?.()) {
+      spot = 'end'
+      return
+    }
+    if (viewport.clientHeight <= 0) return
     const distance = distanceFromEnd(viewport, content)
     const atEnd = distance !== null && distance <= STICK_TO_BOTTOM_THRESHOLD
-    spot = following?.() || atEnd ? 'end' : topSpot(viewport, content)
+    spot = atEnd ? 'end' : topSpot(viewport, content)
   }
   const readSoon = (): void => {
     readTimer ??= setTimeout(read, SPOT_READ_MS)

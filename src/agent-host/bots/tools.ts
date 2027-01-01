@@ -85,7 +85,7 @@ import {
 import type { BotReplyFile } from '@shared/bot-reply-files'
 import { roleSummary } from '@shared/bot-role-summary'
 import { externalBot, externalBotLine } from './external-listing'
-import { executeHandoffTool, listBotsAcrossHosts } from './cross-host-handoff-tools'
+import { executeHandoffTool, findLiveBot, listBotsAcrossHosts } from './cross-host-handoff-tools'
 import type { RemoteHostBots } from '@shared/bot-remote-handoff'
 import type { RemoteHandoffCallParams } from './remote-handoffs'
 import { CONTROL_WAIT_MS } from '@shared/control'
@@ -345,12 +345,14 @@ const BOT_FIELDS_SCHEMA: Record<string, object> = {
   avatarPreset: {
     type: 'string',
     enum: [...BOT_AVATAR_PRESETS],
-    description: 'Built-in Bot avatar: one of twelve origami animals.',
+    description:
+      'Built-in Bot avatar: one of twelve origami animals. Only sets built-in presets; upload custom images or choose installed avatar packs in Kettu UI (Bot settings / avatar picker).',
   },
   avatarPalette: {
     type: 'string',
     enum: [...BOT_AVATAR_PALETTES],
-    description: 'Color palette for the Bot avatar.',
+    description:
+      'Color palette for the built-in Bot avatar. Only applies to built-in presets; upload custom images or choose installed avatar packs in Kettu UI (Bot settings / avatar picker).',
   },
   grants: {
     type: 'array',
@@ -901,7 +903,7 @@ export const BOT_TOOLS: Tool[] = [
       'session; routines, webhooks, external messages, handed-off work and work sessions cannot ' +
       'call it. New Bots start with every entry off and all limits unlimited by default. Pass what it may touch as grants, and optional guardrails ' +
       'only when the user asks, as flat top-level arguments: maxConcurrent, maxDaily, timeLimitMinutes and inactivityLimitMinutes (null for unlimited; not nested ' +
-      `objects). Unknown keys and invalid field types are refused. ${WAITS}`,
+      `objects). Unknown keys and invalid field types are refused. Avatar arguments only set built-in origami animals and palettes; to upload a custom image or choose an installed avatar pack, use Bot settings / avatar picker in the Kettu UI. ${WAITS}`,
     inputSchema: {
       type: 'object',
       properties: BOT_FIELDS_SCHEMA,
@@ -922,7 +924,7 @@ export const BOT_TOOLS: Tool[] = [
       'directly too; elsewhere an owner-direct Bot main chat applies non-privilege self-updates ' +
       '(name, handle, description, avatar, roleMarkdown, model, effort, tightening limits, ' +
       'showWorkInProjects, removeTools or useInstalledTools false) directly, and anything else waits for a confirmation card. ' +
-      `${WAITS}`,
+      `Avatar arguments only set built-in origami animals and palettes; to upload a custom image or choose an installed avatar pack, use Bot settings / avatar picker in the Kettu UI. ${WAITS}`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -1822,12 +1824,13 @@ export class BotTools {
   private async resolveBot(ref: unknown, caller?: Caller): Promise<BotView> {
     if (typeof ref !== 'string' || !ref.trim()) throw new Refusal('Missing bot id or @handle.')
     const clean = ref.trim().replace(/^@/, '')
-    const found = (await this.deps.findByHandle(clean)) ?? (await this.deps.get(clean))
-    // A private Bot reads as missing to everyone it does not let in.
-    if (caller && this.deps.canSeeBot && !this.deps.canSeeBot(caller.sessionId, found.id)) {
-      throw new Refusal(`Bot ${clean} not found`)
-    }
+    const found = await findLiveBot(this.deps, clean, caller?.sessionId)
+    if (!found) throw new Refusal(`Bot ${clean} not found`)
     return found
+  }
+
+  private async assertLiveId(botId: string): Promise<void> {
+    if ((await this.deps.get(botId)).relocatedTo) throw new Refusal(`Bot ${botId} not found`)
   }
 
   private resolveCallerBotId(caller: Caller, explicit: unknown): string {
@@ -1894,7 +1897,9 @@ export class BotTools {
         ? `${avatar.preset}/${avatar.palette}`
         : avatar.kind === 'monogram'
           ? `monogram(${avatar.text})/${avatar.palette}`
-          : `image(${avatar.file})`
+          : avatar.kind === 'pack'
+            ? `pack(${avatar.packId}/${avatar.avatarId})${avatar.palette ? `/${avatar.palette}` : ''}`
+            : `image(${avatar.file})`
     const lines = [
       `Bot: ${found.name} (@${found.handle}, id=${found.id})`,
       `Agent: ${found.agentId} (model=${found.model ?? 'default'}, effort=${found.effort ?? 'default'})`,
@@ -3083,12 +3088,13 @@ export class BotTools {
         }
         botsToInspect = [requested]
       } else {
-        botsToInspect = [await this.deps.get(ownBotId)]
+        const own = await this.deps.get(ownBotId)
+        botsToInspect = own.relocatedTo ? [] : [own]
       }
     } else if (o.bot !== undefined) {
       botsToInspect = [await this.resolveBot(o.bot, caller)]
     } else {
-      const all = (await this.deps.list()).bots
+      const all = (await this.deps.list()).bots.filter((b) => !b.relocatedTo)
       const canSee = this.deps.canSeeBot
       botsToInspect = canSee ? all.filter((b) => canSee(caller.sessionId, b.id)) : all
     }
@@ -3163,7 +3169,7 @@ export class BotTools {
             'unauthorized',
           )
         }
-      }
+      } else await this.assertLiveId(ownBotId)
       botId = ownBotId
     } else {
       if (o.bot === undefined) {
@@ -3579,6 +3585,7 @@ export class BotTools {
     return this.runCard(caller, `${action}:${existing.id}:${JSON.stringify(nextFields)}`, {
       ask,
       apply: async () => {
+        await this.assertLiveId(existing.id)
         const updated = await this.deps.update(existing.id, changes)
         const resetNote = agentSwitchResetNote(existing, changes, updated)
         return {
@@ -3635,6 +3642,7 @@ export class BotTools {
     return this.runCard(caller, `delete:${existing.id}`, {
       ask,
       apply: async () => {
+        await this.assertLiveId(existing.id)
         await this.deps.delete(existing.id)
         return {
           botId: existing.id,

@@ -1,5 +1,4 @@
 import { parseArtifactLink } from '@shared/artifact-links'
-import 'streamdown/styles.css'
 import {
   createContext,
   isValidElement,
@@ -49,6 +48,7 @@ import {
 import { resolveMarkdownContainCutoff, syncMarkdownChunkAttributes } from '@shared/markdown-chunks'
 import type { IconGapProps } from '@shared/markdown-icon-link-gap'
 import { remoteImageLabel } from '@shared/markdown-image-label'
+import { isWebImage, WEB_IMAGE_ATTR } from '@shared/markdown-web-images'
 import { shouldPreserveFileLinkLabel } from '@shared/reply-file-link'
 import { isBareThreadRefLabel, parseInlineThreadRef, parseThreadRefLink } from '@shared/thread-refs'
 import {
@@ -85,12 +85,13 @@ import {
   namedMedia,
   type MediaClaim,
 } from '@renderer/features/session/media/named'
+import { WebImage } from '@renderer/features/session/media/web-image'
 import { holdCutOffElement } from '@renderer/features/session/reading-position'
 import { HAN } from '@renderer/lib/han'
 import { cn } from '@renderer/lib/utils'
 import { usePrefersReducedMotion } from '@renderer/stores/settings'
 import { Blockquote } from './alert'
-import { parseMarkdownBlocks, splitIntoChunks } from './chunks'
+import { parseMarkdownBlocks, splitIntoChunks, type Chunks } from './chunks'
 import { codeThemeInput, useCodeThemes, type CodeThemes } from './code-themes'
 import { InlineImage } from './inline-image'
 import { TOO_LARGE_IMAGE } from './inline-images'
@@ -98,19 +99,25 @@ import { localImageTarget, parseImageDimension, pictureRun, spacedImages } from 
 import { ArtifactLink } from './artifact-link'
 import { INCOMPLETE_LINK, localTarget, unopenedTarget } from './local-links'
 import { bareReferenceNumber } from './github-refs'
-import { preprocessMarkdown } from './preprocess'
+import { preprocessMarkdown, type PreprocessedMarkdown } from './preprocess'
 import {
   loadDisplayTexValidator,
   loadedDisplayTexValidator,
   type DisplayTexValidator,
 } from './tex-loader'
-import { useConcurrentStreaming, useSmoothStream } from './smooth-stream'
+import './reveal.css'
+import { createRevealMarks, type Handover, type RevealMarks } from './reveal-marks'
+import { playReveals, REVEAL_FADE_MS } from './reveal-motion'
+import { sameByNode } from './same-node'
+import { useSmoothStream } from './smooth-stream'
 import { rehypePlugins } from './rehype'
 import { cjkPlugin, remarkDocumentPlugins, remarkPlugins } from './remark'
 import { BlockCode } from './code-frame'
 import { MarkdownTable } from './markdown-table'
 import { SessionRef } from './session-ref'
-import { InsideLink, LiveContext, WritingContext } from './live'
+import { InsideLink, InTable, LiveContext, WritingContext } from './live'
+import { LongId, CellCode } from './long-id'
+import { LONG_ID_TAG } from './table-ids'
 import type { MarkdownProps } from './index'
 
 // KaTeX, its styles and fonts load with the first formula, not with every reply.
@@ -369,12 +376,13 @@ export function Link(props: ComponentProps<'a'> & ExtraProps & IconGapProps) {
 
 /**
  * An image: a local file from the media scheme, in the Files pane's preview a project file found
- * from the previewed file's folder, a remote one as a link to it named by its alt text, since the
- * CSP loads nothing remote, one written into the text (inline-images.ts), or a `blob:` picture as
+ * from the previewed file's folder, a remote one as a box to load it from, or among words as a link
+ * named by its alt text, since the CSP loads nothing remote, one written into the text (inline-images.ts), or a `blob:` picture as
  * it comes. Anything else, such as `//host/x.png`, would resolve against the page, so it stays text.
  */
 function MarkdownImage(props: ComponentProps<'img'> & ExtraProps) {
   const preview = useContext(PreviewFileContext)
+  const session = useContext(SessionIdContext)
   const src = typeof props.src === 'string' ? props.src : ''
   const local = localImageTarget(src)
   const width = parseImageDimension(props.width)
@@ -405,7 +413,26 @@ function MarkdownImage(props: ComponentProps<'img'> & ExtraProps) {
     )
   }
   const remote = remoteImageLabel(src, props.alt)
-  if (remote !== null) return <ConfirmedLink url={src}>{remote}</ConfirmedLink>
+  if (remote !== null) {
+    if (session !== null && WEB_IMAGE_ATTR in props) {
+      return (
+        <WebImage
+          key={src}
+          sessionId={session}
+          url={src}
+          alt={props.alt?.trim() ?? ''}
+          maxWidth={width}
+          maxHeight={heightPx?.value}
+        />
+      )
+    }
+    // No card of its page, since reading one asks the site for the picture.
+    return (
+      <ConfirmedLink url={src} preview={false}>
+        {remote}
+      </ConfirmedLink>
+    )
+  }
   if (src === TOO_LARGE_IMAGE || src.startsWith('data:')) {
     return (
       <InlineImage
@@ -438,6 +465,15 @@ function canBeInlineCodeRef(text: string): boolean {
   return !/\s/.test(trimmed) || SPACED_PATH.test(trimmed)
 }
 
+function PlainCode({ raw, className }: { raw: string; className?: string }) {
+  const inTable = useContext(InTable)
+  return (
+    <code className={className} data-streamdown="inline-code">
+      {inTable ? <CellCode text={raw} /> : raw}
+    </code>
+  )
+}
+
 function renderPlainInlineCode(raw: string, className?: string) {
   const webUrl = parseInlineCodeWebUrl(raw)
   if (webUrl !== null) {
@@ -447,11 +483,7 @@ function renderPlainInlineCode(raw: string, className?: string) {
       </ConfirmedLink>
     )
   }
-  const code = (
-    <code className={className} data-streamdown="inline-code">
-      {raw}
-    </code>
-  )
+  const code = <PlainCode raw={raw} className={className} />
   const threadRef = parseInlineThreadRef(raw)
   return threadRef ? <SessionRef target={threadRef} fallback={code} /> : code
 }
@@ -501,14 +533,18 @@ function InlineCodeRef({ raw, className }: { raw: string; className?: string }) 
  * Inline code: a formula, a project file chip, a full-span web URL, the id of a session or request
  * this window lists, or plain code (plain inside links).
  */
-export function InlineCode({ className, children }: ComponentProps<'code'> & ExtraProps) {
+export function InlineCode({
+  className,
+  children,
+  'data-reveal': reveal,
+}: ComponentProps<'code'> & ExtraProps & { 'data-reveal'?: string }) {
   const insideLink = useContext(InsideLink)
   const math = !!className?.includes('language-math')
   if (math) {
     const tex = textOf(children)
     return (
       <PartBoundary fallback={<code data-streamdown="inline-code">{tex}</code>}>
-        <InlineMath tex={tex} />
+        <InlineMath tex={tex} reveal={reveal} />
       </PartBoundary>
     )
   }
@@ -569,10 +605,13 @@ function Paragraph(props: ComponentProps<'p'> & ExtraProps) {
       </div>
     )
   }
+  const { node, ...rest } = props
   return (
     <>
-      <DefaultParagraph {...props} />
-      <MediaUnder node={props.node} />
+      {/* Streamdown's own leaves out the paragraph around a single image, and one on the web may
+          be a line of text: the link to it, and why it did not load. */}
+      {node?.children.some(isWebImage) ? <p {...rest} /> : <DefaultParagraph {...props} />}
+      <MediaUnder node={node} />
     </>
   )
 }
@@ -636,11 +675,20 @@ function Key({ children }: ComponentProps<'kbd'> & ExtraProps) {
   )
 }
 
+function MarkedLongId({ children }: Record<string, unknown>) {
+  return <LongId id={textOf(children as ReactNode)} />
+}
+
+// What can stand finished in a block that is still written draws again only when it says something
+// new.
 const components: Components = {
-  a: Link,
-  img: MarkdownImage,
-  p: Paragraph,
-  li: ListItem,
+  a: memo(Link, sameByNode),
+  img: memo(MarkdownImage, sameByNode),
+  p: memo(Paragraph, sameByNode),
+  li: memo(ListItem, sameByNode),
+  tr: memo(defaultComponents.tr, sameByNode),
+  th: memo(defaultComponents.th, sameByNode),
+  td: memo(defaultComponents.td, sameByNode),
   table: Table,
   blockquote: Blockquote,
   code: BlockCode,
@@ -648,6 +696,7 @@ const components: Components = {
   input: TaskCheckbox,
   em: Emphasis,
   kbd: Key,
+  [LONG_ID_TAG]: MarkedLongId,
 }
 
 // Sentinel masking `[` inside an unclosed streaming `\[...` tail while remend's link handler runs,
@@ -797,6 +846,31 @@ const settledSpacedImagesCache = new BoundedTextLruCache<string>({
   maxChars: MARKDOWN_BLOCKS_CACHE_CHARS,
 })
 
+// Small bounded cross-remount caches for actively streaming replies, keyed by append-only
+// `textLineage` token and cleared as soon as streaming ends, so LRU-evicted streaming sessions
+// resume incrementally instead of rescanning from offset 0 on remount.
+const MAX_LIVE_CACHE_ENTRIES = 12
+const livePreprocessCache = new Map<symbol, { rawHtml: boolean; result: PreprocessedMarkdown }>()
+const liveChunksCache = new Map<symbol, Chunks>()
+
+function rememberLive<V>(cache: Map<symbol, V>, key: symbol, value: V): void {
+  cache.delete(key)
+  cache.set(key, value)
+  if (cache.size > MAX_LIVE_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) cache.delete(oldest)
+  }
+}
+
+function canResumeAppendPrefix(prev: string, next: string): boolean {
+  if (next.length < prev.length) return false
+  if (prev.length === 0) return true
+  return (
+    next.charCodeAt(0) === prev.charCodeAt(0) &&
+    next.charCodeAt(prev.length - 1) === prev.charCodeAt(prev.length - 1)
+  )
+}
+
 const computeSettledChunks = (text: string): string[] => splitIntoChunks(text).chunks
 const computeSettledSlicesHard = (text: string): readonly SettledMarkdownSlice[] =>
   splitLongSettledChunk(text, { hardBreaks: true })
@@ -819,7 +893,9 @@ function getSettledPreprocessed(
     needsValidator: result.bareMath.needsValidator,
     validated: validator !== undefined,
   }
-  settledPreprocessCache.set(markdown, entry, markdown.length + result.output.length)
+  const weight =
+    result.output === markdown ? markdown.length : markdown.length + result.output.length
+  settledPreprocessCache.set(markdown, entry, weight)
   return entry
 }
 
@@ -829,23 +905,37 @@ function usePreprocessedMarkdown(
   live: boolean,
   appendEpoch: number,
   rawHtml: boolean,
+  textLineage?: symbol,
 ): { output: string; appendEpoch: number } {
   const [validator, setValidator] = useState<DisplayTexValidator | null>(loadedDisplayTexValidator)
   const activeValidator = validator ?? undefined
-  const [liveState, setLiveState] = useState(() =>
-    live && rawHtml
-      ? {
-          inputEpoch: appendEpoch,
-          outputEpoch: 0,
-          rawHtml,
-          result: preprocessMarkdown(markdown, true, undefined, false, activeValidator),
-        }
-      : null,
-  )
+  const [liveState, setLiveState] = useState(() => {
+    if (!live || !rawHtml) return null
+    const cached = textLineage ? livePreprocessCache.get(textLineage) : undefined
+    const canResume =
+      cached !== undefined &&
+      cached.rawHtml === rawHtml &&
+      cached.result.live === true &&
+      cached.result.bareMath.validate === activeValidator &&
+      canResumeAppendPrefix(cached.result.markdown, markdown)
+    return {
+      inputEpoch: appendEpoch,
+      outputEpoch: 0,
+      rawHtml,
+      result: preprocessMarkdown(
+        markdown,
+        true,
+        canResume ? cached.result : undefined,
+        canResume,
+        activeValidator,
+      ),
+    }
+  })
 
   let output = markdown
   let outputEpoch = appendEpoch
   let bareMathNeedsValidator = false
+  let latestLiveResult: PreprocessedMarkdown | null = null
 
   if (rawHtml && !live) {
     const settled = getSettledPreprocessed(markdown, activeValidator)
@@ -898,7 +988,17 @@ function usePreprocessedMarkdown(
     output = current.result.output
     outputEpoch = current.outputEpoch
     bareMathNeedsValidator = current.result.bareMath.needsValidator
+    latestLiveResult = current.result
   }
+
+  useEffect(() => {
+    if (!textLineage) return
+    if (live && rawHtml && latestLiveResult) {
+      rememberLive(livePreprocessCache, textLineage, { rawHtml, result: latestLiveResult })
+    } else if (!live) {
+      livePreprocessCache.delete(textLineage)
+    }
+  }, [textLineage, live, rawHtml, latestLiveResult])
 
   const needsValidator = rawHtml && bareMathNeedsValidator && validator === null
   useEffect(() => {
@@ -917,25 +1017,49 @@ function usePreprocessedMarkdown(
 }
 
 /** The text's chunks, LRU-cached when settled and reused incrementally while streaming. */
-function useChunks(markdown: string, appendEpoch: number, live: boolean): string[] {
-  const [split, setSplit] = useState(() =>
-    live ? { markdown, appendEpoch, ...splitIntoChunks(markdown) } : null,
-  )
+function useChunks(
+  markdown: string,
+  appendEpoch: number,
+  live: boolean,
+  textLineage?: symbol,
+): string[] {
+  const [split, setSplit] = useState(() => {
+    if (!live) return null
+    const cached = textLineage ? liveChunksCache.get(textLineage) : undefined
+    // Verify settled prefixes via `trustedAppend = false` on cross-mount resume so any active
+    // preprocessing fence rewrite at the tail stays safe while settled chunks reuse in O(n) memcmp.
+    return { markdown, appendEpoch, ...splitIntoChunks(markdown, cached, false) }
+  })
+  let currentSplit = split
+  if (
+    live &&
+    (currentSplit === null ||
+      currentSplit.markdown !== markdown ||
+      currentSplit.appendEpoch !== appendEpoch)
+  ) {
+    const trustedAppend =
+      currentSplit !== null &&
+      currentSplit.appendEpoch === appendEpoch &&
+      markdown.length >= currentSplit.markdown.length
+    currentSplit = {
+      markdown,
+      appendEpoch,
+      ...splitIntoChunks(markdown, currentSplit ?? undefined, trustedAppend),
+    }
+    setSplit(currentSplit)
+  }
+  useEffect(() => {
+    if (!textLineage) return
+    if (live && currentSplit) {
+      rememberLive(liveChunksCache, textLineage, currentSplit)
+    } else if (!live) {
+      liveChunksCache.delete(textLineage)
+    }
+  }, [textLineage, live, currentSplit])
   if (!live) {
     return settledChunksCache.getOrCompute(markdown, computeSettledChunks)
   }
-  if (split !== null && split.markdown === markdown && split.appendEpoch === appendEpoch) {
-    return split.chunks
-  }
-  const trustedAppend =
-    split !== null && split.appendEpoch === appendEpoch && markdown.length >= split.markdown.length
-  const next = {
-    markdown,
-    appendEpoch,
-    ...splitIntoChunks(markdown, split ?? undefined, trustedAppend),
-  }
-  setSplit(next)
-  return next.chunks
+  return currentSplit!.chunks
 }
 
 // Display math blocks increment a message-wide CSS `equation` counter; `content-visibility: auto`
@@ -966,15 +1090,14 @@ function MarkdownImpl({
   windowed = false,
 }: MarkdownProps) {
   const reducedMotion = usePrefersReducedMotion()
-  // Smooth bursty streaming into ~31Hz increments to keep layout and reveal steady.
+  // Bursty text goes on in small, even batches, to keep layout and reveal steady.
   const {
     text: smoothText,
     draining,
-    pace,
     appendEpoch,
+    handover,
   } = useSmoothStream(markdown, streaming, { textLineage, reducedMotion })
   const activeStreaming = streaming || draining
-  const multiStreaming = useConcurrentStreaming(activeStreaming)
   // Finishing re-renders every code block and table to enable their controls; deferring it lets
   // React split that work across frames instead of blocking one.
   const live = useDeferredValue(activeStreaming)
@@ -982,13 +1105,15 @@ function MarkdownImpl({
   const rootRef = useRef<HTMLDivElement>(null)
   const json = useBareJson(smoothText, bareJson && !activeStreaming && !live, rootRef)
   // The block does not continue the text it replaces, so nothing kept from that is reused.
+  const activeLineage = json === null ? textLineage : undefined
   const preprocessed = usePreprocessedMarkdown(
     json ?? smoothText,
     live,
     json === null ? appendEpoch : -1 - appendEpoch,
     rawHtml,
+    activeLineage,
   )
-  const rawChunks = useChunks(preprocessed.output, preprocessed.appendEpoch, live)
+  const rawChunks = useChunks(preprocessed.output, preprocessed.appendEpoch, live, activeLineage)
   const progressiveEnabled = progressive !== false
   const chunks = useMemo<readonly SettledMarkdownSlice[]>(() => {
     if (live || !progressiveEnabled) {
@@ -1054,7 +1179,7 @@ function MarkdownImpl({
   useLayoutEffect(() => {
     named.setWorkspaceRoot(projectPath)
   }, [named, projectPath])
-  const allowReveal = live && !reducedMotion && !multiStreaming && pace === 'normal'
+  const reveals = useReveals(live && !reducedMotion, handover)
   const containCutoff = resolveMarkdownContainCutoff(visibleChunks.length, live)
   // Toggle containment and last-chunk markers on the DOM directly so settled chunks do not
   // re-render as the tail grows.
@@ -1063,6 +1188,9 @@ function MarkdownImpl({
     if (!root) return
     syncMarkdownChunkAttributes(root.children, containCutoff)
   }, [containCutoff, visibleChunks.length, away])
+  useLayoutEffect(() => {
+    if (reveals) playReveals(rootRef.current?.lastElementChild)
+  }, [reveals, smoothText])
   return (
     <div
       ref={rootRef}
@@ -1086,13 +1214,12 @@ function MarkdownImpl({
             }
             return (
               // By position: when the tail settles, the chunk in its place keeps its rendered blocks.
-              // Disable per-word span wrapping at high TPS, with reduced motion, or during concurrent splits.
               <Chunk
                 key={json === null ? i : `json-${i}`}
                 markdown={chunk.text}
                 continued={chunk.continued}
                 live={live && isTail}
-                reveal={allowReveal && isTail}
+                handover={reveals && isTail ? handover : null}
                 plugins={plugins}
                 components={customComponents}
                 remarkPlugins={customRemarkPlugins}
@@ -1106,44 +1233,57 @@ function MarkdownImpl({
   )
 }
 
-/**
- * 常规/中低流速下的纯合成器渐显参数（零高斯模糊滤镜）；高 TPS 档直接关闭逐字 span 包装。
- */
-const REVEAL = {
-  animation: 'fadeIn',
-  duration: 180,
-  easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
-  sep: 'word',
-  stagger: 3,
-  maxBacklogMs: 36,
-} as const
+/** Whether new text appears bit by bit: while the reply is written and until its end has appeared. */
+function useReveals(live: boolean, handover: RefObject<Handover>): boolean {
+  const [playing, setPlaying] = useState(live)
+  if (live && !playing) setPlaying(true)
+  useEffect(() => {
+    if (live || !playing) return
+    const { start, over } = handover.current
+    const left = start + over + REVEAL_FADE_MS - performance.now()
+    const timer = window.setTimeout(() => setPlaying(false), Math.max(0, left))
+    return () => clearTimeout(timer)
+  }, [live, playing, handover])
+  return live || playing
+}
 
 /** Whether the chunk still shows the text it mounted with, which was there before it. */
 const MountedTextContext = createContext(false)
+/** The chunk's hand-over while its new text appears bit by bit, and null for a settled one. */
+const HandoverContext = createContext<RefObject<Handover> | null>(null)
 
 /**
- * Streamdown's block. Streamdown reveals every word of a block it first renders with the reveal
- * on; here text that was already there, a chunk's when it mounts or a block's when the reveal
- * starts on it, counts as shown, so entering a session mid-reply reveals only what comes after.
+ * Streamdown's block, with the marks that let new text appear (`reveal-marks.ts`). Text that was
+ * already there, a chunk's when it mounts or a block's when the reveal starts on it, counts as
+ * shown, so entering a session mid-reply reveals only what comes after.
  */
 const RevealBlock = memo(function RevealBlock(props: BlockProps) {
+  const handover = useContext(HandoverContext)
   const mountedText = useContext(MountedTextContext)
-  const plugin = props.animatePlugin ?? null
-  const [born] = useState(plugin)
-  const [seeded, setSeeded] = useState<typeof plugin>(null)
-  if (plugin && plugin !== seeded && (plugin !== born || mountedText)) {
-    plugin.setPrevContentLength(Number.MAX_SAFE_INTEGER)
-    setSeeded(plugin)
+  const [held, setHeld] = useState<{
+    handover: RefObject<Handover> | null
+    marks: RevealMarks | null
+  } | null>(null)
+  let marks = held?.marks ?? null
+  if (!held || held.handover !== handover) {
+    marks = handover && createRevealMarks(handover)
+    if (held || mountedText) marks?.seed()
+    setHeld({ handover, marks })
   }
-  return <Block {...props} />
+  const { rehypePlugins: plugins } = props
+  const rehypePluginsWithMarks = useMemo(
+    () => (marks ? [...(plugins ?? []), marks.rehypePlugin] : plugins),
+    [plugins, marks],
+  )
+  return <Block {...props} animatePlugin={marks} rehypePlugins={rehypePluginsWithMarks} />
 })
 
-/** `reveal`: the chunk the stream is writing, whose new words rise in; settled ones stay plain. */
+/** `handover`: set for the chunk the stream is writing, whose new text appears bit by bit. */
 const Chunk = memo(function Chunk({
   markdown,
   continued,
   live,
-  reveal,
+  handover,
   plugins,
   components: customComponents,
   remarkPlugins: customRemarkPlugins,
@@ -1152,7 +1292,7 @@ const Chunk = memo(function Chunk({
   markdown: string
   continued: boolean
   live: boolean
-  reveal: boolean
+  handover: RefObject<Handover> | null
   plugins: Plugins
 }) {
   const mergedComponents = useMemo(
@@ -1171,38 +1311,39 @@ const Chunk = memo(function Chunk({
     [markdown, live],
   )
   const hasDisplayMath = useMemo(() => DISPLAY_MATH_RE.test(markdown), [markdown])
-  const [mountedWith, setMountedWith] = useState<string | null>(() => (reveal ? markdown : null))
-  if (mountedWith !== null && (!reveal || mountedWith !== markdown)) {
+  const [mountedWith, setMountedWith] = useState<string | null>(() => (handover ? markdown : null))
+  if (mountedWith !== null && (!handover || mountedWith !== markdown)) {
     setMountedWith(null)
   }
   return (
     <LiveContext value={live}>
       {/* The last-block rules in globals.css name the chunks by this class and data-chunk-last. */}
       <MountedTextContext value={mountedWith !== null && markdown === mountedWith}>
-        <Streamdown
-          className="markdown-chunk"
-          data-chunk-continued={continued ? '' : undefined}
-          data-has-display-math={hasDisplayMath ? '' : undefined}
-          mode="streaming"
-          parseIncompleteMarkdown={live}
-          remend={REMEND}
-          parseMarkdownIntoBlocksFn={live ? parseMarkdownBlocks : parseSettledMarkdownBlocks}
-          isAnimating={live}
-          animated={reveal ? REVEAL : false}
-          BlockComponent={RevealBlock}
-          skipHtml
-          plugins={plugins}
-          remarkPlugins={mergedRemarkPlugins}
-          rehypePlugins={rehypePlugins}
-          components={mergedComponents}
-          linkSafety={linkSafety}
-          controls={controls}
-          codeBlockMaxHeight={0}
-          tableMaxHeight={0}
-          lineNumbers={false}
-        >
-          {source}
-        </Streamdown>
+        <HandoverContext value={handover}>
+          <Streamdown
+            className="markdown-chunk"
+            data-chunk-continued={continued ? '' : undefined}
+            data-has-display-math={hasDisplayMath ? '' : undefined}
+            mode="streaming"
+            parseIncompleteMarkdown={live}
+            remend={REMEND}
+            parseMarkdownIntoBlocksFn={live ? parseMarkdownBlocks : parseSettledMarkdownBlocks}
+            isAnimating={live}
+            BlockComponent={RevealBlock}
+            skipHtml
+            plugins={plugins}
+            remarkPlugins={mergedRemarkPlugins}
+            rehypePlugins={rehypePlugins}
+            components={mergedComponents}
+            linkSafety={linkSafety}
+            controls={controls}
+            codeBlockMaxHeight={0}
+            tableMaxHeight={0}
+            lineNumbers={false}
+          >
+            {source}
+          </Streamdown>
+        </HandoverContext>
       </MountedTextContext>
     </LiveContext>
   )

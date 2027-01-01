@@ -287,3 +287,12 @@
 .kettu-switch-row[data-kind='ultra'][data-on] .kettu-switch-row__icon {
   color: var(--composer-ultra-text);
 }
+/* Share one gliding hover fill across clickable rows in the model picker's settings section. */
+.ui-mdpc__settings {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--ui-mdpc-fill);
+}
+.ui-mdpc__settings[data-glide-fill] .ui-mdpc__toggle:hover {
+  background: transparent;
+}

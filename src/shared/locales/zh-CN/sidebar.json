@@ -520,6 +520,14 @@
     "archivedWithSubs_other": "已归档「{{title}}」和 {{count}} 个子会话",
     "undo": "撤销",
     "openInSplit": "在分屏中打开",
+    "openInWindow": "在独立窗口中打开",
+    "showWindow": "显示窗口",
+    "putBack": "放回主窗口",
+    "pinWindow": "窗口置顶",
+    "closeWindow": "关闭窗口",
+    "inOwnWindow": "在独立窗口中 · 点击显示",
+    "windowUnsaved": "右侧面板中有文件尚未保存",
+    "windowSave": "保存并移出",
     "referenceCount_other": "@ {{count}} 个会话到当前对话",
     "splitRight": "放在右侧",
     "splitBelow": "放在下方",
@@ -584,6 +592,7 @@
     "stopCount": "停止 {{count}} 个",
     "archiveCount": "归档 {{count}} 个",
     "archivedCount_other": "已归档 {{count}} 个会话",
+    "archivedItems_other": "已归档 {{count}} 项",
     "archivedSome": "{{total}} 个会话中已归档 {{done}} 个。{{error}}",
     "deleteCount": "删除 {{count}} 个…",
     "moreFor": "{{title}} 的更多操作",
@@ -1266,16 +1275,30 @@
     "open": "打开网络拓扑"
   },
   "hostBar": {
+    "thisMac": "这台 Mac",
+    "thisPc": "这台电脑",
+    "thisComputer": "这台电脑"
+  },
+  "computers": {
+    "title": "电脑",
+    "menuLabel": "看哪台电脑",
+    "totalCount_other": "{{count}} 台",
     "count_other": "{{count}} 台",
+    "online_other": "{{count}} 台在线",
+    "waitingElsewhere_other": "{{count}} 件在别的电脑上等你",
     "labelAll": "电脑：{{name}}",
     "labelOne": "电脑：{{name}}",
     "nudge": "，另一台电脑有事等你",
     "waiting_other": "等你 {{count}}",
     "running_other": "在做 {{count}}",
     "showAll": "显示全部",
-    "thisMac": "这台 Mac",
-    "thisPc": "这台电脑",
-    "thisComputer": "这台电脑"
+    "remoteAccess": "远程访问",
+    "remoteDeviceOnline": "{{name}} 在线",
+    "remoteOnline_other": "{{count}} 台在线",
+    "remoteOn": "已打开",
+    "remoteOff": "没打开",
+    "remoteStarting": "正在打开…",
+    "remoteFailed": "未能打开"
   },
   "hostHover": {
     "state": {

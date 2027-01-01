@@ -72,6 +72,12 @@ const PENDING_PERSIST_RETRY_DELAYS_MS: readonly number[] = [1_000, 5_000, 15_000
 /** Default upper bound (ms) for waiting on local persistence during shutdown. */
 export const DEFAULT_FLUSH_TIMEOUT_MS = 3_000
 
+export interface StoredSignIn {
+  stored: StoredAccount | null
+  /** Its file is there and did not read, which does not mean signed out. */
+  unread: boolean
+}
+
 export interface AccountOptions {
   file: string
   api: AccountApi
@@ -285,16 +291,28 @@ export class Account {
     }
   }
 
-  /** Reads the stored sign-in, without the network or decrypting its token. */
-  static async load(options: AccountOptions): Promise<Account> {
+  /** Reads the stored sign-in. */
+  static async read(file: string, log: Logger): Promise<StoredSignIn> {
     let unread = false
-    const stored = await readAccount(options.file, (message) => options.log.warn(message)).catch(
+    const stored = await readAccount(file, (message) => log.warn(message)).catch(
       (error: unknown) => {
-        options.log.error(`Could not read ${options.file}`, error)
+        log.error(`Could not read ${file}`, error)
         unread = error instanceof UnreadFileError
         return null
       },
     )
+    return { stored, unread }
+  }
+
+  /**
+   * Uses the stored sign-in, `signIn` when it is read already, without the network or decrypting
+   * its token.
+   */
+  static async load({
+    signIn,
+    ...options
+  }: AccountOptions & { signIn?: StoredSignIn }): Promise<Account> {
+    const { stored, unread } = signIn ?? (await Account.read(options.file, options.log))
     const account = new Account(options, stored)
     if (unread) {
       noteUnread(options.file, async () => {

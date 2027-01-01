@@ -10,7 +10,7 @@ import {
   type ConfigSyncBackendOption,
 } from '@shared/config-sync'
 import { bundleForDevice, ReportShelf } from '@shared/log/report-bundle'
-import { chmod, readdir, rm } from 'node:fs/promises'
+import { chmod } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { DEBUG_OFF, DEBUG_PORTS_FILE, type DebugStatus } from '@shared/debug'
@@ -26,11 +26,11 @@ import {
   logEnvironment,
   logFolder,
   setLogLevel,
+  setPerfSampling,
   setVerboseRecords,
-  VERBOSE_PREFIX,
   verboseRecords,
 } from '@shared/log/process-log'
-import type { DiagnosticsStatus } from '@shared/remote/host-admin'
+import { clearDaemonVerboseFiles, createDaemonDiagnostics, DaemonPerfController } from './perf'
 import { matchLocale, resolveLocale } from '@shared/locale'
 import type { MarketAccount, MarketCall } from '@shared/market-publish'
 import { parsePluginSyncBackendId } from '@shared/plugin-sync'
@@ -295,6 +295,7 @@ async function startDebugMode(
     return null
   }
   setLogLevel('debug')
+  setPerfSampling(true)
   const ports = new DebugPortsFile(file, { cdp: false, changed: onChanged })
   log.warn('Debug mode: inspectors without authentication are open on 127.0.0.1 for this run')
   try {
@@ -306,13 +307,7 @@ async function startDebugMode(
 }
 
 async function clearDaemonVerboseRecords(folder: string): Promise<void> {
-  const names = await readdir(folder).catch(() => [] as string[])
-  await Promise.all(
-    names
-      .filter((name) => name.startsWith(VERBOSE_PREFIX))
-      .map((name) => rm(path.join(folder, name), { force: true }).catch(() => undefined)),
-  )
-  log.info('Detailed records deleted')
+  await clearDaemonVerboseFiles(folder, (msg) => log.info(msg))
 }
 
 export interface CollectDaemonBusyWorkOptions {
@@ -461,6 +456,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       service: options.env[SERVICE_ENV] === '1',
     })
 
+  let perfControl: DaemonPerfController | null = null
   const handlers: ControlHandlers = {
     status: async () => status(),
     'busy.get': async (params) => collectBusyWork(2_000, params?.excludePids),
@@ -767,6 +763,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         diagnostics: { verboseUntil: on ? Date.now() + VERBOSE_MS : null },
       })
       return { until: settings.get().diagnostics.verboseUntil }
+    },
+    'perf.set': async ({ on, minutes }) => {
+      starting()
+      if (!perfControl) throw new ControlError('unavailable', 'Daemon is still starting')
+      return perfControl.setManual(on, minutes)
     },
     'account.reload': async () => {
       if (accountProblem !== null) {
@@ -1091,15 +1092,16 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     }
 
     let admin: HostAdmin | null = null
-    const daemonDiagnosticsStatus = (
-      debug: DebugStatus = debugPorts?.status() ?? DEBUG_OFF,
-    ): DiagnosticsStatus => ({
-      recording: null,
-      debug,
-      canRecord: false,
-      canClearVerbose: logFolder() !== null,
-      canRestartNormally: false,
+    const daemonDiagnostics = createDaemonDiagnostics({
+      perf: () => perfControl,
+      debug: () => debugPorts?.status() ?? DEBUG_OFF,
+      canClearVerbose: () => logFolder() !== null,
+      clearVerbose: async () => {
+        const folder = logFolder()
+        if (folder) await clearDaemonVerboseRecords(folder)
+      },
     })
+    const daemonDiagnosticsStatus = daemonDiagnostics.status
     // Taken once the socket is this run's, so a second `kettu run` leaves the service's marker be.
     const marked = await takeDebugRun(options.dataPath).catch((error: unknown) => {
       log.warn(`Could not read the debug marker: ${(error as Error).message}`)
@@ -1843,14 +1845,13 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         account,
         log,
       }),
-      diagnostics: {
-        status: () => daemonDiagnosticsStatus(),
-        clearVerbose: async () => {
-          const folder = logFolder()
-          if (folder) await clearDaemonVerboseRecords(folder)
-        },
-      },
+      diagnostics: daemonDiagnostics.admin,
       storage: storageCleanup,
+    })
+    perfControl = new DaemonPerfController((perf) => {
+      const verbose = verboseRecords()
+      running.setLogLevel(verbose || debugPorts ? 'debug' : 'info', verbose, perf)
+      admin?.diagnosticsChanged(daemonDiagnosticsStatus())
     })
     /** Applies the detailed records setting to the daemon and its agent host, until it ends. */
     const applyVerbose = (): void => {
@@ -1870,7 +1871,8 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         log.info(verbose ? 'Detailed records on' : 'Detailed records off')
       setLogLevel(level)
       setVerboseRecords(verbose)
-      running.setLogLevel(level, verbose)
+      const perf = perfControl?.setContext(Boolean(debugPorts), verbose) ?? false
+      running.setLogLevel(level, verbose, perf)
       if (until !== null) {
         verboseTimer = setTimeout(applyVerbose, Math.min(until - now, MAX_TIMER_MS))
         verboseTimer.unref()
@@ -1937,6 +1939,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
             verboseTimer = null
           }
           clockJump.stop()
+          perfControl?.stop()
           updater.stop()
           stopWatchingThemes()
           await runBoundedDaemonStop(
@@ -1985,6 +1988,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         {
           syncStops: [
             ['clock-jump watcher', () => clockJumpRef?.stop()],
+            ['perf controller', () => perfControl?.stop()],
             ['updater', () => updaterRef?.stop()],
             ['config sync', () => configSync?.stop()],
             ['relay token', () => relayToken?.stop()],

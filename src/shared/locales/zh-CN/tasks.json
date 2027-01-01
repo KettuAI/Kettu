@@ -7,8 +7,11 @@
   "list": "、",
   "or": " 或 ",
   "and": "和",
+  "andQuoted": "」和「",
+  "sentences": "",
   "row": {
     "startedHere": "从这里开始",
+    "stoppedWorkflow": "工作流",
     "collapse": "收起步骤",
     "expand": "展开步骤",
     "stepOf": "第 {{at}} 步，共 {{total}} 步",
@@ -29,21 +32,30 @@
     "blocked": "开不了工",
     "needsYou": "等你处理",
     "failed": "卡住了",
-    "waiting": "等待中"
+    "waiting": "等待中",
+    "stopped": "已停止",
+    "skipped": "不做"
   },
   "ended": {
     "running": "进行中",
     "done": "已完成",
     "dropped": "不值得做",
-    "cancelled": "已取消"
+    "cancelled": "已停止"
   },
   "menu": {
-    "cancel": "停止需求…",
-    "cancelTitle": "停止需求「{{title}}」？",
-    "cancelBody": "正在做的步骤会停下；各步骤的会话留着，做过什么还能看。",
-    "cancelBodyBranch": "正在做的步骤会停下；各步骤的会话、工作树和分支都留着。",
-    "cancelConfirm": "停止",
+    "cancel": "停止工作流…",
+    "cancelTitle": "停止工作流「{{title}}」？",
+    "cancelBodyStep": "正在做的「{{step}}」会停下，后面的步骤不再做。改好的文件和每一步的会话都留着。",
+    "cancelBody": "正在做的步骤会停下，后面的步骤不再做。改好的文件和每一步的会话都留着。",
+    "cancelBodyBranch": "正在做的步骤会停下，后面的步骤不再做。改好的文件和每一步的会话都留着。",
+    "cancelConfirm": "停止工作流",
     "keepRunning": "继续做",
+    "skipStep": "跳过「{{step}}」",
+    "skipTo": "直接去做「{{next}}」",
+    "skipToEnd": "后面没有步骤了，算做完",
+    "finishEarly": "到这里就好",
+    "finishEarlyHint": "后面的不做，算做完",
+    "restartStep": "重新开始这一步",
     "deleteBody": "需求和各步骤的会话会删掉，找不回来；归档可以留着它们。",
     "deleteBodyBranch": "需求和各步骤的会话会删掉，找不回来；分支 {{branch}} 和工作树会留着。",
     "renameTitle": "重命名需求",
@@ -54,6 +66,58 @@
   },
   "crumb": {
     "back": "回到 {{title}}"
+  },
+  "stepTray": {
+    "stoppedTitle": "「{{step}}」已停下",
+    "stoppedNote": "改动都留着。整个工作流也停吗？",
+    "talkingTitle": "「{{step}}」在等你",
+    "talkingNote": "说完了，就让它接着做。",
+    "workflowStoppedTitle": "工作流已停止",
+    "workflowStoppedNote": "这里还能接着聊",
+    "keepGoing": "接着做",
+    "stopWorkflow": "停止工作流",
+    "backToOrigin": "回到原来的对话",
+    "skip": "跳过这一步",
+    "skippedTitle": "已跳过「{{step}}」",
+    "skippedNote": "正在做「{{next}}」，前面的改动都带过去了",
+    "skippedDoneNote": "工作流做完了，改好的文件都留着",
+    "undo": "撤销",
+    "open": "打开「{{step}}」",
+    "openWorkflow": "打开工作流"
+  },
+  "leaveOut": {
+    "tip": "不做这一步",
+    "step": "不做「{{step}}」",
+    "bringBack": "恢复",
+    "bringBackStep": "恢复「{{step}}」",
+    "bringBackTitle": "恢复「{{step}}」？",
+    "kept": "改好的文件和每一步的会话都留着。"
+  },
+  "outcome": {
+    "change": "结果是「{{outcome}}」，点开改选",
+    "to": {
+      "back": "回到「{{step}}」",
+      "on": "去「{{step}}」",
+      "done": "需求完成",
+      "dropped": "需求结束"
+    },
+    "title": "把结果改成「{{outcome}}」？",
+    "reopens": "需求会重新打开。",
+    "stops": {
+      "back_other": "正在做的「{{step}}」会停下，回到「{{target}}」重新往下走。",
+      "on_other": "正在做的「{{step}}」会停下，接着去做「{{target}}」。",
+      "done_other": "正在做的「{{step}}」会停下，需求算做完。",
+      "dropped_other": "正在做的「{{step}}」会停下，需求到此结束。"
+    },
+    "goes": {
+      "back": "回到「{{target}}」重新往下走。",
+      "on": "接着去做「{{target}}」。",
+      "done": "需求算做完。",
+      "dropped": "需求到此结束。"
+    },
+    "noteBack": "告诉「{{step}}」要改什么（可以不填）",
+    "noteOn": "有话要告诉「{{step}}」就写在这里（可以不填）",
+    "confirm": "改成「{{outcome}}」"
   },
   "sentBack": {
     "byYou": "你退回的",
@@ -202,16 +266,16 @@
   "circuitBreaker": {
     "roundsTitle": "已触达全局轮数熔断上限",
     "durationTitle": "已触达全局时长熔断上限",
-    "roundsBody": "已完成 {{rounds}}/{{limit}} 轮步骤。任务已优雅暂停转「等你处理」，可加轮继续或终止任务。",
-    "roundsBodyWithStopped": "已累计 {{rounds}}/{{limit}} 轮步骤（其中有效 {{effective}} 轮、已停止 {{stopped}} 轮）。任务已优雅暂停转「等你处理」，可加轮继续或终止任务。",
-    "durationBody": "持续运行已达 {{elapsed}}（上限 {{limit}} 分钟）。任务已优雅暂停转「等你处理」，可加时继续或终止任务。",
+    "roundsBody": "已完成 {{rounds}}/{{limit}} 轮步骤。任务已优雅暂停转「等你处理」，可加轮继续或停止工作流。",
+    "roundsBodyWithStopped": "已累计 {{rounds}}/{{limit}} 轮步骤（其中有效 {{effective}} 轮、已停止 {{stopped}} 轮）。任务已优雅暂停转「等你处理」，可加轮继续或停止工作流。",
+    "durationBody": "持续运行已达 {{elapsed}}（上限 {{limit}} 分钟）。任务已优雅暂停转「等你处理」，可加时继续或停止工作流。",
     "limitsMeta": "当前熔断上限：{{summary}}",
     "addRoundsLabel": "追加轮数",
     "addMinutesLabel": "追加分钟",
     "extendRounds": "加 {{count}} 轮并继续",
     "extendDuration": "加时 {{count}} 分钟并继续",
     "removeLimit": "不限上限继续",
-    "cancelTask": "终止任务",
+    "cancelTask": "停止工作流",
     "notePlaceholder": "给续跑步骤的补充说明（可选）",
     "badgeLabel": "全局熔断",
     "roundsShort": "{{count}} 轮",
@@ -279,7 +343,7 @@
     "doneOn": "需求完成 · {{branch}}",
     "doneMerged": "需求完成 · {{branch}} 已合并",
     "droppedLine": "需求结束：不值得做",
-    "cancelledLine": "需求已取消"
+    "cancelledLine": "工作流已停止"
   },
   "deliverables": {
     "version": "第 {{version}} 版"
@@ -577,6 +641,8 @@
     "retriggerHint": "将以这段输入重跑「{{step}}」并刷新后续链路",
     "sendToStepPlaceholder": "直接给正在运行的「{{step}}」发消息继续处理…",
     "sendToStepHint": "直接发给当前运行中的「{{step}}」继续处理",
+    "sendToHeldStepPlaceholder": "给「{{step}}」发消息继续聊…",
+    "sendToHeldStepHint": "发进「{{step}}」的会话，不会重开新一轮",
     "sendToStep": "发送",
     "liveConversation": "实时对话",
     "stepDetails": "节点信息",

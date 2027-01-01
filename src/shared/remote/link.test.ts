@@ -1291,7 +1291,10 @@ describe('dialWebSocket and HostLink bounded dial timeouts and stale connect sup
       hostKey: hostKey.publicKey,
       key,
       hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'linux' }),
-      dialTimeoutMs: 40,
+      // Short for the dial that hangs alone: the next one's handshake takes real time.
+      get dialTimeoutMs() {
+        return dials === 0 ? 40 : 10_000
+      },
       retryDelay: () => 10,
     })
 
@@ -1405,7 +1408,10 @@ describe('dialWebSocket and HostLink bounded dial timeouts and stale connect sup
       hostKey: hostKey.publicKey,
       key,
       hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'linux' }),
-      probeTimeoutMs: 40,
+      // Short for the dial that hangs alone: the working one's handshake takes real time.
+      get probeTimeoutMs() {
+        return altMode === 'hung' ? 40 : 10_000
+      },
       retryDelay: () => 60_000,
     })
 

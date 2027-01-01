@@ -32,6 +32,7 @@ import {
   CONTENT_PASSING,
   CONTENT_TEXT,
   MEDIA_REPLY,
+  WEB_IMAGES_REPLY,
   TABLES_REPLY,
   THINKING_ANSWER,
   THOUGHT_TEXT,
@@ -1672,6 +1673,11 @@ const media: Scenario = async (turn) => {
   return 'end_turn'
 }
 
+const webImages: Scenario = async (turn) => {
+  if (!(await stream(turn, WEB_IMAGES_REPLY, { messageId: turn.messageId() }))) return 'cancelled'
+  return 'end_turn'
+}
+
 /** A made-up screenshot, a window with a title bar and a few lines, as base64 SVG. */
 function screenshot(hue: number): string {
   const tone = (saturation: number, lightness: number) => `hsl(${hue} ${saturation}% ${lightness}%)`
@@ -1782,6 +1788,7 @@ export const SCENARIO_RUNNERS: Record<ScenarioName, Scenario> = {
   approvals,
   content,
   media,
+  'web-images': webImages,
   screenshots,
 }
 

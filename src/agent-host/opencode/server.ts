@@ -2,8 +2,9 @@
 // OpenCode picks, behind a password made for this run. It is not the background service the
 // user's terminal talks to, so what Kettu adds to a folder there never reaches a terminal session.
 
+import type { ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { addLogSecret } from '@shared/log/process-log'
+import { addLogSecret, removeLogSecret } from '@shared/log/process-log'
 import type { HostedContext } from '../driver'
 import { t } from '../i18n'
 import { loopbackFetch } from '../network'
@@ -236,11 +237,28 @@ export function listeningUrl(line: string): string | null {
   }
 }
 
+type ServerLaunch = Pick<HostedContext, 'def' | 'spec' | 'env' | 'spawn'>
+
+export const startServer: StartServer = (context, signal) => launch(context, signal, false)
+
+/** An account operation has no session to stop its process if it ignores EOF. */
+export function startAccountServer(
+  context: ServerLaunch,
+  signal?: AbortSignal,
+): Promise<RunningServer> {
+  return launch(context, signal, true)
+}
+
 /**
  * Starts the server with the user's own `opencode`. `--stdio` ties it to this process: it prints
  * its address and exits once its stdin closes, so it never outlives the agent host.
  */
-export const startServer: StartServer = async (context, signal) => {
+async function launch(
+  context: ServerLaunch,
+  signal: AbortSignal | undefined,
+  temporary: boolean,
+): Promise<RunningServer> {
+  signal?.throwIfAborted()
   const { spec, env } = context
   const password = randomBytes(32).toString('base64url')
   addLogSecret(password)
@@ -251,12 +269,21 @@ export const startServer: StartServer = async (context, signal) => {
       ? spec.args.slice(0, at)
       : []
   const abandoned = new AbortController()
-  const child = context.spawn({
-    command: spec.command,
-    args: [...prefix, 'serve', '--stdio', '--hostname', '127.0.0.1', '--port', '0'],
-    env: { ...env, ...spec.env, OPENCODE_PASSWORD: password },
-    signal: signal ? AbortSignal.any([signal, abandoned.signal]) : abandoned.signal,
-  })
+  let child: ChildProcess
+  try {
+    child = context.spawn({
+      command: spec.command,
+      args: [...prefix, 'serve', '--stdio', '--hostname', '127.0.0.1', '--port', '0'],
+      env: { ...env, ...spec.env, OPENCODE_PASSWORD: password },
+      // The manager stops account children itself and waits for their process trees.
+      signal: signal && !temporary ? AbortSignal.any([signal, abandoned.signal]) : abandoned.signal,
+    })
+  } catch (error) {
+    removeLogSecret(password)
+    throw error
+  }
+  // Release each refresh's password after stderr drains so it cannot displace live secrets.
+  if (temporary) child.once('close', () => removeLogSecret(password))
   const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()))
   const stop = (): void => {
     child.stdin?.end()
@@ -265,6 +292,7 @@ export const startServer: StartServer = async (context, signal) => {
   const abandon = (): void => {
     stop()
     const timer = setTimeout(() => abandoned.abort(), FAILED_EXIT_MS)
+    timer.unref?.()
     void exited.then(() => clearTimeout(timer))
   }
   const url = await new Promise<string>((resolve, reject) => {
@@ -276,9 +304,14 @@ export const startServer: StartServer = async (context, signal) => {
     const settle = (result: string | Error): void => {
       clearTimeout(timer)
       child.stdout?.off('data', read)
+      signal?.removeEventListener('abort', onAbort)
       if (typeof result === 'string') resolve(result)
       else reject(result)
     }
+    const onAbort = (): void =>
+      settle(
+        signal?.reason instanceof Error ? signal.reason : new Error('OpenCode startup cancelled'),
+      )
     const read = (chunk: Buffer | string): void => {
       buffer += chunk.toString()
       let end: number
@@ -290,7 +323,13 @@ export const startServer: StartServer = async (context, signal) => {
     }
     child.stdout?.on('data', read)
     void exited.then(() => settle(new Error('OpenCode exited before its server listened')))
-    child.once('error', (error) => settle(error))
+    child.once('error', (error) => {
+      // A failed spawn has no stderr to drain. A live child can still log after an error.
+      if (temporary && !child.pid) removeLogSecret(password)
+      settle(error)
+    })
+    if (signal?.aborted) onAbort()
+    else signal?.addEventListener('abort', onAbort, { once: true })
   }).catch((error: unknown) => {
     abandon()
     throw error
@@ -301,7 +340,7 @@ export const startServer: StartServer = async (context, signal) => {
   try {
     const info = await api.request<ServerInfo>('GET', '/api/info', undefined, signal)
     if (typeof info?.version !== 'string') throw new Error('OpenCode did not name its version')
-    return { api, version: info.version, exited, stop }
+    return { api, version: info.version, exited, stop: temporary ? abandon : stop }
   } catch (error) {
     abandon()
     throw error

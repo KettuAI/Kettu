@@ -576,7 +576,12 @@ export function CommandLogsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent size="viewer" showCloseButton className="kl-dialog">
+      <DialogContent
+        size="viewer"
+        showCloseButton
+        className="kl-dialog"
+        data-holds-thread={sessionId}
+      >
         <DialogHeader className="shrink-0">
           <DialogTitle>{t('logs.title')}</DialogTitle>
         </DialogHeader>
