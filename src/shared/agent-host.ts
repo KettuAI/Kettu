@@ -4330,8 +4330,12 @@ export interface HostContract
   // `git.unwatch` names, so one screen leaving leaves the others watching.
   'git.status': { params: { projectPath: string; watcher?: string }; result: GitStatus }
   // One summary per git repository of the project, read once and cached briefly; it keeps none
-  // of them live, which `git.status` on its `root` does.
-  'git.repositories': { params: { projectPath: string }; result: RepositorySummary[] }
+  // of them live, which `git.status` on its `root` does. With `repositories`, only of those named,
+  // by their paths; hosts from before it answer with all of them.
+  'git.repositories': {
+    params: { projectPath: string; repositories?: string[] }
+    result: RepositorySummary[]
+  }
   'git.unwatch': { params: { projectPath: string; watcher?: string }; result: void }
   'git.fetch': { params: { projectPath: string }; result: GitOperation }
   'git.pull': { params: { projectPath: string }; result: GitOperation }

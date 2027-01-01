@@ -10060,7 +10060,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
-  describe('files listed again in the background', () => {
+  describe('files and repositories read again in the background', () => {
     it('lists what a view shows on focus, and the rest when needed or while the user rests', async () => {
       const filesMod = await import('./files')
       const listed: HostParams<'files.list'>[] = []
@@ -10105,6 +10105,93 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       worksIn(`kettu-host:${'b'.repeat(32)}:/a`)
       expect(await lists(4_999)).toEqual([])
       expect(await lists(1)).toEqual([{ projectPath: '/a', background: true }])
+    })
+
+    it('reads the repositories a turn worked in, the others and a hidden project later', async () => {
+      const { loadProjectRepositories, showProjects, useGitStore } = await import('./git')
+      const { projectTurnEnded } = await import('./turn-repositories')
+      const { useProjectsStore } = await import('./projects')
+      const { useThreadsStore } = await import('./threads')
+      const roots = ['/work/api', '/work/web', '/work/docs', '/work/site']
+      const asked: HostParams<'git.repositories'>[] = []
+      let changed = 0
+      hostMock.mockImplementation((method: string, params: HostParams<'git.repositories'>) => {
+        if (method !== 'git.repositories') return new Promise(() => {})
+        asked.push(params)
+        const read = params.repositories ?? roots
+        return Promise.resolve(read.map((root) => ({ root, name: root, changed })))
+      })
+      const asks = async (ms = 0) => {
+        await vi.advanceTimersByTimeAsync(ms)
+        return asked.splice(0)
+      }
+      const counts = () => useGitStore.getState().repositories['/work']?.map((repo) => repo.changed)
+      useProjectsStore.setState({
+        projects: [
+          {
+            path: '/work',
+            name: 'work',
+            repositories: roots.map((path) => ({
+              path,
+              name: path,
+              source: 'discovered',
+              git: true,
+            })),
+          } as Project,
+        ],
+      })
+      const tool = (id: string, entry: Partial<ToolEntry>) => ({
+        kind: 'tool',
+        id,
+        title: '',
+        content: [],
+        locations: [],
+        ...entry,
+      })
+      const endTurn = (...tools: (Partial<ToolEntry> & { rawInputDigest?: object })[]) => {
+        const entries = [
+          { kind: 'user', id: 'before' },
+          tool('t0', { toolKind: 'edit', locations: [{ path: '/work/site/old.ts' }] }),
+          { kind: 'user', id: 'prompt' },
+          ...tools.map((entry, i) => tool(`t${i + 1}`, entry)),
+        ]
+        const state = {
+          order: entries.map(({ id }) => id),
+          byId: Object.fromEntries(entries.map((entry) => [entry.id, entry])),
+        }
+        useThreadsStore.setState({ replicas: { s1: { state } } } as never)
+        projectTurnEnded('/work', { id: 's1', projectPath: '/work/api' } as SessionSummary)
+      }
+
+      showProjects(['/work/api'])
+      void loadProjectRepositories('/work')
+      expect(await asks()).toEqual([{ projectPath: '/work' }])
+
+      changed = 1
+      endTurn(
+        { toolKind: 'read', locations: [{ path: '/work/web/read.ts' }] },
+        { toolKind: 'execute', rawInput: 'cd ../docs && git commit -am x' },
+      )
+      expect(await asks(1_499)).toEqual([])
+      expect(await asks(1)).toEqual([
+        { projectPath: '/work', repositories: ['/work/api', '/work/docs'] },
+      ])
+      expect(counts()).toEqual([1, 0, 1, 0])
+      expect(await asks(2 * 60_000)).toEqual([{ projectPath: '/work' }])
+      expect(counts()).toEqual([1, 1, 1, 1])
+
+      // A long command whose text the window was not sent may have worked anywhere.
+      endTurn({ toolKind: 'execute', title: 'make', rawInputDigest: { size: 4_000, lines: 90 } })
+      expect(await asks(1_500)).toEqual([{ projectPath: '/work' }])
+      expect(await asks(10 * 60_000)).toEqual([])
+
+      // Out of view it waits, until a pane or another view shows it.
+      showProjects([])
+      endTurn({ toolKind: 'edit', locations: [{ path: '/work/web/a.ts' }] })
+      expect(await asks(10 * 60_000)).toEqual([])
+      showProjects(['/work/web'])
+      expect(await asks()).toEqual([{ projectPath: '/work' }])
+      expect(await asks(10 * 60_000)).toEqual([])
     })
   })
 

@@ -65,6 +65,7 @@ import {
   gitPaths,
   gitPath,
   gitChangeEntries,
+  repositoryPaths,
   optionalStashOid,
   stashRef,
   branchName,
@@ -755,7 +756,15 @@ export function projectsValidators(
       return { sessionId: sessionId(o), url: string(o, 'url', URL_CHARS) }
     },
     'git.status': watching,
-    'git.repositories': project,
+    'git.repositories': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        ...(o.repositories === undefined
+          ? {}
+          : { repositories: repositoryPaths(o, 'repositories', platform, false) }),
+      }
+    },
     'git.unwatch': watching,
     'git.fetch': project,
     'git.pull': project,

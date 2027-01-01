@@ -142,9 +142,9 @@ import {
   receiveReference,
   refreshShownProject,
   rewatchGit,
-  scheduleProjectRepositoriesRefresh,
   syncReferences,
 } from '@renderer/stores/git'
+import { projectTurnEnded } from '@renderer/stores/turn-repositories'
 import { needsRepositorySummaries } from '@renderer/stores/project-repos'
 import { notifyProjectConfigConsentsChanged } from '@renderer/stores/project-config-events'
 import { loadGitHubStar, receiveGitHubStar } from '@renderer/stores/github-star'
@@ -388,9 +388,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
           // 回合结束时刷新非实时仓库摘要、项目文件树以及媒体缓存。
           const { projects } = useProjectsStore.getState()
           const owner = findProjectForSession(projects, summary)
-          if (owner && needsRepositorySummaries(owner)) {
-            scheduleProjectRepositoriesRefresh(owner.path)
-          }
+          if (owner && needsRepositorySummaries(owner)) projectTurnEnded(owner.path, summary)
           // Every folder its view follows, which leaves their refresh to this one.
           const roots = new Set(sessionWorkspaceRoots(sessionFolder(summary), summary, projects))
           roots.add(summary.projectPath)
