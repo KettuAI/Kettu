@@ -4,7 +4,7 @@ import type { AgentOptions, AgentStatus } from '@shared/agent-host'
 import { encodeProviderModelChoice, type AgentProvidersConfig } from '@shared/agent-providers'
 import type { ModeRank } from '@shared/permission-modes'
 import type { ModelProvider } from '@shared/providers'
-import type { RoutineRun, RoutineView } from '@shared/routines'
+import type { RoutineChanges, RoutineDraft, RoutineRun, RoutineView } from '@shared/routines'
 import { mergeProviderToolOptions } from '../providers/tool-options'
 import { offered } from '../started-options'
 import {
@@ -1634,5 +1634,176 @@ describe('RoutineTools Model API kettu-provider:* model validation (#8363)', () 
     })
     expect(createdFallback.isError).toBeUndefined()
     expect(fallbackHarness.readOptions).toHaveBeenCalledWith('opencode')
+  })
+})
+
+describe('Routines bound to a session over MCP (#11742)', () => {
+  const schedule = { kind: 'every', minutes: 60 }
+
+  function harness(
+    initial: RoutineView[] = [],
+    external = false,
+    extra: {
+      canSeeBot?: (sessionId: string, botId: string) => boolean
+      /** Changes the store just before the action is applied, after it was planned. */
+      beforeApply?: (store: Map<string, RoutineView>) => void
+    } = {},
+  ) {
+    const store = new Map(initial.map((routine) => [routine.id, routine]))
+    const deleted: string[] = []
+    const created: RoutineDraft[] = []
+    const updates: RoutineChanges[] = []
+    const runs: string[] = []
+    const asks: RoutineAsk[] = []
+    let lists = 0
+    const tools = new RoutineTools({
+      list: async () => {
+        if (++lists === 2) extra.beforeApply?.(store)
+        return { routines: [...store.values()], problem: null }
+      },
+      create: async (draft) => {
+        created.push(draft)
+        const view = makeRoutine({ ...draft, id: 'r-111111111111', name: draft.name || 'Bound' })
+        store.set(view.id, view)
+        return view
+      },
+      update: async (id, changes) => {
+        updates.push(changes)
+        const next = { ...store.get(id)!, ...changes }
+        store.set(id, next)
+        return next
+      },
+      delete: async (id) => {
+        deleted.push(id)
+      },
+      runNow: async (id) => {
+        runs.push(id)
+        return { id: 'run-1', status: 'queued' } as RoutineRun
+      },
+      agents: () => [makeAgent('claude-code')],
+      agentOptions: () => null,
+      optionsStale: async () => false,
+      readOptions: async () => {},
+      sessionAgent: () => 'claude-code',
+      sessionProject: () => '/repo/app',
+      sessionTitle: (id) => (id === 'sess-caller' ? 'My chat' : null),
+      project: async (p) => p,
+      folder: async (p) => p,
+      directApply: () => true,
+      sessionRank: () => 4,
+      gate: (_sid, action) => gateFor('full', action),
+      recordApplied: () => 'rcpt',
+      ask: (_sid, ask) => {
+        asks.push(ask)
+        return { entryId: 'card', answer: Promise.resolve<RoutineAnswer>({ decision: 'confirm' }) }
+      },
+      settle: () => {},
+      now: () => 1_700_000_000_000,
+      ...(extra.canSeeBot ? { canSeeBot: extra.canSeeBot } : {}),
+    })
+    const caller = external
+      ? {
+          sessionId: 'sess-caller',
+          project: '/repo/app',
+          external: { starterId: 'ext', label: 'External MCP', transport: 'http' as const },
+        }
+      : { sessionId: 'sess-caller', project: '/repo/app' }
+    return { tools, caller, created, updates, runs, asks, deleted }
+  }
+
+  it('binds a new Routine to the calling session with its send mode', async () => {
+    const h = harness()
+    const result = await h.tools.call(h.caller, CREATE_ROUTINE, {
+      prompt: 'Check the build',
+      schedule,
+      bindToCurrentSession: true,
+      sendMode: 'steer',
+    })
+    expect(result.isError).toBeFalsy()
+    expect(h.created[0]).toMatchObject({
+      targetSessionId: 'sess-caller',
+      sendMode: 'steer',
+      options: [],
+      projectPath: '/repo/app',
+    })
+    expect(h.created[0]).not.toHaveProperty('botId')
+  })
+
+  it("refuses settings of a Routine's own sessions with a binding, and callers outside Kettu", async () => {
+    const h = harness()
+    for (const extra of [{ agent: 'codex' }, { project: '/repo/other' }, { bot: '@ops' }]) {
+      const result = await h.tools.call(h.caller, CREATE_ROUTINE, {
+        prompt: 'Check',
+        schedule,
+        bindToCurrentSession: true,
+        ...extra,
+      })
+      expect(result.isError).toBe(true)
+    }
+    const outside = harness([], true)
+    const result = await outside.tools.call(outside.caller, CREATE_ROUTINE, {
+      prompt: 'Check',
+      schedule,
+      bindToCurrentSession: true,
+    })
+    expect(result.isError).toBe(true)
+    expect(h.created).toEqual([])
+    expect(outside.created).toEqual([])
+  })
+
+  it('leaves a Routine bound to another session to that session', async () => {
+    const theirs = makeRoutine({ targetSessionId: 'sess-other' })
+    const h = harness([theirs])
+    const update = await h.tools.call(h.caller, UPDATE_ROUTINE, {
+      routine: theirs.id,
+      prompt: 'Something else',
+    })
+    const run = await h.tools.call(h.caller, RUN_ROUTINE, { routine: theirs.id })
+    expect(update.isError).toBe(true)
+    expect(run.isError).toBe(true)
+    expect(h.updates).toEqual([])
+    expect(h.runs).toEqual([])
+  })
+
+  it('keeps its own binding on an update and unbinds only when asked', async () => {
+    const mine = makeRoutine({ targetSessionId: 'sess-caller' })
+    const h = harness([mine])
+    await h.tools.call(h.caller, UPDATE_ROUTINE, { routine: mine.id, prompt: 'New prompt' })
+    expect(h.updates[0]).toEqual({ prompt: 'New prompt' })
+    await h.tools.call(h.caller, UPDATE_ROUTINE, { routine: mine.id, bindToCurrentSession: false })
+    expect(h.updates[1]).toEqual({ targetSessionId: null })
+    await h.tools.call(h.caller, RUN_ROUTINE, { routine: mine.id })
+    expect(h.runs).toEqual([mine.id])
+  })
+
+  it('does not delete a Routine bound to another session', async () => {
+    const theirs = makeRoutine({ targetSessionId: 'sess-other' })
+    const h = harness([theirs])
+    const result = await h.tools.call(h.caller, DELETE_ROUTINE, { routine: theirs.id })
+    expect(result.isError).toBe(true)
+    expect(h.deleted).toEqual([])
+  })
+
+  it('does nothing when the Routine was bound elsewhere before the user answered', async () => {
+    const mine = makeRoutine({ targetSessionId: 'sess-caller' })
+    const h = harness([mine], false, {
+      beforeApply: (store) => store.set(mine.id, { ...mine, targetSessionId: 'sess-other' }),
+    })
+    const result = await h.tools.call(h.caller, DELETE_ROUTINE, { routine: mine.id })
+    expect(result.isError).toBe(true)
+    expect(h.deleted).toEqual([])
+  })
+
+  it("hides a Routine bound to a Bot's chat from sessions that may not see that Bot", async () => {
+    const chat = makeRoutine({
+      targetSessionId: 'sess-bot-chat',
+      target: { title: 'Ops', missing: false, botId: 'b-ops' },
+    })
+    const h = harness([chat], false, { canSeeBot: () => false })
+    const list = await h.tools.call(h.caller, LIST_ROUTINES, {})
+    expect(JSON.stringify(list.structuredContent)).not.toContain(chat.id)
+    const run = await h.tools.call(h.caller, RUN_ROUTINE, { routine: chat.id })
+    expect(run.isError).toBe(true)
+    expect(h.runs).toEqual([])
   })
 })

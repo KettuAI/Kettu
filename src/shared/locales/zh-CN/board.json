@@ -16,7 +16,8 @@
     "agents": "智能体",
     "terminals": "终端",
     "status": "状态",
-    "artifacts": "产物"
+    "artifacts": "产物",
+    "routines": "定时任务"
   },
   "section": {
     "reorder": "按住拖拽调整分区顺序",
@@ -36,7 +37,8 @@
     "rollupAttention_other": "{{count}} 告警",
     "rollupBacklog_other": "{{count}} 待办",
     "rollupSettled_other": "{{count}} 已结束",
-    "rollupArtifacts_other": "{{count}} 个产物"
+    "rollupArtifacts_other": "{{count}} 个产物",
+    "rollupRoutines_other": "{{count}} 个定时任务"
   },
   "project": {
     "local": "本机",
@@ -315,5 +317,20 @@
     "refreshedAll_other": "已刷新全部 {{count}} 个仓库",
     "refreshedAllBehind_other": "已刷新全部 {{total}} 个仓库 · {{count}} 个有新提交可拉取",
     "refreshedAllFailed_other": "已刷新 {{total}} 个仓库，{{count}} 个失败"
+  },
+  "routines": {
+    "add": "在此会话新建定时任务",
+    "edit": "编辑 {{name}}",
+    "run": "立即运行 {{name}}",
+    "runningTitle": "{{name}} 正在运行",
+    "running": "运行中",
+    "waiting": "等待审批",
+    "queued": "排队中",
+    "done": "已完成",
+    "paused": "已暂停",
+    "off": "已关闭",
+    "lost": "会话已失效",
+    "switchOn": "启用 {{name}}",
+    "switchOff": "关闭 {{name}}"
   }
 }

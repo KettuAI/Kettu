@@ -13,6 +13,7 @@ import {
   editorEditTimeZone,
   editorNow,
   isScheduleEditorDirty,
+  refreshSuggestedOnce,
   revalidateScheduleEditor,
   schedulesEqual,
   setScheduleCronExpression,
@@ -1218,5 +1219,162 @@ describe('routine schedule editor: Escape after invalid time (#11483)', () => {
       time: '09:00',
       timeZone: TZ,
     })
+  })
+})
+
+describe("routine schedule editor: a new routine's Once time (#11742)", () => {
+  const TZ = 'Asia/Shanghai'
+  const NEW_YORK = 'America/New_York'
+  const ctx = (liveNow: number, systemZone = TZ) => ({ saved: null, liveNow, systemZone })
+
+  function fresh(now: number, schedule: Schedule = { ...DEFAULT_SCHEDULE }, zone = TZ) {
+    return createScheduleEditorState({
+      schedule,
+      saved: null,
+      clockNow: now,
+      liveNow: now,
+      systemZone: zone,
+    })
+  }
+  function toOnce(now: number, schedule?: Schedule, zone = TZ) {
+    return chooseScheduleSegment(fresh(now, schedule, zone), 'once', ctx(now, zone), true)
+  }
+
+  it('suggests the next whole hour with a few minutes to spare', () => {
+    const at = toOnce(Date.parse('2026-12-21T12:29:27+08:00'))
+    expect(at.problem).toBeNull()
+    expect(at.state.draft).toEqual({ kind: 'once', at: '2026-12-21T13:00', timeZone: TZ })
+    expect(at.emitSchedule).toEqual(at.state.draft)
+    expect(displayedScheduleClock(at.state, Date.now())).toBe('13:00')
+
+    const close = toOnce(Date.parse('2026-12-21T12:57:00+08:00'))
+    expect(close.state.draft).toMatchObject({ at: '2026-12-21T14:00' })
+    // Even before 09:00 it is the next hour, not the recurring default.
+    const early = toOnce(Date.parse('2026-12-21T06:10:00+08:00'))
+    expect(early.state.draft).toMatchObject({ at: '2026-12-21T07:00' })
+  })
+
+  it('crosses into the next day and year', () => {
+    const night = toOnce(Date.parse('2026-12-20T23:40:00+08:00'))
+    expect(night.state.draft).toMatchObject({ at: '2026-12-21T00:00' })
+    const last = toOnce(Date.parse('2026-12-31T23:57:00+08:00'))
+    expect(last.problem).toBeNull()
+    expect(last.state.draft).toEqual({ kind: 'once', at: '2027-01-01T01:00', timeZone: TZ })
+  })
+
+  it("counts in the routine's own time zone rather than the computer's", () => {
+    const weekly: Schedule = { kind: 'weekly', days: [1], time: '09:00', timeZone: NEW_YORK }
+    const next = toOnce(Date.parse('2026-12-21T10:15:40-05:00'), weekly)
+    expect(next.state.draft).toEqual({ kind: 'once', at: '2026-12-21T11:00', timeZone: NEW_YORK })
+  })
+
+  it('skips the second showing of an hour a clock turned back, and the hour it jumps over', () => {
+    // 01:30 EDT, the first 01:30 of the night: the next 01:00 is its second, already past, showing.
+    const back = toOnce(Date.parse('2026-11-01T01:30:00-04:00'), undefined, NEW_YORK)
+    expect(back.problem).toBeNull()
+    expect(back.state.draft).toMatchObject({ at: '2026-11-01T02:00' })
+    // 01:30 EST on the night clocks go forward: 02:00 never shows, so 03:00.
+    const forward = toOnce(Date.parse('2026-03-08T01:30:00-05:00'), undefined, NEW_YORK)
+    expect(forward.state.draft).toMatchObject({ at: '2026-03-08T03:00' })
+  })
+
+  it.each(['weekly', 'daily'] as const)(
+    'never comes back to a past time, once → %s → once, again and again',
+    (other) => {
+      let now = Date.parse('2026-12-21T12:29:27+08:00')
+      let state = toOnce(now).state
+      for (let round = 0; round < 3; round += 1) {
+        now += 20 * 60_000
+        const away = chooseScheduleSegment(state, other, ctx(now), true)
+        // The recurring kind keeps its own 09:00.
+        expect(away.state.draft).toMatchObject({ kind: 'weekly', time: '09:00' })
+        expect(away.problem).toBeNull()
+        const back = chooseScheduleSegment(away.state, 'once', ctx(now), true)
+        expect(back.problem).toBeNull()
+        state = back.state
+      }
+      // 13:00 while it had over a minute left, then on to the next hour.
+      expect(state.draft).toMatchObject({ at: '2026-12-21T14:00' })
+    },
+  )
+
+  it('moves a suggested time on as it is about to pass while the form stays open', () => {
+    const first = toOnce(Date.parse('2026-12-21T12:29:27+08:00')).state
+    const still = syncScheduleEditorClock(first, Date.parse('2026-12-21T12:58:30+08:00'))
+    expect(refreshSuggestedOnce(still, ctx(Date.parse('2026-12-21T12:58:30+08:00')))).toBeNull()
+
+    const late = Date.parse('2026-12-21T12:59:10+08:00')
+    const moved = refreshSuggestedOnce(syncScheduleEditorClock(first, late), ctx(late))
+    expect(moved?.problem).toBeNull()
+    expect(moved?.state.draft).toEqual({ kind: 'once', at: '2026-12-21T14:00', timeZone: TZ })
+    expect(moved?.emitSchedule).toEqual(moved?.state.draft)
+
+    // Past it by the time the submit check runs: moved on all the same.
+    const after = Date.parse('2026-12-21T13:00:20+08:00')
+    const checked = revalidateScheduleEditor(first, after)
+    expect(refreshSuggestedOnce(checked, ctx(after))?.state.draft).toMatchObject({
+      at: '2026-12-21T14:00',
+    })
+  })
+
+  it('leaves a time the owner picked alone, and still rejects it once past', () => {
+    const now = Date.parse('2026-12-21T12:29:27+08:00')
+    const first = toOnce(now).state
+    const picked = setScheduleTime(first, '12:45', ctx(now))
+    expect(picked.problem).toBeNull()
+    const late = Date.parse('2026-12-21T12:50:00+08:00')
+    const stayed = syncScheduleEditorClock(picked.state, late)
+    expect(refreshSuggestedOnce(stayed, ctx(late))).toBeNull()
+    expect(validateScheduleEditor(stayed, null, undefined, TZ)).toEqual({
+      reason: 'past',
+      field: 'time',
+    })
+    const away = chooseScheduleSegment(stayed, 'weekly', ctx(late), true)
+    const back = chooseScheduleSegment(away.state, 'once', ctx(late), true)
+    expect(back.state.draft).toMatchObject({ at: '2026-12-21T12:45' })
+    expect(back.problem).toEqual({ reason: 'past', field: 'time' })
+
+    const pastByHand = setScheduleTime(first, '08:30', ctx(now))
+    expect(pastByHand.problem).toEqual({ reason: 'past', field: 'time' })
+    const otherDay = setScheduleDate(first, '2026-12-20', ctx(now))
+    expect(otherDay.problem).toEqual({ reason: 'past', field: 'date' })
+  })
+
+  it("keeps Weekly's clock and Once's apart", () => {
+    const now = Date.parse('2026-12-21T12:29:27+08:00')
+    const first = toOnce(now).state
+    const picked = setScheduleTime(first, '16:15', ctx(now)).state
+    const weekly = chooseScheduleSegment(picked, 'weekly', ctx(now), true)
+    expect(weekly.state.draft).toMatchObject({ kind: 'weekly', time: '09:00' })
+    const earlier = setScheduleTime(weekly.state, '07:30', ctx(now)).state
+    const back = chooseScheduleSegment(earlier, 'once', ctx(now), true)
+    expect(back.state.draft).toMatchObject({ at: '2026-12-21T16:15' })
+    const daily = chooseScheduleSegment(back.state, 'daily', ctx(now), true)
+    expect(daily.state.draft).toMatchObject({ kind: 'weekly', time: '07:30' })
+  })
+
+  it('leaves a Once time from a draft or an existing routine as it is', () => {
+    const at = Date.parse('2026-12-21T09:00:05+08:00')
+    const draft: Schedule = { kind: 'once', at: '2026-12-21T09:00', timeZone: TZ }
+    const restored = fresh(at, draft)
+    expect(refreshSuggestedOnce(restored, ctx(at))).toBeNull()
+    const weekly = chooseScheduleSegment(restored, 'weekly', ctx(at), true)
+    const back = chooseScheduleSegment(weekly.state, 'once', ctx(at), true)
+    expect(back.problem).toEqual({ reason: 'past', field: 'time' })
+
+    const saved = { ...DEFAULT_SCHEDULE, timeZone: TZ }
+    const editing = createScheduleEditorState({
+      schedule: saved,
+      saved,
+      clockNow: at,
+      systemZone: TZ,
+    })
+    const once = chooseScheduleSegment(
+      editing,
+      'once',
+      { saved, liveNow: at, systemZone: TZ },
+      true,
+    )
+    expect(once.problem).toEqual({ reason: 'past', field: 'time' })
   })
 })

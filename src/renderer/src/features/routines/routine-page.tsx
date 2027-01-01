@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ComponentProps,
   type ReactNode,
   type RefObject,
 } from 'react'
@@ -24,14 +25,20 @@ import {
   StopCircleIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { Project } from '@shared/agent-host'
+import type { Project, SessionSummary } from '@shared/agent-host'
 import { botRoutineGrantLevel } from '@shared/bot-routine-workspace'
 import { sortBotsByPriority } from '@shared/bot-sidebar-dedupe'
 import { resolveCreateCompletion } from '@shared/form-draft-match'
 import { keptRunsFields, type KeptRuns } from '@shared/kept-runs'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
+import { runLevelOf } from '@shared/routine-hold'
 import { resolveRoutineBot } from '@shared/routine-bot'
 import { hostSendsRoutineResults, type RoutineDelivery } from '@shared/routine-delivery'
+import {
+  hostRunsRoutinesInSessions,
+  takesRoutineRuns,
+  type RoutineSendMode,
+} from '@shared/routine-target'
 import {
   activeRoutineEditingError,
   displayedRoutineFields,
@@ -53,6 +60,7 @@ import {
   DEFAULT_SCOPE,
   ROUTINE_NAME_CHARS,
   TIME_LIMITS,
+  runSessionOf,
   type PermissionScope,
   type RoutineChanges,
   type RoutineView,
@@ -60,7 +68,7 @@ import {
   type TimeLimitMinutes,
 } from '@shared/routines'
 import { schedulesEqual } from '@shared/routine-schedule-editor'
-import type { ScheduleProblem } from '@shared/schedule'
+import { validateSchedule, type ScheduleProblem } from '@shared/schedule'
 import type { AgentId } from '@shared/thread'
 import { backTo } from '@renderer/app/history'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
@@ -86,7 +94,7 @@ import {
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
 import { basename } from '@renderer/lib/format'
-import { botHost, errorMessage, routineHost } from '@renderer/lib/host'
+import { botHost, errorMessage, routineHost, sessionHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { platform } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
@@ -119,6 +127,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import {
   openRoutine,
   openRoutines,
+  openSession,
   returnedTo,
   useViewStore,
   type RoutinesSectionView,
@@ -136,6 +145,9 @@ import { NewRoutineExamples } from './example-cards'
 import { matchingRoutineExampleId, routineExample, type RoutineExampleId } from './examples'
 import { parseKeptRuns, useKeptRuns, useKeptRunsOptions, type KeptRunsOptions } from './kept-runs'
 import { Head, Notice, Row, Select, SettingsStyles, Toggle } from './kit'
+import { TargetSessionField } from './target-session-field'
+import { boundDraft, savedTarget } from './bound-routine'
+import { TargetLostNotice } from './target-lost-notice'
 import {
   firstRunHint,
   minutesLabel,
@@ -172,6 +184,7 @@ export default function RoutinePage({
   duplicate = null,
   botId = null,
   projectPath = null,
+  targetSessionId = null,
 }: {
   routineId: string | null
   /** New routine's example to start from, when it opened from one. */
@@ -182,6 +195,8 @@ export default function RoutinePage({
   botId?: string | null
   /** The project New routine pre-fills, when it opened from a project folder menu. */
   projectPath?: string | null
+  /** The session New routine binds its runs to, when it opened from that session. */
+  targetSessionId?: string | null
 }) {
   return routineId === null ? (
     <NewRoutine
@@ -189,6 +204,7 @@ export default function RoutinePage({
       duplicate={duplicate}
       bot={botId}
       initialProjectPath={projectPath}
+      initialTarget={targetSessionId}
     />
   ) : (
     <ExistingRoutine routineId={routineId} />
@@ -317,7 +333,7 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
   }
 
   const openRun = () => {
-    if (!activeRun?.sessionId || openingRun) return
+    if (!runSessionOf(activeRun) || openingRun) return
     setNonDraftError(null)
     setOpeningRun(true)
     openActiveRun(routine)
@@ -344,8 +360,11 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
 
   const state = routineState(routine)
   const now = useNow()
+  const canBind = hostRunsRoutinesInSessions(useProjectHostVersion(hostId))
 
   const notices: ReactNode[] = []
+  if (routine.targetLost)
+    notices.push(<TargetLostNotice key="target" routine={routine} save={save} />)
   if (state.kind === 'waiting') {
     notices.push(
       <Notice
@@ -354,7 +373,7 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
         mark={<span data-kettu-slot="status-dot" className="k-rs__dot" />}
         title={t('routine.waitingTitle')}
         action={
-          routine.activeRun?.sessionId && (
+          runSessionOf(routine.activeRun) && (
             <Button size="md" variant="secondary" onClick={openRun}>
               {t('routine.openRun')}
             </Button>
@@ -459,12 +478,12 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
           <span inert={away} className={cn('k-routine__acts', away && 'opacity-50')}>
             {activeRun ? (
               <>
-                {(activeRun.status !== 'queued' || activeRun.sessionId) && (
+                {(activeRun.status !== 'queued' || runSessionOf(activeRun)) && (
                   <Button
                     size="md"
                     variant="secondary"
                     iconRight={<Icon icon={ArrowUpRight01Icon} size={14} />}
-                    disabled={!activeRun.sessionId || openingRun}
+                    disabled={!runSessionOf(activeRun) || openingRun}
                     onClick={openRun}
                   >
                     {t('routine.viewRunningSession')}
@@ -617,6 +636,7 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
             done={routine.state === 'done'}
             {...(hostTimeZone ? { timeZone: hostTimeZone } : {})}
             onSchedule={(schedule) => save({ trigger: { kind: 'schedule', schedule } })}
+            target={savedTarget(routine, canBind, save)}
           />
           <RunHistory routine={routine} />
         </div>
@@ -645,11 +665,13 @@ function NewRoutine({
   duplicate,
   bot,
   initialProjectPath,
+  initialTarget,
 }: {
   example: RoutineExampleId | null
   duplicate: RoutineDuplicateDraft | null
   bot: string | null
   initialProjectPath: string | null
+  initialTarget: string | null
 }) {
   const currentWindowHost = useWindowHost()
   // The host the window is narrowed to, whose projects and agents the routine takes; with every
@@ -661,10 +683,12 @@ function NewRoutine({
     duplicateSourceId: duplicate?.sourceId ?? null,
     botId: bot,
     projectPath: initialProjectPath,
+    targetSessionId: initialTarget,
   })
   return (
     <NewRoutineForm
       key={draftKey}
+      initialTarget={initialTarget}
       fixedHost={fixedHost}
       draftKey={draftKey}
       example={example}
@@ -682,6 +706,7 @@ function NewRoutineForm({
   duplicate,
   bot,
   initialProjectPath,
+  initialTarget,
 }: {
   fixedHost: string | null | undefined
   draftKey: string
@@ -689,6 +714,7 @@ function NewRoutineForm({
   duplicate: RoutineDuplicateDraft | null
   bot: string | null
   initialProjectPath: string | null
+  initialTarget: string | null
 }) {
   const { t } = useTranslation('routines')
   const away = useWindowHostAway() !== null
@@ -721,6 +747,7 @@ function NewRoutineForm({
       resolveBotHome,
       isHostKnown: isKnownRemoteHost,
       hostOfPath,
+      targetHostOf,
     })
   })
   const [name, setName] = useState(initial.form.name)
@@ -784,6 +811,12 @@ function NewRoutineForm({
   const [botId, setBotId] = useState<string | null>(initial.form.botId)
   const [deliverTo, setDeliverTo] = useState<RoutineDelivery | null>(initial.form.deliverTo ?? null)
   const [schedule, setSchedule] = useState<Schedule>(initial.form.schedule)
+  const [targetSessionId, setTargetSessionId] = useState<string | null>(
+    initialTarget ?? initial.form.targetSessionId ?? null,
+  )
+  const [sendMode, setSendMode] = useState<RoutineSendMode>(initial.form.sendMode ?? 'queue')
+  const target = useSessionsStore((s) => (targetSessionId ? s.byId[targetSessionId] : undefined))
+  const canBind = hostRunsRoutinesInSessions(useProjectHostVersion(hostId))
   const [scheduleResetSeq, setScheduleResetSeq] = useState(0)
   const [scheduleProblem, setScheduleProblem] = useState<ScheduleProblem | null>(null)
   const [scheduleValidatedAt, setScheduleValidatedAt] = useState<number | undefined>(undefined)
@@ -1004,6 +1037,8 @@ function NewRoutineForm({
     botId,
     deliverTo,
     schedule,
+    targetSessionId,
+    sendMode,
   }
   const latestDraftRef = useRef(currentDraft)
   useEffect(() => {
@@ -1040,6 +1075,8 @@ function NewRoutineForm({
       botId,
       deliverTo,
       schedule,
+      targetSessionId,
+      sendMode,
     })
   }, [
     draftKey,
@@ -1063,6 +1100,8 @@ function NewRoutineForm({
     botId,
     deliverTo,
     schedule,
+    targetSessionId,
+    sendMode,
   ])
 
   useBackOnEscape()
@@ -1084,16 +1123,53 @@ function NewRoutineForm({
     ? t('routine.createHostAway')
     : !prompt.trim()
       ? t('routine.createMissingPrompt')
-      : !projectChosen || projectHostMismatch || !hostKnown
-        ? t('routine.createMissingProject')
-        : !agentId || agentAvailability === false
-          ? t('routine.createMissingAgent')
-          : scheduleProblem
+      : targetSessionId
+        ? target
+          ? scheduleProblem
             ? t('routine.createMissingSchedule')
             : null
+          : t('target.missing')
+        : !projectChosen || projectHostMismatch || !hostKnown
+          ? t('routine.createMissingProject')
+          : !agentId || agentAvailability === false
+            ? t('routine.createMissingAgent')
+            : scheduleProblem
+              ? t('routine.createMissingSchedule')
+              : null
+
+  const createBound = async (session: SessionSummary) => {
+    if (validateSchedule(schedule, Date.now())) {
+      setError(t('routine.createMissingSchedule'))
+      return
+    }
+    setCreating(true)
+    setError(null)
+    try {
+      const draft = boundDraft(session, sendMode, {
+        name: name.trim(),
+        prompt,
+        trigger: { kind: 'schedule', schedule },
+        scope,
+        ...(permissionMode !== null ? { permissionMode } : {}),
+        timeLimitMinutes: timeLimit,
+        ...keptRunsFields(kept),
+      })
+      const routine = await useRoutinesStore.getState().create(draft, sessionHost(session.id))
+      discardingRef.current = true
+      clearNewRoutineDraft(draftKey)
+      if (mountedRef.current) openRoutine(routine.id, { replace: true })
+    } catch (failure) {
+      if (mountedRef.current) setError(errorMessage(failure))
+      else toast(errorMessage(failure), undefined, { tone: 'warning' })
+    } finally {
+      if (mountedRef.current) setCreating(false)
+    }
+  }
 
   const create = async () => {
-    if (missing || !agentId || creating) return
+    if (missing || creating) return
+    if (target) return createBound(target)
+    if (!agentId) return
     const liveWindowHost = windowHost()
     const liveFixedHost = liveWindowHost.kind === 'one' ? liveWindowHost.hostId : undefined
     const agentsState = useAgentsStore.getState()
@@ -1201,7 +1277,12 @@ function NewRoutineForm({
   const cancelNew = () => {
     discardingRef.current = true
     clearNewRoutineDraft(draftKey)
-    openRoutines({ toList: true, restoreScroll: true })
+    // One started from a session goes back to it, with its board as it was left.
+    const from = initialTarget ? useSessionsStore.getState().byId[initialTarget] : undefined
+    if (!from) return openRoutines({ toList: true, restoreScroll: true })
+    backTo({ kind: 'session', sessionId: from.id }, () => openSession(from.id, from.projectPath))
+    // The sidebar's Routines must open its list, not the page just cancelled.
+    useViewStore.setState({ lastRoutinesView: { kind: 'routines' } })
   }
 
   return (
@@ -1448,6 +1529,23 @@ function NewRoutineForm({
                 )
               }
             }}
+            target={
+              canBind
+                ? {
+                    value: targetSessionId,
+                    sendMode,
+                    onChange: (next) => {
+                      markDirty()
+                      setTargetSessionId(next)
+                      setError(null)
+                    },
+                    onSendMode: (next) => {
+                      markDirty()
+                      setSendMode(next)
+                    },
+                  }
+                : null
+            }
           />
           <RunsCard>
             <RunsEmpty
@@ -1562,6 +1660,7 @@ function RoutineFields({
   timeZone,
   onSchedule,
   onScheduleProblem,
+  target = null,
 }: {
   /** Whether the form belongs to New routine (prompt starts in edit mode). */
   isNew: boolean
@@ -1617,9 +1716,13 @@ function RoutineFields({
   timeZone?: string
   onSchedule: (schedule: Schedule) => void
   onScheduleProblem?: (problem: ScheduleProblem | null) => void
+  /** The session its runs go into; null where the host runs none in the user's sessions. */
+  target?: Omit<ComponentProps<typeof TargetSessionField>, 'hostId' | 'level'> | null
 }) {
   const { t } = useTranslation('routines')
   const { t: tBots } = useTranslation('bots')
+  // A run in the user's own session works with that session's project, agent and Bot.
+  const bound = (target?.value ?? null) !== null
   const projects = useProjectsStore((s) => s.projects)
   const hostPlatform =
     useHostPlatformsStore((s) => hostPlatformById(s, hostId)) ??
@@ -1711,29 +1814,40 @@ function RoutineFields({
           {...(onPromptBlur !== undefined ? { onCommit: onPromptBlur } : {})}
           {...(onPromptRevert !== undefined ? { onRevert: onPromptRevert } : {})}
         />
-        <Row title={t('routine.project')} note={t('routine.projectDescription')}>
-          <span className="k-frame">
-            <ProjectMenu
-              project={project}
-              noProject={noProject}
-              onError={onProjectError}
-              onChoose={onProject}
-              {...(projectHost !== undefined ? { host: projectHost } : {})}
-            />
-          </span>
-        </Row>
-        <Row title={t('routine.agent')} note={t('routine.agentDescription')}>
-          <span className="k-frame">
-            <AgentMenu
-              agentId={agentId}
-              values={values}
-              onChoose={onChoose}
-              onValues={onValues}
-              hostId={hostId}
-            />
-          </span>
-        </Row>
-        {(hostBots.length > 0 || selectedBotValue !== null) && (
+        {target && (
+          <TargetSessionField
+            hostId={hostId}
+            level={runLevelOf({ scope, permissionMode })}
+            {...target}
+          />
+        )}
+        {!bound && (
+          <Row title={t('routine.project')} note={t('routine.projectDescription')}>
+            <span className="k-frame">
+              <ProjectMenu
+                project={project}
+                noProject={noProject}
+                onError={onProjectError}
+                onChoose={onProject}
+                {...(projectHost !== undefined ? { host: projectHost } : {})}
+              />
+            </span>
+          </Row>
+        )}
+        {!bound && (
+          <Row title={t('routine.agent')} note={t('routine.agentDescription')}>
+            <span className="k-frame">
+              <AgentMenu
+                agentId={agentId}
+                values={values}
+                onChoose={onChoose}
+                onValues={onValues}
+                hostId={hostId}
+              />
+            </span>
+          </Row>
+        )}
+        {!bound && (hostBots.length > 0 || selectedBotValue !== null) && (
           <Row
             title={tBots('channels.routineAssignTitle')}
             note={tBots('channels.routineAssignHint')}
@@ -1746,7 +1860,7 @@ function RoutineFields({
             />
           </Row>
         )}
-        {botId !== null && delivers && (
+        {!bound && botId !== null && delivers && (
           <DeliveryField hostId={hostId} botId={botId} value={deliverTo} onChange={onDeliverTo} />
         )}
       </div>
@@ -1775,13 +1889,13 @@ function RoutineFields({
         agentId={agentId}
         onChange={onScope}
         readRoots={readRoots}
-        onReadRoots={onReadRoots}
+        {...(bound ? {} : { onReadRoots })}
         onReadRootsError={onReadRootsError}
         hostId={hostId}
         permissionMode={permissionMode}
         onPermissionMode={onPermissionMode}
         allowSubsessions={allowSubsessions}
-        onAllowSubsessions={onAllowSubsessions}
+        {...(bound ? {} : { onAllowSubsessions })}
         botBound={botId !== null}
         botGrantLevel={botGrantLevel}
       />
@@ -1795,16 +1909,18 @@ function RoutineFields({
             onChange={(value) => onTimeLimit(Number(value) as TimeLimitMinutes)}
           />
         </Row>
-        <Row title={t('routine.keptRuns')} note={kept.description}>
-          {kept.review}
-          <Select
-            label={t('routine.keptRuns')}
-            value={kept.value}
-            options={kept.options}
-            disabled={kept.disabled}
-            onChange={kept.choose}
-          />
-        </Row>
+        {!bound && (
+          <Row title={t('routine.keptRuns')} note={kept.description}>
+            {kept.review}
+            <Select
+              label={t('routine.keptRuns')}
+              value={kept.value}
+              options={kept.options}
+              disabled={kept.disabled}
+              onChange={kept.choose}
+            />
+          </Row>
+        )}
       </div>
     </div>
   )
@@ -1851,6 +1967,12 @@ function checkHostAgentAvailability(
 function resolveBotHome(botId: string): string | null {
   const { homes } = useBotsStore.getState()
   return Object.hasOwn(homes, botId) ? (homes[botId] ?? null) : botHost(botId)
+}
+
+/** The host of a listed session that takes a Routine's runs, for a draft bound to it. */
+function targetHostOf(sessionId: string): string | null | undefined {
+  const session = useSessionsStore.getState().byId[sessionId]
+  return session && takesRoutineRuns(session) ? sessionHost(sessionId) : undefined
 }
 
 function isKnownRemoteHost(hostId: string): boolean {

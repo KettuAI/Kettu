@@ -33,6 +33,7 @@ import { type OutsideTurns, type LevelPrompt, mayShareTurn } from './outside-tur
 import { isOwnerWorkReportPrompt } from './unattended-questions'
 import type { BotLevels } from './bot-levels'
 import { type BotTurnPlan, droppedNotice } from './bot-turn-plan'
+import * as rt from './routine-target'
 import type { UpdateResume } from './update-resume'
 import type { SessionRestarts } from './restarts'
 import type { ContextCompaction } from './context-compaction'
@@ -75,7 +76,13 @@ export interface InterSessionHost {
   isTeardownPending(sessionId: string): boolean
   waitsForWorktree(live: Live): boolean
   isBotWorkReadOnly(sessionId: string): boolean
-  botTurnPlan(live: Live, level: BotGrantLevel, outside: boolean): BotTurnPlan | null
+  botTurnPlan(
+    live: Live,
+    level: BotGrantLevel,
+    outside: boolean,
+    routine?: boolean,
+  ): BotTurnPlan | null
+  dropInterSession(live: Live, itemId: string): boolean
   noteDroppedCall(live: Live, item: LevelPrompt): void
   addBotNotice(
     sessionId: string,
@@ -242,6 +249,22 @@ export class InterSession {
    * (`from.ended`) are coalesced into one batch so N parallel children wake the caller in a single
    * model turn/steer, while explicit `send_message` prompts are delivered individually in FIFO order.
    */
+  /**
+   * Whether a Bot's or a Routine's prompt needs a turn of its own at its level. A Bot's own
+   * read-only (`bot_private`) work session already runs under the Bot's scope, so carrying
+   * `from.bot` there for attribution clamps nothing.
+   */
+  private needsOwnTurn(live: Live, first: QueuedPrompt | undefined): boolean {
+    const from = first?.from
+    if (!first || (from?.bot === undefined && from?.routine === undefined)) return false
+    if (this.host.outsideTurns.levelFor(live, first) !== null) return false
+    return !(
+      live.record.origin === 'bot_work' &&
+      live.record.bot?.botId === from?.bot?.id &&
+      this.host.isBotWorkReadOnly(live.id)
+    )
+  }
+
   private takeInterSessionBatch(live: Live): QueuedPrompt[] {
     const pending = live.pendingInterSession
     if (pending.length === 0) return []
@@ -340,6 +363,10 @@ export class InterSession {
       return false
     }
     const batch = this.takeInterSessionBatch(live)
+    const routines = this.host.deps.routine?.current
+    if (batch[0] && rt.isStaleRoutineItem(routines, batch[0])) {
+      return this.host.dropInterSession(live, batch[0].id) && this.drainInterSessionSync(live)
+    }
     if (batch.length === 0 || this.host.outsideTurns.waitsForHelpers(live, batch[0]!)) return false
     if (
       isContextWindowFull(live.thread.session.usage) &&
@@ -350,18 +377,16 @@ export class InterSession {
     }
     const batchIds = new Set(batch.map((item) => item.id))
     const bot = batch[0]!.from?.bot
-    // A Bot's own read-only (`bot_private`) work session already runs under the Bot's own scope;
-    // carrying `from.bot` for attribution must not trigger user-session mode clamping.
-    const needsBotClamp =
-      bot !== undefined &&
-      this.host.outsideTurns.levelFor(live, batch[0]!) === null &&
-      !(
-        live.record.origin === 'bot_work' &&
-        live.record.bot?.botId === bot.id &&
-        this.host.isBotWorkReadOnly(live.id)
-      )
+    const routine = batch[0]!.from?.routine
+    const clampLevel = bot?.level ?? routine?.level
+    const needsBotClamp = clampLevel !== undefined && this.needsOwnTurn(live, batch[0])
+    // Only its agent lists the modes of a session it let go: a turn below full access waits for them.
+    if (needsBotClamp && clampLevel !== 'full' && this.host.botLevels.attachForModes(live)) {
+      return true
+    }
+    const outside = batch[0]!.from?.outside === true
     const plan = needsBotClamp
-      ? this.host.botTurnPlan(live, bot.level, batch[0]!.from?.outside === true)
+      ? this.host.botTurnPlan(live, clampLevel, outside, routine !== undefined)
       : null
     if (needsBotClamp ? plan === null : this.host.outsideTurns.refuses(live, batch[0]!)) {
       // The agent or its modes changed since the Bot sent it: nothing can hold it to its level.
@@ -370,9 +395,10 @@ export class InterSession {
       this.host.persist(live)
       this.host.deps.diagnostics.log(
         'warn',
-        `Dropped a Bot's message to session ${live.id}: its agent has no mode narrow enough.`,
+        `Dropped a message to ${live.id}: no mode narrow enough`,
       )
       for (const item of batch) this.host.noteDroppedCall(live, item)
+      rt.dropRoutineRuns(routines, batch)
       const notice = droppedNotice(batch, this.host.deps.agents.name(live.record.agentId))
       if (notice) void this.host.addBotNotice(live.id, notice)
       const started = this.drainInterSessionSync(live)
@@ -415,6 +441,7 @@ export class InterSession {
     this.host.persist(live)
     this.host.startTurn(live, wireContent, now, sent.at(-1)!.entryId, null, interSessionKind)
     if (live.turn) Object.assign(live.turn, { took: [...batchIds], batch: sent })
+    rt.noteRoutineTurn(routines, live.turn, batch, false)
     if (live.turn && !batch.every(isOwnerWorkReportPrompt)) live.turn.ownerReportTurn = false
     this.host.updateResume.syncRunningSnapshot()
     return true
@@ -500,17 +527,8 @@ export class InterSession {
     if (this.drainInterSessionSync(live)) return
     if (!this.host.canSteerInterSession(live)) return
     const batch = this.takeInterSessionBatch(live)
-    // A Bot's message never joins the user's turn; it waits for a turn of its own.
-    const firstBot = batch[0]?.from?.bot
-    const waitsForOwnBotTurn =
-      firstBot !== undefined &&
-      this.host.outsideTurns.levelFor(live, batch[0]!) === null &&
-      !(
-        live.record.origin === 'bot_work' &&
-        live.record.bot?.botId === firstBot.id &&
-        this.host.isBotWorkReadOnly(live.id)
-      )
-    if (batch.length === 0 || waitsForOwnBotTurn) return
+    // A Bot's or a Routine's message never joins the user's turn; it waits for a turn of its own.
+    if (batch.length === 0 || this.needsOwnTurn(live, batch[0])) return
     if (!this.host.outsideTurns.mayJoin(live, batch[0]!)) return
     live.deliveringInterSession = true
     let outcome: 'injected' | 'promptRequired' = 'promptRequired'

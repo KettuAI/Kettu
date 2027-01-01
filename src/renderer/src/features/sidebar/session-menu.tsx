@@ -22,6 +22,7 @@ import {
   PictureInPictureExitIcon,
   PinIcon,
   RefreshIcon,
+  RepeatIcon,
   SidebarBottomIcon,
   SidebarRightIcon,
   SlidersHorizontalIcon,
@@ -30,7 +31,9 @@ import {
   ViewOffSlashIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { hostRunsRoutinesInSessions, takesRoutineRuns } from '@shared/routine-target'
 import { Trans } from '@renderer/components/trans'
+import { useProjectHostVersion } from '@renderer/features/sidebar/project-menu-model'
 import { useShallow } from 'zustand/react/shallow'
 import { resumeCommand } from '@shared/resume-command'
 import type { SessionSummary } from '@shared/agent-host'
@@ -158,6 +161,7 @@ import { splitSize } from '@renderer/features/split/session-drag-model'
 import {
   openInSplit,
   openNewSubSession,
+  openRoutine,
   openSession,
   shownBotId,
   shownLayoutSessions,
@@ -341,6 +345,8 @@ export function SessionMenuItems({
     summary,
     summary.origin === 'bot_work' && botWorkVisibility !== 'project',
   )
+  const hostVersion = useProjectHostVersion(hostId)
+  const routineHere = takesRoutineRuns(summary) && hostRunsRoutinesInSessions(hostVersion)
   const canToggleBotWorkVisibility = useProjectsStore((s) =>
     Boolean(
       summary.origin === 'bot_work' &&
@@ -692,6 +698,17 @@ export function SessionMenuItems({
         )
       case 'remindMenu':
         return <ReminderMenu key={name} summary={summary} />
+      case 'routineHere':
+        return (
+          <DropdownMenuItem
+            key={name}
+            {...props}
+            onClick={() => openRoutine(null, { targetSessionId: summary.id })}
+          >
+            <MenuGlyph icon={RepeatIcon} />
+            {t('rowMenu.routineHere')}
+          </DropdownMenuItem>
+        )
       case 'copyMenu':
         return (
           <Fragment key={name}>
@@ -1107,6 +1124,7 @@ export function SessionMenuItems({
     restart: restart !== null,
     scripts: place === 'more' && scripts !== undefined,
     remind,
+    routine: routineHere,
     ownWindow: !window.kettu.sessionWindows
       ? undefined
       : own

@@ -1354,7 +1354,8 @@
     "hostSettings": "电脑设置…",
     "clearFilter": "清除筛选",
     "showMore": "再显示 {{count}} 个",
-    "showLess": "收起"
+    "showLess": "收起",
+    "routineHere": "在此会话新建定时任务"
   },
   "restart": {
     "menu": "重启会话",

@@ -74,9 +74,9 @@ export const WINDOW_COMPONENTS = {
   },
   'board.card': {
     about:
-      "One card of a session's board: Git, its agents, its commands, its status or its artifacts. The rows in it are Kettu's and come as `body`, which folds and scrolls by itself; without `body` the card shows none. The card with the project above them stays Kettu's. The order in `layout` holds until the user moves a card.",
+      "One card of a session's board: Git, its agents, its commands, its status, its artifacts or the Routines bound to it. The rows in it are Kettu's and come as `body`, which folds and scrolls by itself; without `body` the card shows none. The card with the project above them stays Kettu's. The order in `layout` holds until the user moves a card.",
     fields: {
-      id: text('`git`, `agents`, `terminals`, `status` or `artifacts`'),
+      id: text('`git`, `agents`, `terminals`, `status`, `artifacts` or `routines`'),
       title: text('Its name'),
       open: flag('Whether its rows show'),
       first: flag('Whether it is the first one'),
@@ -96,7 +96,7 @@ export const WINDOW_COMPONENTS = {
       grip: 'The handle to move it by; none when it is the only one',
       buttons: 'Its own buttons, such as Fetch for Git',
     },
-    layout: { items: ['git', 'agents', 'terminals', 'status', 'artifacts'] },
+    layout: { items: ['git', 'agents', 'terminals', 'status', 'artifacts', 'routines'] },
   },
   'panel.launcher': {
     about:

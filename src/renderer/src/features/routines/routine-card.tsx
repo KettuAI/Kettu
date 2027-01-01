@@ -18,7 +18,12 @@ import {
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { resolveRoutineBot, scopedRoutineBotId } from '@shared/routine-bot'
-import { FAILED_RUN_STATUSES, type RoutineView, type RunDigest } from '@shared/routines'
+import {
+  FAILED_RUN_STATUSES,
+  runSessionOf,
+  type RoutineView,
+  type RunDigest,
+} from '@shared/routines'
 import { Dropdown, Icon, SectionHead } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -246,7 +251,7 @@ export function RoutineCard({
       .finally(() => setMarkingSeen(false))
   }
   const viewRun = () => {
-    if (!activeRun?.sessionId || openingRun) return
+    if (!runSessionOf(activeRun) || openingRun) return
     onError(null)
     setOpeningRun(true)
     openActiveRun(routine)
@@ -258,7 +263,7 @@ export function RoutineCard({
     openLastRun(routine).catch((error: unknown) => onError(errorMessage(error)))
   }
   const viewRunOf = (run: RunDigest) => {
-    if (!run.sessionId) return
+    if (!runSessionOf(run)) return
     if (activeRun && run.id === activeRun.id) {
       viewRun()
       return
@@ -315,7 +320,11 @@ export function RoutineCard({
 
   const where = [
     host ?? (hostAway ? hostName(routineOn) : null),
-    routine.botId && routine.projectPath === null ? null : (projectName ?? t('routine.noProject')),
+    routine.targetSessionId
+      ? t('target.cardWhere', { title: routine.target?.title.trim() || t('target.untitled') })
+      : routine.botId && routine.projectPath === null
+        ? null
+        : (projectName ?? t('routine.noProject')),
   ]
 
   const mark = bot ? (
@@ -332,7 +341,7 @@ export function RoutineCard({
         onOpen: open,
         onMarkRead: unseenKind ? markRead : undefined,
         onViewRun: viewRun,
-        onViewLastRun: routine.lastRun?.sessionId ? viewLastRun : undefined,
+        onViewLastRun: runSessionOf(routine.lastRun) ? viewLastRun : undefined,
         onStopRun: stopRun,
         onRunNow,
         onDuplicate: duplicate,
@@ -387,7 +396,7 @@ export function RoutineCard({
     id: 'view',
     label: t('card.openRun'),
     run: viewRun,
-    off: !activeRun?.sessionId || openingRun,
+    off: !runSessionOf(activeRun) || openingRun,
   }
   const buttons =
     state.kind === 'next' || state.kind === 'paused' || state.kind === 'owed' || state.kind === 'on'
@@ -442,12 +451,16 @@ export function RoutineCard({
             buttons: buttons.map(buttonData),
           },
           actions: {
-            last: last?.sessionId ? () => viewRunOf(last) : undefined,
+            last: last && runSessionOf(last) ? () => viewRunOf(last) : undefined,
             toggle: () => toggle(!routine.enabled),
           },
           actionOf: (id) => {
             const run = runs.find((one) => one.id === id)
-            return run ? (run.sessionId ? () => viewRunOf(run) : null) : buttonAction(buttons)(id)
+            return run
+              ? runSessionOf(run)
+                ? () => viewRunOf(run)
+                : null
+              : buttonAction(buttons)(id)
           },
           roving: !tabbable,
           parts: { mark, switch: onSwitch, strip, menu: <span ref={more}>{menu}</span> },
@@ -557,7 +570,7 @@ export function RoutineCard({
                 type="button"
                 className="k-rk__last-open"
                 tabIndex={-1}
-                disabled={!last.sessionId}
+                disabled={!runSessionOf(last)}
                 onClick={() => viewRunOf(last)}
               >
                 <span className="k-rk__last-head">
@@ -610,7 +623,7 @@ export function RoutineCard({
           onOpen={open}
           onMarkRead={unseenKind ? markRead : undefined}
           onViewRun={viewRun}
-          onViewLastRun={routine.lastRun?.sessionId ? viewLastRun : undefined}
+          onViewLastRun={runSessionOf(routine.lastRun) ? viewLastRun : undefined}
           onStopRun={stopRun}
           onRunNow={onRunNow}
           onDuplicate={duplicate}
@@ -787,7 +800,7 @@ function NextLine({
       className={keep ? 'k-rk__keep' : 'k-rk__go'}
       tabIndex={tab}
       iconRight={<Icon icon={ArrowUpRight01Icon} size={12} />}
-      disabled={!routine.activeRun?.sessionId || openingRun}
+      disabled={!runSessionOf(routine.activeRun) || openingRun}
       onClick={onViewRun}
     >
       {t('card.openRun')}
@@ -994,9 +1007,9 @@ function RunTip({
       </div>
       {meta.length > 0 && <div className="k-rstrip__tip-meta">{meta.join(' · ')}</div>}
       {line && <p className="k-rstrip__tip-text">{line}</p>}
-      {(run.sessionId || failed || active) && (
+      {(runSessionOf(run) || failed || active) && (
         <div className="k-rstrip__tip-acts">
-          {run.sessionId && (
+          {runSessionOf(run) && (
             <button type="button" className="k-rstrip__tip-link" onClick={onOpen}>
               {t(active || waiting ? 'card.openRun' : 'tip.openSession')}
               <Icon icon={ArrowUpRight01Icon} size={12} />

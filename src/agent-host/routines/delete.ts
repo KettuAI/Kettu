@@ -105,6 +105,8 @@ export async function deleteRoutineSessions(params: {
   ) => Promise<{ runs: RoutineRun[]; older: number | null }>
   liveSessionIds: () => string[]
   sessions: Pick<RoutineSessions, 'has' | 'delete'>
+  /** Whether a routine is bound to the session: the user's own, which no delete takes. */
+  bound?: (sessionId: string) => boolean
   onError: (error: unknown) => void
 }): Promise<void> {
   const { readPage, liveSessionIds, sessions, onError } = params
@@ -119,7 +121,7 @@ export async function deleteRoutineSessions(params: {
   for (const sessionId of liveSessionIds()) collected.add(sessionId)
 
   const runBatch = async (ids: readonly string[]): Promise<void> => {
-    const present = ids.filter((sessionId) => sessions.has(sessionId))
+    const present = ids.filter((id) => sessions.has(id) && params.bound?.(id) !== true)
     if (present.length === 0) return
     await mapLimit(present, DELETE_SESSION_CONCURRENCY, async (sessionId) => {
       if (!sessions.has(sessionId)) return

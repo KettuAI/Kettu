@@ -10,10 +10,12 @@ import {
   Folder01Icon,
   GitBranchIcon,
   Layers01Icon,
+  RepeatIcon,
   StopCircleIcon,
   ViewIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import type { RoutineView } from '@shared/routines'
 import type { SessionGoal } from '@shared/session-goal'
 import { isMergeRequest, pullRequestNumberPrefix, type PullRequest } from '@shared/git'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -25,6 +27,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
 import { cn } from '@renderer/lib/utils'
 import type { SteadySummary } from '@renderer/stores/session-nodes'
+import { openRoutine } from '@renderer/stores/view'
 import { useHeaderChip } from './header-chip'
 import { BranchNavigatorPopoverContent } from './branch-navigator'
 import { sessionLinkProps, useLinkSessionId } from './open-link'
@@ -72,6 +75,8 @@ export interface SessionHeaderOverflowProps {
   planState: SessionPlanState | null
   goal?: SessionGoal | null
   viewersState: SessionViewersState | null
+  /** The Routines whose runs come into the session. */
+  routines?: readonly RoutineView[]
   swarmState?: HeaderOverflowSwarmState | null
   workflowStop?: HeaderOverflowWorkflowStopState | null
 }
@@ -90,6 +95,7 @@ export function SessionHeaderOverflow({
   planState,
   goal,
   viewersState,
+  routines = [],
   swarmState,
   workflowStop,
 }: SessionHeaderOverflowProps) {
@@ -487,6 +493,31 @@ export function SessionHeaderOverflow({
                       </span>
                     </a>
                   )
+                }
+
+                if (id === 'routines') {
+                  return routines.map((routine) => (
+                    <button
+                      key={`${id}:${routine.id}`}
+                      type="button"
+                      className="ks-overflow-row"
+                      onClick={() => {
+                        closeAll()
+                        openRoutine(routine.id)
+                      }}
+                    >
+                      <span className="ks-overflow-row__icon">
+                        <Icon icon={RepeatIcon} size={14} />
+                      </span>
+                      <span className="ks-overflow-row__main">
+                        <span className="ks-overflow-row__label">{t('routineChip.title')}</span>
+                        <span className="ks-overflow-row__sub">{routine.name}</span>
+                      </span>
+                      <span className="ks-overflow-row__end">
+                        <Icon icon={ArrowUpRight01Icon} size={12} />
+                      </span>
+                    </button>
+                  ))
                 }
 
                 if (id === 'viewers' && viewersState) {

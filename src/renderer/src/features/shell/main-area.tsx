@@ -477,13 +477,14 @@ function pageOf(main: MainView, botOfShown: string | null, taskFolder: string | 
           <RoutinePage
             key={
               main.routineId ??
-              `new:${main.example ?? ''}:${main.duplicate?.sourceId ?? ''}:${main.botId ?? ''}:${main.projectPath ?? ''}`
+              `new:${main.example ?? ''}:${main.duplicate?.sourceId ?? ''}:${main.botId ?? ''}:${main.projectPath ?? ''}:${main.targetSessionId ?? ''}`
             }
             routineId={main.routineId}
             example={main.example ?? null}
             duplicate={main.duplicate ?? null}
             botId={main.botId ?? null}
             projectPath={main.projectPath ?? null}
+            targetSessionId={main.targetSessionId ?? null}
           />
         </PartBoundary>
       </PageSheet>

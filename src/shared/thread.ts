@@ -159,6 +159,7 @@ import {
   type Schedule,
   type TimeLimitMinutes,
 } from './routines'
+import * as routineTarget from './routine-target'
 import type { CatalogSection, SettingScalar } from './settings-catalog'
 import {
   isMcpRestore,
@@ -775,6 +776,8 @@ export interface FromSession {
    * which is no session. The thread names the plugin, never the user.
    */
   plugin?: string
+  /** A Routine sent it into one of the user's own sessions; `sessionId` is its mark, no session. */
+  routine?: routineTarget.FromRoutine
 }
 
 /** What a Bot's work session waits on when Kettu wakes the Bot's chat to decide it. */
@@ -1123,6 +1126,9 @@ export function parseFromSession(value: unknown): FromSession | undefined {
   // A Bot's message without its level could run wider than the Bot may; drop the whole origin.
   const bot = raw.bot === undefined ? undefined : parseFromBot(raw.bot)
   if (raw.bot !== undefined && bot === undefined) return undefined
+  const routine =
+    raw.routine === undefined ? undefined : routineTarget.parseFromRoutine(raw.routine)
+  if (raw.routine !== undefined && routine === undefined) return undefined
   const ended = parseFromSessionEnded(raw.ended)
   const hostId =
     raw.hostId === null
@@ -1156,6 +1162,7 @@ export function parseFromSession(value: unknown): FromSession | undefined {
     ...(typeof raw.role === 'string' && BOT_ROLE_ID.test(raw.role) ? { role: raw.role } : {}),
     ...(askedIn ? { askedIn } : {}),
     ...(typeof raw.plugin === 'string' && raw.plugin !== '' ? { plugin: raw.plugin } : {}),
+    ...(routine ? { routine } : {}),
   }
 }
 
@@ -2241,7 +2248,7 @@ export interface SettingsChangeEntry {
 export type RoutineAction = 'create' | 'update' | 'delete' | 'run'
 
 /** A Routine's settings as its card shows them, with the model and effort by their names. */
-export interface RoutineCardFields {
+export interface RoutineCardFields extends routineTarget.RoutineCardTarget {
   name: string
   prompt: string
   schedule: Schedule
@@ -5485,7 +5492,8 @@ function isRoutineCardFields(value: unknown): value is RoutineCardFields {
     (value.allowSubsessions === undefined || typeof value.allowSubsessions === 'boolean') &&
     (value.reportPolicy === undefined || isRoutineReportPolicy(value.reportPolicy)) &&
     isTimeLimit(value.timeLimitMinutes) &&
-    typeof value.enabled === 'boolean'
+    typeof value.enabled === 'boolean' &&
+    routineTarget.isRoutineCardTarget(value)
   )
 }
 

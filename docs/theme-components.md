@@ -1464,11 +1464,11 @@ To start from:
 
 ### `board.card`
 
-One card of a session's board: Git, its agents, its commands, its status or its artifacts. The rows in it are Kettu's and come as `body`, which folds and scrolls by itself; without `body` the card shows none. The card with the project above them stays Kettu's. The order in `layout` holds until the user moves a card.
+One card of a session's board: Git, its agents, its commands, its status, its artifacts or the Routines bound to it. The rows in it are Kettu's and come as `body`, which folds and scrolls by itself; without `body` the card shows none. The card with the project above them stays Kettu's. The order in `layout` holds until the user moves a card.
 
 | Field | Type | What it is |
 | --- | --- | --- |
-| `id` | text | `git`, `agents`, `terminals`, `status` or `artifacts` |
+| `id` | text | `git`, `agents`, `terminals`, `status`, `artifacts` or `routines` |
 | `title` | text | Its name |
 | `open` | flag | Whether its rows show |
 | `first` | flag | Whether it is the first one |
@@ -1488,7 +1488,7 @@ One card of a session's board: Git, its agents, its commands, its status or its 
 
 | Layout | Values |
 | --- | --- |
-| `order`, `hide`, `hover` | `git`, `agents`, `terminals`, `status`, `artifacts` |
+| `order`, `hide`, `hover` | `git`, `agents`, `terminals`, `status`, `artifacts`, `routines` |
 
 To start from:
 

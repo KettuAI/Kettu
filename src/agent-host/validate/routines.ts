@@ -23,6 +23,11 @@ import {
   type RoutineReportPolicy,
 } from '@shared/routines'
 import type { RoutineChat } from '@shared/routine-delivery'
+import {
+  isRoutineSendMode,
+  ROUTINE_TARGET_ID_CHARS,
+  type RoutineSendMode,
+} from '@shared/routine-target'
 import { invalidParams } from '../errors'
 import { t } from '../i18n'
 import { isAbsolutePath } from '../paths'
@@ -52,6 +57,36 @@ export function routineChat(value: unknown): RoutineChat | null {
     botId: string(o, 'botId', ID_CHARS),
     channelKey: string(o, 'channelKey', ID_CHARS),
     chatId: string(o, 'chatId', ID_CHARS),
+  }
+}
+
+/** The session a routine runs in and its send mode, each only when named; null unbinds. */
+function routineTarget(o: Fields): {
+  targetSessionId?: string | null
+  sendMode?: RoutineSendMode
+} {
+  const target =
+    o.targetSessionId === undefined
+      ? {}
+      : {
+          targetSessionId:
+            o.targetSessionId === null || o.targetSessionId === ''
+              ? null
+              : string(o, 'targetSessionId', ROUTINE_TARGET_ID_CHARS),
+        }
+  if (o.sendMode === undefined) return target
+  if (!isRoutineSendMode(o.sendMode)) throw invalidParams('sendMode must be queue or steer')
+  return { ...target, sendMode: o.sendMode }
+}
+
+/** A new routine names a session or none: a draft has nothing to unbind. */
+function draftTarget({
+  targetSessionId,
+  sendMode,
+}: ReturnType<typeof routineTarget>): Pick<RoutineDraft, 'targetSessionId' | 'sendMode'> {
+  return {
+    ...(targetSessionId ? { targetSessionId } : {}),
+    ...(sendMode ? { sendMode } : {}),
   }
 }
 
@@ -191,6 +226,7 @@ export function routineDraft(value: unknown, platform: Platform): RoutineDraft {
           botId: o.botId === null || o.botId === '' ? null : string(o, 'botId', ID_CHARS),
         }),
     ...(inheritBotAgent === undefined ? {} : { inheritBotAgent }),
+    ...draftTarget(routineTarget(o)),
     options: routineOptions(o.options),
     trigger: routineTrigger(o.trigger),
     scope: routineScope(o.scope),
@@ -229,11 +265,13 @@ export function routineChanges(value: unknown, platform: Platform): RoutineChang
     'keptRunSessions',
     'keepAllRunSessions',
     'enabled',
+    'targetSessionId',
+    'sendMode',
   ])
   for (const key of Object.keys(o)) {
     if (!known.has(key)) throw invalidParams(`Unknown change "${key}"`)
   }
-  const changes: RoutineChanges = {}
+  const changes: RoutineChanges = { ...routineTarget(o) }
   if (o.name !== undefined) {
     if (typeof o.name !== 'string' || o.name.length > ROUTINE_NAME_CHARS) {
       throw invalidParams(t('validate.routineName', { max: ROUTINE_NAME_CHARS }))

@@ -2085,6 +2085,35 @@ describe("a Bot's message origin", () => {
   })
 })
 
+describe("a Routine's message origin (#11742)", () => {
+  const routine = { id: 'r-0123456789ab', name: 'Daily', runId: 'run-1', level: 'read', web: false }
+
+  it('keeps the Routine, its run and its level', () => {
+    expect(
+      parseFromSession({
+        sessionId: 'routine:r-0123456789ab',
+        title: 'Daily',
+        report: false,
+        routine: { ...routine, extra: 1 },
+      }),
+    ).toEqual({ sessionId: 'routine:r-0123456789ab', title: 'Daily', report: false, routine })
+  })
+
+  it('reads a missing or malformed web permission as none', () => {
+    const noWeb = { id: routine.id, name: routine.name, runId: routine.runId, level: 'read' }
+    for (const raw of [noWeb, { ...routine, web: 'yes' }]) {
+      const parsed = parseFromSession({ sessionId: 'x', title: 'Daily', routine: raw })
+      expect(parsed?.routine?.web).toBe(false)
+    }
+  })
+
+  it('drops the whole origin when the Routine or its level is unreadable', () => {
+    for (const bad of [{ ...routine, level: 'root' }, { ...routine, runId: 1 }, 'r-1']) {
+      expect(parseFromSession({ sessionId: 'x', title: 'Daily', routine: bad })).toBeUndefined()
+    }
+  })
+})
+
 describe("Kettu's event on a message origin", () => {
   it('keeps a work stall event with whole minutes only (#8518)', () => {
     expect(parseFromKettuEvent({ kind: 'work_stall', minutes: 5, extra: 1 })).toEqual({

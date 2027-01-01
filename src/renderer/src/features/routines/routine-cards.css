@@ -91,14 +91,18 @@
 }
 .k-rk__who > b {
   overflow: hidden;
-  flex: 0 1 auto;
+  /* Who runs it is never squeezed: a short name such as Pi stays whole, a long one ends in an
+     ellipsis at half the row. */
+  flex: none;
+  max-width: 50%;
   font-weight: var(--weight-medium);
   color: var(--text);
   text-overflow: ellipsis;
 }
+/* The place gives way long before who runs it, so a short agent name such as Pi stays whole. */
 .k-rk__where {
   display: inline-flex;
-  flex: 0 1 auto;
+  flex: 0 100 auto;
   gap: 4px;
   min-width: 0;
 }

@@ -53,6 +53,12 @@ import {
   type Schedule,
 } from '@shared/routines'
 import { joinedHold, routineHoldOf } from '@shared/routine-hold'
+import {
+  ROUTINE_SEND_MODES,
+  isRoutineSendMode,
+  type RoutineSendMode,
+  type RoutineTargetLoss,
+} from '@shared/routine-target'
 import type { RoutineWaitReason } from '@shared/routine-wait'
 import { validateSchedule, type ScheduleProblem } from '@shared/schedule'
 import type {
@@ -128,6 +134,18 @@ const SCHEDULE: Record<string, object> = {
 }
 
 /** The settings a Routine takes, for creating one and changing one. */
+/** Settings of a Routine's own sessions, which one bound to a session does not have. */
+const BOUND_UNUSED = [
+  'bot',
+  'agent',
+  'model',
+  'effort',
+  'project',
+  'readRoots',
+  'allowSubsessions',
+  'reportPolicy',
+] as const
+
 const SETTINGS: Record<string, object> = {
   name: {
     type: 'string',
@@ -222,6 +240,22 @@ const SETTINGS: Record<string, object> = {
     type: 'integer',
     enum: [...TIME_LIMITS],
     description: `How long a run may work before it stops: ${TIME_LIMITS.join(', ')} minutes; ${DEFAULT_TIME_LIMIT} by default.`,
+  },
+  bindToCurrentSession: {
+    type: 'boolean',
+    description:
+      'true: each run sends the prompt into this very session as a new turn, instead of ' +
+      "starting a session of its own; it works with this session's agent, model and folder, " +
+      "at no more than the Routine's permissions, and waits while this session is busy. " +
+      `${BOUND_UNUSED.join(', ')} do not go with it. false on update unbinds it. Only the ` +
+      "user's own sessions and a Bot's private chat take one.",
+  },
+  sendMode: {
+    type: 'string',
+    enum: [...ROUTINE_SEND_MODES],
+    description:
+      'For a Routine bound to a session, what a run does while that session works: queue ' +
+      '(default) waits for the turn to end, steer adds the prompt to the running turn.',
   },
 }
 
@@ -381,6 +415,8 @@ export interface RoutineToolsDeps {
   sessionProject(sessionId: string): string | null
   /** Owning Bot ID when `sessionId` is a personal Bot chat (`bot_main`); null otherwise. */
   sessionBot?(sessionId: string): string | null
+  /** The session's title ('' when untitled); null for one not in the list. */
+  sessionTitle?(sessionId: string): string | null
   /** Lists Bots on this Home Host for `bot` lookup, inheritance, and display. */
   listBots?(): Promise<readonly RoutineBotInfo[]> | readonly RoutineBotInfo[]
   /**
@@ -711,10 +747,37 @@ function permissionModeOf(value: unknown): WorkflowPermissionMode | null | undef
   throw new Refusal('permissionMode must be ask, accept-edits, auto, full-access or null.')
 }
 
-function allowSubsessionsOf(value: unknown): boolean | undefined {
+function flagOf(value: unknown, name: string): boolean | undefined {
   if (value === undefined || value === null) return undefined
-  if (typeof value !== 'boolean') throw new Refusal('allowSubsessions must be true or false.')
+  if (typeof value !== 'boolean') throw new Refusal(`${name} must be true or false.`)
   return value
+}
+
+function sendModeOf(value: unknown): RoutineSendMode | undefined {
+  if (value === undefined || value === null) return undefined
+  if (isRoutineSendMode(value)) return value
+  throw new Refusal(`sendMode must be ${ROUTINE_SEND_MODES.join(' or ')}.`)
+}
+
+/** Refuses settings a Routine bound to a session has no use for. */
+function assertBoundFields(o: Record<string, unknown>): void {
+  const unused = BOUND_UNUSED.filter((key) => o[key] !== undefined)
+  if (unused.length > 0) {
+    throw new Refusal(
+      `Nothing was done: ${unused.join(', ')} ${unused.length === 1 ? 'does' : 'do'} not go ` +
+        "with a Routine bound to a session, whose runs work with that session's own.",
+    )
+  }
+}
+
+/** A Routine bound to another session is that session's: its agent does not change or run it. */
+function assertOwnBinding(view: RoutineView, caller: Caller): void {
+  if (view.targetSessionId && view.targetSessionId !== caller.sessionId) {
+    throw new Refusal(
+      `Nothing was done: Routine ${view.id} "${view.name}" runs in another of the user's ` +
+        'sessions, so only that session, or the user on the Routines page, changes or runs it.',
+    )
+  }
 }
 
 function reportPolicyOf(value: unknown): RoutineReportPolicy | undefined {
@@ -916,12 +979,7 @@ export class RoutineTools {
       this.deps.list(),
       this.botsById(),
     ])
-    const visible = allRoutines.filter(
-      (routine) =>
-        !routine.botId ||
-        !this.deps.canSeeBot ||
-        this.deps.canSeeBot(caller.sessionId, routine.botId),
-    )
+    const visible = allRoutines.filter((routine) => this.canSee(caller, routine))
     let routines = visible
     let scopeLabel = ''
     if ('bot' in o && o.bot !== undefined) {
@@ -1020,7 +1078,8 @@ export class RoutineTools {
       `project ${projectLabel}; ` +
       `scope ${view.scope.level} (${LEVEL_WORDS[view.scope.level]}), ${view.scope.web ? 'web' : 'no web'}${permissionExtra}; ` +
       `time limit ${view.timeLimitMinutes} minutes\n` +
-      `  ${runText}; ${view.runs} run${view.runs === 1 ? '' : 's'} on record, ${view.sessions} with a session`
+      `  ${runText}; ${view.runs} run${view.runs === 1 ? '' : 's'} on record, ${view.sessions} with a session` +
+      boundText(view)
     return {
       line,
       data: {
@@ -1056,6 +1115,10 @@ export class RoutineTools {
         lastRun: view.lastRun ? runData(view.lastRun) : null,
         runs: view.runs,
         sessions: view.sessions,
+        targetSessionId: view.targetSessionId ?? null,
+        ...(view.targetSessionId
+          ? { sendMode: view.sendMode ?? 'queue', targetLost: view.targetLost?.reason ?? null }
+          : {}),
       },
     }
   }
@@ -1253,6 +1316,12 @@ export class RoutineTools {
       ...(routine.reportPolicy !== undefined ? { reportPolicy: routine.reportPolicy } : {}),
       timeLimitMinutes: routine.timeLimitMinutes,
       enabled: routine.enabled,
+      ...(routine.targetSessionId
+        ? {
+            targetTitle: this.deps.sessionTitle?.(routine.targetSessionId) ?? '',
+            sendMode: routine.sendMode ?? 'queue',
+          }
+        : {}),
     }
   }
 
@@ -1303,6 +1372,16 @@ export class RoutineTools {
     return out
   }
 
+  /**
+   * Whether list_routines shows the caller's session the Routine: one a Bot works for, or one
+   * bound to a Bot's private chat, only where that Bot may be seen. Changing one bound to a session
+   * is that session's alone (`assertOwnBinding`).
+   */
+  private canSee(caller: Caller, routine: RoutineView): boolean {
+    const botId = routine.botId ?? routine.target?.botId
+    return !botId || !this.deps.canSeeBot || this.deps.canSeeBot(caller.sessionId, botId)
+  }
+
   private async routineView(input: Record<string, unknown>): Promise<RoutineView> {
     const id = input.routine
     if (typeof id !== 'string' || !ROUTINE_ID.test(id)) {
@@ -1320,6 +1399,20 @@ export class RoutineTools {
     return view
   }
 
+  /**
+   * Looks at the Routine again once the user answers the card: bound to another session
+   * meanwhile, it is no longer this session's to change, run or delete.
+   */
+  private async recheck(caller: Caller, view: RoutineView): Promise<void> {
+    const now = await this.routineView({ routine: view.id })
+    assertOwnBinding(now, caller)
+    if ((now.targetSessionId ?? null) !== (view.targetSessionId ?? null)) {
+      throw new Refusal(
+        `Routine ${view.id} "${view.name}" was bound to another session meanwhile. Nothing was done.`,
+      )
+    }
+  }
+
   private async planCreate(
     caller: Caller,
     input: unknown,
@@ -1331,9 +1424,19 @@ export class RoutineTools {
     if (o.schedule === undefined) throw new Refusal('schedule is missing: say when it runs.')
     const schedule = scheduleOf(o.schedule, now)
     const name = optionalString(o, 'name', ROUTINE_NAME_CHARS) ?? ''
+    const bind = flagOf(o.bindToCurrentSession, 'bindToCurrentSession') === true
+    const sendMode = sendModeOf(o.sendMode)
+    if (bind) {
+      if (caller.external) {
+        throw new Refusal('bindToCurrentSession needs a session of Kettu to bind the Routine to.')
+      }
+      assertBoundFields(o)
+    }
     const bots = await this.botsById()
     let targetBot: RoutineBotInfo | null = null
-    if ('bot' in o && o.bot !== undefined) {
+    if (bind) {
+      targetBot = null
+    } else if ('bot' in o && o.bot !== undefined) {
       targetBot = o.bot === null ? null : this.resolveBotArg(o.bot, caller, bots)
     } else {
       const ownBotId = this.deps.sessionBot?.(caller.sessionId) ?? null
@@ -1365,9 +1468,10 @@ export class RoutineTools {
       ...(modelArg !== undefined ? { model: modelArg } : {}),
       ...(effortArg !== undefined ? { effort: effortArg } : {}),
     }
-    const options = inheritBotAgent
-      ? []
-      : await this.routineOptions(agentId, this.remembered(agentId), pick)
+    const options =
+      inheritBotAgent || bind
+        ? []
+        : await this.routineOptions(agentId, this.remembered(agentId), pick)
     const projectPath =
       'project' in o
         ? await this.projectOf(o.project)
@@ -1391,7 +1495,7 @@ export class RoutineTools {
         permissionMode,
       )
     }
-    const allowSubsessions = allowSubsessionsOf(o.allowSubsessions)
+    const allowSubsessions = flagOf(o.allowSubsessions, 'allowSubsessions')
     const reportPolicy = reportPolicyOf(o.reportPolicy)
     const draft: RoutineDraft = {
       name,
@@ -1412,6 +1516,8 @@ export class RoutineTools {
           ? DEFAULT_TIME_LIMIT
           : timeLimitOf(o.timeLimitMinutes),
       keptRunSessions: DEFAULT_KEPT_RUN_SESSIONS,
+      ...(bind ? { targetSessionId: caller.sessionId } : {}),
+      ...(bind && sendMode === 'steer' ? { sendMode } : {}),
     }
     const routine = this.cardOf({ ...draft, name: routineName(name, prompt), enabled: true }, bots)
     return {
@@ -1430,7 +1536,9 @@ export class RoutineTools {
           view.nextRunAt === null ? '' : ` Its first run is at ${localTime(view.nextRunAt)}.`
         const botNote = targetBot
           ? ` Assigned to Bot "${targetBot.name}" (@${targetBot.handle}).`
-          : ''
+          : bind
+            ? ' Its runs come into this session as new turns.'
+            : ''
         return {
           routineId: view.id,
           text: `The user pressed Create. Routine ${view.id} "${view.name}" is created and on: ${scheduleText(view.trigger.schedule)}.${botNote}${next}`,
@@ -1443,6 +1551,7 @@ export class RoutineTools {
               : null,
             reportPolicy: effectiveRoutineReportPolicy(view.reportPolicy),
             nextRun: view.nextRunAt === null ? null : localTime(view.nextRunAt),
+            boundToCurrentSession: bind,
           },
         }
       },
@@ -1456,8 +1565,26 @@ export class RoutineTools {
     const by = this.holdOf(caller)
     const o = fields(input, ['routine', ...Object.keys(SETTINGS), 'enabled'])
     const [view, bots] = await Promise.all([this.routineView(o), this.botsById()])
+    assertOwnBinding(view, caller)
     const now = this.now()
     const changes: RoutineChanges = {}
+    const bind = flagOf(o.bindToCurrentSession, 'bindToCurrentSession')
+    if (bind === true && caller.external) {
+      throw new Refusal('bindToCurrentSession needs a session of Kettu to bind the Routine to.')
+    }
+    if (bind === true && view.botId) {
+      throw new Refusal(
+        `Nothing was done: Routine ${view.id} "${view.name}" works for a Bot. Unbind it first ` +
+          '(bot: null), then bind it to this session.',
+      )
+    }
+    if (bind === true && !view.targetSessionId) changes.targetSessionId = caller.sessionId
+    if (bind === false && view.targetSessionId) changes.targetSessionId = null
+    if (bind ?? Boolean(view.targetSessionId)) assertBoundFields(o)
+    const sendMode = sendModeOf(o.sendMode)
+    if (sendMode !== undefined && sendMode !== (view.sendMode ?? 'queue')) {
+      changes.sendMode = sendMode
+    }
     const nextName = optionalString(o, 'name', ROUTINE_NAME_CHARS)
     if (nextName !== undefined && nextName.trim() !== view.name) changes.name = nextName
     if (o.prompt !== undefined && o.prompt !== null) {
@@ -1560,7 +1687,7 @@ export class RoutineTools {
       )
     }
     if (o.allowSubsessions !== undefined && o.allowSubsessions !== null) {
-      const nextAllow = allowSubsessionsOf(o.allowSubsessions)
+      const nextAllow = flagOf(o.allowSubsessions, 'allowSubsessions')
       if (nextAllow !== undefined && nextAllow !== (view.allowSubsessions === true)) {
         changes.allowSubsessions = nextAllow
       }
@@ -1626,6 +1753,7 @@ export class RoutineTools {
       },
       targets: [privilegeTargetOf(view), privilegeTargetOf(afterRoutine)],
       apply: async () => {
+        await this.recheck(caller, view)
         const next = await this.deps.update(view.id, changes, by)
         const changed = Object.keys(changes).map((key) =>
           key === 'trigger' ? 'schedule' : key === 'botId' ? 'bot' : key,
@@ -1659,6 +1787,7 @@ export class RoutineTools {
     const by = this.holdOf(caller)
     const o = fields(input, ['routine'])
     const [view, bots] = await Promise.all([this.routineView(o), this.botsById()])
+    assertOwnBinding(view, caller)
     return {
       ask: {
         action: 'delete',
@@ -1669,6 +1798,7 @@ export class RoutineTools {
         ...(by ? { hold: by } : {}),
       },
       apply: async () => {
+        await this.recheck(caller, view)
         await this.deps.delete(view.id)
         return {
           routineId: view.id,
@@ -1685,6 +1815,7 @@ export class RoutineTools {
     const by = this.holdOf(caller)
     const o = fields(input, ['routine'])
     const [view, bots] = await Promise.all([this.routineView(o), this.botsById()])
+    assertOwnBinding(view, caller)
     if (view.activeRun) {
       throw new Refusal(
         `Nothing was done: Routine ${view.id} "${view.name}" already has a run going ` +
@@ -1702,16 +1833,20 @@ export class RoutineTools {
       },
       targets: [privilegeTargetOf(view)],
       apply: async () => {
+        await this.recheck(caller, view)
         const run = await this.deps.runNow(view.id, by, caller.sessionId)
+        const where = view.targetSessionId
+          ? 'its prompt comes into this session as a new turn once this one ends'
+          : 'it works in a session of its own'
         const queued =
-          run.status === 'queued'
+          run.status === 'queued' && !view.targetSessionId
             ? ` It waits for a free slot, since at most ${WORKING_RUNS} runs work at once.`
             : ''
         return {
           routineId: view.id,
           text:
             `The user pressed Run. Run ${run.id} of Routine ${view.id} "${view.name}" started: ` +
-            `it works in a session of its own, and list_routines shows how it went.${queued}`,
+            `${where}, and list_routines shows how it went.${queued}`,
           data: { routine: view.id, run: run.id, status: run.status },
         }
       },
@@ -1811,6 +1946,23 @@ export class RoutineTools {
 function heldAsk(view: RoutineView, by: RoutineHold | null): Pick<RoutineAsk, 'hold'> {
   const hold = by && joinedHold(routineHoldOf(view), by)
   return hold ? { hold: { ...hold, outside: by.outside } } : {}
+}
+
+const LOST_WORDS: Record<RoutineTargetLoss, string> = {
+  deleted: 'was deleted',
+  archived: 'was archived',
+  refused: 'takes no more runs',
+}
+
+/** Where a bound Routine's runs go, as list_routines tells it; '' for one with sessions of its own. */
+function boundText(view: RoutineView): string {
+  const id = view.targetSessionId
+  if (!id) return ''
+  const title = view.target?.title ? ` "${view.target.title}"` : ''
+  const lost = view.targetLost
+    ? `, off since that session ${LOST_WORDS[view.targetLost.reason]}`
+    : ''
+  return `\n  runs in session ${id}${title} as new turns (${view.sendMode ?? 'queue'})${lost}`
 }
 
 function runData(run: RoutineRun): Record<string, unknown> {

@@ -2,9 +2,17 @@
 
 import type { PermissionScope, RoutineRef } from '@shared/routines'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
-import type { AgentId, SessionProviderView, StopReason, TokenTotals } from '@shared/thread'
+import type { RoutineTargetLoss } from '@shared/routine-target'
+import type {
+  AgentId,
+  FromSession,
+  SessionProviderView,
+  StopReason,
+  TokenTotals,
+} from '@shared/thread'
 import type { SessionSummary } from '@shared/agent-host'
 import type { BotSessionRef } from '@shared/bots'
+import type { RoutineDelivered } from '../sessions/routine-target'
 
 /** How a run's first turn ended, as the session reports it. */
 export interface RunTurnResult {
@@ -38,7 +46,30 @@ export interface RoutineSessionHooks {
   sessionGone(sessionId: string): void
   /** The routine's current name; null once it is deleted. */
   routineName?(routineId: string): string | null
+  /** A turn of a session a Routine is bound to took that run's prompt; `joined` a running turn. */
+  boundTurnStarted?(runId: string, joined: boolean): void
+  /** That turn ended, or the agent read the prompt after it did. */
+  boundTurnEnded?(runId: string, result: RunTurnResult): void
+  /**
+   * The turn that took the run's prompt ended before the agent read it, or the prompt went back
+   * to the session's queue (`putBack`) to start a turn of its own later.
+   */
+  boundTurnLeft?(runId: string, putBack: boolean): void
+  /** Its session dropped the run's prompt without running it, for `why`. */
+  boundDropped?(runId: string, why: RoutineDropReason): void
+  /** Whether a run whose prompt waits in a session still wants it sent. */
+  isBoundRunActive?(runId: string): boolean
+  /** A turn of a session ended, which a run waiting for it may now go into. */
+  targetIdle?(sessionId: string): void
+  /** A session left the list or was archived; the Routines bound to it turn off. */
+  targetGone?(sessionId: string, reason: 'deleted' | 'archived'): void
 }
+
+/**
+ * Why a session dropped a run's prompt: no mode of its agent is narrow enough, the switch to one
+ * failed, or its agent could not be reached to list them.
+ */
+export type RoutineDropReason = 'tooWide' | 'notLowered' | 'notAttached'
 
 /** The hooks are set once the routines manager exists, after the sessions manager. */
 export interface RoutineSessionHooksRef {
@@ -79,8 +110,33 @@ export interface RoutineSessionStart {
   signal?: AbortSignal
 }
 
+/** A session as a Routine bound to it sees it. */
+export interface RoutineTargetInfo {
+  title: string
+  agentId: AgentId
+  /** The model its last turn ran on, as far as the session knows it. */
+  model: string | null
+  projectPath: string
+  /** The Bot whose private chat it is. */
+  botId?: string
+  /** Why it takes no run now; null when it does. */
+  refusal: RoutineTargetLoss | null
+}
+
 /** What the routines manager needs of the sessions manager. */
 export interface RoutineSessions {
+  /**
+   * Sends a bound run's prompt into the session, as `sendFromRoutine` does; rejects when the
+   * session cannot take it. Absent where sessions take none, as in older tests.
+   */
+  sendToTarget?(
+    sessionId: string,
+    text: string,
+    from: FromSession,
+    steer: boolean,
+  ): Promise<RoutineDelivered>
+  /** The session a Routine is bound to; null when it is not in the list. */
+  target?(sessionId: string): RoutineTargetInfo | null
   createRun(params: RoutineSessionStart): Promise<SessionSummary>
   cancel(sessionId: string): Promise<void>
   delete(sessionId: string): Promise<void>

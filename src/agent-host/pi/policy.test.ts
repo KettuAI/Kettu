@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { buildPiPermission, type PiPermissionGatePayload } from './permissions'
-import { evaluatePiPermission, PiSessionGrants, type PiPolicyContext } from './policy'
+import { evaluatePiPermission, piGateOf, PiSessionGrants, type PiPolicyContext } from './policy'
 
 const CWD = '/kettu-virtual-workspace/project'
 const HOME = '/Users/tester'
@@ -1164,5 +1164,36 @@ describe('evaluatePiPermission', () => {
       action: 'allow',
       source: 'auto',
     })
+  })
+})
+
+describe("a turn held to Kettu's own scope (#11742)", () => {
+  it("asks Kettu for every call, and no grant of the user's answers for it", async () => {
+    const grants = new PiSessionGrants(PLATFORM)
+    grants.add({ kind: 'mcp_tool', tool: 'mcp__github__create_issue', label: 'github' })
+    grants.add({ kind: 'command_prefix', prefix: ['npm', 'test'], display: 'npm test' })
+    const user = piGateOf({}, false)
+    expect(user).toEqual({ enforced: false, outerScope: false, allowSessionGrants: true })
+    const own = { mode: 'default' as const, grants, ...user }
+    expect(await evaluate('mcp__github__create_issue', {}, own)).toEqual({
+      action: 'allow',
+      source: 'session_grant',
+    })
+
+    const held = { mode: 'default' as const, grants, ...piGateOf({}, true) }
+    expect(held).toMatchObject({ enforced: false, outerScope: true, allowSessionGrants: false })
+    for (const [tool, input] of [
+      ['mcp__github__create_issue', {}],
+      ['bash', { command: 'npm test' }],
+    ] as const) {
+      expect(await evaluate(tool, input, held)).toMatchObject({ action: 'ask', sessionGrant: null })
+    }
+    // An enforced session keeps its own tier and grants once the turn lets go.
+    expect(
+      piGateOf(
+        { enforcePermissions: true, enforcedPermissionMode: 'auto', enforcedSessionGrants: true },
+        false,
+      ),
+    ).toEqual({ enforced: true, outerScope: false, allowSessionGrants: true })
   })
 })

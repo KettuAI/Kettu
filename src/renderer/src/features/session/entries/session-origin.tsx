@@ -46,6 +46,7 @@ import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/
 import { openSession } from '@renderer/stores/view'
 import { PANEL } from './helpers'
 import { FromPluginCard } from './plugin-marks'
+import { FromRoutineCard } from './routine-origin'
 import { openSessionReport, sessionReportDisplay, useSender } from './session-report'
 import { TurnEndTag } from './turn-end-tag'
 import './bot-cards.css'
@@ -74,6 +75,7 @@ export function FromSessionCard({
       </FromBotCard>
     )
   }
+  if (from.routine) return <FromRoutineCard routine={from.routine}>{children}</FromRoutineCard>
   if (from.plugin !== undefined && sessionId !== undefined) {
     return (
       <FromPluginCard pluginId={from.plugin} title={from.title} sessionId={sessionId}>

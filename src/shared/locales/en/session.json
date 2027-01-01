@@ -4214,5 +4214,17 @@
       "gone": "The Marketplace has no card {{card}}",
       "show": "Show the card"
     }
+  },
+  "routineOrigin": {
+    "title": "Routine · {{name}}",
+    "open": "Open the routine"
+  },
+  "routineChip": {
+    "title": "Routines in this session",
+    "one": "Routine: {{name}}",
+    "many": "{{count}} routines",
+    "add": "New routine in this session",
+    "off": "Off",
+    "lost": "Session lost"
   }
 }

@@ -48,6 +48,27 @@ export type PiPolicyDecision =
       sessionGrant: AgySessionGrantScope | null
     }
 
+/**
+ * How the gate stands for a session: enforced, under Kettu's outer scope, and whether the grants
+ * the user gave in it answer. A turn `held` to Kettu's own scope, such as a Bot's or a Routine's in
+ * the user's session, goes to that scope for every call, and no grant of the user's answers for it.
+ */
+export function piGateOf(
+  options: {
+    enforcePermissions?: boolean
+    enforcedPermissionMode?: string
+    enforcedSessionGrants?: boolean
+  },
+  held: boolean,
+): Pick<PiPolicyContext, 'enforced' | 'outerScope' | 'allowSessionGrants'> {
+  const enforced = options.enforcePermissions === true
+  return {
+    enforced,
+    outerScope: held || (enforced && options.enforcedPermissionMode === undefined),
+    allowSessionGrants: !held && (!enforced || options.enforcedSessionGrants === true),
+  }
+}
+
 /** Context required to evaluate a Pi tool call. */
 export interface PiPolicyContext {
   readonly mode: PiMode

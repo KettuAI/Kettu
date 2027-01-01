@@ -4007,5 +4007,17 @@
       "gone": "市场里没有「{{card}}」这张卡片",
       "show": "看卡片"
     }
+  },
+  "routineOrigin": {
+    "title": "定时任务 · {{name}}",
+    "open": "打开定时任务"
+  },
+  "routineChip": {
+    "title": "在此会话运行的定时任务",
+    "one": "定时任务：{{name}}",
+    "many": "{{count}} 个定时任务",
+    "add": "在此会话新建定时任务",
+    "off": "已关闭",
+    "lost": "会话不可用"
   }
 }

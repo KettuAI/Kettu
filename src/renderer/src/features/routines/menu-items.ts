@@ -11,7 +11,7 @@ import {
   ToggleOnIcon,
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
-import type { RoutineView } from '@shared/routines'
+import { runSessionOf, type RoutineView } from '@shared/routines'
 import type { MenuItem } from '@renderer/components/affect/app-shell'
 import { routineUnseenKind } from './signal'
 
@@ -56,7 +56,7 @@ export function routineMenu(
     items.push({ label: t('menu.markRead'), icon: Tick02Icon, onSelect: onMarkRead })
   }
   if (routine.activeRun) {
-    if (onViewRun && routine.activeRun.sessionId) {
+    if (onViewRun && runSessionOf(routine.activeRun)) {
       items.push({
         label: t('routine.viewRunningSession'),
         icon: ArrowUpRight01Icon,
@@ -72,7 +72,7 @@ export function routineMenu(
       })
     }
   } else {
-    if (onViewLastRun && routine.lastRun?.sessionId) {
+    if (onViewLastRun && runSessionOf(routine.lastRun)) {
       items.push({
         label: t('menu.viewLastRun'),
         icon: ArrowUpRight01Icon,

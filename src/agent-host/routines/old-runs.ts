@@ -18,6 +18,8 @@ export interface OldRunsDeps {
   kept(routineId: string): KeptRuns | null
   /** Takes a session that is no longer there off its run. */
   clear(sessionId: string): Promise<void>
+  /** Whether a routine is bound to the session, which no trim ever deletes. */
+  bound?(sessionId: string): boolean
   failed(routineId: string, error: unknown): void
 }
 
@@ -30,7 +32,9 @@ export class OldRuns {
   async beyond(routineId: string, kept: KeptRuns): Promise<string[]> {
     if (kept === 'all') return []
     const { sessions } = this.deps
-    let left = (await this.deps.runs(routineId)).map((run) => run.sessionId)
+    let left = (await this.deps.runs(routineId))
+      .map((run) => run.sessionId)
+      .filter((id) => this.deps.bound?.(id) !== true)
     if (left.length <= kept) return []
     // One whose entry in the session list did not read is not gone: it stays with its run.
     left = left.filter((id) =>
@@ -70,8 +74,8 @@ export class OldRuns {
           await this.deps.clear(sessionId).catch(() => {})
           continue
         }
-        // Pinned, written in or changed since, or the user chose to keep more: it stays.
-        if ((await this.settledHold(sessionId)) !== null) continue
+        // Pinned, written in or changed since, bound to since, or kept by the user's choice.
+        if ((await this.settledHold(sessionId)) !== null || this.deps.bound?.(sessionId)) continue
         if (this.deps.kept(routineId) !== kept) return
         try {
           await this.deps.sessions.delete(sessionId)

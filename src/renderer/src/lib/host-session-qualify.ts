@@ -91,25 +91,37 @@ function qualifyTaskRecord(
   }
 }
 
+/** Scopes a run's session and the session a routine or run is bound to, in place. */
+function qualifyRunSessions(
+  hostId: string,
+  record: { sessionId?: unknown; targetSessionId?: unknown },
+): void {
+  const sid = scopeRemoteSessionId(hostId, record.sessionId)
+  if (sid !== undefined) record.sessionId = sid
+  const target = scopeRemoteSessionId(hostId, record.targetSessionId)
+  if (target !== undefined) record.targetSessionId = target
+}
+
 function qualifyRoutineRecord(hostId: string, value: unknown): void {
   if (typeof value !== 'object' || value === null) return
   const record = value as {
     sessionId?: unknown
-    activeRun?: { sessionId?: unknown } | null
-    lastRun?: { sessionId?: unknown } | null
+    targetSessionId?: unknown
+    activeRun?: { sessionId?: unknown; targetSessionId?: unknown } | null
+    lastRun?: { sessionId?: unknown; targetSessionId?: unknown } | null
+    recent?: unknown
     runs?: unknown
     routines?: unknown
     routine?: unknown
   }
-  const sid = scopeRemoteSessionId(hostId, record.sessionId)
-  if (sid !== undefined) record.sessionId = sid
-  if (record.activeRun) {
-    const activeSid = scopeRemoteSessionId(hostId, record.activeRun.sessionId)
-    if (activeSid !== undefined) record.activeRun.sessionId = activeSid
-  }
-  if (record.lastRun) {
-    const lastSid = scopeRemoteSessionId(hostId, record.lastRun.sessionId)
-    if (lastSid !== undefined) record.lastRun.sessionId = lastSid
+  qualifyRunSessions(hostId, record)
+  if (record.activeRun) qualifyRunSessions(hostId, record.activeRun)
+  if (record.lastRun) qualifyRunSessions(hostId, record.lastRun)
+  if (Array.isArray(record.recent)) {
+    for (const run of record.recent as ({ targetSessionId?: unknown } | null)[]) {
+      const target = run && scopeRemoteSessionId(hostId, run.targetSessionId)
+      if (run && target !== undefined) run.targetSessionId = target
+    }
   }
   if (Array.isArray(record.runs)) {
     for (const run of record.runs) qualifyRoutineRecord(hostId, run)

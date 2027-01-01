@@ -8,13 +8,14 @@ import { encodeProviderModelChoice } from '@shared/agent-providers'
 import type { HostSyncRoutineItem } from '@shared/config-sync-bridge'
 import type { LimitView } from '@shared/plan-limits'
 import type { Platform } from '@shared/platform'
-import type { ConfigOption } from '@shared/thread'
+import type { ConfigOption, FromSession } from '@shared/thread'
 import {
   FAILED_RUN_STATUSES,
   RECENT_RUNS,
   runDigest,
   WORKING_RUNS,
   type Routine,
+  type RoutineDraft,
   type RoutineRun,
   type RoutineView,
 } from '@shared/routines'
@@ -36,7 +37,15 @@ import {
 } from '../storage'
 import type { ThreadStore } from '../threads/store'
 import type { RoutineCallName, RoutineCalls, RoutineRunStats } from './calls'
-import type { RoutineSessionHooksRef, RoutineSessions, RunTurnResult } from './hooks'
+import type { RoutineTargetLoss } from '@shared/routine-target'
+import { HostError } from '../errors'
+import type { RoutineDelivered } from '../sessions/routine-target'
+import type {
+  RoutineSessionHooksRef,
+  RoutineSessions,
+  RoutineTargetInfo,
+  RunTurnResult,
+} from './hooks'
 import { runViewed } from '../host/routine-sessions'
 import { RoutinesManager, type RoutineBotBridge } from './manager'
 import { runWithBotStartLock } from './time-limit'
@@ -205,6 +214,8 @@ function setup(overrides?: {
   inFront?: (sessionId: string) => boolean
   onDeleteSession?: (sessionId: string) => Promise<void> | void
   summaryOf?: (sessionId: string) => SessionSummary | null
+  sendToTarget?: RoutineSessions['sendToTarget']
+  target?: RoutineSessions['target']
   sessionSummary?: (
     params: Parameters<RoutineSessions['createRun']>[0],
     id: string,
@@ -279,6 +290,8 @@ function setup(overrides?: {
     isUnreadable: (sessionId) => unreadable.has(sessionId),
     inFront: (sessionId) => overrides?.inFront?.(sessionId) ?? false,
     summary: (sessionId) => overrides?.summaryOf?.(sessionId) ?? null,
+    ...(overrides?.sendToTarget ? { sendToTarget: overrides.sendToTarget } : {}),
+    ...(overrides?.target ? { target: overrides.target } : {}),
   }
   const manager: RoutinesManager = new RoutinesManager({
     userDataPath: '/data',
@@ -3596,5 +3609,206 @@ describe('starting run time limits', () => {
       vi.clearAllTimers()
       vi.useRealTimers()
     }
+  })
+})
+
+describe('RoutinesManager: a routine bound to a session', () => {
+  const CHAT = 's-chat'
+  const BOUND: Routine = { ...ROUTINE, targetSessionId: CHAT }
+  const info = (refusal: RoutineTargetLoss | null = null): RoutineTargetInfo => ({
+    title: 'My chat',
+    agentId: 'codex',
+    model: null,
+    projectPath: '/p',
+    refusal,
+  })
+
+  function bound(answers: RoutineDelivered[], overrides?: Parameters<typeof setup>[0]) {
+    const sent: { sessionId: string; from: FromSession; steer: boolean }[] = []
+    let refusal: RoutineTargetLoss | null = null
+    let present = true
+    const h = setup({
+      initialRoutines: [BOUND],
+      sendToTarget: async (sessionId, _text, from, steer) => {
+        sent.push({ sessionId, from, steer })
+        return answers.shift() ?? 'sent'
+      },
+      target: () => (present ? info(refusal) : null),
+      ...overrides,
+    })
+    return {
+      ...h,
+      sent,
+      refuse: (reason: RoutineTargetLoss) => (refusal = reason),
+      remove: () => (present = false),
+    }
+  }
+
+  it('sends the prompt into the session at no more than the routine level', async () => {
+    const h = bound(['sent'])
+    await h.manager.load()
+    const run = await h.manager.runNow(ID)
+    await settle()
+    expect(h.createdRuns).toHaveLength(0)
+    expect(h.sent).toHaveLength(1)
+    expect(h.sent[0]!.sessionId).toBe(CHAT)
+    expect(h.sent[0]!.from.routine).toMatchObject({ id: ID, runId: run.id, level: 'read' })
+    expect(h.sent[0]!.from.report).toBe(false)
+    h.manager.hooks.boundTurnStarted?.(run.id, false)
+    h.manager.hooks.boundTurnEnded?.(run.id, ENDED)
+    await settle()
+    const ended = h.store.runs.get(run.id)!
+    expect(ended.status).toBe('succeeded')
+    expect(ended.sessionId).toBeNull()
+    expect(ended.targetSessionId).toBe(CHAT)
+    expect(ended.output).toBe('Done')
+  })
+
+  it("holds the prompt to the routine's own hold, and carries its web setting", async () => {
+    const held: Routine = {
+      ...BOUND,
+      scope: { level: 'commands', web: true },
+      hold: { outside: false, level: 'write' },
+      startedOutside: true,
+    }
+    const h = bound(['sent'], { initialRoutines: [held] })
+    await h.manager.load()
+    await h.manager.runNow(ID)
+    await settle()
+    expect(h.sent[0]!.from.routine).toMatchObject({ level: 'write', web: true })
+  })
+
+  it('fails only the run when the session cannot hold its level', async () => {
+    const h = bound([], {
+      sendToTarget: async () => {
+        throw new HostError('invalid_params', 'No mode narrow enough')
+      },
+    })
+    await h.manager.load()
+    const run = await h.manager.runNow(ID)
+    await settle()
+    expect(h.store.runs.get(run.id)).toMatchObject({ status: 'failed' })
+    expect(h.shown.get(ID)?.enabled).toBe(true)
+    expect(h.shown.get(ID)?.targetLost).toBeUndefined()
+    expect(h.paused).toHaveLength(0)
+  })
+
+  it("leaves the session's next turn alone once the run's turn ended unread", async () => {
+    const h = bound(['sent'])
+    await h.manager.load()
+    const run = await h.manager.runNow(ID)
+    await settle()
+    h.manager.hooks.boundTurnStarted?.(run.id, false)
+    h.manager.hooks.boundTurnLeft?.(run.id, true)
+    await settle()
+    expect(h.store.runs.get(run.id)?.status).toBe('queued')
+    await h.manager.cancelRun(run.id)
+    expect(h.cancelledSessions).toEqual([])
+    expect(h.store.runs.get(run.id)?.status).toBe('cancelled')
+  })
+
+  it('waits while the session is busy and sends once its turn ends', async () => {
+    const h = bound(['busy', 'sent'])
+    await h.manager.load()
+    const run = await h.manager.runNow(ID)
+    await settle()
+    expect(h.store.runs.get(run.id)?.status).toBe('queued')
+    h.manager.hooks.targetIdle?.(CHAT)
+    await vi.waitFor(() => expect(h.sent).toHaveLength(2))
+    h.manager.hooks.boundTurnStarted?.(run.id, false)
+    await settle()
+    expect(h.shown.get(ID)?.activeRun?.status).toBe('running')
+  })
+
+  it('records a joined run without the turn output that is not its own', async () => {
+    const h = bound(['steered'], { initialRoutines: [{ ...BOUND, sendMode: 'steer' }] })
+    await h.manager.load()
+    const run = await h.manager.runNow(ID)
+    await settle()
+    expect(h.sent[0]!.steer).toBe(true)
+    h.manager.hooks.boundTurnStarted?.(run.id, true)
+    h.manager.hooks.boundTurnEnded?.(run.id, { ...ENDED, output: null })
+    await settle()
+    expect(h.store.runs.get(run.id)).toMatchObject({ status: 'succeeded', joined: true })
+  })
+
+  it('stops only a turn the run started itself', async () => {
+    const joined = bound(['steered'], { initialRoutines: [{ ...BOUND, sendMode: 'steer' }] })
+    await joined.manager.load()
+    const run = await joined.manager.runNow(ID)
+    await settle()
+    joined.manager.hooks.boundTurnStarted?.(run.id, true)
+    await joined.manager.cancelRun(run.id)
+    expect(joined.cancelledSessions).toEqual([])
+    expect(joined.store.runs.get(run.id)?.status).toBe('cancelled')
+
+    const own = bound(['sent'])
+    await own.manager.load()
+    const ownRun = await own.manager.runNow(ID)
+    await settle()
+    own.manager.hooks.boundTurnStarted?.(ownRun.id, false)
+    await own.manager.cancelRun(ownRun.id)
+    expect(own.cancelledSessions).toEqual([CHAT])
+  })
+
+  it('turns off and tells the user when its session is deleted', async () => {
+    const h = bound(['busy'])
+    await h.manager.load()
+    const run = await h.manager.runNow(ID)
+    await settle()
+    h.remove()
+    h.manager.hooks.targetGone?.(CHAT, 'deleted')
+    await settle()
+    const view = h.shown.get(ID)!
+    expect(view.enabled).toBe(false)
+    expect(view.targetLost?.reason).toBe('deleted')
+    expect(h.paused).toHaveLength(1)
+    expect(h.store.runs.get(run.id)).toMatchObject({
+      status: 'skipped',
+      reason: 'session_unavailable',
+    })
+  })
+
+  it('refuses a session that takes no runs, a Bot, and a turn someone else set off', async () => {
+    const h = bound([])
+    await h.manager.load()
+    const draft: RoutineDraft = {
+      name: 'Bound',
+      prompt: ROUTINE.prompt,
+      agentId: ROUTINE.agentId,
+      projectPath: ROUTINE.projectPath,
+      options: [],
+      trigger: ROUTINE.trigger,
+      scope: ROUTINE.scope,
+      timeLimitMinutes: ROUTINE.timeLimitMinutes,
+      keptRunSessions: ROUTINE.keptRunSessions,
+      targetSessionId: CHAT,
+    }
+    await expect(h.manager.create(draft, { outside: true, level: 'read' })).rejects.toMatchObject({
+      code: 'restricted',
+    })
+    await expect(h.manager.create({ ...draft, botId: 'b-1' })).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+    h.refuse('archived')
+    await expect(h.manager.create(draft)).rejects.toMatchObject({ code: 'invalid_params' })
+    h.refuse(null as unknown as RoutineTargetLoss)
+    const made = await h.manager.create(draft)
+    expect(made).toMatchObject({ targetSessionId: CHAT, agentId: 'codex' })
+  })
+
+  it('never deletes the session it is bound to with its run sessions', async () => {
+    const h = bound([], { initialRoutines: [BOUND, { ...ROUTINE, id: 'r-0123456789ac' }] })
+    await h.manager.load()
+    h.live.add(CHAT)
+    h.store.runs.set('run-old', {
+      ...(await h.manager.runNow('r-0123456789ac')),
+      id: 'run-old',
+      sessionId: CHAT,
+      status: 'succeeded',
+    })
+    await settle()
+    await h.manager.delete('r-0123456789ac')
+    expect(h.deletedSessions).not.toContain(CHAT)
   })
 })

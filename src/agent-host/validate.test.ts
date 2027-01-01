@@ -2690,6 +2690,32 @@ describe('routine requests', () => {
     rejects(() => posix['routines.update']({ routineId, changes: { reportPolicy: null } }))
   })
 
+  it('takes a bound session and its send mode, and null only to unbind (#11742)', () => {
+    const routineId = 'r-0123456789ab'
+    const create = posix['routines.create']
+    expect(create({ ...draft, targetSessionId: 's-1', sendMode: 'steer' })).toMatchObject({
+      targetSessionId: 's-1',
+      sendMode: 'steer',
+    })
+    expect(create({ ...draft, targetSessionId: null })).not.toHaveProperty('targetSessionId')
+    rejects(() => create({ ...draft, targetSessionId: 1 }))
+    rejects(() => create({ ...draft, targetSessionId: 'x'.repeat(201) }))
+    rejects(() => create({ ...draft, sendMode: 'auto' }))
+    // Only the host sets what became of the session.
+    expect(create({ ...draft, targetLost: { at: 1, reason: 'deleted' } })).not.toHaveProperty(
+      'targetLost',
+    )
+    expect(posix['routines.update']({ routineId, changes: { targetSessionId: null } })).toEqual({
+      routineId,
+      changes: { targetSessionId: null },
+    })
+    expect(posix['routines.update']({ routineId, changes: { sendMode: 'queue' } })).toEqual({
+      routineId,
+      changes: { sendMode: 'queue' },
+    })
+    rejects(() => posix['routines.update']({ routineId, changes: { sendMode: 'now' } }))
+  })
+
   it('validates optional schedule.timeZone on routine create and update (#5979)', () => {
     const routineId = 'r-0123456789ab'
     expect(
@@ -7813,6 +7839,34 @@ describe('static model provider requests', () => {
           now: bad,
         }),
       )
+    }
+    // Only the host's own Routine runs name a Routine, which settles the run it names (#11742).
+    const routine = {
+      id: 'r-0123456789ab',
+      name: 'Daily',
+      runId: 'run-1',
+      level: 'read',
+      web: false,
+    }
+    const forged = { sessionId: 'routine:r-0123456789ab', title: 'Daily', routine }
+    rejects(() =>
+      posix['sessions.botSend']({
+        sessionId: 'user-1',
+        text: 'x',
+        from: { ...validFrom, routine },
+      }),
+    )
+    const plain = { sessionId: 's-2', title: 'Other' }
+    for (const from of [plain, forged]) {
+      const calls = [
+        () => posix['sessions.toolSend']({ sessionId: 'user-1', text: 'x', from }),
+        () => posix['sessions.create']({ agentId: 'codex', projectPath: '/p', from }),
+        () => posix['sessions.toolSwitchAgent']({ sessionId: 's-1', agentId: 'codex', from }),
+      ]
+      for (const call of calls) {
+        if (from === plain) expect(call).not.toThrow()
+        else rejects(call)
+      }
     }
   })
 

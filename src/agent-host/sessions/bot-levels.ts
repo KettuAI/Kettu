@@ -8,13 +8,14 @@ import { grantLevelOfScope, grantLevelRank } from '@shared/bot-grants'
 import { readHoldOf } from '@shared/bot-read-agents'
 import type { BotGrantLevel } from '@shared/bots'
 import type { PermissionScope } from '@shared/routines'
-import type { ConfigOption } from '@shared/thread'
+import type { ConfigOption, SessionView } from '@shared/thread'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
 import { isOutsideWork } from './read-hold'
+import { failRoutineRun } from './routine-target'
 
 /** What it needs of the session manager. */
 export interface BotLevelsHost {
@@ -32,7 +33,7 @@ export interface BotLevelsHost {
     sessionId: string,
     optionId: string,
     value: string,
-    opts: { remember: boolean; fromBotLevel?: boolean },
+    opts: { remember: boolean; fromBotLevel?: boolean; beforePrompt?: true },
   ): Promise<void>
   save(live: Live): void
   persist(live: Live): void
@@ -40,6 +41,9 @@ export interface BotLevelsHost {
   pauseQueue(live: Live): void
   drainQueue(live: Live, chosen: boolean): void
   drainInterSessionSync(live: Live): boolean
+  attachClosed(live: Live): Promise<unknown>
+  update(live: Live, changes: Partial<SessionView>): void
+  dropInterSession(live: Live, itemId: string): boolean
 }
 
 function modeOptionOf(live: Live): ConfigOption | undefined {
@@ -127,6 +131,172 @@ export class BotLevels {
       live.deliveringInterSession = false
     }
     if (this.host.live.get(live.id) === live) this.host.drainInterSessionSync(live)
+  }
+
+  /**
+   * Attaches a session whose agent was let go before a turn at a lower level is planned: its stored
+   * values may hold no modes, or an old one, and only its agent says which it is in. False when
+   * it is attached already.
+   */
+  attachForModes(live: Live): boolean {
+    const cold = !live.connection || live.connection.isClosed
+    if (!cold || this.attachingForModes.has(live)) return false
+    this.attachingForModes.add(live)
+    live.deliveringInterSession = true
+    let reached = true
+    void this.host
+      .attachClosed(live)
+      .catch((error: unknown) => {
+        reached = false
+        this.host.deps.diagnostics.log(
+          'warn',
+          `Could not attach ${live.id} to read its modes: ${(error as Error).message}`,
+        )
+      })
+      .finally(() => {
+        live.deliveringInterSession = false
+        if (this.host.live.get(live.id) === live) {
+          // Planned again with what the agent listed; an agent out of reach says nothing of them.
+          if (reached) this.host.drainInterSessionSync(live)
+          else this.failUnreached(live)
+        }
+        this.attachingForModes.delete(live)
+      })
+    return true
+  }
+
+  /** A Routine's prompt fails as its agent was out of reach; a Bot's waits for the next use. */
+  private failUnreached(live: Live): void {
+    const hooks = this.host.deps.routine?.current
+    for (const item of [...live.pendingInterSession]) {
+      if (failRoutineRun(hooks, item, 'notAttached')) this.host.dropInterSession(live, item.id)
+    }
+  }
+
+  private readonly attachingForModes = new WeakSet<Live>()
+
+  /**
+   * Sets the session's mode for a Bot's or Routine's turn, and whether it took. The mode to put
+   * back is written out first, so a stop between them still puts it back; the owner's own message
+   * waits for this (`live.lowering`).
+   */
+  lower(live: Live, plan: { optionId: string; mode: string }): Promise<boolean> {
+    const run = this.runLower(live, plan).finally(() => {
+      if (live.lowering === run) delete live.lowering
+    })
+    live.lowering = run
+    return run
+  }
+
+  private async runLower(live: Live, plan: { optionId: string; mode: string }): Promise<boolean> {
+    const option = live.thread.session.config.find((candidate) => candidate.id === plan.optionId)
+    const own = live.record.botTurnRestore?.value ?? option?.value
+    live.deliveringInterSession = true
+    try {
+      if (typeof own !== 'string') return false
+      if (own !== plan.mode) {
+        const before = live.record.botTurnRestore
+        live.record.botTurnRestore = { optionId: plan.optionId, value: own, applied: plan.mode }
+        this.host.persist(live)
+        // Not written out: the mode stays, so nothing is left to put back after a stop.
+        if (!(await this.host.deps.file.flushWritten())) {
+          if (before) live.record.botTurnRestore = before
+          else delete live.record.botTurnRestore
+          return false
+        }
+      }
+      // A put-back still on its way is serialized before this, so it is set again after it.
+      if (option?.value !== plan.mode || live.record.botTurnRestore) {
+        await this.host.setConfigOptionInternal(live.id, plan.optionId, plan.mode, {
+          remember: false,
+          fromBotLevel: true,
+        })
+      }
+      const set = live.thread.session.config.find((candidate) => candidate.id === plan.optionId)
+      return set?.value === plan.mode
+    } catch (error) {
+      this.host.deps.diagnostics.log(
+        'warn',
+        `Could not lower ${live.id}: ${(error as Error).message}`,
+      )
+      return false
+    } finally {
+      live.deliveringInterSession = false
+    }
+  }
+
+  /**
+   * Holds the session to `scope` for a Bot's or Routine's turn, on the connection it runs on: an
+   * agent that answers some calls itself, such as Pi from the owner's grants, asks of every one.
+   */
+  holdScope(live: Live, scope: PermissionScope | null): void {
+    const { agentId, acpSessionId } = live.record
+    const connection = live.connection ?? this.host.deps.agents.runtime(agentId)?.connection
+    if (scope) connection?.holdTurnScope?.(acpSessionId, true)
+    const release = () => {
+      if (scope) connection?.holdTurnScope?.(acpSessionId, false)
+    }
+    live.heldScope = { before: live.routineScope, scope, release }
+    live.routineScope = scope
+  }
+
+  /** Lets the turn's hold go, and gives back the scope it put aside unless the owner changed it. */
+  releaseScope(live: Live): void {
+    const held = live.heldScope
+    delete live.heldScope
+    if (!held) live.routineScope = null
+    else {
+      held.release()
+      if (live.routineScope === held.scope) live.routineScope = held.before
+    }
+  }
+
+  /** Shows which mode the session goes on in after its turn; null for none but the one it is in. */
+  showNextMode(live: Live, optionId: string, mode: string | null): void {
+    const { config } = live.thread.session
+    const option = config.find((item) => item.id === optionId)
+    if (!option || (option.pending?.value ?? null) === mode) return
+    const next: ConfigOption = { ...option }
+    delete next.pending
+    if (mode !== null) next.pending = { value: mode, wait: 'turn' }
+    this.host.update(live, { config: config.map((item) => (item === option ? next : item)) })
+    this.host.touch(live.id)
+  }
+
+  /**
+   * Puts back the user's mode a Bot's turn lowered, unless the user changed it since: at that
+   * turn's end, or before the user's next prompt when a restart cut the turn off.
+   */
+  async restoreMode(live: Live): Promise<void> {
+    const restore = live.record.botTurnRestore
+    // Another Bot turn is being set up or runs: its own end puts the mode back.
+    if (!restore || live.botTurn || live.outsideTurn || live.deliveringInterSession) return
+    const forget = () => {
+      this.showNextMode(live, restore.optionId, null)
+      if (live.record.botTurnRestore !== restore) return
+      delete live.record.botTurnRestore
+      this.host.persist(live)
+    }
+    const option = live.thread.session.config.find((candidate) => candidate.id === restore.optionId)
+    // Values stored without their modes say nothing of a change: kept until the agent lists them.
+    if (!option) return
+    if (option.value !== restore.applied) return forget()
+    if (option.idleOnly && live.turn) return
+    // Kettu's own change: no choice of the owner's, and no answer to what waits for them.
+    await this.host
+      .setConfigOptionInternal(live.id, restore.optionId, restore.value, {
+        remember: false,
+        fromBotLevel: true,
+        beforePrompt: true,
+      })
+      .then(forget)
+      .catch((error: unknown) => {
+        // Kept for the next turn's end; until then the session stays in the narrower mode.
+        this.host.deps.diagnostics.log(
+          'warn',
+          `Could not put back session ${live.id}'s mode after a Bot's turn: ${(error as Error).message}`,
+        )
+      })
   }
 
   private logUncappedChat(live: Live, error: unknown): void {

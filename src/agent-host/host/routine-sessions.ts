@@ -3,6 +3,7 @@
 import type { SessionManager } from '../sessions'
 import type { RoutineSessions } from '../routines/hooks'
 import type { RoutinesManager } from '../routines/manager'
+import { routineTargetRefusal } from '../sessions/routine-target'
 
 /** `ready` settles once the environment that a worktree's or a Bot's run needs is read. */
 export function routineSessions(
@@ -25,6 +26,24 @@ export function routineSessions(
     hasOpenChildSessions: (sessionId) =>
       sessions.hasOpenRoutineChildSessions(sessionId) || (hasOpenDispatches?.(sessionId) ?? false),
     summary: (sessionId) => (sessions.has(sessionId) ? sessions.summary(sessionId) : null),
+    sendToTarget: (sessionId, text, from, steer) =>
+      sessions.sendFromRoutine(sessionId, text, from, steer),
+    target: (sessionId) => {
+      if (!sessions.has(sessionId)) return null
+      const summary = sessions.summary(sessionId)
+      return {
+        title: summary.title ?? '',
+        agentId: summary.agentId,
+        model: summary.model,
+        projectPath: summary.projectPath,
+        ...(summary.bot ? { botId: summary.bot.botId } : {}),
+        // A worktree removed with its branch is refused when a run is sent.
+        refusal: routineTargetRefusal(
+          { origin: summary.origin, bot: summary.bot },
+          sessions.isSessionArchived(sessionId),
+        ),
+      }
+    },
   }
 }
 

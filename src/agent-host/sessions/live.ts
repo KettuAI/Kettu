@@ -31,6 +31,7 @@ import type {
   PlanItem,
   QueuedPrompt,
   SessionProviderView,
+  StopReason,
   ThreadState,
   ToolEntry,
   UserContent,
@@ -260,6 +261,10 @@ export interface Turn {
   batch?: HeldItem[]
   /** Messages the agent took for its next step and has not read yet. */
   unread?: HeldItem[]
+  /** The Routine runs whose prompts it carries; `joined` when it was not theirs to start. */
+  routineRuns?: { itemId: string; runId: string; joined: boolean }[]
+  /** How it ended, for a run whose prompt is read only after that. */
+  routineEnd?: { stopReason: StopReason | null }
   /** 取消请求发出后的阶段耗时追踪记录，在 endTurn/failTurn 收敛时消费并输出日志。 */
   cancelTrace?: TurnCancelTrace
   fallback: ReturnType<typeof setTimeout> | null
@@ -814,6 +819,10 @@ export interface Live {
   routineUserTakenOver: boolean
   /** Set while a Bot's message runs in this user session under `routineScope`, cleared at its end. */
   botTurn: boolean
+  /** What that turn's hold on the session put aside: the scope it had, and how to let go. */
+  heldScope?: { before: PermissionScope | null; scope: PermissionScope | null; release(): void }
+  /** The session's mode being set for such a turn; the owner's own message waits for it. */
+  lowering?: Promise<boolean>
   /** Someone outside's turn, or the background work it left: what it runs at, and what to put back. */
   outsideTurn: OutsideTurn | null
   /** A session another session's agent or a workflow started: what its mode is held to. */
