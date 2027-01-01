@@ -71,19 +71,17 @@ function knownModeOf(live: Live): string | null {
   return ownModeOf(live) ?? storedModeOfRecord(live.record, null) ?? null
 }
 
-/** Whether work at `level` may run in `mode`, where an unranked agent's widest is full access. */
-function isModeWithin(agentId: AgentId, mode: string, level: BotGrantLevel): boolean {
-  if (level !== 'full' && isUnrankedWidestMode(mode, agentId)) return false
-  return botModeAllowedByCeiling(agentId, mode, level)
-}
-
 function ownScopeOf(live: Live): PermissionScope | null {
   return live.outsideTurn ? live.outsideTurn.before : live.routineScope
 }
 
 export class BotLevels {
-  /** The last step of a raise under way, by session: the next one and any turn wait for it. */
+  /** The last step of a raise under way, by session: the next one waits for it. */
   private readonly steps = new Map<string, Promise<unknown>>()
+  /** The raises under way, by session, from before the switch to their end: turns wait for them. */
+  private readonly holds = new Map<string, Promise<unknown>>()
+  /** The sessions readied for a raise that nothing has put back since. */
+  private readonly readied = new Set<string>()
 
   constructor(private readonly host: BotLevelsHost) {}
 
@@ -169,6 +167,17 @@ export class BotLevels {
     return this.oneByOne(sessionId, () => this.takeStep(sessionId, level, step))
   }
 
+  /** Has the session's turns wait until the answer is called, once its raise was made or undone. */
+  holdForRaise(sessionId: string): () => void {
+    let end!: () => void
+    const ended = new Promise<void>((resolve) => (end = resolve))
+    const all = Promise.all([this.holds.get(sessionId), ended]).then(() => {
+      if (this.holds.get(sessionId) === all) this.holds.delete(sessionId)
+    })
+    this.holds.set(sessionId, all)
+    return end
+  }
+
   /** Runs `step` once the session's earlier ones are done, as one may put back what another raises. */
   private oneByOne<T>(sessionId: string, step: () => Promise<T>): Promise<T> {
     const taken = (this.steps.get(sessionId) ?? Promise.resolve()).then(step)
@@ -203,17 +212,13 @@ export class BotLevels {
     // One that an earlier raise left too wide is not taken for what it was before that.
     const before = record.botWorkRaise ?? { agentId: record.agentId, mode: knownModeOf(live) }
     record.botWorkRaise = { ...before, level }
+    this.readied.add(sessionId)
     return this.keep(live)
   }
 
-  /** Raises the session with its order, unless a turn that came first has put it back already. */
-  private async finishRaise(sessionId: string, level: BotGrantLevel): Promise<boolean> {
-    const live = await this.host.revive(sessionId)
-    const { agentId, botWorkRaise, botWorkPermission } = live.record
-    const mode = knownModeOf(live)
-    // The note stays where that could not be saved.
-    const before = botWorkRaise ?? botWorkPermission
-    if (before && mode && isModeWithin(agentId, mode, before.level)) return false
+  /** Raises the session with its order, unless another switch that failed has put it back. */
+  private finishRaise(sessionId: string, level: BotGrantLevel): Promise<boolean> {
+    if (!this.readied.delete(sessionId)) return Promise.resolve(false)
     return this.raiseWork(sessionId, level)
   }
 
@@ -229,13 +234,17 @@ export class BotLevels {
     if (this.host.recordOf(sessionId).origin !== 'bot_work') return false
     try {
       const live = await this.host.revive(sessionId)
-      const { agentId, botWorkRaise: before } = live.record
+      const { agentId, botWorkRaise: before, botTurnRestore: restore } = live.record
+      // The switch has set another mode than the turn that was to put one back.
+      if (restore && modeOptionOf(live)?.value !== restore.applied)
+        delete live.record.botTurnRestore
       const mode = knownModeOf(live)
       // Nothing changed, also where the agent has no modes; one just switched to may still tell them.
       const known = mode !== null || beforePrompt || !isTakeoverCarry(live.record.carry)
       const same = known && before?.agentId === agentId && before.mode === mode
       const note = { ...(before ?? { agentId, mode: null }), level }
       if (!same) {
+        this.readied.delete(sessionId)
         live.record.botWorkRaise = note
         if (!(await this.narrowTo(live, level, beforePrompt))) {
           await this.keep(live)
@@ -263,13 +272,14 @@ export class BotLevels {
     if (!(await this.lowerWork(live.id, asks ? 'read' : level, beforePrompt))) return false
     // The agent may have kept its mode all the same.
     const mode = ownModeOf(live)
-    if (mode === null || !isModeWithin(agentId, mode, level)) return false
+    if (mode === null || isUnrankedWidestMode(mode, agentId)) return false
+    if (!botModeAllowedByCeiling(agentId, mode, level)) return false
     return !asks || level === 'read' || this.raiseWork(live.id, level)
   }
 
   /** Whether a raise may still refuse the session a turn, so that any other starts without a wait. */
   checksTurn({ id, record }: Live): boolean {
-    return record.botWorkRaise !== undefined || this.steps.has(id)
+    return record.botWorkRaise !== undefined || this.holds.has(id) || this.steps.has(id)
   }
 
   /**
@@ -277,7 +287,8 @@ export class BotLevels {
    * was not made, as when the host stopped meanwhile, and cannot be put back now that its agent is
    * there.
    */
-  refusesTurn(live: Live): Promise<HostError | null> {
+  async refusesTurn(live: Live): Promise<HostError | null> {
+    await this.holds.get(live.id)
     return this.oneByOne(live.id, async () => {
       const { botWorkRaise: raise, botWorkPermission: held } = live.record
       if (!raise) return null

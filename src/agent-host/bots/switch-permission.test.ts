@@ -257,6 +257,7 @@ async function startHost() {
     },
     keepBotWorkToOrder: async (step, params) =>
       !(step === 'undo' && hooks.stopsHere) && bots.keepWorkToOrder(step, params),
+    holdBotWorkTurns: (id) => sessions.holdBotWorkTurns(id),
     botUserSessionLevel: (callerId, target) =>
       bots.userSessionLevel(
         bots.botIdOfMainSession(callerId)!,
@@ -602,6 +603,67 @@ it.each(['claude-code', 'opencode'])(
   },
 )
 
+it('raises work that may edit to an unranked mode that runs commands', async () => {
+  const h = await startHost()
+  const work = await h.deliver('full', 'accept-edits')
+  expect(await work.level()).toBe('write')
+  const out = await work.change({ agent: 'kimi', mode: 'yolo', text: 'Go on' })
+  expect(out.isError, JSON.stringify(out.content)).toBeUndefined()
+  await vi.waitFor(() =>
+    expect(h.seen.find((item) => item.text.includes('Go on'))).toMatchObject({
+      mode: 'yolo',
+      level: 'commands',
+    }),
+  )
+})
+
+it.each([
+  { agent: 'claude-code', granted: true, mode: 'bypassPermissions', level: 'full' },
+  { agent: 'claude-code', granted: false, mode: 'default', level: 'commands' },
+  { agent: 'opencode', granted: false, mode: 'plan', level: 'commands' },
+])(
+  'goes by the mode set, not by what a cut turn was to put back ($agent, $granted)',
+  async ({ agent, granted, mode, level }) => {
+    const h = await startHost()
+    const work = await h.deliver('full', 'auto')
+    // As a turn at a lower level leaves it when the host stops in the middle of it.
+    await h.sessions.setConfigOption(work.id, 'mode', 'default')
+    const { record } = h.liveOf(work.id)
+    record.botTurnRestore = { optionId: 'mode', value: 'auto', applied: 'default' }
+    if (!granted) h.hooks.beforeRaise = () => h.bots.update(work.bot.id, { grants: [] })
+    const out = await work.change({ agent, mode: 'full-access' })
+    expect(out.isError, JSON.stringify(out.content)).toBe(granted ? undefined : true)
+    expect(await h.sessions.toolMode(work.id)).toMatchObject({ id: mode })
+    expect(await work.level()).toBe(level)
+    expect(record).not.toHaveProperty('botTurnRestore')
+    expect(record).not.toHaveProperty('botWorkRaise')
+  },
+)
+
+it('holds a message back while the agent is still taking the mode of a raise', async () => {
+  const h = await startHost()
+  const work = await h.deliver('full', 'plan')
+  let take: (() => void) | undefined
+  h.hooks.beforeMode = () => new Promise<void>((resolve) => (take = resolve))
+  h.hooks.beforeRaise = () => h.bots.update(work.bot.id, { grants: [] })
+  const asked = work.change({ mode: 'full-access' })
+  await vi.waitFor(() => expect(take).toBeDefined())
+  await h.sessions.queue(work.id, [{ type: 'text', text: 'Meanwhile' }])
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  expect(h.seen.some((item) => item.text.includes('Meanwhile'))).toBe(false)
+
+  h.hooks.beforeMode = undefined
+  take!()
+  expect((await asked).isError).toBe(true)
+  await vi.waitFor(() =>
+    expect(h.seen.find((item) => item.text.includes('Meanwhile'))).toMatchObject({
+      mode: 'default',
+      level: 'read',
+    }),
+  )
+  expect(await work.level()).toBe('read')
+})
+
 it('does not run a raise that could not be saved in the end', async () => {
   const h = await startHost()
   const work = await h.deliver('full', 'plan')
@@ -630,52 +692,49 @@ it('does not run a raise that could not be saved in the end', async () => {
   expect(h.seen.map((item) => item.text).join()).not.toMatch(/Fix it|Too early/)
 })
 
-it('runs a message that waits for the switch only once the work was raised', async () => {
+it.each([
+  { agent: 'claude-code', mode: 'bypassPermissions' },
+  { agent: 'opencode', mode: 'build' },
+])('runs a message that comes meanwhile only once the work was raised ($agent)', async (to) => {
   const h = await startHost()
   const work = await h.deliver('full', 'plan')
   let sending: Promise<unknown> | undefined
   h.hooks.beforeRaise = async () => {
     sending = h.sessions.queue(work.id, [{ type: 'text', text: 'Meanwhile' }])
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(h.seen.some((item) => item.text.includes('Meanwhile'))).toBe(false)
   }
-  const out = await work.change({ agent: 'opencode', mode: 'full-access' })
+  const out = await work.change({ agent: to.agent, mode: 'full-access' })
   expect(out.isError, JSON.stringify(out.content)).toBeUndefined()
   await sending
   await vi.waitFor(() =>
     expect(h.seen.find((item) => item.text.includes('Meanwhile'))).toMatchObject({
-      mode: 'build',
+      mode: to.mode,
       level: 'full',
     }),
   )
   expect(h.liveOf(work.id).record).toMatchObject({ botWorkPermission: { level: 'full' } })
 })
 
-it('does not raise the order of a session that a message has put back first', async () => {
-  const h = await startHost()
-  const work = await h.deliver('full', 'plan')
-  h.hooks.beforeRaise = async () => {
-    await h.sessions.queue(work.id, [{ type: 'text', text: 'Meanwhile' }])
-    await vi.waitFor(() =>
-      expect(h.seen.some((item) => item.text.includes('Meanwhile'))).toBe(true),
-    )
-  }
-  const out = await work.change({ mode: 'full-access' })
-  expect(out.isError).toBe(true)
-  expect(h.seen.at(-1)).toMatchObject({ mode: 'default', level: 'read' })
-  expect(await work.level()).toBe('read')
-  expect(await h.sessions.toolMode(work.id)).toMatchObject({ id: 'default' })
-})
-
 it.each([true, false])(
-  'does not raise the order while a message is putting the session back (saved: %s)',
+  'does not raise the order of a session that another switch is putting back (saved: %s)',
   async (saves) => {
     const h = await startHost()
     const work = await h.deliver('full', 'plan')
     const { file } = (h.sessions as unknown as { deps: { file: SessionsFileStore } }).deps
+    const write = file.flushWritten.bind(file)
+    let failed = 0
     let narrow: (() => void) | undefined
+    let undone: Promise<boolean> | undefined
     h.hooks.beforeRaise = async () => {
       h.hooks.beforeMode = () => new Promise<void>((resolve) => (narrow = resolve))
-      await h.sessions.queue(work.id, [{ type: 'text', text: 'Meanwhile' }])
+      undone = h.bots.keepWorkToOrder('undo', {
+        callerSessionId: work.mainId,
+        targetHostId: null,
+        sessionId: work.id,
+        agentId: 'claude-code',
+        mode: 'bypassPermissions',
+      })
       await vi.waitFor(() => expect(narrow).toBeDefined())
     }
     const asked = work.change({ mode: 'full-access' })
@@ -683,8 +742,6 @@ it.each([true, false])(
     // The order is saved by now, and the agent has not answered yet.
     await new Promise((resolve) => setTimeout(resolve, 100))
     h.hooks.beforeMode = undefined
-    const write = file.flushWritten.bind(file)
-    let failed = 0
     // Only what says that the session was put back cannot be saved.
     const writing = vi.spyOn(file, 'flushWritten').mockImplementation(async () => {
       const { botWorkRaise, botWorkPermission } = h.liveOf(work.id).record
@@ -694,22 +751,16 @@ it.each([true, false])(
     })
     narrow!()
     expect((await asked).isError).toBe(true)
+    expect(await undone).toBe(saves)
     writing.mockRestore()
     expect(failed > 0).toBe(!saves)
     expect(await work.level()).toBe('read')
     expect(await h.sessions.toolMode(work.id)).toMatchObject({ id: 'default' })
     expect(h.liveOf(work.id).record).toMatchObject({ botWorkPermission: { level: 'read' } })
-    if (saves) {
-      await vi.waitFor(() =>
-        expect(h.seen.at(-1)).toMatchObject({ mode: 'default', level: 'read' }),
-      )
-    }
 
     // Nothing of it stands in the way of the next raise.
     h.hooks.beforeRaise = undefined
-    await vi.waitFor(async () =>
-      expect((await work.change({ mode: 'full-access' })).isError).toBeUndefined(),
-    )
+    expect((await work.change({ mode: 'full-access' })).isError).toBeUndefined()
     expect(await work.level()).toBe('full')
     expect(await h.sessions.toolMode(work.id)).toMatchObject({ id: 'bypassPermissions' })
   },

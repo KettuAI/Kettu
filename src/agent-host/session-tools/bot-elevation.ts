@@ -138,6 +138,8 @@ export async function resolveBotSwitchElevation(params: {
 /** Raises a Bot's own work along with a switch that names a wider mode, or leaves both as is. */
 export class BotWorkElevation {
   private raised = false
+  /** Lets the session's turns run again. */
+  private release: (() => void) | undefined
   private readonly raise: WorkRaise | null
 
   /** `asked` has no mode when the switch names none, and then nothing is raised. */
@@ -166,7 +168,11 @@ export class BotWorkElevation {
 
   /** Readies the session for the switch, so it stays within its work until that is raised. */
   async start(): Promise<void> {
-    if (!this.raise || (await this.deps.keepBotWorkToOrder?.('start', this.raise)) !== false) return
+    if (!this.raise) return
+    const { targetHostId, sessionId } = this.raise
+    // Nothing runs in it halfway; one on another computer gets its message after the raise.
+    if (targetHostId === null) this.release = this.deps.holdBotWorkTurns?.(sessionId)
+    if ((await this.deps.keepBotWorkToOrder?.('start', this.raise)) !== false) return
     throw notAllowed('The switch was not made: the session could not be readied for it.')
   }
 
@@ -179,13 +185,16 @@ export class BotWorkElevation {
       )
     }
     this.raised = true
+    this.release?.()
   }
 
   /** After a failed switch, puts a session it changed without its work back at the work's level. */
   async undo(): Promise<void> {
     if (!this.raise || this.raised) return
-    const undone = this.deps.keepBotWorkToOrder?.('undo', this.raise)
-    if ((await Promise.resolve(undone).catch(() => false)) !== false) return
+    const undone = Promise.resolve(this.deps.keepBotWorkToOrder?.('undo', this.raise))
+    const isBack = await undone.catch(() => false)
+    this.release?.()
+    if (isBack !== false) return
     throw notAllowed(
       'The session was switched, but its work could not be raised, nor the session put back at ' +
         'the level of its work. ' +

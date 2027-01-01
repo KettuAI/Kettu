@@ -3129,6 +3129,7 @@ export class AgentHost {
         botWorkSwitchLevel: (...args) => this.bots.workSwitchLevel(...args),
         elevateBotWorkPermission: (params) => this.bots.elevateWorkPermission(params),
         keepBotWorkToOrder: (...args) => this.bots.keepWorkToOrder(...args),
+        holdBotWorkTurns: (sessionId) => this.sessions.holdBotWorkTurns(sessionId),
         botUserSessionLevel: (callerId, target) => {
           const botId =
             this.bots.botIdOfMainSession(callerId) ?? this.sessions.botIdOfSession(callerId)

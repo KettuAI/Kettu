@@ -380,6 +380,8 @@ export interface SessionToolsDeps {
    * must not be switched.
    */
   keepBotWorkToOrder?(step: 'start' | 'undo', params: WorkRaise): Promise<boolean>
+  /** Has the turns of a session here wait while it is switched for a raise, until the answer is called. */
+  holdBotWorkTurns?(sessionId: string): () => void
   /**
    * The level a Bot's session reaches the user's own sessions in a project at, from the Bot's
    * grants and where the caller's work came from; null when no grant covers the project.

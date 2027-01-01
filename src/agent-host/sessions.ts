@@ -7618,6 +7618,11 @@ export class SessionManager {
     return this.botLevels.lowerWork(id, level)
   }
 
+  /** Has a Bot's work session run no turn while it is raised, until the answer is called. */
+  holdBotWorkTurns(sessionId: string): () => void {
+    return this.botLevels.holdForRaise(sessionId)
+  }
+
   isNonEmptyBotMain(record: SessionRecord): boolean {
     return this.botChats.isNonEmptyBotMain(record)
   }
