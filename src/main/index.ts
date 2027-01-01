@@ -3016,11 +3016,18 @@ async function start(): Promise<void> {
       betaVerificationRef?.stop()
       // While the hosts still run, and never when the system is what waits.
       if (!systemShuttingDown) await configSync.flushAutomatic()
-      configSync.stop()
+      let stopSyncTimer: ReturnType<typeof setTimeout> | undefined
+      const stopConfigSync = Promise.race([
+        configSync.stop(),
+        new Promise<void>((resolve) => {
+          stopSyncTimer = setTimeout(resolve, 3_000)
+        }),
+      ]).finally(() => clearTimeout(stopSyncTimer))
       account.stop()
       relayToken.stop()
       // Devices hear that Kettu is stopping before their sessions' agent host goes.
       await Promise.all([
+        stopConfigSync,
         account.flush(),
         remoteHost.stop().then(() => agentHost.stop()),
         terminalHost.stop(),

@@ -864,7 +864,7 @@ export class ConfigSyncManager {
 
   /**
    * Stops peer listening, prevents queued or future sync/state mutations from starting,
-   * and waits for any currently active serialized operation to finish.
+   * and waits for any currently active load or serialized operation to finish.
    */
   async dispose(): Promise<void> {
     this.disposed = true
@@ -874,7 +874,7 @@ export class ConfigSyncManager {
       this.pendingPeerSync = null
       pending.resolve(null)
     }
-    await this.operationQueue
+    await Promise.allSettled([this.loadPromise, this.operationQueue])
   }
 
   private async ensureLoaded(): Promise<void> {
