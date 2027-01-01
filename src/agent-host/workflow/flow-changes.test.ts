@@ -813,6 +813,33 @@ function target(): HostBridgeAnswer {
 }
 
 describe('taking a step in again', () => {
+  it.each(['offline', 'failed'] as const)(
+    'merges both arrivals when a remote join moves here (%s)',
+    async (code) => {
+      const h = await atJoin({
+        workflow: flow({
+          split: { arrows: [['Done', ['front', 'back']]] },
+          front: { arrows: [['Done', 'join']] },
+          back: { arrows: [['Done', 'join']] },
+          join: { extra: 'host: mac-mini\n    project: /remote/repo', arrows: [['Done', '!done']] },
+        }),
+        remoteCall: (call) =>
+          call.kind === 'list_targets' ? target() : { ok: false, code, message: 'Could not start' },
+      })
+      expect(h.round('join')).toMatchObject({
+        state: code === 'offline' ? 'stopped' : 'stuck',
+        hostId: 'host-mini',
+        merge: null,
+      })
+      expect(h.merges).toEqual([])
+      const local = code === 'failed' ? await h.again() : h
+      await local.engine.runLocal(local.view().id, 'join')
+      await local.settle()
+      expect(local.round('join')!.state).toBe('working')
+      expect(local.merges).toEqual(['task-front into /wt/main', 'task-back into /wt/main'])
+    },
+  )
+
   it('takes the mark off a step not reached', async () => {
     const h = await open({ workflow: LINE })
     await h.start()

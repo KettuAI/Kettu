@@ -8043,6 +8043,63 @@ steps:
     h.engine.close()
   })
 
+  it.each([false, true])(
+    'merges a human join before splitting again (conflict: %s)',
+    async (conflict) => {
+      const git = makeGitRepoFixture('kettu-wf-join-split-')
+      const workflow = HUMAN_JOIN_FORWARD.replace('to: finish', 'to: [c, d]').replace(
+        '  - id: finish',
+        `  - { id: c, name: C, prompt: Do C, outcomes: [{ name: Done, to: finish }] }
+  - { id: d, name: D, prompt: Do D, outcomes: [{ name: Done, to: finish }] }
+  - id: finish`,
+      )
+      const h = await harness({
+        projectPath: git.repo,
+        workflows: { workflow },
+        useRealDefault: true,
+        git: git.realGit,
+        createWorktree: git.createWorktree,
+        removeWorktree: git.removeWorktree,
+      })
+      const { id } = await h.start('workflow')
+      const round = (step: string) => h.engine.get(id).rounds.find((r) => r.stepId === step)
+      const folder = (step: string) => h.created.find((s) => s.task.stepId === step)!.worktree!.path
+      const report = (step: string) => h.engine.report(h.sessionOf(id, step), done)
+      await waitFor(() => round('split')?.state === 'working')
+      await report('split')
+      await waitFor(() => round('a')?.state === 'working' && round('b')?.state === 'working')
+      git.commitFile(folder('a'), 'a.txt', 'A', 'first branch')
+      git.commitFile(folder('b'), conflict ? 'a.txt' : 'b.txt', 'B', 'second branch')
+      await report('a')
+      await report('b')
+      await h.engine.answer(id, round('gate')!.id, 'Continue', null)
+      if (conflict) {
+        expect(h.engine.get(id).needs).toContainEqual(
+          expect.objectContaining({
+            stepId: 'gate',
+            reason: 'merge_failed',
+            detail: expect.stringContaining('a.txt'),
+          }),
+        )
+        await h.engine.retry(id, 'gate', null)
+        expect(round('c')).toBeUndefined()
+        expect(round('d')).toBeUndefined()
+        expect(round('gate')?.merge?.branches).toHaveLength(1)
+        git.commitFile(folder('split'), 'a.txt', 'AB', 'resolve conflict')
+        await h.engine.retry(id, 'gate', null)
+      }
+      await waitFor(() => round('c')?.state === 'working' && round('d')?.state === 'working')
+      for (const step of ['c', 'd', 'finish']) {
+        await waitFor(() => round(step)?.state === 'working')
+        expect(readFileSync(path.join(folder(step), 'a.txt'), 'utf8')).toBe(conflict ? 'AB' : 'A')
+        if (!conflict) expect(readFileSync(path.join(folder(step), 'b.txt'), 'utf8')).toBe('B')
+        await report(step)
+      }
+      expect(h.engine.get(id).status).toBe('done')
+      h.engine.close()
+    },
+  )
+
   async function endConflict(prefix: string) {
     const gitFixture = makeGitRepoFixture(prefix)
     const h = await harness({
