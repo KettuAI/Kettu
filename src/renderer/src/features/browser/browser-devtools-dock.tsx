@@ -148,7 +148,7 @@ export function BrowserDevToolsDock({
           toast(t('devtools.noActiveSession'), undefined, { tone: 'warning' })
           return
         }
-        if (!composeInSession(text)) {
+        if (!composeInSession({ kind: 'text', text })) {
           emitAppEvent({ kind: 'insert-into-composer', sessionId, text })
           emitAppEvent({ kind: 'focus-composer', sessionId })
         }

@@ -1,22 +1,24 @@
-// The windows that each show one tab of a side panel: a page of the built-in browser, a terminal or
-// an artifact. They load the app's own page, told which tab it is for.
+// The windows that each show one tab of a side panel. They load the app's own page, told which tab
+// it is for.
 
 import { screen, type BrowserWindow, type IpcMainEvent, type WebContents } from 'electron'
+import { parseComposerContent } from '@shared/composer-content'
 import type { IpcInvokeChannel, IpcInvokeResult, IpcSendContract } from '@shared/ipc'
 import { openSessionCommand } from '@shared/session-window'
 import {
-  parseComposerText,
   parseScreenPoint,
   parseTabOutline,
   parseTabWindowId,
   parseTabWindowKey,
   parseTabWindowPage,
+  parseTabWindowShape,
   parseTabWindowTarget,
   tabWindowArg,
   tabWindowKey,
   type ScreenPoint,
   type TabWindowKind,
   type TabWindowPage,
+  type TabWindowShape,
   type TabWindowState,
   type TabWindowTarget,
 } from '@shared/tab-window'
@@ -38,6 +40,15 @@ const SIZES: Record<TabWindowKind, Size> = {
   browser: { width: 1000, height: 760 },
   terminal: { width: 760, height: 480 },
   artifact: { width: 1000, height: 780 },
+  files: { width: 1000, height: 740 },
+  diff: { width: 940, height: 700 },
+  git: { width: 1000, height: 720 },
+  board: { width: 400, height: 680 },
+  side: { width: 460, height: 660 },
+  devices: { width: 420, height: 880 },
+  requests: { width: 860, height: 660 },
+  swarm: { width: 860, height: 660 },
+  artifacts: { width: 480, height: 660 },
 }
 const MIN_SIZE: Size = { width: 360, height: 240 }
 /** The room between a page's window and the one of what that page opened. */
@@ -53,12 +64,13 @@ export interface SavedTabWindow extends TabWindowTarget, SavedWindow {
 
 /**
  * Reads a parsed tab-windows.json, leaving out what does not hold together. A page's tab gets an id
- * no open one has: each run numbers its tabs anew, so its own may be another page's by now.
+ * no open one has: each run numbers its tabs anew, so its own may be another page's by now. No
+ * session holds a device any longer once the app was closed.
  */
 export function parseTabWindows(raw: unknown): SavedTabWindow[] {
   const entries = savedEntries(raw, (entry): SavedTabWindow | null => {
     const target = parseTabWindowTarget(entry)
-    if (!target) return null
+    if (!target || target.kind === 'devices') return null
     const { url } = entry as Record<string, unknown>
     const address = typeof url === 'string' && url.length <= URL_LIMIT ? url : null
     return { ...target, ...parseSavedWindow(entry), url: address }
@@ -88,8 +100,28 @@ export interface TabWindowPages {
   restoreTab(sessionId: string, url: string): string | null
 }
 
+/**
+ * The content of a device's window once the device has this shape: its screen as large as it was,
+ * lying on its side when the device turned.
+ */
+export function shapedContent(now: Size, shape: TabWindowShape, before?: TabWindowShape): Size {
+  const { width, height, around } = shape
+  const lies = width > height
+  const turned = before !== undefined && before.width > before.height !== lies
+  const held = before?.around ?? around
+  const room = { width: now.width - held.width, height: now.height - held.height }
+  const scale = turned
+    ? Math.min(room.height / width, room.width / height)
+    : Math.min(room.width / width, room.height / height)
+  return {
+    width: Math.round(width * scale + around.width),
+    height: Math.round(height * scale + around.height),
+  }
+}
+
 export class TabWindows extends KeptWindows<SavedTabWindow> {
   private pages: TabWindowPages | null = null
+  private readonly shapes = new WeakMap<BrowserWindow, TabWindowShape>()
 
   constructor() {
     super('tab-windows.json', createLogger('tab-windows'))
@@ -156,7 +188,7 @@ export class TabWindows extends KeptWindows<SavedTabWindow> {
     )
   }
 
-  /** Shows the window, with an artifact at `page` of it when one is asked for. */
+  /** Shows the window, at `page` of its tab when one is asked for. */
   show(key: string, page: TabWindowPage | null = null): void {
     const window = this.windowOf(key)
     const entry = this.saved.get(key)
@@ -221,12 +253,15 @@ export class TabWindows extends KeptWindows<SavedTabWindow> {
     this.save()
   }
 
-  /** Another terminal took the place of the one the window `contents` shows, whose shell ended. */
+  /**
+   * The window `contents` shows another tab of its session: the terminal that took the place of one
+   * whose shell ended, or the side chat the user went on to.
+   */
   renewed(contents: WebContents, id: string): void {
     const entry = this.entryOf(contents)
-    if (entry?.kind !== 'terminal' || entry.id === id) return
+    if ((entry?.kind !== 'terminal' && entry?.kind !== 'side') || entry.id === id) return
     const from = tabWindowKey(entry)
-    if (this.saved.has(tabWindowKey({ kind: 'terminal', id }))) return
+    if (this.saved.has(tabWindowKey({ kind: entry.kind, id }))) return
     entry.id = id
     if (entry.beside === id) delete entry.beside
     this.rename(from, entry)
@@ -240,6 +275,29 @@ export class TabWindows extends KeptWindows<SavedTabWindow> {
     else if (beside !== entry.id) entry.beside = beside
     this.save()
     this.tell()
+  }
+
+  /** A device's window takes the proportions of its screen, and keeps them as it is resized. */
+  shape(contents: WebContents, told: TabWindowShape): void {
+    const entry = this.entryOf(contents)
+    const window = entry?.kind === 'devices' ? this.windowOf(tabWindowKey(entry)) : null
+    if (!window) return
+    // The page measures the room around the screen in its own pixels, which the zoom scales.
+    const zoom = contents.getZoomFactor()
+    const around = { width: told.around.width * zoom, height: told.around.height * zoom }
+    const shape = { ...told, around }
+    const before = this.shapes.get(window)
+    this.shapes.set(window, shape)
+    // Only macOS leaves the room around the screen out of the ratio.
+    if (process.platform === 'darwin') {
+      window.setAspectRatio(shape.width / shape.height, shape.around)
+    }
+    if (window.isMaximized() || window.isFullScreen()) return
+    const { x, y, width, height } = window.getContentBounds()
+    const size = shapedContent({ width, height }, shape, before)
+    const { workArea } = screen.getDisplayMatching(window.getBounds())
+    const left = x + (width - size.width) / 2
+    window.setContentBounds(fitWindow(left, y, size, workArea))
   }
 
   /** Before the window goes: a page in it goes back to its session's window while both are there. */
@@ -294,8 +352,17 @@ export class TabWindows extends KeptWindows<SavedTabWindow> {
 }
 
 /** The tab of an entry, without what only its window has. */
-function tabOf({ kind, id, sessionId, projectPath, beside }: SavedTabWindow): TabWindowTarget {
-  return { kind, id, sessionId, projectPath, ...(beside !== undefined ? { beside } : {}) }
+function tabOf(entry: SavedTabWindow): TabWindowTarget {
+  const { kind, id, sessionId, projectPath, beside, diff, floated } = entry
+  return {
+    kind,
+    id,
+    sessionId,
+    projectPath,
+    ...(beside !== undefined ? { beside } : {}),
+    ...(diff ? { diff } : {}),
+    ...(floated ? { floated } : {}),
+  }
 }
 
 function at(bounds: Rect): SavedWindowState {
@@ -352,7 +419,9 @@ export function registerTabWindowIpc(handle: Handle, on: On, windows = tabWindow
     const target = windows.targetOf(event.sender)
     if (target?.sessionId) sendCommand(openSessionCommand(target.sessionId))
   })
-  on('tab-window:compose', (event, text) => {
+  on('tab-window:compose', (event, value) => {
+    const content = value === null ? null : parseComposerContent(value)
+    if (content === null && value !== null) return
     const target = windows.targetOf(event.sender)
     if (!target?.sessionId) return
     const { kind, id, sessionId, projectPath } = target
@@ -360,7 +429,7 @@ export function registerTabWindowIpc(handle: Handle, on: On, windows = tabWindow
       {
         kind: 'compose-tab',
         tab: { kind, id, sessionId, projectPath },
-        text: parseComposerText(text),
+        content,
       },
       { quiet: true },
     )
@@ -372,6 +441,10 @@ export function registerTabWindowIpc(handle: Handle, on: On, windows = tabWindow
   on('tab-window:split', (event, value) => {
     const beside = value === null ? null : parseTabWindowId(value)
     if (beside !== null || value === null) windows.split(event.sender, beside)
+  })
+  on('tab-window:shape', (event, value) => {
+    const shape = parseTabWindowShape(value)
+    if (shape) windows.shape(event.sender, shape)
   })
   on('tab-window:outline', (event, value) => tabOutline.show(event.sender, parseTabOutline(value)))
 }

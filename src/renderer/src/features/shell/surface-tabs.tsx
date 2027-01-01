@@ -613,7 +613,7 @@ function useSurfaceItems(
   const blankTabOpen = useNewTabStore((s) => s.byPanel[panel] === true)
   const singles = useSingleItems(panel, hostId, includeBoard)
   const docs = useDocItems(panel, hostId)
-  const away = useAwayKeys()
+  const away = useAwayKeys(panel)
 
   const items = useMemo(() => {
     const agent = (id: AgentId | null | undefined) => (id ? agentName(id, hostId) : '')
@@ -753,7 +753,8 @@ function useSurfaceItems(
     }
     if (kinds.devices) {
       const held = devicesOf(devices, sessionId)
-      const chosen = held.find((device) => device.id === deviceId) ?? held[0] ?? null
+      const docked = held.filter((device) => !away.has(surfaceKey('devices', device.id)))
+      const chosen = docked.find((device) => device.id === deviceId) ?? docked[0] ?? null
       for (const device of held) {
         const selected = shown === 'devices' && device.id === chosen?.id
         const status = statusOf(
@@ -902,7 +903,7 @@ const CONTROL_NOTE = {
 function selectSurface(panel: string, item: Pick<SurfaceItem, 'kind' | 'id' | 'key'>): void {
   const sessionId = panelSession(panel)
   const browserSessionId = panelBrowserSession(panel)
-  if (showAwayTab(item.key)) return
+  if (showAwayTab(panel, item.key)) return
   if (item.key === SIDE_NOTICE_KEY) return openSideNotice(panel)
   if (isDocKind(item.kind)) return selectDoc(panel, item.key, { keepNewTab: true })
   toggleSidePane(panel, item.kind, true, { keepNewTab: true })
@@ -984,7 +985,7 @@ export function SurfaceTabs({
   const builtinPages = items.filter(
     (item) => item.kind === 'browser' && item.id !== EXTERNAL_BROWSER_TAB_ID && !item.away,
   ).length
-  const devices = items.filter((item) => item.kind === 'devices').length
+  const devices = items.filter((item) => item.kind === 'devices' && !item.away).length
   const before = useRef({ panel, engine: browserEngine, builtinPages, devices })
   // On macOS, maximized with the sidebar collapsed or in a narrow drawer shell, the head sits in
   // the window's top left corner and leaves room for the traffic lights and corner controls.
@@ -1460,7 +1461,7 @@ function SurfaceTab({
   const surfaceLocked = (readOnly && isSurfaceKind(item.kind)) || soleBlank
   const mention = !readOnly && isSurfaceKind(item.kind) ? MENTION_OF[item.kind] : null
   const away = item.away === true
-  const ownWindow = popOutKind(panel, item.kind, item.id)
+  const ownWindow = popOutKind({ panel, projectPath }, item.kind, item.id)
   const control = away ? null : item.control
   const hasTopMenuActions =
     away ||
@@ -1618,7 +1619,7 @@ function SurfaceTab({
         ) : null}
       </ContextMenuTrigger>
       <ContextMenuContent>
-        {away && <AwayTabItems tabKey={item.key} onShow={onSelect} />}
+        {away && <AwayTabItems panel={panel} tabKey={item.key} onShow={onSelect} />}
         {realSide && (
           <>
             {!readOnly && (

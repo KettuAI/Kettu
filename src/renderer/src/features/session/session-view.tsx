@@ -68,6 +68,7 @@ import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stor
 import { useSidesStore, useSideWindow } from '@renderer/stores/sides'
 import { useHostSshState } from '@renderer/stores/ssh-vault'
 import { prefersReducedMotion } from '@renderer/stores/settings'
+import { isAwayTab } from '@renderer/stores/tab-windows'
 import { focusSession, reloadSession, useThreadsStore } from '@renderer/stores/threads'
 import {
   isFloatingBoardOpen,
@@ -432,6 +433,7 @@ function SessionBody({
     if (ui.autoRevealed[sessionId] || ui.dismissedAutoOpen[sessionId]) return
     markSwarmAutoRevealed(sessionId)
     addSideTab(sessionId, 'swarm')
+    if (isAwayTab(sessionId, 'swarm:')) return
     if (!phone && !useViewStore.getState().sidePane[sessionId]) {
       if (isBotMain) openBotSwarm(sessionId, botId)
       else toggleSidePane(sessionId, 'swarm', true)

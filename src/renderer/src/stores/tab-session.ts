@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import type { ComposerContent } from '@shared/composer-content'
 import type { TabWindowTarget } from '@shared/tab-window'
 import { toast } from '@renderer/components/ui/toast'
 import { i18n } from '@renderer/lib/i18n'
@@ -45,13 +46,13 @@ function sayComposed(sessionId: string): void {
 }
 
 /**
- * Puts `text`, or this window's tab itself without one, into its session's composer. False where
+ * Puts `content`, or this window's tab itself without one, into its session's composer. False where
  * the window is no tab's, or its tab is no session's.
  */
-export function composeInSession(text: string | null): boolean {
+export function composeInSession(content: ComposerContent | null): boolean {
   const sessionId = ownTab()?.sessionId
   if (!sessionId) return false
-  window.kettu.tabWindows?.compose(text)
+  window.kettu.tabWindows?.compose(content)
   sayComposed(sessionId)
   return true
 }

@@ -6,6 +6,7 @@ import {
   findBotWorkSessionForRepo,
 } from '@renderer/features/bots/bot-open-targets'
 import { focusedPane } from '@renderer/features/split/layout'
+import { ownTab } from '@renderer/lib/window-role'
 import { useBotsStore } from '@renderer/stores/bots'
 import {
   clearCommitBoxProblem,
@@ -17,6 +18,8 @@ import {
 import { findProjectForRepoPath, sameRepoPath } from '@renderer/stores/project-repos'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { projectGroupSummaries, useSessionsStore } from '@renderer/stores/sessions'
+import { openInSessionPanel } from '@renderer/stores/tab-windows'
+import { askAwayPane } from '@renderer/stores/pane-asks'
 import { panelProjectOwner } from '@renderer/stores/panel-owner'
 import {
   hasSessionSidePanel,
@@ -43,6 +46,13 @@ export interface OpenGitPane {
 
 /** Shows the Git pane on a page, in the session's side panel or, without one, the focused pane's. */
 export function openGitPane(projectPath: string, request: OpenGitPane): void {
+  const own = ownTab()
+  if (own && own.kind !== 'git') {
+    const sessionId = request.panel ?? own.sessionId
+    if (sessionId === null || askAwayPane(sessionId, { kind: 'git', projectPath, request })) return
+    openInSessionPanel({ kind: 'git', projectPath, request }, sessionId)
+    return
+  }
   const state = useViewStore.getState()
   const projects = useProjectsStore.getState().projects
   const targetRepo = request.repoRoot ?? projectPath
@@ -54,6 +64,7 @@ export function openGitPane(projectPath: string, request: OpenGitPane): void {
     findProjectForRepoPath(projects, targetRepo, startedFrom) ??
     findProjectForRepoPath(projects, projectPath, startedFrom)
   const applyGitRequest = (targetPanel: string) => {
+    if (askAwayPane(targetPanel, { kind: 'git', projectPath, request })) return
     if (targetOwner && request.repoRoot) {
       selectProjectRepository(targetOwner.path, request.repoRoot)
     }

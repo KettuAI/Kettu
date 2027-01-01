@@ -1,25 +1,21 @@
 // A side chat opened as a tab in the session's side panel.
 
-import { useCallback, useEffect, useMemo, type FocusEvent } from 'react'
-import { ArrowMoveUpLeftIcon, PictureInPictureOnIcon } from '@hugeicons/core-free-icons'
+import { useCallback, useEffect, type FocusEvent } from 'react'
+import { PictureInPictureOnIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { emitAppEvent } from '@renderer/app/events'
-import { Spinner } from '@renderer/components/ui/spinner'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { SessionView } from '@renderer/features/session/session-view'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { liveFallbackExcludingKey } from '@renderer/features/shell/open-surfaces'
 import { PaneBody, PaneContext } from '@renderer/features/shell/panel-button'
-import { PaneContext as SplitPaneContext } from '@renderer/features/split/pane-context'
 import { clockTime, daysBefore, monthDayTime } from '@renderer/lib/format'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { sideAsked, useSidesStore, useSideWindow } from '@renderer/stores/sides'
 import { docKey, popDocTab, shownDoc, useViewStore } from '@renderer/stores/view'
-import { asksHere, loadSides, popSideToFloat } from './side-actions'
-import { sumUpSide } from './side-window-actions'
-import { SideChatContext } from './side-context'
-import { SideBlank, SideCannotAsk, SideMoreMenu } from './side-parts'
-import { useSideArrival, useSidePaneContext } from './use-side-pane'
+import { loadSides, popSideToFloat } from './side-actions'
+import { SideBody } from './side-body'
+import { SideCannotAsk, SideMoreMenu } from './side-parts'
+import { SideSumUp } from './side-sum-up'
+import { useSideArrival } from './use-side-pane'
 import './side-window.css'
 
 /** Full-height side chat living as a tab inside the side panel (or the cannot-ask notice when `sideId` is null). */
@@ -58,8 +54,6 @@ function SideChatSessionPane({
   })
   const leaving = useSidesStore((s) => s.leaving.includes(sideId))
   const setup = useSideWindow(sessionId, (window) => window.setup)
-  const digesting = useSideWindow(sessionId, (window) => window.digesting)
-  const isDigesting = digesting.includes(sideId)
 
   // Ensure the session's side chats are loaded when restoring a persisted side tab on launch.
   useEffect(() => {
@@ -85,14 +79,7 @@ function SideChatSessionPane({
   })
   useSideArrival(side?.id ?? null, { place: 'panel', blocked: !paneOpen })
 
-  const here = useMemo(
-    () => (side ? { sideId: side.id, mainId: sessionId, place: 'panel' as const } : null),
-    [side?.id, sessionId], // eslint-disable-line react-hooks/exhaustive-deps -- id and mainId identify it.
-  )
-  const pane = useSidePaneContext(side, 'side-panel')
   const asked = side !== undefined && sideAsked(side)
-  const answered = asked && (side.lastTurn != null || side.status === 'ready')
-  const readable = side !== undefined && (asksHere(setup) || asked || setup === null)
   const readAt = side?.side?.readAt ?? null
   const readText =
     readAt !== null
@@ -118,30 +105,7 @@ function SideChatSessionPane({
         tools={
           side && (
             <>
-              {asked && (
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <button
-                        type="button"
-                        className="ks-side__sum"
-                        disabled={!answered || isDigesting}
-                        onClick={() => void sumUpSide(sessionId, side.id, 'panel')}
-                      />
-                    }
-                  >
-                    {isDigesting ? (
-                      <Spinner className="size-3.5" />
-                    ) : (
-                      <Glyph icon={ArrowMoveUpLeftIcon} size={14} />
-                    )}
-                    <span>
-                      {isDigesting ? t('session:side.summingUp') : t('session:side.sumUp')}
-                    </span>
-                  </TooltipTrigger>
-                  <TooltipContent>{t('session:side.sumUpNote')}</TooltipContent>
-                </Tooltip>
-              )}
+              <SideSumUp sessionId={sessionId} side={side} place="panel" />
               <button
                 type="button"
                 className="ks-side__sum"
@@ -166,24 +130,7 @@ function SideChatSessionPane({
           <span>{readText}</span>
         </div>
       </PaneContext>
-      {readable ? (
-        <SplitPaneContext value={pane}>
-          <SideChatContext value={here}>
-            <SessionView
-              key={side.id}
-              sessionId={side.id}
-              embedded
-              blank={<SideBlank sessionId={sessionId} side={side} />}
-            />
-          </SideChatContext>
-        </SplitPaneContext>
-      ) : setup && !asksHere(setup) ? (
-        <SideCannotAsk sessionId={sessionId} />
-      ) : (
-        <div className="ks-side__note">
-          <Spinner className="size-4 text-muted-foreground" />
-        </div>
-      )}
+      <SideBody sessionId={sessionId} side={side} place="panel" />
     </PaneBody>
   )
 }

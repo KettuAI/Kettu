@@ -6,8 +6,8 @@ import { PaneIcon } from './panel-button'
 
 // What a row of tabs draws for a tab that is in a window of its own, and the way there.
 
-function putBackTab(tabKey: string): void {
-  const key = windowOfTab(tabKey)
+function putBackTab(panel: string, tabKey: string): void {
+  const key = windowOfTab(panel, tabKey)
   if (key !== null) window.kettu.tabWindows?.putBack(key)
 }
 
@@ -33,7 +33,15 @@ export function AwayMark({ name, onShow }: { name: string; onShow: () => void })
 }
 
 /** The menu of such a tab: to its window, or back from there. */
-export function AwayTabItems({ tabKey, onShow }: { tabKey: string; onShow: () => void }) {
+export function AwayTabItems({
+  panel,
+  tabKey,
+  onShow,
+}: {
+  panel: string
+  tabKey: string
+  onShow: () => void
+}) {
   const { t } = useTranslation('shell')
   return (
     <>
@@ -41,7 +49,7 @@ export function AwayTabItems({ tabKey, onShow }: { tabKey: string; onShow: () =>
         <PaneIcon icon={LinkSquare02Icon} size={16} />
         {t('tabWindow.show')}
       </ContextMenuItem>
-      <ContextMenuItem onClick={() => putBackTab(tabKey)}>
+      <ContextMenuItem onClick={() => putBackTab(panel, tabKey)}>
         <PaneIcon icon={PictureInPictureExitIcon} size={16} />
         {t('tabWindow.putBack')}
       </ContextMenuItem>

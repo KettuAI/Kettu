@@ -861,9 +861,10 @@ const api: KettuApi = {
     putBack: (key) => send('tab-window:put-back', key),
     pin: (key, pinned) => send('tab-window:pin', key, pinned),
     showSession: () => send('tab-window:show-session'),
-    compose: (text) => send('tab-window:compose', text),
+    compose: (content) => send('tab-window:compose', content),
     renewed: (id) => send('tab-window:renewed', id),
     split: (beside) => send('tab-window:split', beside),
+    shape: (shape) => send('tab-window:shape', shape),
     outline: (look) => send('tab-window:outline', look),
   },
   caret: {

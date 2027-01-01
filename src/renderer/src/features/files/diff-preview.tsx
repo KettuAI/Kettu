@@ -19,6 +19,7 @@ import {
   ArrowUp01Icon,
   AtIcon,
   File01Icon,
+  Link01Icon,
   Layout2ColumnIcon,
   Layout2RowIcon,
   MoreHorizontalIcon,
@@ -67,6 +68,7 @@ import { LineCounts } from '@renderer/features/git/parts/counts'
 import { GIT_MENU_CLASS } from '@renderer/features/git/parts/menu'
 import { LinkSessionContext } from '@renderer/features/session/open-link'
 import { useWideEnough } from '@renderer/features/session/markdown/use-wide-enough'
+import { useTitleMenu } from '@renderer/features/shell/pane-title'
 import { PaneContext, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
@@ -101,6 +103,7 @@ import {
 } from '@renderer/stores/git-partial-selection'
 import type { EncodingTarget } from '@renderer/stores/text-encodings'
 import { panelSession, useViewStore, type DocTab } from '@renderer/stores/view'
+import { encodingMenuItem } from './encoding-choice'
 import { EncodingPassedOver, EncodingSubmenu } from './encoding-menu'
 import { FileTypeIcon } from './file-type-icon'
 import { PathCopy } from './file-header'
@@ -138,6 +141,7 @@ import {
 } from './diff-stepper'
 import { FilesDiff } from './files-diff'
 import { hunkHeader } from './hunk-header'
+import { copyPaths } from './operations'
 import {
   buildDomMarkdownFindIndex,
   buildDomMarkdownFindMatches,
@@ -813,6 +817,34 @@ function More({
   encoding?: ShownDiffEncoding
 }) {
   const { t } = useTranslation('files')
+  const { projectFile } = diff
+  const openIt = projectFile && (() => openFile(projectPath, projectFile, null, FROM_PANEL))
+  const titled = useTitleMenu(() => [
+    {
+      label: t('diff.openFile'),
+      icon: File01Icon,
+      divider: true,
+      ...(openIt ? { onSelect: openIt } : { disabled: true }),
+    },
+    {
+      label: t('tree.copyPath'),
+      icon: Link01Icon,
+      onSelect: () =>
+        projectFile !== null
+          ? copyPaths(projectPath, [projectFile], false)
+          : copyPaths(diff.repoPath ?? projectPath, [diff.path], false),
+    },
+    ...(encoding
+      ? [
+          encodingMenuItem({
+            target: encodingTargetOf(projectPath, diff),
+            shown: encoding,
+            onChosen: () => showOpenDiff(projectPath, diff),
+          }),
+        ]
+      : []),
+  ])
+  if (titled) return null
   return (
     <DropdownMenu>
       <Tooltip>
@@ -834,12 +866,7 @@ function More({
         <TooltipContent>{t('panel.more')}</TooltipContent>
       </Tooltip>
       <DropdownMenuContent align="end" className={cn(GIT_MENU_CLASS, 'w-56')}>
-        <DropdownMenuItem
-          disabled={diff.projectFile === null}
-          onClick={() =>
-            diff.projectFile !== null && openFile(projectPath, diff.projectFile, null, FROM_PANEL)
-          }
-        >
+        <DropdownMenuItem disabled={!openIt} onClick={openIt || undefined}>
           <PaneIcon icon={File01Icon} size={14} />
           {t('diff.openFile')}
         </DropdownMenuItem>

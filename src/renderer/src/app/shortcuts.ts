@@ -25,6 +25,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { isMac, isMod, platform } from '@renderer/lib/platform'
 import { dialogOpen, hasVisibleOverlay, layerOpen, popupOpen } from '@renderer/lib/overlay-layers'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
+import { ownTab } from '@renderer/lib/window-role'
 import { closeBotSwarm, openBotSwarm, useBotPanelStore } from '@renderer/stores/bot-panel'
 import { useProjectsStore } from '@renderer/stores/projects'
 import {
@@ -1029,6 +1030,8 @@ export function activeFilesPanel(
   projects: ReturnType<typeof useProjectsStore.getState>['projects'],
   tasks: ReturnType<typeof useTasksStore.getState>['summaries'],
 ): string | null {
+  const own = ownTab()
+  if (own) return own.kind === 'files' ? own.sessionId : null
   let panel: string | null = null
   if (view.main.kind === 'task') {
     const task = tasks[view.main.taskId]

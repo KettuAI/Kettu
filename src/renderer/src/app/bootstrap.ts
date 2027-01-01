@@ -79,6 +79,7 @@ import { loadAgentOptions, receiveAgentOptions } from '@renderer/stores/agent-op
 import { initDevices } from '@renderer/stores/devices'
 import { initBrowser } from '@renderer/stores/browser'
 import { initTabBrowser } from '@renderer/stores/tab-session'
+import { useTabWindows } from '@renderer/stores/tab-windows'
 import { clearPlaceOutlineCache } from '@renderer/features/artifacts/place-outline'
 import { saveBackSyncStopped } from '@renderer/features/artifacts/save-back'
 import { clearArtifactThumbnailsCache } from '@renderer/features/artifacts/thumbnails'
@@ -996,8 +997,16 @@ function unreadByItself(summary: SessionSummary | undefined): boolean {
   return summary?.attention === 'unread' && !summary.manualUnread
 }
 
+/** The side chat this window has to itself, or null in every other window. */
+function ownSide(): string | null {
+  const { own } = useTabWindows.getState()
+  return own?.kind === 'side' ? own.id : null
+}
+
 function visibleFrontSessionIds(): string[] {
   if (windowHidden) return []
+  const side = ownSide()
+  if (side !== null) return [side]
   const state = useViewStore.getState()
   const activeBotId = shownBotId(state)
   const botsState = useBotsStore.getState()
@@ -1052,8 +1061,10 @@ function noteOpened(): string[] {
  * folded panes included.
  */
 function showFront(again = false): void {
-  // The window of a tab shows no session, and leaves what the app shows to the windows that do.
-  if (ownTab()) return
+  const tab = ownTab()
+  const side = ownSide()
+  // The window of any other tab shows no session, and leaves that to the windows that do.
+  if (tab && side === null) return
   const state = useViewStore.getState()
   const activeBotId = windowHidden ? null : shownBotId(state)
   const botsState = useBotsStore.getState()
@@ -1070,15 +1081,13 @@ function showFront(again = false): void {
   ) {
     learnSessionHosts(botHome, [botMainSessionId])
   }
-  const layoutShown = shownLayoutSessions(state)
-  const sessionIds = windowHidden
-    ? []
-    : withSides(
-        botMainSessionId && !layoutShown.includes(botMainSessionId)
-          ? [...layoutShown, botMainSessionId]
-          : layoutShown,
-      )
-  const layoutIds = state.main.kind === 'launch' ? [] : layoutSessions(state.layout)
+  const sessionIds = visibleFrontSessionIds()
+  const layoutIds =
+    side !== null
+      ? [side, ...(tab?.sessionId ? [tab.sessionId] : [])]
+      : state.main.kind === 'launch'
+        ? []
+        : layoutSessions(state.layout)
   keepWatched([
     ...layoutIds,
     ...(botMainSessionId && !layoutIds.includes(botMainSessionId) ? [botMainSessionId] : []),
@@ -1250,6 +1259,9 @@ export function bootstrap(): Promise<unknown> {
   useViewStore.subscribe(() => showFront())
   useSidesStore.subscribe((state, prev) => {
     if (state.bySession !== prev.bySession) showFront()
+  })
+  useTabWindows.subscribe((state, prev) => {
+    if (state.own !== prev.own) showFront()
   })
   useSessionsStore.subscribe((state, prev) => {
     if (windowHidden) return

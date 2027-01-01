@@ -454,7 +454,7 @@ function TerminalBottomHeader({
   const docked = items.filter((item) => !item.away)
 
   const select = (item: TerminalTabItem) => {
-    if (!showAwayTab(keyOf(item.id))) showTerminal(panel, item.id)
+    if (!showAwayTab(panel, keyOf(item.id))) showTerminal(panel, item.id)
   }
 
   const drop = useCallback((item: TerminalTabItem) => {
@@ -736,7 +736,7 @@ function BottomTerminalTab({
 
   const closeLabel = t('terminal:tab.close', { name: item.name })
   const { away } = item
-  const ownWindow = popOutKind(panel, 'terminal', item.id)
+  const ownWindow = popOutKind({ panel, projectPath }, 'terminal', item.id)
   const control = away ? null : item.control
 
   const mark = (
@@ -857,7 +857,7 @@ function BottomTerminalTab({
         ) : null}
       </ContextMenuTrigger>
       <ContextMenuContent>
-        {away && <AwayTabItems tabKey={keyOf(item.id)} onShow={onSelect} />}
+        {away && <AwayTabItems panel={panel} tabKey={keyOf(item.id)} onShow={onSelect} />}
         {!readOnly && !away && (
           <>
             <ContextMenuItem

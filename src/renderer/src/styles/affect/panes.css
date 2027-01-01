@@ -1081,21 +1081,24 @@
   .kp-stab__badge {
   display: block;
 }
-/* A tab in a window of its own has the mark of that window in place of its icon. */
-.kp-stabs[data-tight]:not([data-measuring]) .kp-stab[data-away]:not([data-editing]) .kp-stab__icon {
-  visibility: hidden;
-}
+/* A tab in a window of its own has the mark of that window at its icon's corner. */
 .kp-stabs[data-tight]:not([data-measuring])
   .kp-stab[data-away]:not([data-selected], [data-editing])
   .kp-stab__away {
+  top: auto;
+  right: 2px;
+  bottom: 2px;
   display: grid;
-  right: 0;
-  left: 0;
-  margin: auto;
+  width: 11px;
+  height: 11px;
+  border-radius: calc(var(--radius) * 0.5);
+  background: var(--bg-sidebar);
+  color: var(--text-secondary);
+  transform: none;
 }
 .kp-stabs[data-tight]:not([data-measuring]) .kp-stab__away > svg {
-  width: 14px;
-  height: 14px;
+  width: 9px;
+  height: 9px;
 }
 /* The selected or renaming tab keeps its name, cut short only when even the icons leave it too
    little room. */
