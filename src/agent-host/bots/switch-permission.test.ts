@@ -12,7 +12,7 @@ import type { BotGrant, BotGrantLevel, BotRequest } from '@shared/bots'
 import type { Platform } from '@shared/platform'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { DEFAULT_STARTED_LIMITS } from '@shared/started-sessions'
-import type { AgentId, ConfigOption } from '@shared/thread'
+import type { AgentId, ConfigOption, FromSession } from '@shared/thread'
 import { agentOptionsFile, AgentOptionsStore } from '../agent-options'
 import type { AgentManager } from '../agents'
 import type { AgentConnection } from '../connection'
@@ -652,6 +652,69 @@ it('puts an unranked agent back from a mode that runs commands', async () => {
   expect(record).toMatchObject({ botWorkPermission: { level: 'write' } })
   expect(record).not.toHaveProperty('botWorkRaise')
   expect(h.seen.some((item) => item.text.includes('Go on'))).toBe(false)
+})
+
+/** A message of other work of the same Bot that may only read. */
+const fromReader = (botId: string): FromSession => ({
+  sessionId: 'reader',
+  title: 'Reader',
+  bot: { id: botId, name: 'Dev', level: 'read' },
+})
+
+it.each([
+  { granted: true, mode: 'bypassPermissions', level: 'full' },
+  { granted: false, mode: 'default', level: 'read' },
+])(
+  "holds other work's message during a raise to what its sender may do (raised: $granted)",
+  async ({ granted, mode, level }) => {
+    const h = await startHost()
+    const work = await h.deliver('full', 'plan')
+    h.liveOf(work.id).record.bot!.visibility = 'project'
+    let take: (() => void) | undefined
+    h.hooks.beforeMode = () => new Promise<void>((resolve) => (take = resolve))
+    if (!granted) h.hooks.beforeRaise = () => h.bots.update(work.bot.id, { grants: [] })
+    const asked = work.change({ mode: 'full-access' })
+    await vi.waitFor(() => expect(take).toBeDefined())
+    const sent = await h.sessions.sendFromBot(work.id, 'Meanwhile', fromReader(work.bot.id))
+    expect(sent.delivered).toBe('queued')
+    h.hooks.beforeMode = undefined
+    take!()
+    expect((await asked).isError).toBe(granted ? undefined : true)
+    await vi.waitFor(() =>
+      expect(h.seen.find((item) => item.text.includes('Meanwhile'))).toMatchObject({
+        mode: 'default',
+      }),
+    )
+    // Only that message was held to it.
+    await vi.waitFor(async () =>
+      expect(await h.sessions.toolMode(work.id)).toMatchObject({ id: mode }),
+    )
+    expect(await work.level()).toBe(level)
+  },
+)
+
+it("lowers the session again for other work's message when a raise comes in between", async () => {
+  const h = await startHost()
+  const work = await h.deliver('full', 'auto')
+  h.liveOf(work.id).record.bot!.visibility = 'project'
+  let lower: (() => void) | undefined
+  h.hooks.beforeMode = () => new Promise<void>((resolve) => (lower = resolve))
+  await h.sessions.sendFromBot(work.id, 'Meanwhile', fromReader(work.bot.id))
+  await vi.waitFor(() => expect(lower).toBeDefined())
+  h.hooks.beforeMode = undefined
+  const asked = work.change({ mode: 'full-access' })
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  lower!()
+  expect((await asked).isError).toBeUndefined()
+  await vi.waitFor(() =>
+    expect(h.seen.find((item) => item.text.includes('Meanwhile'))).toMatchObject({
+      mode: 'default',
+      level: 'full',
+    }),
+  )
+  await vi.waitFor(async () =>
+    expect(await h.sessions.toolMode(work.id)).toMatchObject({ id: 'bypassPermissions' }),
+  )
 })
 
 it('holds a message back while the agent is still taking the mode of a raise', async () => {

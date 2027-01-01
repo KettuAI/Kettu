@@ -25520,6 +25520,7 @@ export class SessionManager {
     if (
       !ok ||
       !canSend(live.thread.session.status) ||
+      this.botLevels.isHeldForRaise(live) ||
       this.hasActiveTransition(live) ||
       this.isTeardownPending(live.id)
     ) {

@@ -183,7 +183,19 @@ export class BotLevels {
       if (this.holds.get(sessionId) === all) this.holds.delete(sessionId)
     })
     this.holds.set(sessionId, all)
+    void all.then(() => {
+      const live = this.host.live.get(sessionId)
+      if (live && !this.isHeldForRaise(live)) this.host.drainInterSessionSync(live)
+    })
     return end
+  }
+
+  /**
+   * Whether the session is being raised. What other sessions sent it stays queued until then, as
+   * the mode it goes on in decides whether it has to be lowered for their turn.
+   */
+  isHeldForRaise({ id }: Live): boolean {
+    return this.holds.has(id)
   }
 
   /** Runs `step` once the session's earlier ones are done, as one may put back what another raises. */
