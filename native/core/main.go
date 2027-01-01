@@ -48,13 +48,13 @@ func main() {
 			if started := start(request, out); started != nil {
 				services[request.Service] = started
 			}
-		case request.Op == "close" && running != nil:
+		case request.Op == "end" && running != nil: // A service may take a "close" of its own.
 			delete(services, request.Service)
 			ending.Go(func() { // The others go on meanwhile.
 				end(request.Service, running)
-				out.Send(map[string]any{"service": request.Service, "type": "closed"})
+				out.Send(map[string]any{"service": request.Service, "type": "ended"})
 			})
-		case request.Op != "open" && request.Op != "close" && running != nil:
+		case request.Op != "open" && request.Op != "end" && running != nil:
 			running.Handle(request)
 		default:
 			fmt.Fprintf(os.Stderr, "no service takes %q for %q\n", request.Op, request.Service)

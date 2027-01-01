@@ -132,7 +132,8 @@ class Run {
   /** Ends one service while others go on. */
   async close(service: string): Promise<void> {
     const closed = new Promise<void>((resolve) => this.closing.set(service, resolve))
-    this.send({ service, op: 'close' })
+    // Not `close`, which is a request the usage service takes itself.
+    this.send({ service, op: 'end' })
     const timer = setTimeout(
       () => this.kill(`its ${service} service did not end`),
       CLOSE_TIMEOUT_MS,
@@ -158,7 +159,7 @@ class Run {
   private receive(message: CoreMessage): void {
     if (this.over) return
     if (message.service !== 'core') {
-      if (message.type === 'closed') this.closing.get(message.service)?.()
+      if (message.type === 'ended') this.closing.get(message.service)?.()
       else this.services.get(message.service)?.message(message)
       return
     }

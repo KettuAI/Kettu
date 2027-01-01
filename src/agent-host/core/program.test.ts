@@ -6,7 +6,7 @@ describe.skipIf(process.platform === 'win32')('CoreProgram', () => {
   it('runs all services in one program, which ends with the last of them', async () => {
     const file = await answeringCore(`
       const { service, op } = message
-      say({ service, type: op === 'close' ? 'closed' : op, pid: process.pid })`)
+      say({ service, type: op === 'end' ? 'ended' : op, pid: process.pid })`)
     const program = new CoreProgram(file, vi.fn())
     const heard: (CoreMessage & { pid?: number })[] = []
     const failed = vi.fn()

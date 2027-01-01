@@ -1,9 +1,12 @@
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { coreProgram } from '../testing/core-program'
 import { answeringCore, coreHello, coreScript } from '../testing/core-script'
+import { tempFolder } from '../testing/temp'
 import { CoreProgram } from '../core/program'
 import { coreUsageWorkers } from './core-worker'
 import type { UsageReply, UsageRequest } from './protocol'
-import type { UsageWorker } from './store'
+import { UsageStore, type UsageWorker } from './store'
 
 /** The host's own worker, which answers every request with its operation. */
 function ownWorker(): { create: (file: string) => UsageWorker; asked: UsageRequest[] } {
@@ -83,5 +86,34 @@ describe.skipIf(process.platform === 'win32')('usage worker in a program of its 
     const heard = listen(worker)
     await worker.terminate()
     expect(heard.exits).toEqual([null])
+  })
+})
+
+describe.runIf(process.env.KETTU_TEST_CORE)('the program with its other services', () => {
+  it('closes the unused database and opens it again while they go on', async () => {
+    const log = vi.fn()
+    const program = coreProgram(log)!
+    const failed = vi.fn()
+    const files = program.open('files', {}, { message: () => {}, failed })!
+    const own = ownWorker()
+    const store = new UsageStore({
+      file: join(await tempFolder('kettu-usage-'), 'usage.db'),
+      createWorker: coreUsageWorkers(program, own.create),
+      log,
+      onChanged: () => {},
+      onProgress: () => {},
+      onStatus: () => {},
+      idleTimeoutMs: 50,
+    })
+    expect(await store.ready).toBe('created')
+    for (let time = 0; time < 3; time++) {
+      expect(await store.projects()).toEqual([])
+      await new Promise((resolve) => setTimeout(resolve, 200))
+    }
+    const began = performance.now()
+    await store.close()
+    expect(performance.now() - began).toBeLessThan(1_000)
+    await files.close()
+    expect([own.asked, failed.mock.calls, log.mock.calls]).toEqual([[], [], []])
   })
 })
