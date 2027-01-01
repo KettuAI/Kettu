@@ -117,7 +117,7 @@ import {
   usePlanReadings,
 } from '@renderer/stores/agents'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { refreshLimits } from '@renderer/stores/usage'
+import { chosenFirst, refreshLimits } from '@renderer/stores/usage'
 import { useHostLabel } from '@renderer/features/sidebar/host-label'
 import { openProxySettings } from '@renderer/features/settings/proxy-action'
 import { openAgentSettings, openHarnessSettings } from '@renderer/stores/view'
@@ -674,7 +674,7 @@ export function AgentMenu({
       !!chosenOfficialLists?.chosen &&
       !chosenOfficialLists.main.includes(chosenOfficialLists.chosen)
     setExpanded(hidden ? agentId : null)
-    for (const status of statuses) {
+    for (const status of chosenFirst(statuses, agentId)) {
       if (status.state !== 'ready' || !status.capabilities.reports) continue
       if (providerInfoById.get(status.id)?.officialDisabled) continue
       refreshLimits(status.id, hostId).catch((error: unknown) =>

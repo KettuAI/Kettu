@@ -15,6 +15,19 @@ void i18n.init(i18nOptions('en', { en: { hosts: en }, 'zh-CN': { hosts: zhCN } }
 
 export const t = i18n.getFixedT(null, 'hosts')
 
+/** A group of texts as they are written, with their blanks, for a program that fills them in. */
+export function rawTexts(locale: Locale, group: 'terminal'): Record<string, string> {
+  const texts: Record<string, string> = {}
+  const add = (from: object, prefix: string): void => {
+    for (const [name, text] of Object.entries(from)) {
+      if (typeof text === 'string') texts[prefix + name] = text
+      else add(text as object, `${prefix}${name}.`)
+    }
+  }
+  add((locale === 'zh-CN' ? zhCN : en)[group], '')
+  return texts
+}
+
 /** The same words in English, for logs. */
 export const tEnglish = i18n.getFixedT('en', 'hosts')
 

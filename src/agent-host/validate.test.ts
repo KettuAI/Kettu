@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import {
-  HOST_METHODS,
-  REMOVED_PLUGIN_METHODS,
-  THOUGHT_TRANSLATE_MAX_CHARS,
-} from '@shared/agent-host'
+import { HOST_METHODS, THOUGHT_TRANSLATE_MAX_CHARS } from '@shared/agent-host'
+import { REMOVED_PLUGIN_METHODS } from '@shared/removed-methods'
 import { buildSshRevokeLeaseParams } from '@shared/ssh-vault'
 import { AcpMessages, acpModelRequests } from './model-requests/acp-messages'
 import { antigravityModelRequests, parseAgyTranscript } from './model-requests/antigravity'
@@ -2239,7 +2236,12 @@ describe('createValidators', () => {
       projectPath: '/p',
       known: 'ab',
     })
+    expect(posix['files.list']({ projectPath: '/p', background: true })).toEqual({
+      projectPath: '/p',
+      background: true,
+    })
     rejects(() => posix['files.list']({ projectPath: '/p', known: 1 }))
+    rejects(() => posix['files.list']({ projectPath: '/p', background: 'yes' }))
     rejects(() => posix['files.list']({ projectPath: 'p' }))
 
     const listFolder = posix['files.listFolder']
@@ -3714,6 +3716,12 @@ describe('computer use requests', () => {
     expect(posix['git.repositories']({ projectPath: '/p', extra: 1 })).toEqual({
       projectPath: '/p',
     })
+    expect(
+      posix['git.repositories']({ projectPath: '/p', repositories: ['/p/a', '/b', '/b'] }),
+    ).toEqual({ projectPath: '/p', repositories: ['/p/a', '/b'] })
+    for (const repositories of [[], ['a'], [1], '/p/a', Array(129).fill('/p/a')]) {
+      rejects(() => posix['git.repositories']({ projectPath: '/p', repositories }))
+    }
     rejects(() => posix['git.repositories']({ projectPath: 'relative' }))
     rejects(() => posix['git.repositories']({}))
     rejects(() => windows['git.repositories']({ projectPath: '/posix' }))

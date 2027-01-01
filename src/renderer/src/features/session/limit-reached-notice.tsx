@@ -81,7 +81,7 @@ import { setDraftDelegateTarget } from './composer/delegation'
 import { ButtonAgentMark, HoldMark, ReadyAgentMarks } from './limit-marks'
 import { AgentMenu } from './new-session/agent-menu'
 import { canStart } from './new-session/start-options'
-import { useSessionView } from './use-thread'
+import { useSessionHead } from './session-head'
 
 const valuesOf = (config: readonly ConfigOption[]): Record<string, string | boolean> =>
   Object.fromEntries(config.map((o) => [o.id, o.value]))
@@ -178,7 +178,7 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
   }, [limitLastTurnFlat])
   const lastTurnEndedAt = useSessionsStore((s) => s.byId[sessionId]?.lastTurn?.endedAt ?? 0)
   const summaryExists = summaryProjectPath !== undefined && summaryOrigin !== undefined
-  const session = useSessionView(sessionId)
+  const session = useSessionHead(sessionId)
   const hostId = summaryProjectPath !== undefined ? hostOfPath(summaryProjectPath) : null
   const otherHost = useOtherHost(hostId)
   const away = Boolean(otherHost && isAway(otherHost.connection))

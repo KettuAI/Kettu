@@ -5,10 +5,21 @@ import type { AgentRuntime, AgentSessionHooks } from './deps'
 import type { Slot } from './slot'
 
 const activeHidden = new WeakMap<AgentRuntime, Set<symbol>>()
+/** Where hidden sessions were opened since `anyHiddenSession` last found none there. */
+const hiddenSlots = new Set<Slot>()
 
 /** Active hidden sessions currently running on `slot`'s live runtime. */
 export function hiddenSessionCount(slot: Slot): number {
   return slot.runtime ? (activeHidden.get(slot.runtime)?.size ?? 0) : 0
+}
+
+/** Whether any agent works in a hidden session, as for a title or a commit message. */
+export function anyHiddenSession(): boolean {
+  for (const slot of hiddenSlots) {
+    if (hiddenSessionCount(slot) > 0) return true
+    hiddenSlots.delete(slot)
+  }
+  return false
 }
 
 /** Connected user sessions plus active hidden sessions running on `slot`. */
@@ -40,6 +51,7 @@ export function trackHiddenSession(
   }
   const token = Symbol('hidden-session')
   active.add(token)
+  hiddenSlots.add(slot)
   onChange()
   let released = false
   return () => {

@@ -222,7 +222,12 @@ function readDatabase(
       WHERE u.id > ?
       ORDER BY u.id ASC`
 
-    const lastId = cursor?.offset ?? 0
+    let lastId = cursor?.offset ?? 0
+    if (lastId > 0) {
+      // A database recreated under the same path starts its ids again.
+      const top = db.prepare('SELECT MAX(id) AS top FROM local_runtime_token_usage').get() as Row
+      if (count(top.top) < lastId) lastId = 0
+    }
     const rows = db.prepare(query).all(lastId) as Row[]
     const fallbackAt = Number(change.mtimeNs / 1_000_000n)
     const usageRows: UsageRow[] = []

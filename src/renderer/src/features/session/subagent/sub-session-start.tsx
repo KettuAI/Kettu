@@ -7,7 +7,7 @@ import { cn } from '@renderer/lib/utils'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
 import { MODE_GLYPH, modeLook } from '../composer/modes'
-import { useSessionView } from '../use-thread'
+import { useSessionHead } from '../session-head'
 
 /**
  * The first line of a sub-session: the session it started from (which it opens) and the child's
@@ -23,7 +23,7 @@ export function SubSessionStart({ sessionId }: { sessionId: string }) {
       ? s.byId[summary.parentId]
       : undefined
   })
-  const config = useSessionView(sessionId)?.config
+  const config = useSessionHead(sessionId)?.config
   if (!parent) return null
   const mode = config?.find((option) => option.category === 'mode' && option.type === 'select')
   const modeValue = typeof mode?.value === 'string' ? mode.value : undefined

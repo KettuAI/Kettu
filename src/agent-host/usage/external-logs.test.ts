@@ -258,6 +258,62 @@ describe('ZCode SQLite reader (#6414)', () => {
     expect(extraScan.rows).toHaveLength(1)
     expect(extraScan.rows[0]?.agentId).toBe('zcode')
   })
+
+  it('reads a database that was locked at the next scan (#14846)', async () => {
+    const root = tempDir('kettu-zcode-locked-')
+    const dbFile = path.join(root, '.zcode', 'cli', 'db', 'db.sqlite')
+    const at = Date.UTC(2026, 11, 18, 16, 0, 0)
+    const request = (id: string, startedAt: number) => ({
+      id,
+      sessionId: 'sess-1',
+      modelId: 'glm-4.7',
+      status: 'completed',
+      input: 100,
+      output: 20,
+      startedAt,
+      completedAt: startedAt + 500,
+    })
+    const { ctx, rows } = createScanContext(root)
+    createZcodeDb(dbFile, [request('01', at)])
+    await zcodeReader.scan(ctx)
+    createZcodeDb(dbFile, [request('02', at + 1000)])
+
+    const writer = new DatabaseSync(dbFile)
+    try {
+      writer.exec('BEGIN EXCLUSIVE')
+      await zcodeReader.scan(ctx)
+    } finally {
+      writer.close()
+    }
+    expect(new Set(rows.map((row) => row.key))).toEqual(new Set(['zcode:01']))
+    await zcodeReader.scan(ctx)
+    expect(new Set(rows.map((row) => row.key))).toEqual(new Set(['zcode:01', 'zcode:02']))
+  })
+
+  it('reads the other databases when one is damaged, and never stores that as read (#14846)', async () => {
+    const root = tempDir('kettu-zcode-damaged-')
+    const dbFile = path.join(root, '.zcode', 'cli', 'db', 'db.sqlite')
+    mkdirSync(path.dirname(dbFile), { recursive: true })
+    writeFileSync(dbFile, 'not a database')
+    const other = path.join(root, 'other', 'db.sqlite')
+    const at = Date.UTC(2026, 11, 18, 16, 0, 0)
+    createZcodeDb(other, [
+      {
+        id: '01',
+        sessionId: 'sess-1',
+        modelId: 'glm-4.7',
+        status: 'completed',
+        input: 100,
+        output: 20,
+        startedAt: at,
+        completedAt: at + 500,
+      },
+    ])
+    const { ctx, rows, cursors } = createScanContext(root, {}, [other])
+    await zcodeReader.scan(ctx)
+    expect(rows.map((row) => row.key)).toEqual(['zcode:01'])
+    expect(cursors.has(dbFile)).toBe(false)
+  })
 })
 
 describe('multi-instance forAgent readers (opencode, pi, grok)', () => {

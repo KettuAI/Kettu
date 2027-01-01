@@ -31,6 +31,7 @@ import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { DropdownMenu, DropdownMenuContent } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
+import { AwayNote } from '@renderer/features/shell/away-tab'
 import { useDark } from '@renderer/hooks/use-dark'
 import { Tooltip, TooltipContent } from '@renderer/components/ui/tooltip'
 import { longAgo } from '@renderer/lib/format'
@@ -39,6 +40,7 @@ import { isMod } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { restoreArtifact, type ArtifactStanding } from '@renderer/stores/artifacts'
 import { useWritingPlace } from '@renderer/stores/artifact-writing'
+import { useInTabWindow } from '@renderer/stores/tab-windows'
 import { useChanges } from '@renderer/features/session/entries/artifact-changes'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { buttonAction, buttonData } from '@renderer/features/theme-components/data'
@@ -167,6 +169,7 @@ export const ArtifactCard = memo(function ArtifactCard({
   const kind = summary ? artifactKind(summary) : null
   const live = standing === 'live'
   const access = useAccess(id)
+  const inWindow = useInTabWindow('artifact', id)
   const writing = current && live && (summary?.editing.length ?? 0) > 0
   // Where the agent writes now, as its host tells; else as far as its last version tells, the
   // first place that version changed.
@@ -431,6 +434,7 @@ export const ArtifactCard = memo(function ArtifactCard({
             {unseen && <i className="k-art__dot" role="img" aria-label={t('card.unseen')} />}
             {page?.query ? <Marked text={title} query={page.query} /> : title}
           </b>
+          {inWindow && <AwayNote className="k-art__window" />}
         </span>
         {tile ? (
           <span ref={metaFit} className="ui-as-meta k-art__meta" data-tile="">

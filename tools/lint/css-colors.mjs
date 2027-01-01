@@ -163,6 +163,7 @@ const BRAND_FILES = [
   'src/renderer/src/assets/providers/packycode-lockup.svg',
   'src/renderer/src/assets/providers/qunaapi.svg',
   'src/renderer/src/assets/providers/yuyu.svg',
+  'src/renderer/src/assets/providers/zhenapi.svg',
   // Custom file-type icons keep their language brand colors (loaded via <img> URLs).
   'src/renderer/src/features/files/icons/ets.svg',
   'src/renderer/src/features/files/icons/ets-def.svg',

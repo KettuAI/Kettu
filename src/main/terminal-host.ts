@@ -1,3 +1,4 @@
+import { release } from 'node:os'
 import { app, MessageChannelMain, type MessagePortMain, type WebContents } from 'electron'
 import type { BusyTerminal, MainToTerminalHost, TerminalHostToMain } from '@shared/host-control'
 import type { ProjectFolderMove } from '@shared/project-move'
@@ -8,7 +9,10 @@ import {
   type TerminalCall,
   type TerminalCallAnswer,
 } from '@shared/terminal-agent'
+import { CoreTerminalApp } from '../terminal-host/core-app'
 import terminalHostPath from '../terminal-host/index?modulePath'
+import { corePath } from './core-path'
+import { startCoreTerminals } from './core-terminal'
 import { locale as currentLocale, t } from './i18n'
 import { createLogger } from './log'
 import {
@@ -21,8 +25,9 @@ import {
 
 const log = createLogger('terminal-host')
 const TERMINAL_HOST_IDLE_MS = 5 * 60 * 1000
-const TERMINAL_HOST_EXEC_ARGV = ['--max-old-space-size=256', '--expose-gc']
 const IDLE_PROBE_TIMEOUT_MS = 2_000
+/** The first build of Windows whose own pseudo-consoles work, which kettu-core needs. */
+const CONPTY_BUILD = 18309
 
 export interface TerminalHostDeps {
   settings(): TerminalSettings
@@ -30,6 +35,10 @@ export interface TerminalHostDeps {
   onReady?(): void
   /** The user handed back a terminal an agent's turn uses, after holding it for `durationMs`. */
   onHandedBack?(sessionId: string, durationMs: number): void
+}
+
+function windowsBuild(): number {
+  return Number(release().split('.')[2])
 }
 
 function isBusyTerminal(value: unknown): value is BusyTerminal {
@@ -67,12 +76,17 @@ export class TerminalHost {
   private nextCall = 1
 
   constructor(deps: TerminalHostDeps) {
+    const program = corePath()
+    const core =
+      program && (process.platform !== 'win32' || windowsBuild() >= CONPTY_BUILD)
+        ? new CoreTerminalApp(program, process.platform, app.getVersion(), process.env)
+        : null
     this.host = new UtilityHost<MainToTerminalHost, TerminalHostToMain>({
       label: 'terminal-host',
       channel: 'terminal-host',
       modulePath: terminalHostPath,
+      program: () => core && startCoreTerminals(core),
       serviceName: 'Kettu Terminal Host',
-      execArgv: TERMINAL_HOST_EXEC_ARGV,
       idleTimeoutMs: TERMINAL_HOST_IDLE_MS,
       allowIdleWithClients: true,
       isIdle: () => this.canIdleStop(),
@@ -96,7 +110,8 @@ export class TerminalHost {
         this.flushPending()
         deps.onReady?.()
       },
-      onExit: (_clean, reason) => {
+      onExit: (clean, reason) => {
+        if (!clean) core?.failed()
         this.activeTerminals = 0
         for (const resolve of this.busyRequests.values()) {
           resolve({ ok: false, reason: 'unavailable' })

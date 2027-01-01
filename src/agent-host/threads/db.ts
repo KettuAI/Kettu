@@ -152,6 +152,7 @@ import {
   runCommentBatchCall,
   type CommentBatchStatements,
 } from './artifact-comment-batches-db'
+/** `schema` in native/core/internal/threads/db.go names the same, since kettu-core reads the file too. */
 export const SCHEMA_VERSION = 20
 
 export { COMPRESS_ENTRY_MIN_CHARS, type EntryStorageFormat }
@@ -500,7 +501,10 @@ const MAINTENANCE_STATE = `
   ) STRICT, WITHOUT ROWID;
 `
 
-/** What brings a database of the version before each key up to it; a new one runs them all. */
+/**
+ * What brings a database of the version before each key up to it; a new one runs them all. No
+ * session opens until they are done: new data about entries goes beside them (entry-table.ts).
+ */
 const MIGRATIONS: Record<number, string> = {
   2: ARTIFACTS,
   3: ROUTINE_RUNS,
@@ -846,6 +850,10 @@ function prepareAll(db: DatabaseSync) {
     reverseKinds: sql(
       'SELECT pos, kind, json, json_zstd FROM entries WHERE session_id = ? ORDER BY pos DESC',
     ),
+    hasTakeover: sql(`SELECT 1 FROM entries INDEXED BY entries_by_kind
+      WHERE session_id = ? AND kind = 'takeover' LIMIT 1`),
+    providerNotices: sql(`SELECT json, json_zstd FROM entries INDEXED BY entries_by_kind
+      WHERE session_id = ? AND kind = 'notice' AND (json_zstd IS NOT NULL OR instr(json, '"runsOn"') > 0)`),
     ofKind: sql(
       'SELECT pos, json, json_zstd FROM entries INDEXED BY entries_by_kind WHERE session_id = ? AND kind = ? ORDER BY pos DESC',
     ),
@@ -888,7 +896,10 @@ function prepareAll(db: DatabaseSync) {
       "SELECT pos FROM entries INDEXED BY entries_by_kind WHERE session_id = ? AND kind IN ('user', 'agent')",
     ),
     threadState: sql('SELECT next_pos, updated_at FROM threads WHERE session_id = ?'),
-    threadMarks: sql('SELECT session_id, updated_at FROM threads'),
+    threadIds: sql('SELECT session_id FROM threads'),
+    threadMarks: sql(
+      'SELECT rowid, session_id, updated_at FROM threads WHERE rowid > ? ORDER BY rowid LIMIT ?',
+    ),
     storedThreads: sql('SELECT count(*) AS n FROM threads'),
     artifactWrites: sql(ENTRY_QUERY_SQL.artifactWrites),
     linkingReplies: sql(ENTRY_QUERY_SQL.linkingReplies),
@@ -1427,6 +1438,7 @@ export class ThreadDb {
 
   // Reading.
 
+  private readonly loadFlags = new WeakMap<StoredSession, { costCleared: true }>()
   private headOfWithMark(
     sql: Statements,
     sessionId: string,
@@ -1437,6 +1449,19 @@ export class ThreadDb {
     if (!session) {
       this.log('error', `The stored session view of ${sessionId} does not parse`)
       return null
+    }
+    const switched = (row: Row) => {
+      try {
+        const entry = JSON.parse(decodeStoredEntryRow(row.json, row.json_zstd) ?? 'null')
+        return entry?.kind === 'notice' && entry.runsOn != null
+      } catch {
+        return false
+      }
+    }
+    const notices = () => Iterator.from(sql.providerNotices.iterate(sessionId)).some(switched)
+    if (session.usage?.cost && (sql.hasTakeover.get(sessionId) || notices())) {
+      session.usage.cost = null
+      this.loadFlags.set(session, { costCleared: true })
     }
     return {
       agentId: String(row.agent_id) as ThreadHead['agentId'],
@@ -1788,14 +1813,24 @@ export class ThreadDb {
     }, null)
   }
 
-  /** When each stored thread last changed, which the search index is kept in step with. */
-  threadMarks(): Map<string, number> {
+  /** The sessions with a stored thread, from an index alone. */
+  threadIds(): string[] {
+    return this.guard((sql) => sql.threadIds.all().map((row) => String(row.session_id)), [])
+  }
+
+  /**
+   * When each stored thread last changed, which the search index is kept in step with, for the
+   * next `limit` threads after `after`. Their rows are large, so all at once take seconds.
+   */
+  threadMarks(after: number, limit: number): { at: number; sessionId: string; mark: number }[] {
     return this.guard(
       (sql) =>
-        new Map(
-          sql.threadMarks.all().map((row) => [String(row.session_id), Number(row.updated_at)]),
-        ),
-      new Map(),
+        sql.threadMarks.all(after, limit).map((row) => ({
+          at: Number(row.rowid),
+          sessionId: String(row.session_id),
+          mark: Number(row.updated_at),
+        })),
+      [],
     )
   }
 
@@ -2124,7 +2159,7 @@ export class ThreadDb {
         if (entry) setAside.push({ pos: Number(row.pos), entry })
       }
       const { session, ...rest } = head
-      return { head: rest, session, entries, setAside }
+      return { head: rest, session, entries, setAside, ...this.loadFlags.get(session) }
     }, null)
   }
 
@@ -2209,6 +2244,7 @@ export class ThreadDb {
       if (entry) setAside.push({ pos: Number(row.pos), entry })
     }
     const { session, ...rest } = head
+    const flags = this.loadFlags.get(session)
 
     const targetBytes = Math.max(1024, chunkTargetBytes)
     const entryChunks: Uint8Array[] = []
@@ -2266,19 +2302,20 @@ export class ThreadDb {
     flushChunk()
 
     if (entryCount === 0) {
-      return { kind: 'parsed', thread: { head: rest, session, entries: [], setAside } }
+      return { kind: 'parsed', thread: { head: rest, session, entries: [], setAside, ...flags } }
     }
 
     if (totalBytes < TRANSFER_THRESHOLD_BYTES && entryChunks.length === 1) {
       const entries = parseEncodedChunkEntries(entryChunks[0]!, sessionId, this.log)
       if (!entries || entries.length !== entryCount) return null
-      return { kind: 'parsed', thread: { head: rest, session, entries, setAside } }
+      return { kind: 'parsed', thread: { head: rest, session, entries, setAside, ...flags } }
     }
 
     return {
       kind: 'raw',
       payload: {
         sessionId,
+        ...flags,
         head: rest,
         session,
         entryChunks,

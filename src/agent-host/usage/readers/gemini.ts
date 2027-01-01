@@ -7,7 +7,7 @@
 
 import { append } from '@shared/append'
 import { existsSync, type Dirent } from 'node:fs'
-import { readdir, readFile, realpath, stat } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
@@ -15,6 +15,7 @@ import { configLocations } from '../../agent-details'
 import { getEnv } from '../../find-command'
 import { FailedReads } from '../failed-reads'
 import { unchanged } from '../lines'
+import { readdir, realpath } from '../log-folders'
 import {
   normalizeModel,
   type FileCursor,

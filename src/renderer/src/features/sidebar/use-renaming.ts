@@ -1,6 +1,9 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { emitAppEvent } from '@renderer/app/events'
 
+/** A session the menu opened took the focus while the menu was closing. */
+const composerHasFocus = (): boolean => !!document.activeElement?.closest('.kettu-composer')
+
 /**
  * Renaming an item in place. Enter and Esc hand the focus to `returnFocus` once the field is
  * gone. Rename in a menu waits for the menu to close, and keeps the menu from taking the focus
@@ -36,7 +39,7 @@ export function useRenaming(returnFocus: () => HTMLElement | null | undefined) {
         else if (fromMenu.current) setRenaming(true)
         else if (leaving.current) emitAppEvent({ kind: 'focus-composer' })
       },
-      finalFocus: () => !fromMenu.current && !leaving.current,
+      finalFocus: () => !fromMenu.current && !leaving.current && !composerHasFocus(),
     },
     finish: (restoreFocus: boolean) => {
       fromMenu.current = false

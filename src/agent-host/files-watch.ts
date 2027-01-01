@@ -6,6 +6,7 @@ import type { FSWatcher } from 'node:fs'
 import path from 'node:path'
 import type { FileList } from '@shared/files'
 import type { Platform } from '@shared/platform'
+import type { CoreFiles } from './files/core-files'
 import type { WatchFn } from './git/watch'
 import { pathKey } from './paths'
 import { WatchedFolderGoneError, watchUntilGone, whenBack } from './watch-until-gone'
@@ -27,6 +28,8 @@ export interface FilesWatchesOptions {
   /** Folders watched one by one, where each needs a watcher of its own. */
   folderLimit?: number
   watch?: WatchFn
+  /** Watches in place of this process for as long as it can. */
+  core?: Pick<CoreFiles, 'watch'> | null
 }
 
 const DEBOUNCE_MS = 150
@@ -40,8 +43,10 @@ interface Watched {
   root: string
   /** The path each port named the project by. */
   ports: Map<string, string>
-  watch: FolderWatch
+  watch: Watching
 }
+
+type Watching = Pick<FolderWatch, 'alive' | 'listed' | 'read' | 'close'>
 
 /** The projects ports watch, each with one watch of its folder shared by every port. */
 export class FilesWatches {
@@ -102,8 +107,24 @@ export class FilesWatches {
     this.projects.clear()
   }
 
-  private start(key: string, root: string, before?: FolderWatch): FolderWatch {
+  private start(key: string, root: string, before?: Watching): Watching {
     const { platform } = this.options
+    const onChange = (names: readonly string[] | null): void => {
+      const project = this.projects.get(key)
+      if (!project) return
+      for (const [portId, named] of project.ports) this.options.changed(portId, named, names)
+    }
+    const core = this.options.core?.watch(root, {
+      changed: onChange,
+      failed: () => {
+        const project = this.projects.get(key)
+        if (!project) return
+        project.watch = this.start(key, root)
+        onChange(null)
+      },
+    })
+    // It knows the lists, which it makes too.
+    if (core) return { alive: true, listed: () => {}, read: core.read, close: core.close }
     const watch = new FolderWatch({
       root,
       recursive: this.options.recursive ?? (platform === 'darwin' || platform === 'win32'),
@@ -111,11 +132,7 @@ export class FilesWatches {
       intervalMs: this.options.intervalMs ?? INTERVAL_MS,
       folderLimit: this.options.folderLimit ?? FOLDER_LIMIT,
       watch: this.options.watch ?? watchUntilGone,
-      onChange: (names) => {
-        const project = this.projects.get(key)
-        if (!project) return
-        for (const [portId, named] of project.ports) this.options.changed(portId, named, names)
-      },
+      onChange,
       onError: (error) =>
         this.options.log('warn', `Watching the files of ${root} failed: ${error.message}`),
       onBack: () => {
@@ -126,7 +143,7 @@ export class FilesWatches {
         this.notify(root)
       },
     })
-    if (before) watch.takeFrom(before)
+    if (before instanceof FolderWatch) watch.takeFrom(before)
     return watch
   }
 }

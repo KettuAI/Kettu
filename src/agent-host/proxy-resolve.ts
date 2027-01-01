@@ -11,6 +11,7 @@ import path from 'node:path'
 import type { Duplex } from 'node:stream'
 import tls from 'node:tls'
 import type { Platform } from '@shared/platform'
+import { normalizeProxyCredential } from '@shared/proxy-text'
 import {
   addressGroups,
   bypassEntries,
@@ -82,10 +83,7 @@ export function normalizeProxyUrl(raw: string): string | null {
     parsed.protocol = 'socks5:'
   }
   for (const key of parsed.protocol.startsWith('http') ? (['username', 'password'] as const) : [])
-    parsed[key] = parsed[key].replace(/%[\da-f]{2}(?:%[89ab][\da-f])*|%/gi, (s) => {
-      const n = [3, 6, 9, 12].find((n) => decodeSocksCredential(s.slice(0, n)) !== s.slice(0, n))
-      return s.slice(0, n ?? 0) + s.slice(n ?? 0).replaceAll('%', '%25')
-    })
+    parsed[key] = normalizeProxyCredential(parsed[key])
   // Strip trailing slash from bare origin proxy URLs for cleaner agent/log formatting.
   if (parsed.pathname === '/' && !parsed.search && !parsed.hash) {
     return parsed.href.replace(/\/$/, '')

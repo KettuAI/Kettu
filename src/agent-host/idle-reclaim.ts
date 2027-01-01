@@ -1,45 +1,52 @@
-// Idle memory reclaimer for agent-host: once the host has been continuously idle (no active
-// requests and no running turns) for `idleMs`, shrinks open SQLite page caches and runs one
-// guarded V8 GC pass. Each busy-to-idle transition triggers at most once, and any GC pause over
-// `maxGcPauseMs` permanently disables subsequent idle GC runs.
+// Gives the agent host's unused memory back once nothing has used it for a while: the SQLite page
+// caches and, in one guarded V8 pass, the garbage. Never while a turn streams or an agent answers.
+// What only reads, as windows and paired devices do all day, does not keep the host in use.
 
 import type { LogFn } from './storage'
 
 export const DEFAULT_IDLE_RECLAIM_MS = 60_000
+/** What reads alone left behind is taken no sooner than this after the last pass. */
+export const READS_RECLAIM_MS = 15 * 60_000
+/** A pass that held the host up for longer doubles the wait before the next one. */
 export const MAX_IDLE_GC_PAUSE_MS = 100
+/** The wait grows no further than this. */
+export const MAX_IDLE_RECLAIM_MS = 60 * 60_000
+
+const MB = 1024 * 1024
 
 export interface IdleReclaimerOptions {
-  /** Continuous idle duration before running reclaim (default 60 s). */
+  /** How long nothing must have used the host (default 60 s). */
   idleMs?: number
-  /** Hard pause ceiling in ms for a single GC run (default 100 ms). */
-  maxGcPauseMs?: number
-  /** Returns true whenever any RPC request or agent turn is currently active. */
+  /** Returns true while a request is open, a turn streams or an agent answers. */
   isBusy(): boolean
-  /** Shrinks open SQLite page caches across host workers (safe no-op for closed handles). */
+  /** Shrinks the databases' page caches and collects in their threads (no-op once closed). */
   shrinkDatabases?: () => Promise<void> | void
   /** GC function to invoke; defaults to `globalThis.gc` when `--expose-gc` is enabled. */
   gc?: (() => void) | null
-  /** Monotonic clock in ms for measuring GC pause duration. */
+  /** Monotonic clock in ms. */
   now?: () => number
   log: LogFn
 }
 
 export class IdleReclaimer {
   private readonly idleMs: number
-  private readonly maxGcPauseMs: number
-  private readonly gc: (() => void) | null
   private readonly now: () => number
+  private gc: (() => void) | null
+  /** How long the host must be idle now: longer after passes that took long. */
+  private waitMs: number
+  /** When the host was last in use; null once a pass followed. Its start counts as use. */
+  private usedAt: number | null
+  /** The first read since the last pass. */
+  private readAt: number | null = null
+  private passedAt = Number.NEGATIVE_INFINITY
   private timer: ReturnType<typeof setTimeout> | null = null
-  /** True after startup or any observed activity until one idle reclaim has run. */
-  private needsReclaim = true
+  private timerAt = 0
   private running = false
-  private gcDisabled = false
   private stopped = false
-  private lastGcPauseMs: number | null = null
 
   constructor(private readonly options: IdleReclaimerOptions) {
     this.idleMs = Math.max(0, options.idleMs ?? DEFAULT_IDLE_RECLAIM_MS)
-    this.maxGcPauseMs = Math.max(0, options.maxGcPauseMs ?? MAX_IDLE_GC_PAUSE_MS)
+    this.waitMs = this.idleMs
     this.gc =
       options.gc !== undefined
         ? options.gc
@@ -47,45 +54,42 @@ export class IdleReclaimer {
           ? () => globalThis.gc!()
           : null
     this.now = options.now ?? (() => performance.now())
+    this.usedAt = this.now()
   }
 
-  get isGcDisabled(): boolean {
-    return this.gcDisabled
+  /** The host was in use until now, as by a request that changed something or a turn. */
+  noteUse(): void {
+    this.usedAt = this.now()
+    this.arm()
   }
 
-  get lastPauseMs(): number | null {
-    return this.lastGcPauseMs
+  /** Something only read from the host. */
+  noteRead(): void {
+    this.readAt ??= this.now()
+    this.arm()
   }
 
-  /**
-   * Records that host work occurred (or is occurring), cancelling any pending idle timer and
-   * arming a fresh busy-to-idle reclaim cycle once the host becomes idle again.
-   */
-  noteActivity(): void {
-    if (this.stopped) return
-    this.needsReclaim = true
+  /** Sets the timer for the next pass, when one is due at all. */
+  arm(): void {
+    if (this.stopped || this.running) return
+    const at = this.dueAt()
+    // Use only moves the time on: a timer that fires too soon waits for the rest.
+    if (at === Number.POSITIVE_INFINITY || (this.timer && this.timerAt <= at)) return
     this.clearTimer()
-    if (!this.running && !this.options.isBusy()) {
-      this.armTimer()
-    }
-  }
-
-  /**
-   * Re-evaluates whether the host has settled into idle (e.g. after startup, request completion,
-   * or a turn ending) without marking an already-reclaimed idle state dirty again.
-   */
-  checkIdle(): void {
-    if (this.stopped || this.running || !this.needsReclaim) return
-    if (this.options.isBusy()) {
-      this.clearTimer()
-      return
-    }
-    if (!this.timer) this.armTimer()
+    this.timerAt = at
+    this.timer = setTimeout(() => this.look(), Math.max(0, at - this.now()))
+    this.timer.unref?.()
   }
 
   stop(): void {
     this.stopped = true
     this.clearTimer()
+  }
+
+  private dueAt(): number {
+    if (this.usedAt !== null) return this.usedAt + this.waitMs
+    if (this.readAt === null) return Number.POSITIVE_INFINITY
+    return Math.max(this.readAt + this.waitMs, this.passedAt + READS_RECLAIM_MS)
   }
 
   private clearTimer(): void {
@@ -94,54 +98,51 @@ export class IdleReclaimer {
     this.timer = null
   }
 
-  private armTimer(): void {
-    this.clearTimer()
-    this.timer = setTimeout(() => {
-      this.timer = null
-      void this.reclaim()
-    }, this.idleMs)
-    this.timer.unref?.()
+  private look(): void {
+    this.timer = null
+    if (this.options.isBusy()) this.usedAt = this.now()
+    if (this.dueAt() > this.now()) this.arm()
+    else void this.pass()
   }
 
-  private async reclaim(): Promise<void> {
-    if (this.stopped || this.running || !this.needsReclaim || this.options.isBusy()) return
-    this.needsReclaim = false
+  private async pass(): Promise<void> {
+    this.usedAt = null
+    this.readAt = null
+    this.passedAt = this.now()
     this.running = true
     try {
-      if (this.options.shrinkDatabases) {
-        try {
-          await this.options.shrinkDatabases()
-        } catch (error) {
-          this.options.log('warn', `Idle SQLite cache shrink failed: ${(error as Error).message}`)
-        }
-      }
-      // Abort synchronous GC if activity arrived while waiting for SQLite workers.
-      if (this.stopped || this.needsReclaim || this.options.isBusy()) return
-      if (this.gcDisabled || !this.gc) return
-      const started = this.now()
-      try {
-        this.gc()
-      } catch (error) {
-        this.gcDisabled = true
-        this.options.log('warn', `Idle GC failed; disabling idle GC: ${(error as Error).message}`)
-        return
-      }
-      const elapsed = Math.max(0, this.now() - started)
-      this.lastGcPauseMs = elapsed
-      if (elapsed > this.maxGcPauseMs) {
-        this.gcDisabled = true
-        this.options.log(
-          'warn',
-          `Idle GC paused for ${Math.round(elapsed)} ms (>${this.maxGcPauseMs} ms); disabling subsequent idle GC`,
-        )
-      } else {
-        this.options.log('info', `Idle memory reclaim completed (GC ${Math.round(elapsed)} ms)`)
-      }
-    } finally {
-      this.running = false
-      if (!this.stopped && this.needsReclaim && !this.options.isBusy() && !this.timer) {
-        this.armTimer()
-      }
+      await this.options.shrinkDatabases?.()
+    } catch (error) {
+      this.options.log('warn', `Idle SQLite cache shrink failed: ${(error as Error).message}`)
     }
+    this.running = false
+    if (this.stopped) return
+    // The databases took a moment, in which the host may be back in use.
+    if (this.options.isBusy()) this.usedAt = this.now()
+    if (this.usedAt === null) this.collect()
+    this.arm()
+  }
+
+  private collect(): void {
+    if (!this.gc) return
+    const before = process.memoryUsage().heapUsed
+    const started = this.now()
+    try {
+      this.gc()
+    } catch (error) {
+      this.gc = null
+      this.options.log('warn', `Idle GC failed; disabling idle GC: ${(error as Error).message}`)
+      return
+    }
+    const pauseMs = this.now() - started
+    const slow = pauseMs > MAX_IDLE_GC_PAUSE_MS
+    this.waitMs = slow ? Math.min(this.waitMs * 2, MAX_IDLE_RECLAIM_MS) : this.idleMs
+    const after = process.memoryUsage().heapUsed
+    this.options.log(
+      'info',
+      `Idle memory reclaim completed (GC ${Math.round(pauseMs)} ms, heap ${Math.round(before / MB)} to ${Math.round(after / MB)} MB${
+        slow ? `; the next waits ${Math.round(this.waitMs / 60_000)} min of idle time` : ''
+      })`,
+    )
   }
 }

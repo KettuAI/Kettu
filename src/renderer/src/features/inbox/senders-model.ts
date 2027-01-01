@@ -690,27 +690,57 @@ function computeSharedProjection(inputs: SharedInputs): SharedCache {
       if (nextDeferAt === null || item.laterAt < nextDeferAt) nextDeferAt = item.laterAt
     }
   }
+  // A snooze the host has not answered yet is only a mark over its message.
+  for (const { overlay } of inputs.optimisticCommits) {
+    if (overlay.kind === 'later' && overlay.until > now) {
+      if (nextDeferAt === null || overlay.until < nextDeferAt) nextDeferAt = overlay.until
+    }
+  }
   const next: SharedCache = { inputs, senders: built.senders, badge, nextDeferAt }
   sharedCache = next
   scheduleDeferWake(nextDeferAt)
   return next
 }
 
+/** Calls back when a snoozed message falls due, which `inboxDeferTick` counts. */
+export function subscribeInboxDefer(listener: () => void): () => void {
+  deferListeners.add(listener)
+  if (sharedCache?.nextDeferAt != null) scheduleDeferWake(sharedCache.nextDeferAt)
+  return () => {
+    deferListeners.delete(listener)
+    if (deferListeners.size === 0 && deferTimer !== null) {
+      clearTimeout(deferTimer)
+      deferTimer = null
+    }
+  }
+}
+
+export const inboxDeferTick = (): number => deferTickCounter
+
 function useDeferTick(): number {
   const [tick, setTick] = useState(deferTickCounter)
-  useEffect(() => {
-    const onWake = () => setTick(deferTickCounter)
-    deferListeners.add(onWake)
-    if (sharedCache?.nextDeferAt != null) scheduleDeferWake(sharedCache.nextDeferAt)
-    return () => {
-      deferListeners.delete(onWake)
-      if (deferListeners.size === 0 && deferTimer !== null) {
-        clearTimeout(deferTimer)
-        deferTimer = null
-      }
-    }
-  }, [])
+  useEffect(() => subscribeInboxDefer(() => setTick(deferTickCounter)), [])
   return tick
+}
+
+/** The rows `useInboxSenders` gives, as the stores are now, for readers outside React. */
+export function inboxSendersNow(): InboxSenderRow[] {
+  const inbox = useAgentInboxStore.getState()
+  const bots = useBotsStore.getState()
+  return computeSharedProjection({
+    byId: inbox.byId,
+    hosts: inbox.hosts,
+    mutedByHost: inbox.mutedByHost,
+    supportsV2ByHost: inbox.supportsV2ByHost,
+    sessionsById: useSessionsStore.getState().byId,
+    botsById: bots.byId,
+    botRequestsById: bots.requestsById,
+    routinesById: useRoutinesStore.getState().byId,
+    tasksById: useTasksStore.getState().summaries,
+    remindersById: useRemindersStore.getState().byId,
+    optimisticCommits: useInboxUiStore.getState().optimisticCommits,
+    deferTick: deferTickCounter,
+  }).senders
 }
 
 /** Reactive hook returning all Inbox sender rows and badge counts from one shared cache. */

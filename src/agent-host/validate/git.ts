@@ -290,7 +290,7 @@ export function baseRef(o: Fields, key: string): string {
   return value
 }
 
-function repositoryPaths(
+export function repositoryPaths(
   o: Fields,
   key: string,
   platform: Platform,

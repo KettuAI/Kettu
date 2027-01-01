@@ -4,6 +4,7 @@
 import { useEffect, useState } from 'react'
 import { sanitizeArtifactPosition, type ArtifactPosition } from '@shared/artifact-positions'
 import { host } from '@renderer/lib/host'
+import { clearArtifactViewerState } from '@renderer/stores/artifact-viewer'
 
 /** How long the place on screen stays put before it is kept. */
 const KEEP_AFTER_MS = 1_500
@@ -29,7 +30,10 @@ export function useKeptPosition(id: string, enabled: boolean): ArtifactPosition 
   return read?.id === id ? read.position : undefined
 }
 
-const keeping = new Map<string, { timer: ReturnType<typeof setTimeout>; key: string }>()
+const keeping = new Map<
+  string,
+  { timer: ReturnType<typeof setTimeout>; key: string; keep: () => void }
+>()
 const kept = new Map<string, string>()
 
 /** Keeps where this device is in the artifact once it stays there; the same place is kept once. */
@@ -43,10 +47,31 @@ export function keepPosition(id: string, position: ArtifactPosition): void {
     keeping.delete(id)
     return
   }
-  const timer = setTimeout(() => {
+  const keep = (): void => {
     keeping.delete(id)
     kept.set(id, key)
     void host('artifacts.keepPosition', { id, position: safe }).catch(() => kept.delete(id))
-  }, KEEP_AFTER_MS)
-  keeping.set(id, { timer, key })
+  }
+  keeping.set(id, { timer: setTimeout(keep, KEEP_AFTER_MS), key, keep })
 }
+
+/** Keeps the place on screen at once, for another window that opens the artifact there. */
+export function keepPositionNow(id: string): void {
+  const waiting = keeping.get(id)
+  if (!waiting) return
+  clearTimeout(waiting.timer)
+  waiting.keep()
+}
+
+/** Another window went on in the artifact, so this one opens it where that left it. */
+export function leftElsewhere(id: string): void {
+  const waiting = keeping.get(id)
+  if (waiting) clearTimeout(waiting.timer)
+  keeping.delete(id)
+  kept.delete(id)
+  clearArtifactViewerState(new Set([id]))
+}
+
+window.addEventListener('pagehide', () => {
+  for (const id of [...keeping.keys()]) keepPositionNow(id)
+})

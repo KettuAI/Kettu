@@ -21,7 +21,6 @@ import {
   desktopViewportFor,
   fitPageViewport,
   isAnnotatableBrowserUrl,
-  isBrowserDialogType,
   isUsableBrowserFrame,
   isUsableDevToolsFrame,
   MAX_SESSION_TABS,
@@ -29,18 +28,14 @@ import {
   samePageSize,
   SIZE_LINE_ROOM,
   type BrowserBounds,
-  type BrowserCertError,
   type BrowserConsoleError,
   type BrowserConsoleErrorsEvent,
   type BrowserDevToolsFreezeResult,
   type BrowserFreezeResult,
   type BrowserDevToolsMode,
-  type BrowserDialogType,
   type BrowserElementAnnotatedEvent,
   type BrowserFindOptions,
   type BrowserFindResult,
-  type BrowserJavaScriptDialog,
-  type BrowserNotice,
   type BrowserOriginAnswer,
   type BrowserOriginDecision,
   type BrowserState,
@@ -65,6 +60,7 @@ import { createLogger } from '../log'
 import { isAuxiliaryWindow } from '../window'
 import { notifyWindowChildBlur, notifyWindowChildFocus } from '../window-focus'
 import type { AllowedSites } from '@shared/ipc'
+import { keepTree } from './accessibility-tree'
 import {
   ANNOTATE_BINDING,
   ANNOTATE_WORLD,
@@ -81,7 +77,8 @@ import {
 } from './cert-exceptions'
 import { appendConsoleError, parseCdpConsoleError } from './console-errors'
 import { deviceCommands, deviceOf, metricsOf } from './emulation'
-import { isBlockingBrowserNotice, LocalMediaRangeTracker } from './media-range'
+import { watchLoad } from './load-watch'
+import { isBlockingBrowserNotice, isUploadRequest, LocalMediaRangeTracker } from './media-range'
 import {
   classifyNavigationGuard,
   formResubmitMessage,
@@ -92,8 +89,20 @@ import {
   type OriginNavSource,
 } from './navigation-replay'
 import { originOf, BrowserOrigins, type BrowserOriginStore } from './origins'
+import {
+  browserPaneKey,
+  DEFAULT_BOUNDS,
+  newPane,
+  newTab,
+  PANE_MARK,
+  type Browser,
+  type NavigateResult,
+  type Tab,
+} from './pane'
 import { PageOverlay, type OverlayParent } from './overlay'
+import { clampDialogText, normalizeDialogType, normalizeDialogUrl } from './page-dialog'
 import { isHeldMouse, isUserActivationInput, pageKey } from './page-input'
+import { stillOf } from './page-still'
 import { encodeNativeImageToDataUrl } from './png-encoder'
 import { BrowserPolicy, isAllowedNavigation, isHttp } from './policy'
 import {
@@ -106,9 +115,6 @@ import {
 } from './tabs'
 
 const log = createLogger('browser')
-
-/** The size a page renders at, off screen, until the pane reports its frame. */
-export const DEFAULT_BOUNDS: BrowserBounds = { x: 0, y: 0, width: 1280, height: 800, radius: 0 }
 
 /** How long a navigation an agent asked for may take. */
 export const NAVIGATION_TIMEOUT_MS = 30_000
@@ -124,9 +130,6 @@ const OVERLAY_KEEP_MS = 60_000
 
 /** 截图结束恢复视口/缩放后，撤除静态遮罩前等待新帧提交的最长兜底时限（毫秒）。 */
 export const COVER_UNCOVER_TIMEOUT_MS = 250
-
-/** How long a still of a page may take; a page that draws no frame gets no cover. */
-const STILL_MS = 500
 
 /** 解冻恢复可见前等待合成器产出首个有效帧的最长时限（毫秒），超时后降级直接显示以避免阻塞。 */
 export const THAW_FRAME_TIMEOUT_MS = 120
@@ -173,13 +176,6 @@ export class NoBrowserWindowError extends Error {
   }
 }
 
-/** A navigation that ended, or the Chromium error that stopped it. */
-export type NavigateResult =
-  | { ok: true; url: string; title: string | null }
-  // `not_allowed`: the user refused a new origin, or did not answer in time.
-  // `unavailable`: no live desktop window is open to host the built-in browser.
-  | { ok: false; error: string; code?: 'not_allowed' | 'unavailable' }
-
 /** A tab as the agent's `browser_tabs` lists it. */
 export interface AgentTabInfo {
   id: string
@@ -198,111 +194,24 @@ export interface SteadyOptions {
   signal?: AbortSignal
 }
 
-/**
- * The viewport mode chosen for a tab: native pane fill (`fit`), responsive desktop (`desktop`),
- * fixed-width adaptive-height custom viewport (`custom`), or a fixed-aspect mobile device preset (`fixed`).
- */
-type TabSizeChoice =
-  | { kind: 'fit' }
-  | { kind: 'desktop' }
-  | { kind: 'custom'; size: PageSize }
-  | { kind: 'fixed'; size: PageSize }
-
-interface Tab {
-  id: string
-  sessionId: string
-  view: WebContentsView | null
-  /** 当前 `view` 实际挂载的宿主窗口（可见主窗口或后台隐藏宿主窗口） */
-  hostWindow: BrowserWindow | null
-  lastUrl: string | null
-  lastTitle: string | null
-  notice: BrowserNotice | null
-  /** Pending main-frame TLS certificate error waiting on explicit user decision. */
-  pendingCertError: BrowserCertError | null
-  /** 最近一次可见或离开视野的时间戳（用于上限 LRU 与隐藏空闲释放计时）。 */
-  lastShown: number
-  /** 当前页面视图是否处于屏幕可见状态，用于在从可见切换为隐藏瞬间刷新 `lastShown`。 */
-  shown: boolean
-  loading: boolean
-  /** Its page was released to stay within the live limit; showing it loads it again. */
-  released: boolean
-  /** The navigation that has not ended yet, by the page's promise handlers. */
-  pending: ((result: NavigateResult) => void) | null
-  /** A navigation waits for the user to answer a new origin. */
-  asking: boolean
-  /** Restarts the pending navigation's time limit, which a site's wait extends. */
-  restartWait: (() => void) | null
-  /** An agent used it at least once. */
-  used: boolean
-  /** The size mode the agent or the user picked for this tab. */
-  choice: TabSizeChoice
-  /**
-   * Minimum desktop logical width locked while an agent actively drives this tab, keeping
-   * horizontal responsive breakpoints stable across panel resizes while logical height adapts to
-   * fill the pane with zero bottom empty space.
-   */
-  frozenDesktopWidth: number | null
-  /** What its page was last told: the size it keeps and the scale it draws at; null for none. */
-  told: { size: PageSize; scale: number } | null
-  /** The latest size or scale its page was told and has not confirmed yet. */
-  sizing: Promise<void> | null
-  /** The pinch zoom limit its page was last told; null when that is not known. */
-  pinchMax: number | null
-  /** Kept at 1 while a document commits or a double tap resets it, whoever uses the page. */
-  pinchHeld: boolean
-  /** The latest pinch zoom limit or reset its page has not confirmed yet. */
-  pinching: Promise<void> | null
-  /** Whether the page is zoomed by a pinch; `maybe` when its history may have brought one back. */
-  pinched: 'no' | 'maybe' | 'yes'
-  /** The user pinched in this tab before, so its history may hold zoomed pages. */
-  everPinched: boolean
-  /** Active frame-subscription listeners shared by thaw warmup and hidden-view screenshots. */
-  frameSubscribers: Set<() => void>
-  /** Active frame-subscription listeners used by docked DevTools thaw warmup. */
-  devtoolsFrameSubscribers: Set<() => void>
-  /** Whether element annotation mode is active on this tab. */
-  annotating: boolean
-  /** Random token validating CDP binding messages from the active annotation overlay. */
-  annotateToken: string | null
-  /** Isolated world execution context id holding the active annotation overlay, if any. */
-  annotateContextId: number | null
-  /** Monotonic counter preventing stale async annotate enable calls from activating after disable. */
-  annotateOp: number
-  /** Timestamp of the last non-injected user pointer or touch activation on this tab. */
-  lastUserInputAt: number
-  /** Pending deferred check returning unsolicited focus from this tab to the host window. */
-  focusRestoreTimer: ReturnType<typeof setTimeout> | null
-  /** Whether Electron's findInPage currently has active highlights on this tab. */
-  findActive: boolean
-  /** Current DevTools display mode for this tab. */
-  devtoolsMode: BrowserDevToolsMode
-  /** Native view hosting Chromium DevTools, reparented between docked and detached modes. */
-  devtoolsView: WebContentsView | null
-  /** Standalone window hosting `devtoolsView` while detached. */
-  devtoolsWindow: BrowserWindow | null
-  /** Window that currently mounts `devtoolsView` as a child view. */
-  devtoolsHostWindow: BrowserWindow | null
-  /** Whether `devtoolsView` is currently marked visible on its host window. */
-  devtoolsShown: boolean
-  /** Pending interactive JS dialog (`alert`, `confirm`, `prompt`, `beforeunload`) waiting on the user. */
-  dialog: BrowserJavaScriptDialog | null
-  /** True while `destroy()` is tearing down this tab so any `beforeunload` dialog auto-accepts. */
-  closing: boolean
-  /** Recent console errors and uncaught exceptions captured over CDP. */
-  consoleErrors: BrowserConsoleError[]
-  /** Monotonic id counter for console errors captured on this tab. */
-  consoleErrorSeq: number
-  /** Throttled timer flushing updated console errors to the renderer. */
-  consoleErrorFlushTimer: ReturnType<typeof setTimeout> | null
-  /** Active HTTP upload request ids tracked via session.webRequest. */
-  activeUploads: Set<number>
-}
-
 /** Tracks whether a host window's own renderer (e.g. composer) currently owns keyboard focus. */
 interface HostFocusState {
   rendererFocused: boolean
   rendererFocusedAt: number
   dispose(): void
+}
+
+/** The overlay of one window, over the agent's tab that shows there. */
+interface Seat {
+  window: BrowserWindow
+  overlay: PageOverlay
+  /** The tab it covers or last covered. */
+  tab: string | null
+  /** Takes the overlay off its page once its leaving has played. */
+  leave: ReturnType<typeof setTimeout> | null
+  /** Lets the overlay's page go once no turn has used a page for a while. */
+  drop: ReturnType<typeof setTimeout> | null
+  cover: Cover | null
 }
 
 /** 截图期间覆盖在页面之上的静态遮罩状态（仅追踪所属标签与并发引用计数）。 */
@@ -320,87 +229,6 @@ function abortReason(signal?: AbortSignal): unknown {
   return signal?.reason ?? new Error('aborted')
 }
 
-function isUploadRequest(details: Electron.OnBeforeRequestListenerDetails): boolean {
-  if (details.resourceType === 'ping' || details.resourceType === 'cspReport') return false
-  const method = details.method?.toUpperCase()
-  if (!isHttp(details.url) || method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
-    return false
-  }
-  return (
-    Array.isArray(details.uploadData) &&
-    details.uploadData.some((part) => Boolean(part?.file || part?.blobUUID || part?.bytes?.length))
-  )
-}
-
-function normalizeDialogType(value: unknown): BrowserDialogType {
-  return isBrowserDialogType(value) ? value : 'alert'
-}
-
-function clampDialogText(value: unknown, max: number): string {
-  if (typeof value !== 'string') return ''
-  return value.length > max ? value.slice(0, max) : value
-}
-
-function normalizeDialogUrl(value: unknown, fallback: string | null): string | null {
-  if (typeof value === 'string' && value.length > 0) {
-    return value.slice(0, BROWSER_DIALOG_LIMITS.url)
-  }
-  return fallback ? fallback.slice(0, BROWSER_DIALOG_LIMITS.url) : null
-}
-
-/** What a page's view shows now, or null when it cannot be read in time. */
-function stillOf(contents: WebContents): Promise<Electron.NativeImage | null> {
-  if (typeof contents.capturePage !== 'function') return Promise.resolve(null)
-  return new Promise((resolve) => {
-    let settled = false
-    const finish = (image: Electron.NativeImage | null): void => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      resolve(image)
-    }
-    const timer = setTimeout(() => finish(null), STILL_MS)
-    void contents
-      .capturePage()
-      .then((image) => finish(image))
-      .catch(() => finish(null))
-  })
-}
-
-interface Browser {
-  sessionId: string
-  strip: TabStrip
-  bounds: BrowserBounds
-  /** Whether the pane reported a frame; until then `bounds` is a default and no page shows. */
-  framed: boolean
-  /** True when the page slot temporarily shrank below the minimum usable size and must stay hidden. */
-  pageFrameHidden: boolean
-  shown: boolean
-  frozen: boolean
-  /** 当前会话是否处于 Agent 驱动态（用于配合冻结状态统一同步后台节流策略）。 */
-  driving: boolean
-  /** 单调递增的冻结/解冻操作序号，用于取消并发 freeze/thaw 或面板/标签切换时的过期异步流程。 */
-  freezeOp: number
-  /** 最近一次成功冻结捕获的截图 dataURL，供解冻中途被再次冻结时直接复用。 */
-  frozenStill: string | null
-  /** 中断正在等待新帧或绘制确认的解冻流程。 */
-  abortThaw: (() => void) | null
-  /** The session's agent, as the pane names it, for the overlay's pill. */
-  agent: ControlAgent | null
-  /** True when this browser belongs to a read-only Bot work session. */
-  readOnly: boolean
-  /** Monotonic counter canceling stale async freeze/thaw flows on the docked DevTools view. */
-  devtoolsFreezeOp: number
-  /** Whether the docked DevTools view is hidden behind a renderer overlay still. */
-  devtoolsFrozen: boolean
-  /** Latest captured still of the docked DevTools view for immediate reuse on re-freeze. */
-  devtoolsFrozenStill: string | null
-  /** Aborts an in-flight docked DevTools thaw warmup or paint confirmation. */
-  abortDevToolsThaw: (() => void) | null
-  /** Reported frame of the docked DevTools body slot below the page, or null when closed/detached. */
-  devtoolsBounds: BrowserBounds | null
-}
-
 /** How far a page zooms with a trackpad pinch, which magnifies it without laying it out again. */
 export const MAX_PINCH_ZOOM = 3
 
@@ -408,13 +236,23 @@ export const MAX_PINCH_ZOOM = 3
 const PINCH_RESET_MS = 300
 
 export interface BrowserViewsDeps {
-  /** The window a session's pages sit over, the main one without a session; null while none exists. */
-  window(sessionId?: string): BrowserWindow | null
+  /**
+   * The window a session's pages sit over, the main one without a session; null while none exists.
+   * With a tab it is the tab's own window, once there is one.
+   */
+  window(sessionId?: string, tabId?: string): BrowserWindow | null
   /** 无可见主窗口时按需创建隐藏宿主窗口承载后台内置浏览器；未提供时保持无窗口报错 */
   ensureWindow?(): BrowserWindow | null
   /** 当前是否允许按需创建隐藏宿主窗口（例如应用退出流程中返回 false） */
   canEnsureWindow?(): boolean
-  send(state: BrowserState): void
+  /** A pane's state changed: the session's, or with a tab that of the tab's own window. */
+  send(state: BrowserState, tabId: string | null): void
+  /** Opens a window for a tab another one's page opened, beside that page's own window. */
+  openTabWindow?(tab: { sessionId: string; tabId: string; beside: string; quiet: boolean }): void
+  /** Brings a tab's own window forward. */
+  showTabWindow?(tabId: string): void
+  /** A tab with a window of its own is gone. */
+  tabGone?(tabId: string): void
   /** A tab's page opened a dialog, which was answered at once; the call in flight says so. */
   dialogOpened?(tabId: string, type: string, accepted: boolean): void
   /** A navigation notice for the agent's current action (for example, an approved form POST that needs resubmission). */
@@ -456,9 +294,9 @@ export interface BrowserViewsDeps {
   /** The user picked an element in a tab while annotation mode was active. */
   annotated?(event: BrowserElementAnnotatedEvent): void
   /** Electron's findInPage reported match updates or cleared find on a tab. */
-  findResult?(result: BrowserFindResult): void
+  findResult?(result: BrowserFindResult, tabId: string | null): void
   /** Captured console errors updated for a session's selected tab. */
-  consoleErrors?(event: BrowserConsoleErrorsEvent): void
+  consoleErrors?(event: BrowserConsoleErrorsEvent, tabId: string | null): void
   /** Creates a standalone window to host popped-out built-in browser DevTools. */
   createDevToolsWindow?(title: string): BrowserWindow | null
   /** How long a new origin waits for the user; set only by tests, which cannot wait 2 minutes. */
@@ -470,9 +308,8 @@ export interface BrowserViewsDeps {
 /** 底层页面兜底拦截滚轮时触发胶囊轻弹提示的节流间隔（毫秒）。 */
 const HELD_WHEEL_THROTTLE_MS = 700
 
-let nextTab = 1
-
 export class BrowserViews {
+  /** Every pane, by `browserPaneKey`. A tab's own pane is there while its session's is. */
   private readonly browsers = new Map<string, Browser>()
   private readonly tabs = new Map<string, Tab>()
   private readonly policy: BrowserPolicy
@@ -483,16 +320,11 @@ export class BrowserViews {
     { callId: number; waiting: (on: boolean) => void }
   >()
   readonly origins: BrowserOrigins
-  private readonly overlay: PageOverlay
+  private readonly seats = new Map<BrowserWindow, Seat>()
+  /** Whether a page is resized by a drag, which an overlay made meanwhile takes over. */
+  private resizing = false
   /** 上一次因拦截滚轮向遮罩发送提示的时间戳，用于避免触控板惯性滚动高频触发胶囊抖动。 */
   private lastHeldWheelAt = 0
-  /** The tab the overlay covers or last covered. */
-  private overlayTab: string | null = null
-  /** Takes the overlay off its page once its leaving has played. */
-  private overlayLeave: ReturnType<typeof setTimeout> | null = null
-  /** Lets the overlay's page go once no turn has used a page for a while. */
-  private overlayDrop: ReturnType<typeof setTimeout> | null = null
-  private cover: Cover | null = null
   /** Last real pane bounds reported by any session, used as initial desktop layout hint before a new browser is framed. */
   private lastBounds: BrowserBounds | null = null
   /** 桌面无可见窗口时按需创建的隐藏宿主窗口 */
@@ -539,6 +371,7 @@ export class BrowserViews {
           },
           () => {
             if (tab) this.emitTab(tab)
+            this.scheduleIdleRelease()
           },
         )
       },
@@ -547,16 +380,22 @@ export class BrowserViews {
       asked: (request) => deps.originAsked?.(request),
       settled: (request) => deps.originAnswered?.(request),
       changed: (sessionId) => {
-        const browser = this.browsers.get(sessionId)
-        if (browser) this.emit(browser)
+        for (const browser of this.panesOf(sessionId)) this.emit(browser)
       },
       ...(deps.settings
         ? { strictPermissions: () => deps.settings!().general.strictPermissions === true }
         : {}),
       ...(deps.originWaitMs !== undefined ? { waitMs: deps.originWaitMs } : {}),
     })
-    this.overlay = new PageOverlay({
-      window: () => deps.window(this.tabs.get(this.overlayTab ?? '')?.sessionId),
+  }
+
+  /** The overlay of `window`, made the first time a turn uses a page there. */
+  private seatIn(window: BrowserWindow): Seat {
+    const existing = this.seats.get(window)
+    if (existing) return existing
+    const { deps } = this
+    const overlay = new PageOverlay({
+      window: () => (window.isDestroyed() ? null : window),
       systemLocale: deps.systemLocale ?? 'en',
       settings: () => deps.settings!(),
       themes: () => deps.themes!(),
@@ -564,8 +403,21 @@ export class BrowserViews {
       request: (sessionId, request) => {
         if (!this.isReadOnly(sessionId)) deps.overlayRequest?.(sessionId, request)
       },
-      key: (sessionId, input) => this.appKey(sessionId, input),
+      key: (_sessionId, input) => {
+        const tab = this.tabs.get(seat.tab ?? '')
+        return tab !== undefined && this.appKey(tab, input)
+      },
     })
+    const seat: Seat = { window, overlay, tab: null, leave: null, drop: null, cover: null }
+    if (this.resizing) overlay.setResizing(true)
+    this.seats.set(window, seat)
+    return seat
+  }
+
+  /** The overlay over `tab`, or null while none covers it. */
+  private seatOver(tab: Tab): Seat | null {
+    for (const seat of this.seats.values()) if (seat.tab === tab.id) return seat
+    return null
   }
 
   /** The artifacts service's port; a page never reaches it. */
@@ -726,11 +578,15 @@ export class BrowserViews {
   }
 
   isReadOnly(sessionId: string): boolean {
-    return this.browsers.get(sessionId)?.readOnly === true
+    const browser = this.browsers.get(sessionId)
+    if (!browser) return false
+    return browser.readOnly || this.browsers.get(browser.sessionId)?.readOnly === true
   }
 
   show(sessionId: string, agent: ControlAgent | null = null, readOnly = false): void {
+    if (this.isGone(sessionId)) return
     const browser = this.browser(sessionId)
+    const window = this.windowOfPane(browser)
     browser.agent = agent
     browser.readOnly = readOnly
     if (readOnly) {
@@ -739,7 +595,7 @@ export class BrowserViews {
       }
     }
     for (const other of this.browsers.values()) {
-      if (other !== browser && other.shown) {
+      if (other !== browser && other.shown && this.windowOfPane(other) === window) {
         other.shown = false
         other.frozen = false
         other.devtoolsFrozen = false
@@ -783,7 +639,7 @@ export class BrowserViews {
       const attached =
         this.tabsOf(browser).some(
           (tab) => tab.hostWindow === window || tab.devtoolsHostWindow === window,
-        ) || this.visibleWindow(browser.sessionId) === window
+        ) || this.windowOfPane(browser) === window
       if (!attached) continue
       if (browser.shown || browser.frozen || browser.devtoolsFrozen) {
         browser.shown = false
@@ -826,11 +682,14 @@ export class BrowserViews {
   close(sessionId: string): void {
     const browser = this.browsers.get(sessionId)
     if (!browser) return
+    if (browser.own !== null) return this.closeTab(browser.sessionId, browser.own)
     browser.frozen = false
     browser.devtoolsFrozen = false
     this.cancelFreeze(browser)
-    this.disableBrowserAnnotate(browser, false)
-    for (const tab of this.tabsOf(browser)) this.dropTab(tab)
+    for (const tab of this.everyTabOf(browser)) {
+      void this.disableAnnotate(tab, false)
+      this.dropTab(tab)
+    }
     browser.strip.clear()
     this.origins.close(sessionId)
     this.deps.ended?.(sessionId)
@@ -844,8 +703,10 @@ export class BrowserViews {
     if (url !== undefined && !isHttp(url)) {
       throw new Error('A browser page opens an http or https address only')
     }
+    if (this.isGone(sessionId)) return null
     const browser = this.browser(sessionId)
     if (browser.strip.size >= MAX_SESSION_TABS) return null
+    if (browser.own !== null) return this.newTabBeside(browser.own, url)
     const previous = this.selectedTab(browser)
     if (previous?.findActive) this.clearFind(previous, true)
     this.cancelFreeze(browser)
@@ -858,6 +719,89 @@ export class BrowserViews {
     this.emitConsoleErrorsForBrowser(browser)
     this.syncOverlay()
     return tab.id
+  }
+
+  /** A tab the user opened from one in a window of its own, in a window beside it. */
+  private newTabBeside(opener: string, url?: string): string | null {
+    const from = this.tabs.get(opener)
+    const session = from && this.browsers.get(from.sessionId)
+    if (!session) return null
+    const tab = this.addTab(session, { select: false, agent: false, after: opener })
+    this.setApart(tab)
+    if (url !== undefined) this.open(tab, url)
+    this.emitTab(tab)
+    this.deps.openTabWindow?.({
+      sessionId: tab.sessionId,
+      tabId: tab.id,
+      beside: opener,
+      quiet: false,
+    })
+    return tab.id
+  }
+
+  /** Gives a tab a pane of its own, for the window about to show it. The session's goes on. */
+  private setApart(tab: Tab): void {
+    const session = this.browsers.get(tab.sessionId)
+    if (!session?.strip.setAway(tab.id, true)) return
+    const pane = newPane(tab.sessionId, session.strip, tab.id)
+    pane.agent = session.agent
+    pane.readOnly = session.readOnly
+    pane.driving = session.driving
+    this.browsers.set(this.keyOf(tab), pane)
+  }
+
+  /**
+   * The user took a tab out of the pane: its page stays as it is, out of sight until the window of
+   * its own reports where it goes, and the pane shows the next tab. False for a tab that is gone.
+   */
+  popOut(sessionId: string, tabId: string): boolean {
+    const tab = this.tabs.get(tabId)
+    const session = this.browsers.get(sessionId)
+    if (!tab || !session || session.own !== null || tab.sessionId !== sessionId) return false
+    if (session.strip.isAway(tabId)) return true
+    if (this.shownIn(session) === tabId) this.cancelFreeze(session)
+    if (tab.findActive) this.clearFind(tab, true)
+    void this.disableAnnotate(tab)
+    this.setApart(tab)
+    this.setVisible(tab, false)
+    if (tab.devtoolsMode === 'docked') this.setDevToolsVisible(tab, false)
+    this.syncThrottling(session)
+    this.present(session)
+    this.emit(session)
+    this.emitConsoleErrorsForBrowser(session)
+    this.syncOverlay()
+    return true
+  }
+
+  /**
+   * The tab's own window closes: the page goes back to its session's window, out of sight and
+   * without loading again. Where there is none, a page nobody drives is let go and loads again once
+   * it shows.
+   */
+  dock(tabId: string): void {
+    const tab = this.tabs.get(tabId)
+    const pane = tab && this.browsers.get(browserPaneKey(tab.sessionId, tabId))
+    const session = tab && this.browsers.get(tab.sessionId)
+    if (!pane || !session) return
+    this.cancelFreeze(pane)
+    if (tab.findActive) this.clearFind(tab, true)
+    void this.disableAnnotate(tab)
+    this.browsers.delete(browserPaneKey(tab.sessionId, tabId))
+    session.strip.setAway(tabId, false)
+    this.setVisible(tab, false)
+    if (tab.devtoolsMode === 'docked') this.setDevToolsVisible(tab, false)
+    if (tab.view) {
+      const driven =
+        session.driving || (this.deps.control?.(tab.sessionId) ?? IDLE_CONTROL).kind !== 'idle'
+      const host = this.resolveHostWindow(driven, tab)
+      if (host) this.attachTabToWindow(tab, host, { deferVisibility: true })
+      else this.releaseTab(tab)
+    }
+    this.syncThrottling(session)
+    this.present(session)
+    this.emit(session)
+    this.emitConsoleErrorsForBrowser(session)
+    this.syncOverlay()
   }
 
   /**
@@ -895,11 +839,13 @@ export class BrowserViews {
   }
 
   /** Closes one tab; closing the last one closes the browser. */
-  closeTab(sessionId: string, tabId: string): void {
+  closeTab(paneKey: string, tabId: string): void {
+    const sessionId = this.browsers.get(paneKey)?.sessionId ?? paneKey
     const browser = this.browsers.get(sessionId)
     if (!browser?.strip.has(tabId)) return
     if (browser.strip.size === 1) return this.close(sessionId)
     const wasSelected = browser.strip.selected === tabId
+    const wasAway = browser.strip.isAway(tabId)
     if (wasSelected) this.cancelFreeze(browser)
     const wasAgent = browser.strip.agent === tabId
     const tab = this.tabs.get(tabId)
@@ -910,7 +856,7 @@ export class BrowserViews {
     browser.strip.remove(tabId)
     this.origins.cancelTab(sessionId, tabId)
     this.syncThrottling(browser)
-    this.disableBrowserAnnotate(browser)
+    if (!wasAway) this.disableBrowserAnnotate(browser)
     if (wasAgent && browser.strip.agent === null) {
       this.deps.agentTabClosed?.(sessionId)
     }
@@ -921,6 +867,7 @@ export class BrowserViews {
   }
 
   setBounds(sessionId: string, bounds: BrowserBounds | null): void {
+    if (this.isGone(sessionId)) return
     // Ignore transient pre-frame degenerate strips so they never mark the browser framed, poison
     // `lastBounds`, or freeze an agent tab at an extreme aspect ratio; once framed, hide only the
     // page view while its slot is too small so it cannot cover chrome such as the find bar.
@@ -946,11 +893,11 @@ export class BrowserViews {
     browser.framed = true
     browser.pageFrameHidden = false
     this.lastBounds = bounds
-    const visible = this.visibleWindow(sessionId)
-    const movedSessions = visible
+    const visible = this.windowOfPane(browser)
+    const movedPanes = visible
       ? this.reattachToWindow(visible, browser, { deferBrowser: browser })
       : null
-    const moved = Boolean(movedSessions && movedSessions.size > 0)
+    const moved = Boolean(movedPanes && movedPanes.size > 0)
     for (const tab of this.tabsOf(browser)) {
       // Lock the first real pane width floor for an agent turn that started before the pane mounted,
       // clearing any stale pre-frame lock so the tab recovers cleanly once settled.
@@ -961,13 +908,7 @@ export class BrowserViews {
     if (first || wasHidden || moved) {
       this.present(browser)
       this.syncOverlay()
-      if (movedSessions) {
-        for (const id of movedSessions) {
-          if (id === browser.sessionId) continue
-          const movedBrowser = this.browsers.get(id)
-          if (movedBrowser) this.emit(movedBrowser)
-        }
-      }
+      for (const pane of movedPanes ?? []) if (pane !== browser) this.emit(pane)
     }
     const selectedAfter = this.selectedTab(browser)
     const viewportAfter = selectedAfter ? this.viewportOf(selectedAfter) : null
@@ -978,12 +919,14 @@ export class BrowserViews {
 
   /** A divider drag that moves or resizes the page started or ended. */
   setResizing(resizing: boolean): void {
-    this.overlay.setResizing(resizing)
+    this.resizing = resizing
+    for (const { overlay } of this.seats.values()) overlay.setResizing(resizing)
   }
 
   /** The user's own navigation, in the selected tab, or a new one when the browser has none. */
   navigate(sessionId: string, url: string): void {
     if (!isHttp(url)) throw new Error('A browser page opens an http or https address only')
+    if (this.isGone(sessionId)) return
     const browser = this.browser(sessionId)
     const tab = this.selectedTab(browser) ?? this.addTab(browser, { select: true, agent: false })
     this.open(tab, url)
@@ -992,10 +935,13 @@ export class BrowserViews {
   /**
    * Opens a link from the session UI in the session's browser: selects an already-open tab on the
    * same URL without reloading it, else reuses a blank selected user tab, else opens a new tab
-   * (falling back to navigating an existing tab when the session is at `MAX_SESSION_TABS`).
+   * (falling back to navigating an existing tab when the session is at `MAX_SESSION_TABS`). A tab
+   * in a window of its own that shows the page comes forward there, which this answers true.
    */
-  openLink(sessionId: string, url: string): void {
+  openLink(paneKey: string, url: string): boolean {
     if (!isHttp(url)) throw new Error('A browser page opens an http or https address only')
+    if (this.isGone(paneKey)) return false
+    const sessionId = this.browsers.get(paneKey)?.sessionId ?? paneKey
     const browser = this.browser(sessionId)
     const target = canonicalBrowserUrl(url)
     const selected = this.selectedTab(browser)
@@ -1003,9 +949,14 @@ export class BrowserViews {
       target !== null
         ? selected && canonicalBrowserUrl(this.urlOf(selected)) === target
           ? selected
-          : (this.tabsOf(browser).find((tab) => canonicalBrowserUrl(this.urlOf(tab)) === target) ??
-            null)
+          : (this.everyTabOf(browser).find(
+              (tab) => canonicalBrowserUrl(this.urlOf(tab)) === target,
+            ) ?? null)
         : null
+    if (match && browser.strip.isAway(match.id)) {
+      this.deps.showTabWindow?.(match.id)
+      return true
+    }
     if (match) {
       if (browser.strip.select(match.id)) {
         this.cancelFreeze(browser)
@@ -1015,18 +966,18 @@ export class BrowserViews {
         this.emit(browser)
         this.syncOverlay()
       }
-      return
+      return false
     }
     if (this.isReusableBlankTab(browser, selected)) {
       this.open(selected, url)
-      return
+      return false
     }
     if (browser.strip.size >= MAX_SESSION_TABS) {
       const fallback =
         selected && !this.holdsInput(selected)
           ? selected
           : (this.tabsOf(browser).findLast((tab) => !this.holdsInput(tab)) ?? selected)
-      if (!fallback) return
+      if (!fallback) return false
       if (browser.strip.select(fallback.id)) {
         this.cancelFreeze(browser)
         this.syncThrottling(browser)
@@ -1035,7 +986,7 @@ export class BrowserViews {
       }
       this.open(fallback, url)
       this.syncOverlay()
-      return
+      return false
     }
     this.cancelFreeze(browser)
     this.disableBrowserAnnotate(browser)
@@ -1044,11 +995,22 @@ export class BrowserViews {
     this.present(browser)
     this.open(tab, url)
     this.syncOverlay()
+    return false
   }
 
   /** The tab the agent's calls act on, which it keeps from then on; null when there is none. */
   agentTab(sessionId: string): string | null {
     return this.browsers.get(sessionId)?.strip.agentTarget() ?? null
+  }
+
+  hasTab(tabId: string): boolean {
+    return this.tabs.has(tabId)
+  }
+
+  /** Whether the tab the agent uses is in a window of its own, so the panel need not open for it. */
+  agentIsAway(sessionId: string): boolean {
+    const strip = this.browsers.get(sessionId)?.strip
+    return strip?.agent != null && strip.isAway(strip.agent)
   }
 
   /** A tab's web contents, or null when it has none now. */
@@ -1070,10 +1032,10 @@ export class BrowserViews {
    * behind the pane; once idle they throttle as any background page does.
    */
   setDriving(sessionId: string, driving: boolean): void {
-    const browser = this.browsers.get(sessionId)
-    if (!browser) return
-    browser.driving = driving
-    this.syncThrottling(browser)
+    for (const browser of this.panesOf(sessionId)) {
+      browser.driving = driving
+      this.syncThrottling(browser)
+    }
   }
 
   /** 判断当前是否存在或可按需创建承载内置浏览器的宿主窗口 */
@@ -1083,21 +1045,30 @@ export class BrowserViews {
     )
   }
 
-  /** 返回承载该会话的可见窗口：会话自己的独立窗口，否则为主窗口 */
-  private visibleWindow(sessionId?: string): BrowserWindow | null {
-    const window = this.deps.window(sessionId)
+  /** The window that shows a session's pages or a tab's own, else the main one. */
+  private visibleWindow(sessionId?: string, tabId?: string): BrowserWindow | null {
+    const window = this.deps.window(sessionId, tabId)
     return window !== null && !window.isDestroyed() ? window : null
   }
 
-  /** Whether `window` can show a session's pages: the main window, or one session's own. */
-  private isHost(window: BrowserWindow): boolean {
-    const shows = (sessionId?: string) => this.visibleWindow(sessionId) === window
-    return shows() || [...this.browsers.keys()].some(shows)
+  private windowOfPane({ sessionId, own }: Browser): BrowserWindow | null {
+    return own === null ? this.visibleWindow(sessionId) : this.visibleWindow(sessionId, own)
   }
 
-  /** Whether a session shows in another window than `window`. */
-  private isElsewhere(sessionId: string, window: BrowserWindow): boolean {
-    const own = this.visibleWindow(sessionId)
+  private windowOf(tab: Tab): BrowserWindow | null {
+    const pane = this.paneOf(tab)
+    return pane ? this.windowOfPane(pane) : this.visibleWindow(tab.sessionId)
+  }
+
+  /** Whether `window` can show pages: the main window, or one session's or tab's own. */
+  private isHost(window: BrowserWindow): boolean {
+    if (this.visibleWindow() === window) return true
+    return [...this.browsers.values()].some((pane) => this.windowOfPane(pane) === window)
+  }
+
+  /** Whether a tab shows in another window than `window`. */
+  private isElsewhere(tab: Tab, window: BrowserWindow): boolean {
+    const own = this.windowOf(tab)
     return own !== null && own !== window
   }
 
@@ -1132,8 +1103,8 @@ export class BrowserViews {
   }
 
   /** 优先返回可见桌面主窗口，无可见窗口时按需回退到隐藏宿主窗口 */
-  private resolveHostWindow(createIfMissing: boolean, sessionId: string): BrowserWindow | null {
-    const visible = this.visibleWindow(sessionId)
+  private resolveHostWindow(createIfMissing: boolean, tab: Tab): BrowserWindow | null {
+    const visible = this.windowOf(tab)
     if (visible) return visible
     const hidden = this.liveHiddenWindow()
     if (hidden) return hidden
@@ -1205,14 +1176,14 @@ export class BrowserViews {
   /**
    * Re-attaches views belonging to `browser` (when given) and any views parked on
    * `hiddenHostWindow` or a destroyed/unattached host onto `window`, then reclaims an idle
-   * `hiddenHostWindow`. Returns the session IDs whose views moved.
+   * `hiddenHostWindow`. Returns the panes whose views moved.
    */
   private reattachToWindow(
     window: BrowserWindow,
     browser?: Browser,
     options?: { deferBrowser?: Browser },
-  ): Set<string> {
-    const affected = new Set<string>()
+  ): Set<Browser> {
+    const affected = new Set<Browser>()
     if (window.isDestroyed()) return affected
     const hidden = this.liveHiddenWindow()
     const targets = new Set<Tab>()
@@ -1227,7 +1198,7 @@ export class BrowserViews {
       }
     }
     for (const tab of this.tabs.values()) {
-      if (this.isElsewhere(tab.sessionId, window)) continue
+      if (this.isElsewhere(tab, window)) continue
       const pageStale =
         tab.view !== null &&
         ((hidden !== null && hidden !== window && tab.hostWindow === hidden) ||
@@ -1248,11 +1219,9 @@ export class BrowserViews {
     this.syncHostFocus(window)
     this.preservingHostFocus(window, () => {
       for (const tab of targets) {
-        const deferVisibility =
-          options?.deferBrowser !== undefined && tab.sessionId === options.deferBrowser.sessionId
-        if (this.attachTabToWindow(tab, window, { deferVisibility })) {
-          affected.add(tab.sessionId)
-        }
+        const pane = this.paneOf(tab)
+        const deferVisibility = options?.deferBrowser !== undefined && pane === options.deferBrowser
+        if (this.attachTabToWindow(tab, window, { deferVisibility }) && pane) affected.add(pane)
       }
     })
     this.reclaimHiddenWindowIfIdle()
@@ -1265,16 +1234,13 @@ export class BrowserViews {
    * reclaiming an idle `hiddenHostWindow`.
    */
   reattachVisibleWindow(sessionId?: string): boolean {
-    const window = this.visibleWindow()
-    if (!window) return false
     const browser = sessionId !== undefined ? this.browsers.get(sessionId) : undefined
-    const movedSessions = this.reattachToWindow(window, browser)
-    if (movedSessions.size === 0) return false
+    const window = browser ? this.windowOfPane(browser) : this.visibleWindow()
+    if (!window) return false
+    const movedPanes = this.reattachToWindow(window, browser)
+    if (movedPanes.size === 0) return false
     this.syncOverlay()
-    for (const id of movedSessions) {
-      const movedBrowser = this.browsers.get(id)
-      if (movedBrowser) this.emit(movedBrowser)
-    }
+    for (const pane of movedPanes) this.emit(pane)
     return true
   }
 
@@ -1301,7 +1267,7 @@ export class BrowserViews {
     let moved = false
     this.preservingHostFocus(window, () => {
       for (const tab of this.tabs.values()) {
-        if (this.isElsewhere(tab.sessionId, window)) continue
+        if (this.isElsewhere(tab, window)) continue
         if (this.attachTabToWindow(tab, window)) moved = true
       }
     })
@@ -1378,7 +1344,14 @@ export class BrowserViews {
     this.hostFocus.delete(closedWindow)
     const hidden = this.liveHiddenWindow()
     for (const [sessionId, browser] of [...this.browsers]) {
-      if (this.isElsewhere(sessionId, closedWindow)) continue
+      // A tab's own pane goes with its window, or with its session below.
+      if (browser.own !== null) continue
+      const own = this.windowOfPane(browser)
+      if (own !== null && own !== closedWindow) continue
+      if (browser.strip.tabs.some((tab) => browser.strip.isAway(tab.id))) {
+        this.leaveToOwnWindows(browser)
+        continue
+      }
       const keptInHidden =
         hidden !== null &&
         this.tabsOf(browser).some((tab) => tab.view !== null && tab.hostWindow === hidden)
@@ -1403,6 +1376,27 @@ export class BrowserViews {
     this.syncOverlay()
     this.reclaimHiddenWindowIfIdle()
     this.scheduleIdleRelease()
+  }
+
+  /** Ends the tabs of a session's pane whose window closed, and keeps those in windows of their own. */
+  private leaveToOwnWindows(browser: Browser): void {
+    const hadAgent = browser.strip.agent !== null
+    const hidden = this.liveHiddenWindow()
+    for (const tab of this.tabsOf(browser)) {
+      if (tab.view && hidden && tab.hostWindow === hidden) continue
+      this.dropTab(tab)
+      browser.strip.remove(tab.id)
+      this.origins.cancelTab(browser.sessionId, tab.id)
+    }
+    browser.shown = false
+    browser.framed = false
+    browser.pageFrameHidden = false
+    browser.frozen = false
+    browser.devtoolsFrozen = false
+    this.cancelFreeze(browser)
+    browser.devtoolsBounds = null
+    if (hadAgent && browser.strip.agent === null) this.deps.agentTabClosed?.(browser.sessionId)
+    this.emit(browser)
   }
 
   /**
@@ -1458,7 +1452,7 @@ export class BrowserViews {
       // With no tab of its own, the agent opens one.
       id = strip.agent
     } else {
-      id = strip.agent ?? strip.selected
+      id = strip.agent ?? strip.inView
     }
     if (id === null || strip.usable(id)) return null
     const tab = this.tabs.get(id)
@@ -1623,7 +1617,7 @@ export class BrowserViews {
     // Hidden views (sidebar closed, another tab/session shown, frozen, or hidden window) do not
     // pump compositor frames on macOS Chromium unless a frame subscription holds a capturer ref.
     let releaseFrames: (() => void) | null = null
-    if (!this.isShown(tab) || !this.isWindowVisible(tab.sessionId)) {
+    if (!this.isShown(tab) || !this.isWindowVisible(tab)) {
       releaseFrames = this.subscribeFrames(tab)
       this.invalidateTab(tab)
     }
@@ -1734,7 +1728,7 @@ export class BrowserViews {
     const browser = this.browsers.get(sessionId)
     if (!browser) return { tabs: [], current: null, selected: null }
     return {
-      tabs: this.tabsOf(browser).map((tab) => ({
+      tabs: this.everyTabOf(browser).map((tab) => ({
         id: tab.id,
         url: this.urlOf(tab),
         title: tab.lastTitle,
@@ -1782,6 +1776,7 @@ export class BrowserViews {
     this.syncDesktopFreeze(browser)
     this.present(browser)
     this.emit(browser)
+    if (browser.strip.isAway(tabId)) this.emitTab(tab)
     this.syncOverlay()
     if (tab.dialog && this.shouldAutoHandleDialog(tab)) {
       this.dismissPendingDialog(tab, { acceptBeforeUnload: true, notifyAgent: true, emit: true })
@@ -1955,7 +1950,7 @@ export class BrowserViews {
       return 'closed'
     }
     if (mode === 'docked') {
-      const hostWindow = this.resolveHostWindow(false, tab.sessionId)
+      const hostWindow = this.resolveHostWindow(false, tab)
       if (!hostWindow || hostWindow.isDestroyed()) return tab.devtoolsMode
       if (tab.devtoolsMode === 'docked' && tab.devtoolsView) {
         if (tab.devtoolsHostWindow !== hostWindow) {
@@ -2031,9 +2026,9 @@ export class BrowserViews {
     for (const tab of this.tabs.values()) {
       if (tab.view?.webContents === focused || tab.devtoolsView?.webContents === focused) {
         const next = tab.devtoolsMode === 'closed' ? 'docked' : 'closed'
-        const browser = this.browsers.get(tab.sessionId)
-        if (browser && browser.strip.selected === tab.id) {
-          this.setDevTools(tab.sessionId, next)
+        const browser = this.paneOf(tab)
+        if (browser && this.shownIn(browser) === tab.id) {
+          this.setDevTools(this.keyOf(tab), next)
         } else if (next === 'closed') {
           this.closeDevToolsForTab(tab)
         }
@@ -2062,7 +2057,7 @@ export class BrowserViews {
     browser.devtoolsBounds = bounds
     const selected = this.selectedTab(browser)
     if (selected && selected.devtoolsMode === 'docked') {
-      const visible = this.visibleWindow(sessionId)
+      const visible = this.windowOfPane(browser)
       if (visible && selected.devtoolsView && selected.devtoolsHostWindow !== visible) {
         this.reparentDevToolsToWindow(selected, visible)
         this.reclaimHiddenWindowIfIdle()
@@ -2139,7 +2134,7 @@ export class BrowserViews {
         tab.devtoolsMode === 'docked' && tab.devtoolsView?.webContents === focused
       if (!matchesPage && !matchesDockedDevTools) continue
       if (tab.hostWindow !== null && tab.hostWindow !== window) continue
-      if (this.holdsInput(tab) || !this.paneControl(tab.sessionId)) return true
+      if (this.holdsInput(tab) || !this.paneControl(this.keyOf(tab))) return true
       const history = tab.view?.webContents.navigationHistory
       if (direction === 'back') {
         if (history?.canGoBack()) {
@@ -2170,6 +2165,7 @@ export class BrowserViews {
     if (tab.loading && !contents.isLoading()) {
       tab.loading = false
       this.emitTab(tab)
+      this.scheduleIdleRelease()
     }
   }
 
@@ -2307,8 +2303,8 @@ export class BrowserViews {
         browser.frozen = false
         browser.frozenStill = null
         this.syncThrottling(browser)
-        this.syncHostFocus(this.visibleWindow(browser.sessionId))
-        this.preservingHostFocus(this.visibleWindow(browser.sessionId), () => {
+        this.syncHostFocus(this.windowOfPane(browser))
+        this.preservingHostFocus(this.windowOfPane(browser), () => {
           this.present(browser)
           this.syncOverlay()
         })
@@ -2406,8 +2402,8 @@ export class BrowserViews {
         browser.devtoolsFrozen = false
         browser.devtoolsFrozenStill = null
         this.syncThrottling(browser)
-        this.syncHostFocus(this.visibleWindow(browser.sessionId))
-        this.preservingHostFocus(this.visibleWindow(browser.sessionId), () => {
+        this.syncHostFocus(this.windowOfPane(browser))
+        this.preservingHostFocus(this.windowOfPane(browser), () => {
           this.present(browser)
         })
       },
@@ -2521,7 +2517,7 @@ export class BrowserViews {
     browser.frozen = false
     browser.devtoolsFrozen = false
     this.cancelFreeze(browser)
-    for (const tab of this.tabsOf(browser)) this.dropTab(tab)
+    for (const tab of this.everyTabOf(browser)) this.dropTab(tab)
     browser.strip.clear()
     this.origins.close(sessionId)
     this.browsers.delete(sessionId)
@@ -2534,7 +2530,7 @@ export class BrowserViews {
   closeAll(): void {
     this.clearIdleReleaseTimer()
     for (const [sessionId, browser] of [...this.browsers]) {
-      this.removeBrowser(sessionId, browser, false)
+      if (browser.own === null) this.removeBrowser(sessionId, browser, false)
     }
     this.syncOverlay()
     this.disposeHiddenWindow()
@@ -2556,7 +2552,7 @@ export class BrowserViews {
   setSessions(sessionIds: readonly string[]): void {
     const live = new Set(sessionIds)
     for (const [sessionId, browser] of [...this.browsers]) {
-      if (live.has(sessionId)) continue
+      if (browser.own !== null || live.has(sessionId)) continue
       this.removeBrowser(sessionId, browser, false)
     }
     this.syncOverlay()
@@ -2602,29 +2598,38 @@ export class BrowserViews {
   private browser(sessionId: string): Browser {
     let browser = this.browsers.get(sessionId)
     if (!browser) {
-      browser = {
-        sessionId,
-        strip: new TabStrip(),
-        bounds: DEFAULT_BOUNDS,
-        framed: false,
-        pageFrameHidden: false,
-        shown: false,
-        frozen: false,
-        driving: false,
-        freezeOp: 0,
-        frozenStill: null,
-        abortThaw: null,
-        agent: null,
-        readOnly: false,
-        devtoolsFreezeOp: 0,
-        devtoolsFrozen: false,
-        devtoolsFrozenStill: null,
-        abortDevToolsThaw: null,
-        devtoolsBounds: null,
-      }
+      browser = newPane(sessionId, new TabStrip(), null)
       this.browsers.set(sessionId, browser)
     }
     return browser
+  }
+
+  /** Whether `key` names a tab's own pane that is gone, as its window learns a moment later. */
+  private isGone(key: string): boolean {
+    return key.includes(PANE_MARK) && !this.browsers.has(key)
+  }
+
+  /** The name of the pane a tab shows in. */
+  private keyOf(tab: Tab): string {
+    const away = this.browsers.get(tab.sessionId)?.strip.isAway(tab.id) === true
+    return browserPaneKey(tab.sessionId, away ? tab.id : null)
+  }
+
+  /** The pane a tab shows in: its own while it has a window to itself, else its session's. */
+  private paneOf(tab: Tab): Browser | undefined {
+    return (
+      this.browsers.get(browserPaneKey(tab.sessionId, tab.id)) ?? this.browsers.get(tab.sessionId)
+    )
+  }
+
+  /** The session's pane and those of its tabs in windows of their own. */
+  private panesOf(sessionId: string): Browser[] {
+    return [...this.browsers.values()].filter((pane) => pane.sessionId === sessionId)
+  }
+
+  /** The tab a pane shows while it is open. */
+  private shownIn(browser: Browser): string | null {
+    return browser.own ?? browser.strip.selected
   }
 
   /** 中断当前挂起的解冻等待回调（不改动 freezeOp）。 */
@@ -2665,21 +2670,29 @@ export class BrowserViews {
   private syncThrottling(browser: Browser): void {
     const driving =
       browser.driving || (this.deps.control?.(browser.sessionId) ?? IDLE_CONTROL).kind !== 'idle'
-    const selectedId = browser.strip.selected
+    const selectedId = this.shownIn(browser)
     for (const tab of this.tabsOf(browser)) {
       const keepWarm = driving || (browser.shown && browser.frozen && tab.id === selectedId)
       this.contentsOf(tab)?.setBackgroundThrottling(!keepWarm)
+      keepTree(this.contentsOf(tab), driving)
       const keepDevToolsWarm = browser.shown && browser.devtoolsFrozen && tab.id === selectedId
       this.devtoolsContentsOf(tab)?.setBackgroundThrottling(!keepDevToolsWarm)
     }
   }
 
+  /** The tabs a pane may show: one alone, or those of its session that have no window of their own. */
   private tabsOf(browser: Browser): Tab[] {
+    if (browser.own !== null) return this.tabs.get(browser.own) ? [this.tabs.get(browser.own)!] : []
+    return this.everyTabOf(browser).filter((tab) => !browser.strip.isAway(tab.id))
+  }
+
+  /** Every tab of the pane's session, wherever it shows. */
+  private everyTabOf(browser: Browser): Tab[] {
     return browser.strip.tabs.flatMap((entry) => this.tabs.get(entry.id) ?? [])
   }
 
   private selectedTab(browser: Browser): Tab | null {
-    const id = browser.strip.selected
+    const id = this.shownIn(browser)
     return id ? (this.tabs.get(id) ?? null) : null
   }
 
@@ -2694,9 +2707,7 @@ export class BrowserViews {
   }
 
   private isTabAlive(tab: Tab): boolean {
-    return (
-      this.tabs.get(tab.id) === tab && Boolean(this.browsers.get(tab.sessionId)?.strip.has(tab.id))
-    )
+    return this.tabs.get(tab.id) === tab && Boolean(this.paneOf(tab)?.strip.has(tab.id))
   }
 
   private contentsOf(tab: Tab | null | undefined): WebContents | null {
@@ -2719,53 +2730,7 @@ export class BrowserViews {
     browser: Browser,
     how: { select: boolean; agent: boolean; after?: string; opener?: string },
   ): Tab {
-    const tab: Tab = {
-      id: `t${nextTab++}`,
-      sessionId: browser.sessionId,
-      view: null,
-      hostWindow: null,
-      lastUrl: null,
-      lastTitle: null,
-      notice: null,
-      pendingCertError: null,
-      lastShown: Date.now(),
-      shown: false,
-      loading: false,
-      released: false,
-      pending: null,
-      asking: false,
-      restartWait: null,
-      used: how.agent,
-      choice: how.agent ? { kind: 'desktop' } : { kind: 'fit' },
-      frozenDesktopWidth: null,
-      told: null,
-      sizing: null,
-      pinchMax: null,
-      pinchHeld: false,
-      pinching: null,
-      pinched: 'no',
-      everPinched: false,
-      frameSubscribers: new Set(),
-      devtoolsFrameSubscribers: new Set(),
-      annotating: false,
-      annotateToken: null,
-      annotateContextId: null,
-      annotateOp: 0,
-      lastUserInputAt: 0,
-      focusRestoreTimer: null,
-      findActive: false,
-      devtoolsMode: 'closed',
-      devtoolsView: null,
-      devtoolsWindow: null,
-      devtoolsHostWindow: null,
-      devtoolsShown: false,
-      dialog: null,
-      closing: false,
-      consoleErrors: [],
-      consoleErrorSeq: 0,
-      consoleErrorFlushTimer: null,
-      activeUploads: new Set(),
-    }
+    const tab = newTab(browser.sessionId, how.agent)
     this.tabs.set(tab.id, tab)
     browser.strip.add(tab.id, how)
     return tab
@@ -2778,6 +2743,17 @@ export class BrowserViews {
     this.endNavigation(tab, { ok: false, error: 'The page closed.' })
     this.destroy(tab)
     this.tabs.delete(tab.id)
+    this.dropPane(tab)
+  }
+
+  /** Lets a tab's own pane go with the tab, and its window. */
+  private dropPane(tab: Tab): void {
+    const key = browserPaneKey(tab.sessionId, tab.id)
+    const pane = this.browsers.get(key)
+    if (!pane) return
+    this.cancelFreeze(pane)
+    this.browsers.delete(key)
+    this.deps.tabGone?.(tab.id)
   }
 
   /**
@@ -2785,9 +2761,9 @@ export class BrowserViews {
    * other; a released tab coming into view loads again.
    */
   private present(browser: Browser): void {
-    const selected = browser.strip.selected
-    const window = this.visibleWindow(browser.sessionId)
-    const movedSessions = window
+    const selected = this.shownIn(browser)
+    const window = this.windowOfPane(browser)
+    const movedPanes = window
       ? this.reattachToWindow(window, browser.shown ? browser : undefined, {
           deferBrowser: browser,
         })
@@ -2837,13 +2813,9 @@ export class BrowserViews {
         this.setDevToolsVisible(shownDevToolsTab, true)
       }
     })
-    if (movedSessions && movedSessions.size > 0) {
+    if (movedPanes && movedPanes.size > 0) {
       this.syncOverlay()
-      for (const id of movedSessions) {
-        if (id === browser.sessionId) continue
-        const movedBrowser = this.browsers.get(id)
-        if (movedBrowser) this.emit(movedBrowser)
-      }
+      for (const pane of movedPanes) if (pane !== browser) this.emit(pane)
     }
     this.scheduleIdleRelease()
   }
@@ -2927,7 +2899,8 @@ export class BrowserViews {
     // Chromium reports the held-up navigation as finished; it settles when the answer comes.
     tab.loading = false
     this.originWaiters(tab.sessionId, true)
-    void this.origins.ask(tab.sessionId, origin, tab.id).then((decision) => {
+    const answer = this.origins.ask(tab.sessionId, origin, tab.id)
+    void answer.then((decision) => {
       tab.asking = false
       if (pendingNav) this.navReplay.endOriginPrompt(tab.id, pendingNav)
       this.originWaiters(tab.sessionId, false)
@@ -2966,6 +2939,8 @@ export class BrowserViews {
       })
       this.emitTab(tab)
     })
+    // Once the above has dealt with the answer, only a load it let through may keep the tab.
+    void answer.finally(() => this.scheduleIdleRelease())
   }
 
   /**
@@ -2991,10 +2966,10 @@ export class BrowserViews {
     const restart = (): void => {
       if (done) return
       clearTimeout(timer)
-      timer = setTimeout(
-        () => finish({ ok: false, error: 'Navigation timed out' }),
-        NAVIGATION_TIMEOUT_MS,
-      )
+      timer = setTimeout(() => {
+        finish({ ok: false, error: 'Navigation timed out' })
+        this.scheduleIdleRelease()
+      }, NAVIGATION_TIMEOUT_MS)
     }
     restart()
     tab.pending = finish
@@ -3044,9 +3019,9 @@ export class BrowserViews {
     const hadView = tab.view !== null
     const view = tab.view ?? this.create(tab)
     if (hadView) {
-      const visible = this.visibleWindow(tab.sessionId)
+      const visible = this.windowOf(tab)
       if (visible && tab.hostWindow !== visible) {
-        const moved = this.reattachToWindow(visible, this.browsers.get(tab.sessionId))
+        const moved = this.reattachToWindow(visible, this.paneOf(tab))
         if (moved.size > 0) this.syncOverlay()
       }
     }
@@ -3069,8 +3044,8 @@ export class BrowserViews {
 
   /** Whether the pane shows this tab now. */
   private isShown(tab: Tab): boolean {
-    const browser = this.browsers.get(tab.sessionId)
-    const hostWindow = tab.hostWindow ?? this.visibleWindow(tab.sessionId)
+    const browser = this.paneOf(tab)
+    const hostWindow = tab.hostWindow ?? this.windowOf(tab)
     return (
       !!browser &&
       browser.shown &&
@@ -3078,13 +3053,13 @@ export class BrowserViews {
       browser.framed &&
       !browser.pageFrameHidden &&
       !(hostWindow && this.htmlFullscreenWindows.has(hostWindow)) &&
-      browser.strip.selected === tab.id
+      this.shownIn(browser) === tab.id
     )
   }
 
   /** Makes the tab's page, adopting a popup's contents that Chromium made for `window.open`. */
   private create(tab: Tab, adopt?: WebContents): WebContentsView {
-    const window = this.resolveHostWindow(true, tab.sessionId)
+    const window = this.resolveHostWindow(true, tab)
     if (!window || window.isDestroyed()) throw new NoBrowserWindowError()
     this.releaseFor(tab)
     const view = adopt
@@ -3110,7 +3085,7 @@ export class BrowserViews {
     this.size(tab)
     this.deps.created?.(tab.id, view.webContents)
     this.syncOverlay()
-    const browser = this.browsers.get(tab.sessionId)
+    const browser = this.paneOf(tab)
     if (browser) {
       this.syncThrottling(browser)
     } else {
@@ -3134,12 +3109,11 @@ export class BrowserViews {
   /** Collects live/keep state for every tab, protecting visible, agent, busy, and uploading tabs. */
   private collectLiveTabs(making?: Tab): LiveTab[] {
     return [...this.tabs.values()].map((tab) => {
-      const browser = this.browsers.get(tab.sessionId)
-      const onScreen = !!browser?.shown && browser.strip.selected === tab.id
+      const browser = this.paneOf(tab)
+      const onScreen = !!browser?.shown && this.shownIn(browser) === tab.id
       const controlActive = (this.deps.control?.(tab.sessionId) ?? IDLE_CONTROL).kind !== 'idle'
       const agentInTurn = browser?.strip.agent === tab.id && (controlActive || !!browser?.driving)
       const busy =
-        tab.loading ||
         tab.asking ||
         tab.pending !== null ||
         tab.dialog !== null ||
@@ -3151,6 +3125,7 @@ export class BrowserViews {
         live: tab.view !== null,
         lastShown: tab.lastShown,
         keep: tab === making || onScreen || agentInTurn || busy,
+        loadAliveAt: tab.loading ? tab.loadAliveAt() : null,
       }
     })
   }
@@ -3232,13 +3207,14 @@ export class BrowserViews {
     view.setBounds({ x, y, width, height })
     view.setBorderRadius(radius)
     this.size(tab)
-    const at = this.overlayParent(tab)
-    if (at && this.overlayTab === tab.id) this.overlay.move(at)
+    const seat = this.seatOver(tab)
+    const at = seat && this.overlayParent(tab)
+    if (at) seat.overlay.move(at)
   }
 
   /** The pane frame used to lay out `tab`: its browser's real frame once reported, else the last known frame. */
   private frameFor(tab: Tab): BrowserBounds {
-    const browser = this.browsers.get(tab.sessionId)
+    const browser = this.paneOf(tab)
     if (browser?.framed && isUsableBrowserFrame(browser.bounds)) return browser.bounds
     if (this.lastBounds && isUsableBrowserFrame(this.lastBounds)) return this.lastBounds
     return DEFAULT_BOUNDS
@@ -3248,13 +3224,13 @@ export class BrowserViews {
   private shouldFreezeDesktop(tab: Tab): boolean {
     if (tab.choice.kind !== 'desktop') return false
     if (!this.agentDrives(tab.sessionId)) return false
-    return this.browsers.get(tab.sessionId)?.strip.agent === tab.id
+    return this.paneOf(tab)?.strip.agent === tab.id
   }
 
   /** Freezes `tab`'s desktop logical width floor once its browser has a usable real frame. */
   private freezeDesktopIfNeeded(tab: Tab): boolean {
     if (!this.shouldFreezeDesktop(tab) || tab.frozenDesktopWidth !== null) return false
-    const browser = this.browsers.get(tab.sessionId)
+    const browser = this.paneOf(tab)
     if (!browser?.framed || !isUsableBrowserFrame(browser.bounds)) return false
     tab.frozenDesktopWidth = desktopViewportFor(browser.bounds).width
     return true
@@ -3301,10 +3277,10 @@ export class BrowserViews {
     // a visible host window; keep CDP metrics active while unframed or hidden so Windows never
     // collapses the viewport to 0x0, and while width-locked mid-turn.
     if (viewport.name === 'desktop' && scale === 1 && tab.frozenDesktopWidth === null) {
-      const browser = this.browsers.get(tab.sessionId)
+      const browser = this.paneOf(tab)
       const onVisibleWindow =
-        this.isWindowVisible(tab.sessionId) &&
-        (tab.hostWindow === null || tab.hostWindow === this.visibleWindow(tab.sessionId))
+        this.isWindowVisible(tab) &&
+        (tab.hostWindow === null || tab.hostWindow === this.windowOf(tab))
       if (browser?.framed && this.isShown(tab) && onVisibleWindow) return false
     }
     return true
@@ -3488,9 +3464,9 @@ export class BrowserViews {
   }
 
   /** Whether the host window can currently present native browser views. */
-  private isWindowVisible(sessionId: string): boolean {
-    const window = this.deps.window(sessionId)
-    if (!window || window.isDestroyed()) return false
+  private isWindowVisible(tab: Tab): boolean {
+    const window = this.windowOf(tab)
+    if (!window) return false
     if (typeof window.isVisible === 'function' && !window.isVisible()) return false
     if (typeof window.isMinimized === 'function' && window.isMinimized()) return false
     return true
@@ -3601,32 +3577,31 @@ export class BrowserViews {
 
   /** Has the tab's overlay draw a still of its page over it, while the overlay covers the page. */
   private async coverPage(tab: Tab): Promise<boolean> {
+    const seat = this.seatOver(tab)
+    if (!seat) return false
     const reuse = (): boolean => {
-      if (!this.cover) return false
-      if (this.cover.tabId === tab.id) {
-        this.cover.uses += 1
-        return true
-      }
-      return false
+      if (seat.cover?.tabId !== tab.id) return false
+      seat.cover.uses += 1
+      return true
     }
     const contents = this.contentsOf(tab)
     if (reuse()) return true
-    if (this.cover || !contents || !this.overlay.covers(contents)) return false
+    if (seat.cover || !contents || !seat.overlay.covers(contents)) return false
     const image = await stillOf(contents)
     // The page may have gone, or the overlay left it, while it was captured.
     if (!image || image.isEmpty()) return false
     if (reuse()) return true
-    if (this.cover || this.contentsOf(tab) !== contents || !this.overlay.covers(contents)) {
+    if (seat.cover || this.contentsOf(tab) !== contents || !seat.overlay.covers(contents)) {
       return false
     }
     const still = await encodeNativeImageToDataUrl(image)
     if (reuse()) return true
-    if (this.cover || this.contentsOf(tab) !== contents || !this.overlay.covers(contents)) {
+    if (seat.cover || this.contentsOf(tab) !== contents || !seat.overlay.covers(contents)) {
       return false
     }
-    this.cover = { tabId: tab.id, uses: 1 }
-    await this.overlay.showStill(still)
-    return this.cover?.tabId === tab.id
+    seat.cover = { tabId: tab.id, uses: 1 }
+    await seat.overlay.showStill(still)
+    return this.seatCovering(tab.id) !== null
   }
 
   /**
@@ -3634,10 +3609,11 @@ export class BrowserViews {
    * （优先两帧 `requestAnimationFrame`，加载中退化为帧订阅，受 250ms 超时兜底），避免重复 GPU Readback。
    */
   private async uncover(tab: Tab): Promise<void> {
-    const cover = this.cover
-    if (cover?.tabId !== tab.id) return
+    const seat = this.seatCovering(tab.id)
+    const cover = seat?.cover
+    if (!cover) return
     cover.uses -= 1
-    const left = (): boolean => this.cover !== cover || cover.uses > 0
+    const left = (): boolean => seat.cover !== cover || cover.uses > 0
     if (left()) return
 
     while (tab.sizing && !left()) {
@@ -3693,10 +3669,17 @@ export class BrowserViews {
     if (!left()) this.dropCover(tab.id)
   }
 
+  /** The overlay that draws a still over a tab's page now, or null. */
+  private seatCovering(tabId: string): Seat | null {
+    for (const seat of this.seats.values()) if (seat.cover?.tabId === tabId) return seat
+    return null
+  }
+
   private dropCover(tabId: string): void {
-    if (this.cover?.tabId !== tabId) return
-    this.cover = null
-    this.overlay.dropStill()
+    const seat = this.seatCovering(tabId)
+    if (!seat) return
+    seat.cover = null
+    seat.overlay.dropStill()
   }
 
   private isHostWindowFocused(window: BrowserWindow | null): window is BrowserWindow {
@@ -3787,7 +3770,7 @@ export class BrowserViews {
   private isAgentControlled(tab: Tab): boolean {
     return (
       Boolean(this.deps.isInjecting?.(tab.id)) ||
-      (this.browsers.get(tab.sessionId)?.strip.agent === tab.id && this.agentDrives(tab.sessionId))
+      (this.paneOf(tab)?.strip.agent === tab.id && this.agentDrives(tab.sessionId))
     )
   }
 
@@ -3841,16 +3824,13 @@ export class BrowserViews {
     tab.findActive = false
     tab.pendingCertError = null
     tab.consoleErrors = []
-    if (this.overlayTab === tab.id) {
-      this.overlay.hide()
-      this.overlayTab = null
-    }
+    this.uncoverTab(tab)
     this.dropCover(tab.id)
     tab.frameSubscribers.clear()
     tab.activeUploads.clear()
     this.mediaRange.clearTab(tab.id)
     const view = tab.view
-    const hostWindow = tab.hostWindow ?? this.visibleWindow(tab.sessionId)
+    const hostWindow = tab.hostWindow ?? this.windowOf(tab)
     const keepHostFocus = this.isHostRendererFocused(hostWindow)
     const wasTabFocused = view ? this.isContentsFocused(view.webContents) : false
     tab.view = null
@@ -3891,6 +3871,8 @@ export class BrowserViews {
       return { action: 'deny' }
     }
     const byAgent = this.agentDrives(opener.sessionId)
+    // What the user opens from a page in a window of its own opens beside it.
+    const apart = !byAgent && this.paneOf(opener) !== browser
     const needsAsking = byAgent && url !== '' && this.origins.needsAsking(opener.sessionId, url)
     const loadOptions = loadOptionsForPostBody(details.postBody)
     if (browser.strip.size >= MAX_SESSION_TABS) {
@@ -3902,7 +3884,7 @@ export class BrowserViews {
     }
     const select = byAgent
       ? browser.strip.selected === opener.id
-      : disposition !== 'background-tab' || browser.strip.selected === null
+      : !apart && (disposition !== 'background-tab' || browser.strip.selected === null)
     if (needsAsking) {
       const tab = this.addTab(browser, { after: opener.id, select, agent: true })
       this.create(tab)
@@ -3925,6 +3907,7 @@ export class BrowserViews {
           select,
           agent: byAgent,
         })
+        if (apart) this.setApart(tab)
         if (url !== '' && url !== 'about:blank') tab.lastUrl = url
         tab.loading = true
         // Electron hands the popup's own contents in `options`, though its types leave them out.
@@ -3933,6 +3916,15 @@ export class BrowserViews {
         this.present(browser)
         this.emit(browser)
         this.syncOverlay()
+        if (apart) {
+          // Chromium has the popup's page half made here, so its window waits for it.
+          const { sessionId, id: tabId } = tab
+          const quiet = disposition === 'background-tab'
+          setImmediate(() => {
+            if (!this.tabs.has(tabId)) return
+            this.deps.openTabWindow?.({ sessionId, tabId, beside: opener.id, quiet })
+          })
+        }
         return view.webContents
       },
     }
@@ -3947,6 +3939,7 @@ export class BrowserViews {
     if (!browser || !browser.strip.has(tab.id)) return
     const wasAgent = browser.strip.agent === tab.id
     this.tabs.delete(tab.id)
+    this.dropPane(tab)
     browser.strip.remove(tab.id)
     if (browser.strip.size === 0) {
       this.origins.close(tab.sessionId)
@@ -3966,6 +3959,7 @@ export class BrowserViews {
   private wire(tab: Tab, view: WebContentsView): void {
     const contents = view.webContents
     const emit = () => this.emitTab(tab)
+    tab.loadAliveAt = watchLoad(contents)
     contents.on('did-start-loading', () => {
       this.syncHostFocus(tab.hostWindow)
       tab.loading = true
@@ -4045,14 +4039,17 @@ export class BrowserViews {
     })
     contents.on('found-in-page', (_event, result) => {
       if (tab.view?.webContents !== contents) return
-      this.deps.findResult?.({
-        sessionId: tab.sessionId,
-        tabId: tab.id,
-        requestId: result.requestId,
-        activeMatchOrdinal: result.activeMatchOrdinal,
-        matches: result.matches,
-        finalUpdate: result.finalUpdate,
-      })
+      this.deps.findResult?.(
+        {
+          sessionId: tab.sessionId,
+          tabId: tab.id,
+          requestId: result.requestId,
+          activeMatchOrdinal: result.activeMatchOrdinal,
+          matches: result.matches,
+          finalUpdate: result.finalUpdate,
+        },
+        this.paneOf(tab)?.own ?? null,
+      )
     })
     contents.on('devtools-closed', () => {
       if (tab.view?.webContents !== contents) return
@@ -4101,6 +4098,7 @@ export class BrowserViews {
       emit()
       if (tab.asking) return
       this.endNavigation(tab, { ok: false, error })
+      this.scheduleIdleRelease()
     })
     // A crashed or hung page shows as it was; the pane says so, with Reload.
     const fail = (kind: 'crashed' | 'unresponsive', message: string): void => {
@@ -4109,20 +4107,20 @@ export class BrowserViews {
       tab.loading = false
       emit()
       this.endNavigation(tab, { ok: false, error: message })
-      if (this.browsers.get(tab.sessionId)?.strip.agent === tab.id) {
+      if (this.paneOf(tab)?.strip.agent === tab.id) {
         this.deps.failed?.(tab.sessionId, kind, message)
       }
+      this.scheduleIdleRelease()
     }
     contents.on('render-process-gone', (_event, details) => {
       // A page closed on purpose is gone before its renderer.
       if (tab.view?.webContents !== contents) return
       tab.dialog = null
       tab.activeUploads.clear()
-      const browser = this.browsers.get(tab.sessionId)
-      if (browser && browser.strip.selected === tab.id) this.abortPendingThaw(browser)
+      const browser = this.paneOf(tab)
+      if (browser && this.shownIn(browser) === tab.id) this.abortPendingThaw(browser)
       log.warn(`A page's renderer is gone: ${details.reason} (${details.exitCode})`)
       fail('crashed', 'The page crashed.')
-      this.scheduleIdleRelease()
     })
     contents.on('unresponsive', () => {
       log.warn('A page stopped responding')
@@ -4168,17 +4166,17 @@ export class BrowserViews {
       const key = pageKey(input, process.platform)
       if (key === 'new-tab') {
         event.preventDefault()
-        this.newTabFromKey(tab.sessionId)
+        this.newTabFromKey(tab)
         return
       }
       if (key === 'find') {
         event.preventDefault()
-        this.openFindFromKey(tab.sessionId)
+        this.openFindFromKey(tab)
         return
       }
       if (key === 'devtools') {
         event.preventDefault()
-        this.toggleDevTools(tab.sessionId)
+        this.toggleDevTools(this.keyOf(tab))
         return
       }
       // The overlay takes the keyboard while the agent has the page; a key that still reaches the
@@ -4192,7 +4190,7 @@ export class BrowserViews {
         input.key === 'Escape'
       ) {
         event.preventDefault()
-        this.answerDialog(tab.sessionId, tab.dialog.id, tab.dialog.type === 'alert')
+        this.answerDialog(this.keyOf(tab), tab.dialog.id, tab.dialog.type === 'alert')
         return
       }
       if (
@@ -4221,7 +4219,7 @@ export class BrowserViews {
         event.preventDefault()
         return
       }
-      if (this.appKey(tab.sessionId, input)) {
+      if (this.appKey(tab, input)) {
         event.preventDefault()
         return
       }
@@ -4289,16 +4287,13 @@ export class BrowserViews {
       this.closeDevToolsForTab(tab, false)
       tab.findActive = false
       tab.consoleErrors = []
-      const browser = this.browsers.get(tab.sessionId)
-      if (browser && browser.strip.selected === tab.id) this.cancelFreeze(browser)
-      const hostWindow = tab.hostWindow ?? this.visibleWindow(tab.sessionId)
+      const browser = this.paneOf(tab)
+      if (browser && this.shownIn(browser) === tab.id) this.cancelFreeze(browser)
+      const hostWindow = tab.hostWindow ?? this.windowOf(tab)
       const keepHostFocus = this.isHostRendererFocused(hostWindow)
       const wasTabFocused = this.isContentsFocused(contents)
       if (hostWindow && !hostWindow.isDestroyed()) hostWindow.contentView.removeChildView(view)
-      if (this.overlayTab === tab.id) {
-        this.overlay.hide()
-        this.overlayTab = null
-      }
+      this.uncoverTab(tab)
       this.dropCover(tab.id)
       tab.frameSubscribers.clear()
       tab.activeUploads.clear()
@@ -4322,14 +4317,15 @@ export class BrowserViews {
   }
 
   /** Mod+T typed in a page or its overlay: a new tab, whose address field takes the keys. */
-  private newTabFromKey(sessionId: string): void {
-    if (this.newTab(sessionId) === null) return
-    liveContents(this.deps.window(sessionId))?.focus()
+  private newTabFromKey(tab: Tab): void {
+    if (this.newTab(this.keyOf(tab)) === null) return
+    // One beside a tab's own window has a window of its own, which takes the focus.
+    if (this.paneOf(tab)?.own == null) liveContents(this.windowOf(tab))?.focus()
   }
 
   /** Mod+F typed in a page or its overlay: return focus to the window and open the find bar. */
-  private openFindFromKey(sessionId: string): void {
-    const contents = liveContents(this.deps.window(sessionId))
+  private openFindFromKey(tab: Tab): void {
+    const contents = liveContents(this.windowOf(tab))
     if (!contents) return
     contents.focus()
     sendEvent(contents, 'app:shortcut', {
@@ -4339,7 +4335,7 @@ export class BrowserViews {
       ctrlKey: process.platform !== 'darwin',
       metaKey: process.platform === 'darwin',
       altKey: false,
-      browserSession: sessionId,
+      browserSession: tab.sessionId,
     })
   }
 
@@ -4355,15 +4351,18 @@ export class BrowserViews {
       }
     }
     if (notifyClose && wasActive) {
-      this.deps.findResult?.({
-        sessionId: tab.sessionId,
-        tabId: tab.id,
-        requestId: 0,
-        activeMatchOrdinal: 0,
-        matches: 0,
-        finalUpdate: true,
-        closed: true,
-      })
+      this.deps.findResult?.(
+        {
+          sessionId: tab.sessionId,
+          tabId: tab.id,
+          requestId: 0,
+          activeMatchOrdinal: 0,
+          matches: 0,
+          finalUpdate: true,
+          closed: true,
+        },
+        this.paneOf(tab)?.own ?? null,
+      )
     }
   }
 
@@ -4379,15 +4378,15 @@ export class BrowserViews {
   }
 
   private isDevToolsShown(tab: Tab): boolean {
-    const browser = this.browsers.get(tab.sessionId)
-    const hostWindow = tab.devtoolsHostWindow ?? tab.hostWindow ?? this.visibleWindow(tab.sessionId)
+    const browser = this.paneOf(tab)
+    const hostWindow = tab.devtoolsHostWindow ?? tab.hostWindow ?? this.windowOf(tab)
     return (
       !!browser &&
       browser.shown &&
       browser.framed &&
       !browser.devtoolsFrozen &&
       !(hostWindow && this.htmlFullscreenWindows.has(hostWindow)) &&
-      browser.strip.selected === tab.id &&
+      this.shownIn(browser) === tab.id &&
       tab.devtoolsMode === 'docked' &&
       browser.devtoolsBounds !== null
     )
@@ -4395,7 +4394,7 @@ export class BrowserViews {
 
   private placeDevTools(tab: Tab): void {
     const dtView = tab.devtoolsView
-    const browser = this.browsers.get(tab.sessionId)
+    const browser = this.paneOf(tab)
     const bounds = browser?.devtoolsBounds
     if (!dtView || !bounds || tab.devtoolsMode !== 'docked') return
     dtView.setBounds({ x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height })
@@ -4446,8 +4445,8 @@ export class BrowserViews {
       tab.devtoolsHostWindow = null
       tab.devtoolsShown = false
       tab.devtoolsFrameSubscribers.clear()
-      const browser = this.browsers.get(tab.sessionId)
-      if (browser && browser.strip.selected === tab.id) {
+      const browser = this.paneOf(tab)
+      if (browser && this.shownIn(browser) === tab.id) {
         browser.devtoolsFrozen = false
         this.cancelDevToolsFreeze(browser)
       }
@@ -4562,20 +4561,18 @@ export class BrowserViews {
     tab.devtoolsHostWindow = null
     tab.devtoolsShown = false
     tab.devtoolsFrameSubscribers.clear()
-    const browser = this.browsers.get(tab.sessionId)
-    if (browser && browser.strip.selected === tab.id) {
+    const browser = this.paneOf(tab)
+    if (browser && this.shownIn(browser) === tab.id) {
       browser.devtoolsFrozen = false
       this.cancelDevToolsFreeze(browser)
     }
     if (dtView) {
       const keepHostFocus =
-        dtHost !== null &&
-        dtHost === this.visibleWindow(tab.sessionId) &&
-        this.isHostRendererFocused(dtHost)
+        dtHost !== null && dtHost === this.windowOf(tab) && this.isHostRendererFocused(dtHost)
       const wasFocused = this.isContentsFocused(dtView.webContents)
       if (dtHost && !dtHost.isDestroyed()) dtHost.contentView.removeChildView(dtView)
       if (!dtView.webContents.isDestroyed()) dtView.webContents.close()
-      if (keepHostFocus || wasFocused) this.restoreHostFocus(this.visibleWindow(tab.sessionId))
+      if (keepHostFocus || wasFocused) this.restoreHostFocus(this.windowOf(tab))
     }
     this.closeDetachedDevToolsWindow(tab)
     if (wasOpen && !tab.shown) tab.lastShown = Date.now()
@@ -4599,8 +4596,8 @@ export class BrowserViews {
     if (tab.consoleErrorFlushTimer !== null) return
     tab.consoleErrorFlushTimer = setTimeout(() => {
       tab.consoleErrorFlushTimer = null
-      const browser = this.browsers.get(tab.sessionId)
-      if (browser && browser.strip.selected === tab.id) {
+      const browser = this.paneOf(tab)
+      if (browser && this.shownIn(browser) === tab.id) {
         this.emitConsoleErrorsForBrowser(browser)
       }
     }, CONSOLE_ERROR_FLUSH_MS)
@@ -4612,19 +4609,22 @@ export class BrowserViews {
     tab.consoleErrors = []
     if (!hadErrors) return
     if (notifyState) this.emitTab(tab)
-    const browser = this.browsers.get(tab.sessionId)
-    if (browser && browser.strip.selected === tab.id) {
+    const browser = this.paneOf(tab)
+    if (browser && this.shownIn(browser) === tab.id) {
       this.emitConsoleErrorsForBrowser(browser)
     }
   }
 
   private emitConsoleErrorsForBrowser(browser: Browser): void {
     const selected = this.selectedTab(browser)
-    this.deps.consoleErrors?.({
-      sessionId: browser.sessionId,
-      tabId: selected?.id ?? null,
-      errors: selected ? [...selected.consoleErrors] : [],
-    })
+    this.deps.consoleErrors?.(
+      {
+        sessionId: browser.sessionId,
+        tabId: selected?.id ?? null,
+        errors: selected ? [...selected.consoleErrors] : [],
+      },
+      browser.own,
+    )
   }
 
   /** Back, forward and reload while the page has focus; the app keeps the rest. */
@@ -4659,10 +4659,10 @@ export class BrowserViews {
    */
   private shouldAutoHandleDialog(tab: Tab): boolean {
     if (tab.closing) return true
-    if (this.isReadOnly(tab.sessionId)) return true
+    if (this.isReadOnly(this.keyOf(tab))) return true
     if (this.isAgentControlled(tab)) return true
     if (tab.pending !== null) return true
-    const visible = this.visibleWindow(tab.sessionId)
+    const visible = this.windowOf(tab)
     if (!visible) return true
     const hidden = this.liveHiddenWindow()
     if (hidden && tab.hostWindow === hidden) return true
@@ -4895,7 +4895,8 @@ export class BrowserViews {
     )
     if (!annotation) return
     // Return keyboard focus to the host window so the session composer can immediately accept notes.
-    liveContents(this.deps.window(tab.sessionId))?.focus()
+    // The composer of a page in a window of its own is in another one, which stays where it is.
+    if (this.paneOf(tab)?.own == null) liveContents(this.windowOf(tab))?.focus()
     this.deps.annotated?.({ sessionId: tab.sessionId, tabId: tab.id, annotation })
   }
 
@@ -4922,18 +4923,20 @@ export class BrowserViews {
 
   /** The agent acted on its tab, at a point in its CSS pixels or on it as a whole. */
   acted(sessionId: string, at: ControlPoint | null, click: boolean): void {
-    const tab = this.overlayTab ? this.tabs.get(this.overlayTab) : undefined
-    if (!tab || tab.sessionId !== sessionId) return
-    this.overlay.send({
-      type: 'act',
-      at: at && this.toOverlay(tab, at, this.drawnScale(tab)),
-      click,
-    })
+    for (const seat of this.seats.values()) {
+      const tab = this.tabs.get(seat.tab ?? '')
+      if (tab?.sessionId !== sessionId) continue
+      seat.overlay.send({
+        type: 'act',
+        at: at && this.toOverlay(tab, at, this.drawnScale(tab)),
+        click,
+      })
+    }
   }
 
   /** The app's settings or themes changed: the overlay's page follows. */
   lookChanged(): void {
-    this.overlay.lookChanged()
+    for (const { overlay } of this.seats.values()) overlay.lookChanged()
   }
 
   /** Whether the user's clicks and keys on a tab are held back now: only the agent's, in turn, or read-only Bot work sessions. */
@@ -4943,14 +4946,14 @@ export class BrowserViews {
 
   /** Whether the page is the agent's now, or a read-only Bot work session's. */
   private agentHolds(tab: Tab): boolean {
-    if (this.isReadOnly(tab.sessionId)) return true
-    if (this.browsers.get(tab.sessionId)?.strip.agent !== tab.id) return false
+    if (this.isReadOnly(this.keyOf(tab))) return true
+    if (this.paneOf(tab)?.strip.agent !== tab.id) return false
     return this.deps.control?.(tab.sessionId).kind === 'agent'
   }
 
   /** A click or key of the user's was held back on the page itself: the overlay shows it. */
   private held(tab: Tab, at: ControlPoint | null): void {
-    if (this.overlayTab === tab.id) this.overlay.send({ type: 'held', at })
+    this.seatOver(tab)?.overlay.send({ type: 'held', at })
   }
 
   /** 滚轮事件被底层页面兜底拦截时，按节流周期通知遮罩抖动胶囊提示。 */
@@ -4963,33 +4966,33 @@ export class BrowserViews {
 
   /** Escape on the page itself dismisses any open held-input bubble on its overlay. */
   private dismissBubble(tab: Tab): void {
-    if (this.overlayTab === tab.id) this.overlay.dismissBubble()
+    this.seatOver(tab)?.overlay.dismissBubble()
   }
 
   /** An app shortcut typed in the page or its overlay goes to the window; true when it was one. */
-  private appKey(sessionId: string, input: Input): boolean {
+  private appKey(tab: Tab, input: Input): boolean {
     const keyKind = pageKey(input, process.platform)
     if (keyKind === 'new-tab') {
-      this.newTabFromKey(sessionId)
+      this.newTabFromKey(tab)
       return true
     }
     if (keyKind === 'find') {
-      this.openFindFromKey(sessionId)
+      this.openFindFromKey(tab)
       return true
     }
     if (keyKind === 'devtools') {
-      this.toggleDevTools(sessionId)
+      this.toggleDevTools(this.keyOf(tab))
       return true
     }
     // The app's shortcuts still work while the page has focus, as in an artifact's frame.
     const shortcuts = this.deps.settings?.().shortcuts
     const key = forwardedKey(input, process.platform, shortcuts?.overrides, shortcuts?.captureArea)
     if (!key) return false
-    const contents = liveContents(this.deps.window(sessionId))
+    const contents = liveContents(this.windowOf(tab))
     if (!contents) return true
     // Mod+L goes to the pane's address field, which needs the keyboard back from the page.
     if (key.key.toLowerCase() === 'l' && !key.shiftKey && !key.altKey) contents.focus()
-    sendEvent(contents, 'app:shortcut', { ...key, browserSession: sessionId })
+    sendEvent(contents, 'app:shortcut', { ...key, browserSession: tab.sessionId })
     return true
   }
 
@@ -5010,24 +5013,12 @@ export class BrowserViews {
     return this.deps.settings?.().appearance.zoom ?? 1
   }
 
-  /** The browser the overlay is for: of those in view the one an agent uses, in front first. */
-  private overlayBrowser(): Browser | undefined {
-    const uses = (b: Browser) => (this.deps.control?.(b.sessionId) ?? IDLE_CONTROL).kind !== 'idle'
-    const front = (b: Browser) => this.visibleWindow(b.sessionId)?.isFocused?.() === true
-    const seen = [...this.browsers.values()].filter((b) => {
-      const window = this.visibleWindow(b.sessionId)
-      const covered = window !== null && this.htmlFullscreenWindows.has(window)
-      return b.shown && !b.frozen && !b.pageFrameHidden && !covered
-    })
-    return seen.find((b) => uses(b) && front(b)) ?? seen.find(uses) ?? seen[0]
-  }
-
   /** Where the overlay goes for a tab: beside the page, over the same box. */
   private overlayParent(tab: Tab): OverlayParent | null {
-    const window = this.deps.window(tab.sessionId)
+    const window = this.windowOf(tab)
     const contents = this.contentsOf(tab)
-    if (!tab.view || !contents || !window || window.isDestroyed()) return null
-    const browser = this.browsers.get(tab.sessionId)
+    if (!tab.view || !contents || !window) return null
+    const browser = this.paneOf(tab)
     if (!browser?.framed || browser.pageFrameHidden) return null
     const { x, y, width, height, radius } = this.boundsOf(tab)
     return {
@@ -5040,25 +5031,37 @@ export class BrowserViews {
   }
 
   /**
-   * Puts the overlay over the agent's tab while a turn uses it and the pane shows that tab, in
-   * the layout its state needs, and takes it off once the turn ended and its leaving played. The
-   * user's other tabs never get it.
+   * Puts an overlay over the agent's tab in each window while a turn uses it and a pane there shows
+   * it, in the layout its state needs, and takes it off once the turn ended and its leaving played.
+   * The user's other tabs never get it.
    */
   private syncOverlay(): void {
-    const browser = this.overlayBrowser()
+    const panes = new Map<BrowserWindow, Browser>()
+    for (const browser of this.browsers.values()) {
+      if (!browser.shown || browser.frozen || browser.pageFrameHidden) continue
+      const window = this.windowOfPane(browser)
+      if (window && !this.htmlFullscreenWindows.has(window)) panes.set(window, browser)
+    }
+    for (const window of new Set([...panes.keys(), ...this.seats.keys()])) {
+      this.syncSeat(window, panes.get(window))
+    }
+  }
+
+  private syncSeat(window: BrowserWindow, browser: Browser | undefined): void {
     const agentId = browser?.strip.agent ?? null
     const shown =
-      browser && agentId !== null && browser.strip.selected === agentId
+      browser && agentId !== null && this.shownIn(browser) === agentId
         ? this.tabs.get(agentId)
         : undefined
     const at = shown ? this.overlayParent(shown) : null
     const control = shown ? (this.deps.control?.(shown.sessionId) ?? IDLE_CONTROL) : IDLE_CONTROL
     if (shown && at && control.kind !== 'idle') {
-      if (this.overlayLeave) clearTimeout(this.overlayLeave)
-      if (this.overlayDrop) clearTimeout(this.overlayDrop)
-      this.overlayLeave = this.overlayDrop = null
-      this.overlayTab = shown.id
-      this.overlay.show(at, {
+      const seat = this.seatIn(window)
+      if (seat.leave) clearTimeout(seat.leave)
+      if (seat.drop) clearTimeout(seat.drop)
+      seat.leave = seat.drop = null
+      seat.tab = shown.id
+      seat.overlay.show(at, {
         control,
         agent: browser!.agent,
         scope: 'tab',
@@ -5068,38 +5071,45 @@ export class BrowserViews {
       })
       return
     }
-    if (this.overlay.sessionId === null) return
+    const seat = this.seats.get(window)
+    if (!seat || seat.overlay.sessionId === null) return
     // The tab it covered is still shown and its turn ended: the light and the pill leave first.
-    if (shown && shown.id === this.overlayTab && at && !this.overlayLeave) {
-      this.overlay.show(at, {
+    if (shown && shown.id === seat.tab && at && !seat.leave) {
+      seat.overlay.show(at, {
         control: IDLE_CONTROL,
         agent: browser!.agent,
         scope: 'tab',
         layout: 'full',
         radius: at.radius,
       })
-      this.overlayLeave = setTimeout(() => {
-        this.overlayLeave = null
-        this.overlay.hide()
-        this.overlayTab = null
-        this.dropOverlayLater()
-      }, OVERLAY_LEAVE_MS)
+      seat.leave = setTimeout(() => this.leaveSeat(seat), OVERLAY_LEAVE_MS)
       return
     }
-    if (shown && shown.id === this.overlayTab && this.overlayLeave) return
-    if (this.overlayLeave) clearTimeout(this.overlayLeave)
-    this.overlayLeave = null
-    this.overlay.hide()
-    this.overlayTab = null
-    this.dropOverlayLater()
+    if (shown && shown.id === seat.tab && seat.leave) return
+    this.leaveSeat(seat)
   }
 
-  private dropOverlayLater(): void {
-    if (this.overlayDrop) clearTimeout(this.overlayDrop)
-    this.overlayDrop = setTimeout(() => {
-      this.overlayDrop = null
-      if (this.overlay.sessionId === null) this.overlay.destroy()
+  /** Takes an overlay off its page, and lets its own page go once no turn needs it for a while. */
+  private leaveSeat(seat: Seat): void {
+    if (seat.leave) clearTimeout(seat.leave)
+    seat.leave = null
+    seat.overlay.hide()
+    seat.tab = null
+    if (seat.drop) clearTimeout(seat.drop)
+    seat.drop = setTimeout(() => {
+      seat.drop = null
+      if (seat.overlay.sessionId !== null) return
+      seat.overlay.destroy()
+      if (this.seats.get(seat.window) === seat) this.seats.delete(seat.window)
     }, OVERLAY_KEEP_MS)
+  }
+
+  /** Takes the overlay off a tab whose page goes. */
+  private uncoverTab(tab: Tab): void {
+    const seat = this.seatOver(tab)
+    if (!seat) return
+    seat.overlay.hide()
+    seat.tab = null
   }
 
   private tabByContentsId(contentsId: number | undefined): Tab | null {
@@ -5131,17 +5141,23 @@ export class BrowserViews {
   }
 
   private emitTab(tab: Tab): void {
-    const browser = this.browsers.get(tab.sessionId)
-    if (browser?.strip.has(tab.id)) this.emit(browser)
+    const browser = this.paneOf(tab)
+    if (!browser?.strip.has(tab.id)) return
+    this.emit(browser)
+    // The row of the session's tabs shows it too.
+    const session = this.browsers.get(tab.sessionId)
+    if (session && session !== browser) this.emit(session)
   }
 
-  private emitAll(): void {
+  /** Tells every window about every session's pages, also one that opened after they did. */
+  emitAll(): void {
     for (const browser of this.browsers.values()) this.emit(browser)
   }
 
   private emit(browser: Browser): void {
     for (const tab of this.tabsOf(browser)) this.syncPinch(tab)
-    const tabs: BrowserTab[] = this.tabsOf(browser).map((tab) => ({
+    const listed = browser.own === null ? this.everyTabOf(browser) : this.tabsOf(browser)
+    const tabs: BrowserTab[] = listed.map((tab) => ({
       id: tab.id,
       url: this.urlOf(tab),
       title: tab.lastTitle,
@@ -5165,10 +5181,10 @@ export class BrowserViews {
       selectedOrigin && selected?.notice?.kind !== 'cert-error'
         ? this.certExceptions.get(selectedOrigin)
         : null
-    this.deps.send({
+    const state: BrowserState = {
       sessionId: browser.sessionId,
       tabs,
-      selected: browser.strip.selected,
+      selected: this.shownIn(browser),
       agentTab: browser.strip.agent,
       url: selectedUrl,
       page: contents !== null,
@@ -5182,18 +5198,27 @@ export class BrowserViews {
       notice: selected?.notice ?? null,
       certException,
       control: this.deps.control?.(browser.sessionId) ?? IDLE_CONTROL,
-      originRequest: this.origins.requestOf(browser.sessionId),
+      originRequest: this.originRequestIn(browser),
       dialog: selected?.dialog ?? null,
       annotating: selected?.annotating ?? false,
       devtoolsMode: selected?.devtoolsMode ?? 'closed',
       consoleErrorCount: selected?.consoleErrors.length ?? 0,
-    })
+    }
+    this.deps.send(state, browser.own)
+  }
+
+  /** The site a page asks about, in the pane that shows the page. */
+  private originRequestIn(browser: Browser): BrowserState['originRequest'] {
+    const request = this.origins.requestOf(browser.sessionId)
+    if (!request) return null
+    const asking = this.tabs.get(this.origins.askingTab(browser.sessionId) ?? '')
+    const pane = (asking && this.paneOf(asking)) ?? this.browsers.get(browser.sessionId)
+    return pane === browser ? request : null
   }
 
   /** Who uses a session's browser changed: sync desktop freeze state, emit, and update overlay. */
   controlChanged(sessionId: string): void {
-    const browser = this.browsers.get(sessionId)
-    if (browser) {
+    for (const browser of this.panesOf(sessionId)) {
       for (const tab of this.tabsOf(browser)) {
         if ((tab.annotating || tab.annotateToken !== null) && this.holdsInput(tab)) {
           void this.disableAnnotate(tab)
@@ -5207,8 +5232,10 @@ export class BrowserViews {
         }
       }
       // Agent 结束对浏览器控制时，从此刻重新开始隐藏空闲计时，避免长回合结束后立刻被回收。
-      if ((this.deps.control?.(sessionId) ?? IDLE_CONTROL).kind === 'idle' && browser.strip.agent) {
-        const agentTab = this.tabs.get(browser.strip.agent)
+      if ((this.deps.control?.(sessionId) ?? IDLE_CONTROL).kind === 'idle') {
+        // `setDriving` says so after the check below, or never when the turn changed browsers.
+        browser.driving = false
+        const agentTab = browser.strip.agent ? this.tabs.get(browser.strip.agent) : null
         if (agentTab && !agentTab.shown) agentTab.lastShown = Date.now()
       }
       this.syncThrottling(browser)

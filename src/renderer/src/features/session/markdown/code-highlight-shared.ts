@@ -41,6 +41,8 @@ export interface CodeHighlightJob {
 export interface CodeHighlightJobResult {
   id: number
   result?: HighlightResult
+  /** The grammar's rules that were needed for the first time. */
+  rules?: string[]
   error?: string
 }
 

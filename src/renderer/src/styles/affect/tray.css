@@ -281,7 +281,7 @@
 }
 .kettu-branch:not(:hover, [data-popup-open], [aria-expanded='true'], [data-switching])
   .kettu-branch__lines
-  > span {
+  > :is(.text-success, .text-danger) {
   color: var(--text-tertiary);
 }
 .kettu-branch__arrows {

@@ -500,12 +500,6 @@
 
 /* Commit author & co-author avatar stack: overlapping circles that spread rightward in 0.22 s
    with 4 px gaps over the name without shifting any sibling layout in the row. */
-@property --kg-au-p {
-  syntax: '<number>';
-  inherits: true;
-  initial-value: 0;
-}
-
 .kg-au {
   --kg-au-p: 0;
   --kg-au-s: calc(18px * var(--ui-scale));

@@ -10,6 +10,7 @@ import type { Platform } from '@shared/platform'
 import type { HostSettings } from '@shared/settings'
 import { HARNESSES_FOLDER, KETTU_HOME_FOLDER } from '@shared/storage'
 import type { AgentLauncher, AgentManagerDeps, AgentTimings } from '../agent-manager/deps'
+import type { CoreProgram } from '../core/program'
 import type { Env } from '../find-command'
 import type { GitServiceApi, GitServiceDeps } from '../git/api'
 import type { ProcessControl } from '../process-tree'
@@ -94,6 +95,8 @@ export interface HostOptions {
   threadWorker?: ThreadWorkerFactory
   /** Starts the worker that owns the usage database; without it no usage is kept. */
   usageWorker?: UsageWorkerFactory
+  /** `kettu-core`, which lists and watches projects' files and keeps the search index. */
+  core?: CoreProgram
   /** 可选跨机调度桥覆盖（测试可直接直连另一台 TestHost，无需经过 Electron 主进程）。 */
   hostBridge?: (call: HostBridgeCall) => Promise<HostBridgeAnswer>
   /** 可选插件远程数据原语调用覆盖（便于单元测试直连模拟端，无需经主进程转发）。 */

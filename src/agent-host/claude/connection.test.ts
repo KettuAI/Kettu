@@ -55,6 +55,7 @@ import {
   type ClaudeConnectionOptions,
 } from './connection'
 import { claudeSdkDriver } from './driver'
+import { ignoreSdkCostOnOpen, isNonClaudeModel } from './result-usage'
 import {
   ANSWER_IN_REPLY,
   CANCELLED,
@@ -2128,6 +2129,7 @@ describe('a turn', () => {
     await custom.connection.prompt(localId, [{ type: 'text', text: 'Next' }])
     expect(localTarget.thread.session.usage?.size).toBe(1_000_000)
     expect(localTarget.thread.session.usage?.autoCompactWindow).toBeUndefined()
+    expect(localTarget.thread.session.usage).not.toHaveProperty('autoCompactWindow')
   })
 
   it('retains rawMaxTokens model window when Claude Code clamps modelUsage.contextWindow to autoCompactWindow', async () => {
@@ -2411,6 +2413,216 @@ describe('a turn', () => {
     await s.connection.prompt(sessionId, [{ type: 'text', text: 'real' }])
     expect(target.thread.session.usage?.used).toBe(1520)
     expect(target.thread.session.usage?.pending).toBeUndefined()
+  })
+
+  it('clears an earlier SDK total when a non-Claude model contributes (#13097)', async () => {
+    const usage = {
+      inputTokens: 100,
+      outputTokens: 10,
+      cacheReadInputTokens: 0,
+      cacheCreationInputTokens: 0,
+      contextWindow: 200_000,
+    }
+    const claude = { 'anthropic/Claude-Sonnet-4-6[1m]': usage }
+    s.sdk.script = (query) => {
+      query.running()
+      query.finish({ modelUsage: claude, total_cost_usd: 0.05 })
+    }
+    await s.connection.prompt(sessionId, [{ type: 'text', text: 'one' }])
+    expect(target.thread.session.usage?.cost?.amount).toBe(0.05)
+    s.sdk.script = (query) => {
+      query.running()
+      query.finish({
+        modelUsage: { ...claude, 'deepseek-v4.1-flash': usage },
+        total_cost_usd: 8,
+      })
+    }
+    const result = await s.connection.prompt(sessionId, [{ type: 'text', text: 'two' }])
+    expect(result.models).toMatchObject([{ model: 'deepseek-v4.1-flash', tokens: { total: 110 } }])
+    expect(target.thread.session.usage?.cost).toBeNull()
+    await s.connection.resumeSession(sessionId, '/repo', { stepAllowedPaths: ['docs/'] })
+    s.sdk.script = (query) => {
+      query.running()
+      query.finish({ total_cost_usd: 8, modelUsage: {} })
+    }
+    await s.connection.prompt(sessionId, [{ type: 'text', text: '/compact' }])
+    expect(target.thread.session.usage?.cost).toBeNull()
+  })
+
+  it.each([
+    ['https://relay.example.com', null],
+    ['   ', { amount: 0.05, currency: 'USD' }],
+    ['https://api.anthropic.com', { amount: 0.05, currency: 'USD' }],
+  ] as const)('checks the Claude cost for endpoint %s (#13097)', async (url, cost) => {
+    const env = { ANTHROPIC_BASE_URL: url }
+    const opened = await s.connection.newSession('/repo', {
+      providerLaunch: { env, claudeFlagEnv: env },
+    })
+    const other = new Target()
+    s.connection.register(opened.sessionId, other)
+    s.sdk.script = (query) => {
+      query.running()
+      query.finish({ total_cost_usd: 0.05, modelUsage: {} })
+    }
+    await s.connection.prompt(opened.sessionId, [{ type: 'text', text: '/compact' }])
+    expect(other.thread.session.usage?.cost).toEqual(cost)
+  })
+
+  it('keeps ignoring a gateway total after reopening on the official endpoint (#13097)', async () => {
+    const env = { ANTHROPIC_BASE_URL: 'https://gateway.example' }
+    const { sessionId: id } = await s.connection.newSession('/repo', {
+      providerLaunch: { env, claudeFlagEnv: env },
+    })
+    const other = new Target()
+    s.connection.register(id, other)
+    s.sdk.script = (query) => {
+      query.running()
+      query.finish({ modelUsage: {}, total_cost_usd: 8 })
+    }
+    await s.connection.prompt(id, [{ type: 'text', text: 'start' }])
+    expect(other.thread.session.usage?.cost).toBeNull()
+    const previous = s.sdk.last
+    await s.connection.resumeSession(id, '/repo', { stepAllowedPaths: ['docs/'] })
+    expect(s.sdk.last).not.toBe(previous)
+    await s.connection.prompt(id, [{ type: 'text', text: '/compact' }])
+    expect(other.thread.session.usage?.cost).toBeNull()
+  })
+
+  it('checks inherited model totals before an immediate /compact on resume (#13097)', async () => {
+    const config = await mkdtemp(path.join(os.tmpdir(), 'kettu-resume-cost-'))
+    try {
+      const id = '11111111-2222-4333-8444-555555555555'
+      const folder = path.join(config, 'projects', '-repo')
+      await mkdir(folder, { recursive: true })
+      const modelUsage = { 'deepseek-v4.1-flash': { inputTokens: 100, outputTokens: 10 } }
+      const line = JSON.stringify({ type: 'cost-state', sessionId: id, modelUsage })
+      await writeFile(path.join(folder, `${id}.jsonl`), line + '\n')
+      const t = await setup({ CLAUDE_CONFIG_DIR: config })
+      const resumed = new Target()
+      await t.connection.resumeSession(id, '/repo')
+      t.connection.register(id, resumed)
+      t.sdk.script = (query) => {
+        query.running()
+        query.finish({ modelUsage: {}, total_cost_usd: 8 })
+      }
+      await t.connection.prompt(id, [{ type: 'text', text: '/compact' }])
+      expect(resumed.thread.session.usage?.cost).toBeNull()
+    } finally {
+      await rm(config, { recursive: true, force: true })
+    }
+  })
+
+  it('does not treat a blank base URL as a gateway (#13097)', () => {
+    expect(ignoreSdkCostOnOpen('  ')).toBe(false)
+    expect(ignoreSdkCostOnOpen('  ', true)).toBe(true)
+  })
+
+  it('ignores whitespace and padded synthetic model ids (#13097)', () => {
+    expect(isNonClaudeModel('   ')).toBe(false)
+    expect(isNonClaudeModel(' <synthetic> ')).toBe(false)
+    expect(isNonClaudeModel(' glm-5 ')).toBe(true)
+  })
+
+  it.each([false, true])(
+    'remembers a non-Claude reply omitted from the final breakdown (subagent: %s) (#13097)',
+    async (child) => {
+      s.sdk.script = (query) => {
+        query.running()
+        for (const model of ['glm-5', 'claude-sonnet-4-6']) {
+          const content = [{ type: 'text', text: 'ok' }]
+          query.emit(
+            assistant(query, model, content, {
+              ...(child && model === 'glm-5'
+                ? { parent_tool_use_id: 'toolu_a', agent_id: 'task-1' }
+                : {}),
+              message: { id: model, model, content },
+            }),
+          )
+        }
+        query.finish({
+          modelUsage: {
+            'claude-sonnet-4-6': {
+              inputTokens: 10,
+              outputTokens: 2,
+              cacheReadInputTokens: 0,
+              cacheCreationInputTokens: 0,
+            },
+          },
+          total_cost_usd: 8,
+        })
+      }
+      await s.connection.prompt(sessionId, [{ type: 'text', text: 'start' }])
+      expect(target.thread.session.usage?.cost).toBeNull()
+    },
+  )
+
+  it('keeps official cost when the SDK also counts a synthetic model (#13097)', async () => {
+    const usage = {
+      inputTokens: 10,
+      outputTokens: 1,
+      cacheReadInputTokens: 0,
+      cacheCreationInputTokens: 0,
+    }
+    s.sdk.script = (query) => {
+      query.running()
+      query.finish({
+        modelUsage: { 'claude-sonnet-4-6': usage, '<synthetic>': usage },
+        total_cost_usd: 0.25,
+      })
+    }
+    await s.connection.prompt(sessionId, [{ type: 'text', text: 'start' }])
+    expect(target.thread.session.usage?.cost).toEqual({ amount: 0.25, currency: 'USD' })
+  })
+
+  it.each([false, true])(
+    'checks the observed model even with a Claude breakdown (%s) (#13097)',
+    async (withClaude) => {
+      s.sdk.script = (query) => {
+        query.running()
+        const content = [{ type: 'text', text: 'ok' }]
+        query.emit(
+          assistant(query, 'm', content, { message: { id: 'm', model: 'glm-5', content } }),
+        )
+        const usage = {
+          inputTokens: 10,
+          outputTokens: 1,
+          cacheReadInputTokens: 0,
+          cacheCreationInputTokens: 0,
+        }
+        query.finish({
+          modelUsage: withClaude ? { 'claude-sonnet-4-6': usage } : {},
+          total_cost_usd: 8,
+        })
+      }
+      await s.connection.prompt(sessionId, [{ type: 'text', text: 'start' }])
+      expect(target.thread.session.usage?.cost).toBeNull()
+    },
+  )
+
+  it('retains native Bedrock Claude cost when a later total is missing (#13097)', async () => {
+    const t = await setup({ CLAUDE_CODE_USE_BEDROCK: '1' })
+    const { sessionId: id } = await t.connection.newSession('/repo')
+    const other = new Target()
+    t.connection.register(id, other)
+    const model =
+      'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-sonnet-4-6-v1:0'
+    const usage = {
+      inputTokens: 100,
+      outputTokens: 10,
+      cacheReadInputTokens: 0,
+      cacheCreationInputTokens: 0,
+    }
+    for (const total of [0.25, undefined, null]) {
+      t.sdk.script = (query) => {
+        query.running()
+        query.finish({
+          modelUsage: { [model]: usage },
+          total_cost_usd: total as number | undefined,
+        })
+      }
+      await t.connection.prompt(id, [{ type: 'text', text: 'go' }])
+      expect(other.thread.session.usage?.cost).toEqual({ amount: 0.25, currency: 'USD' })
+    }
   })
 
   it("counts each turn's own spend from the running totals", async () => {

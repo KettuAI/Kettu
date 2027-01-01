@@ -46,6 +46,8 @@ const LEFT_MS = 60_000
 const IDLE_MS = 30 * 60_000
 // Opening the agent menu replaces one older than this, since a provider's list can change.
 export const STALE_MS = 5 * 60_000
+// Quick switches between agents or folders open one session, for the last of them.
+const SWITCH_MS = 200
 
 // Order in which buffered picks are flushed to a prepared session: model first (its choices govern
 // effort/reasoning options), then model_config, thought_level, other options, and mode last
@@ -92,6 +94,8 @@ let nextSet = 0
 let preparedGen = 0
 // Incremented whenever an in-flight prepare is started, replaced, or invalidated.
 let prepareToken = 0
+// Opens the session a switch holds back; null when none is held back.
+let openHeld: (() => void) | null = null
 
 const setKey = (hostId: string | null, agentId: AgentId, optionId: string): string =>
   `${agentKey(hostId, agentId)}\0${optionId}`
@@ -278,7 +282,27 @@ export function prepareFor(next: PrepareTarget | null): void {
     clearModePick(next.hostId, next.agentId)
     clearTouchedModeOptions(next.hostId, next.agentId)
   }
-  void prepare(next)
+  prepareSoon(next)
+}
+
+/** Prepares once no other switch follows, or at once when `prepareNow` says it is needed. */
+function prepareSoon(t: PrepareTarget): void {
+  const key = keyOf(t)
+  const current = useAgentOptionsStore.getState().prepared
+  if (current?.key === key && (current.opening || current.summary)) return
+  const token = startOpening(t, key)
+  const open = (): void => {
+    clearTimeout(timer)
+    if (openHeld === open) openHeld = null
+    if (token === prepareToken) void openPrepared(t, key, token, false)
+  }
+  const timer = setTimeout(open, SWITCH_MS)
+  openHeld = open
+}
+
+/** Typing or a send shows the choice is made, so a session held back for switches opens now. */
+export function prepareNow(): void {
+  openHeld?.()
 }
 
 /** Keeps the prepared session at what New session shows, paused while Settings covers it. */
@@ -332,6 +356,12 @@ export async function prepare(t: PrepareTarget, replace = false): Promise<void> 
   const key = keyOf(t)
   const current = useAgentOptionsStore.getState().prepared
   if (!replace && current?.key === key && (current.opening || current.summary)) return
+  await openPrepared(t, key, startOpening(t, key), replace)
+}
+
+/** Shows the session as opening, and gives the token that says it is still the one wanted. */
+function startOpening(t: PrepareTarget, key: string): number {
+  const current = useAgentOptionsStore.getState().prepared
   const token = ++prepareToken
   setPrepared({
     key,
@@ -342,6 +372,15 @@ export async function prepare(t: PrepareTarget, replace = false): Promise<void> 
     opening: true,
     error: null,
   })
+  return token
+}
+
+async function openPrepared(
+  t: PrepareTarget,
+  key: string,
+  token: number,
+  replace: boolean,
+): Promise<void> {
   const wake = pendingHostWake(t.hostId)
   if (wake) {
     const wakeResult = await wake
@@ -843,7 +882,7 @@ export function enterNewSession(): void {
   shown = true
   if (leftTimer) clearTimeout(leftTimer)
   leftTimer = null
-  noteActivity()
+  noteActivity(true)
 }
 
 /** New session left the front: its prepared session goes a minute later unless it comes back. */
@@ -858,9 +897,13 @@ export function leaveNewSession(): void {
   }, LEFT_MS)
 }
 
-/** Typing, focus or a menu: an idle screen's prepared session comes back, and the idle wait restarts. */
-export function noteActivity(): void {
+/**
+ * Typing, focus or a menu: an idle screen's prepared session comes back, and the idle wait
+ * restarts. Focus and menus come with every switch, so they do not count as `prepareNow` does.
+ */
+export function noteActivity(looksOnly = false): void {
   if (!shown) return
+  if (!looksOnly) prepareNow()
   if (idleTimer) clearTimeout(idleTimer)
   idleTimer = setTimeout(() => {
     idleTimer = null
@@ -878,7 +921,7 @@ export function noteActivity(): void {
  * agents of that host read again.
  */
 export function refreshOnMenu(hostId: string | null, runningAgents: readonly AgentId[]): void {
-  noteActivity()
+  noteActivity(true)
   const current = useAgentOptionsStore.getState().prepared
   const openedAt = current?.summary?.prepared?.openedAt
   if (target && current && !current.opening && openedAt && Date.now() - openedAt > STALE_MS) {

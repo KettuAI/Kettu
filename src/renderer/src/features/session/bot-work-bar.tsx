@@ -9,7 +9,6 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { Trans } from '@renderer/components/trans'
-import type { SessionSummary } from '@shared/agent-host'
 import { resolveBotSessionTargetId } from '@shared/bot-nav'
 import {
   botRequestChatSession,
@@ -48,6 +47,7 @@ import { useBotChatOfSession, useBotWorkRequest } from '@renderer/stores/bot-pag
 import { useBotsStore } from '@renderer/stores/bots'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
+import type { SteadySummary } from '@renderer/stores/session-nodes'
 import { hostOfSession, sessionTitle } from '@renderer/stores/sessions'
 import {
   formatBotWorkStatusTitle,
@@ -60,8 +60,8 @@ import { addDraftQuote, quoteToken } from './composer/draft-quotes'
 import { botDraftId, flushDraft, readDraft, writeDraft } from './composer/drafts'
 import type { SelectOption } from './composer/levels'
 import { isSelect } from './composer/options'
+import { useSessionHead } from './session-head'
 import { useSessionNames } from './subagent/model'
-import { useSessionView } from './use-thread'
 
 const NO_CONFIG: ConfigOption[] = []
 
@@ -70,7 +70,7 @@ const NO_CONFIG: ConfigOption[] = []
  * (separate from the Bot's own execution permission level), who can stop it while it runs,
  * message the owning Bot about it, or copy it as their own session.
  */
-export function BotWorkBar({ summary }: { summary: SessionSummary }) {
+export function BotWorkBar({ summary }: { summary: SteadySummary }) {
   const { t, i18n } = useTranslation('bots')
   const botRef = summary.bot
   const hostId = hostOfSession(summary)
@@ -92,7 +92,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
   const canShowInProject = useProjectsStore((s) =>
     Boolean(!summary.scratch && findProjectForSession(s.projects, summary)),
   )
-  const session = useSessionView(summary.id)
+  const session = useSessionHead(summary.id)
   const folder = sessionFolder(summary)
   const agentLabel = agentName(summary.agentId, hostId)
   const agentInfo = useAgentsStore(

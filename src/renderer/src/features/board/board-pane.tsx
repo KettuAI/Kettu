@@ -68,7 +68,6 @@ import { resolveBoardGitContext } from '@renderer/stores/board-git'
 import {
   BOARD_STALE_MS,
   hostGitOf,
-  loadProjectRepositories,
   loadReference,
   refreshAllProjectRepositories,
   useGitStore,
@@ -77,6 +76,7 @@ import {
 import { useProjectsStore } from '@renderer/stores/projects'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { showRepositories } from '@renderer/stores/turn-repositories'
 import { newSessionPanelPath } from '@renderer/stores/view'
 import { openGitPane } from '@renderer/features/git/pane/open-pane'
 import { branchName } from '@renderer/features/git/popover-keys'
@@ -340,9 +340,7 @@ export function BoardContent({
   const hostGit = useGitStore((s) => hostGitOf(s, hostId))
 
   useEffect(() => {
-    if (gitSummaryKey && shouldLoadGitSummaries) {
-      void loadProjectRepositories(gitSummaryKey).catch(() => {})
-    }
+    if (gitSummaryKey && shouldLoadGitSummaries) return showRepositories(gitSummaryKey)
   }, [gitSummaryKey, shouldLoadGitSummaries])
 
   useEffect(() => {

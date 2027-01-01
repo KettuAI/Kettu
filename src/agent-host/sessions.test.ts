@@ -53287,6 +53287,164 @@ describe('model wait and Antigravity stream retry visibility (#6811)', () => {
   })
 })
 
+describe('generic ACP background work', () => {
+  it('does not hold a generic ACP bot work session for background command metadata', async () => {
+    let nextSession = 0
+    let client!: { notify(method: string, params: unknown): Promise<void> }
+    const app = agent({ name: 'Qoder ACP' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentInfo: { name: 'Qoder ACP', version: '1.0.0' },
+        agentCapabilities: {},
+        authMethods: [],
+      }))
+      .onRequest(methods.agent.session.new, () => ({ sessionId: `qoder-${++nextSession}` }))
+      .onRequest(methods.agent.session.prompt, async (ctx) => {
+        client = ctx.client as unknown as typeof client
+        await client.notify(methods.client.session.update, {
+          sessionId: `qoder-${nextSession}`,
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'background-command',
+            title: 'npm run dev',
+            kind: 'execute',
+            status: 'in_progress',
+            rawInput: { command: 'npm run dev', run_in_background: true },
+          },
+        })
+        await client.notify(methods.client.session.update, {
+          sessionId: `qoder-${nextSession}`,
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'background-command',
+            status: 'completed',
+            rawInput: { command: 'npm run dev', run_in_background: true },
+          },
+        })
+        await client.notify(methods.client.session.update, {
+          sessionId: `qoder-${nextSession}`,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'Finished the command.' },
+          },
+        })
+        return { stopReason: 'end_turn' }
+      })
+      .onNotification(methods.agent.session.cancel, () => {})
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'qoder',
+      name: 'Qoder',
+    })
+    const init = await connection.initialize('1.0.0')
+    const runtime = { agentId: 'qoder' as const, init, connection }
+    const diagnostics = new Diagnostics()
+    const { sessions } = manager(
+      {},
+      {
+        diagnostics,
+        settings: { startedSessions: { reports: 10 } } as never,
+        agents: {
+          name: () => 'Qoder',
+          has: () => true,
+          isDisabled: () => false,
+          assertEnabled: () => {},
+          signedIn: () => {},
+          authRequired: () => {},
+          offersFullAccess: () => false,
+          status: () => ({ capabilities: init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          restoreConfig: (_agentId: string, config: unknown[]) => config,
+          runningConfig: () => null,
+          sessionsChanged: () => {},
+        },
+      },
+    )
+    try {
+      await sessions.load()
+      const bot = {
+        id: 'bot-qoder',
+        name: 'Qoder Bot',
+        handle: 'qoder-bot',
+        agentId: 'qoder' as const,
+        model: null,
+        effort: null,
+        description: '',
+        instructions: '',
+        grants: [],
+        limits: { maxConcurrent: 2, maxDaily: null, maxUnattendedRounds: 6 },
+        paused: false,
+        mainSessionId: null,
+        createdAt: 1,
+        updatedAt: 1,
+      }
+      const main = await sessions.createBotMainSession({
+        bot: bot as never,
+        workspaceDir: dir,
+        workspaceScoped: false,
+        title: 'Qoder Bot Main',
+      })
+      const work = await sessions.createBotWorkSession({
+        projectPath: dir,
+        agentId: 'qoder',
+        model: null,
+        prompt: 'Run the development command',
+        title: 'Qoder background command',
+        level: 'commands',
+        worktree: false,
+        bot: {
+          botId: bot.id,
+          botName: bot.name,
+          botHandle: bot.handle,
+          role: 'work',
+          requestId: 'req-qoder-bg',
+        },
+        from: {
+          sessionId: main.sessionId,
+          title: 'Qoder Bot Main',
+        },
+      })
+      await vi.waitFor(() => expect(sessions.summary(work.sessionId).status).toBe('ready'))
+      await vi.waitFor(async () => {
+        const snapshot = await sessions.open(main.sessionId)
+        const delivered = snapshot.entries.find((entry) => entry.kind === 'user' && entry.from)
+        expect(delivered).toBeDefined()
+        if (!delivered || delivered.kind !== 'user') throw new Error('Expected a delivered report')
+        const deliveredText = delivered.content
+          .filter((item) => item.type === 'text')
+          .map((item) => item.text)
+          .join('\n')
+        expect(deliveredText).toContain('has ended.')
+        expect(deliveredText).toContain('Read its reply with get_session.')
+        expect(deliveredText).not.toContain('not idle')
+        expect(deliveredText).not.toContain('background work')
+      })
+      const workSnapshot = await sessions.open(work.sessionId)
+      expect(
+        workSnapshot.entries.some(
+          (entry) => entry.kind === 'agent' && entry.markdown.includes('Finished the command.'),
+        ),
+      ).toBe(true)
+      expect(sessions.summary(work.sessionId).stillRunning).toBeNull()
+      expect(sessions.summary(work.sessionId).workPending).toBeUndefined()
+      expect(diagnostics.agentEvents('qoder')).not.toContainEqual(
+        expect.objectContaining({
+          event: 'session held',
+          detail: expect.stringContaining(`${work.sessionId}: background`),
+        }),
+      )
+    } finally {
+      sessions.shutdown()
+      await sessions.flush()
+      connection.close()
+    }
+  })
+})
+
 describe('quiet turn after output (#9089)', () => {
   it('tells a reply that went quiet from a response that has yet to start', async () => {
     let releasePrompt!: () => void

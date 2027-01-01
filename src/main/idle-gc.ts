@@ -1,10 +1,6 @@
-// Idle memory reclamation for the desktop main process and execArgv for forked agent hosts.
+// Idle memory reclamation for the desktop main process.
 
-import v8 from 'node:v8'
-import vm from 'node:vm'
-
-/** Node/V8 arguments passed when forking agent-host so it can run guarded idle GC. */
-export const AGENT_HOST_EXEC_ARGV = ['--expose-gc'] as const
+import { exposeGc } from '@shared/expose-gc'
 
 /** Hard ceiling for a single manual GC pause; exceeding it disables further idle GC. */
 export const MAX_IDLE_GC_PAUSE_MS = 100
@@ -28,23 +24,10 @@ export function enableMainExposeGcSwitch(commandLine: CommandLineSwitches): void
   commandLine.appendSwitch('js-flags', existing ? `${existing} --expose-gc` : '--expose-gc')
 }
 
-let cachedGc: (() => void) | null | undefined
-
-/**
- * Resolves a callable V8 `gc()` function in the current process. Falls back to enabling V8's
- * `--expose_gc` flag at runtime when the main process booted before `--js-flags` applied.
- */
+/** V8's `gc()` in this process, also when it started before `--js-flags` applied. */
 export function resolveMainGc(): (() => void) | null {
-  if (typeof globalThis.gc === 'function') return () => globalThis.gc!()
-  if (cachedGc !== undefined) return cachedGc
-  try {
-    v8.setFlagsFromString('--expose_gc')
-    const fn = vm.runInNewContext('gc') as unknown
-    cachedGc = typeof fn === 'function' ? (fn as () => void) : null
-  } catch {
-    cachedGc = null
-  }
-  return cachedGc
+  exposeGc()
+  return typeof globalThis.gc === 'function' ? () => globalThis.gc!() : null
 }
 
 export interface MainStartupGcOptions {

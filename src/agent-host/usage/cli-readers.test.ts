@@ -1043,8 +1043,9 @@ describe('MiniMax Code SQLite reader (#8436)', () => {
       reasoning: 40,
       cacheRead: 200,
       cacheWrite: 30,
-      cost: null, // 0.0 from custom provider falls back to price table
     })
+    // 0.0 from a custom provider falls back to the price table.
+    expect(scan.rows[0]!.cost ?? null).toBeNull()
 
     // Insert a second row with reported positive cost and verify incremental cursor resumes.
     const db2 = new DatabaseSync(dbPath)
@@ -1072,6 +1073,38 @@ describe('MiniMax Code SQLite reader (#8436)', () => {
       reasoning: null,
       cost: 0.0125,
     })
+  })
+
+  it('reads a database made anew under the same path from its start (#14846)', async () => {
+    const home = tempDir()
+    const dbPath = path.join(home, '.minimax', 'v2', 'sqlite', 'runtime-state.sqlite')
+    mkdirSync(path.dirname(dbPath), { recursive: true })
+    const create = (session: string, inputs: readonly number[], writtenAt: number): void => {
+      rmSync(dbPath, { force: true })
+      const db = new DatabaseSync(dbPath)
+      try {
+        db.exec(`CREATE TABLE local_runtime_token_usage (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, input_tokens INTEGER)`)
+        const add = db.prepare(
+          'INSERT INTO local_runtime_token_usage (session_id, input_tokens) VALUES (?, ?)',
+        )
+        for (const input of inputs) add.run(session, input)
+      } finally {
+        db.close()
+      }
+      utimesSync(dbPath, writtenAt, writtenAt)
+    }
+
+    const scan = createScanContext(home)
+    create('mm-old', [100, 200, 300], 1797760800)
+    await minimaxReader.scan(scan.ctx)
+    create('mm-new', [400, 500], 1797760860)
+    await minimaxReader.scan(scan.ctx)
+    expect(scan.rows.slice(3).map((row) => row.key)).toEqual([
+      'minimax:mm-new:1',
+      'minimax:mm-new:2',
+    ])
+    expect(scan.cursors.get(dbPath)?.offset).toBe(2)
   })
 })
 

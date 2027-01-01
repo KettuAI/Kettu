@@ -49,11 +49,12 @@ function isOrigin(value: string): boolean {
   }
 }
 
-/** Checks the parameters of the `host.*`, `browser.*`, `devices.*`, `terminals.*`, `computer.*`, `ssh.*` methods. */
+/** Checks the parameters of the `launch.*`, `host.*`, `browser.*`, `devices.*`, `terminals.*`, `computer.*`, `ssh.*` methods. */
 export function computerValidators(): ValidatorsOf<
-  'host' | 'browser' | 'devices' | 'terminals' | 'computer' | 'ssh'
+  'launch' | 'host' | 'browser' | 'devices' | 'terminals' | 'computer' | 'ssh'
 > {
   return {
+    'launch.shown': none,
     'host.load.watch': none,
     'host.load.unwatch': none,
     // The host checks the answer's shape as it checks main's.

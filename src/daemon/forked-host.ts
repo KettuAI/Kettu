@@ -52,9 +52,20 @@ function startStepOf(message: unknown): string | null {
   return /^[a-z0-9._-]+$/i.test(step) ? step : null
 }
 
+/** A program that takes Node.js's messages without being Node.js. */
+export interface HostProgram<ToChild> {
+  file: string
+  /** The argument that has it run as this host. */
+  command: string
+  /** A message as the program takes it. */
+  encode(message: ToChild): object
+}
+
 export interface ForkedHostConfig<ToChild, FromChild extends { type: string }> {
   log: Logger
   modulePath: string
+  /** Another program to run in place of the module; null for the module after all. */
+  program?(): HostProgram<ToChild> | null
   /** Names the folder of the socket the host takes ports on; null for a host that takes none. */
   socketName: string | null
   env: NodeJS.ProcessEnv
@@ -101,6 +112,7 @@ interface Waiter {
 
 export class ForkedHost<ToChild, FromChild extends { type: string }> {
   private child: ChildProcess | null = null
+  private program: HostProgram<ToChild> | null = null
   private failedInitChild: ChildProcess | null = null
   private folder: SocketPath | null = null
   private status: HostState = 'idle'
@@ -183,7 +195,7 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
     const child = this.child
     if (!child?.connected || this.status === 'stopping') return false
     try {
-      child.send(message as object)
+      child.send(this.encode(message))
       return true
     } catch (error) {
       this.config.log.warn(`Could not send message: ${(error as Error).message}`)
@@ -321,7 +333,10 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
     if (turn !== this.turn) return
     let child: ChildProcess
     try {
-      child = fork(this.config.modulePath, [], {
+      const program = this.config.program?.() ?? null
+      this.program = program
+      child = fork(program?.command ?? this.config.modulePath, [], {
+        ...(program ? { execPath: program.file } : {}),
         env: this.config.env,
         // Never the daemon's own flags, such as --inspect, which a second process cannot take.
         execArgv: this.config.execArgv ? [...this.config.execArgv] : [],
@@ -365,8 +380,8 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
     try {
       const init = this.config.initMessage(socketPath, this.policy.failedStarts)
       const startMessages = this.config.startMessages?.() ?? []
-      child.send(init as object)
-      for (const message of startMessages) child.send(message as object)
+      child.send(this.encode(init))
+      for (const message of startMessages) child.send(this.encode(message))
     } catch (error) {
       this.config.log.error('Could not initialize process', error)
       if (this.child === child) {
@@ -381,6 +396,10 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
       }
       return
     }
+  }
+
+  private encode(message: ToChild): object {
+    return this.program?.encode(message) ?? (message as object)
   }
 
   private awaitReady(child: ChildProcess, timeoutMs: number, ceiling: boolean): void {
