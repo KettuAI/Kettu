@@ -3298,6 +3298,9 @@ export class BotManager {
   ): boolean {
     const request = this.findLatestRequestForSession(targetHostId, sessionId)
     if (!request) return false
+    const parent = request.parentRequestId && this.requests.get(request.parentRequestId)
+    if (parent && parent.sessionId === callerSessionId && request.archivedAt === null)
+      return parent.archivedAt === null && !BOT_TERMINAL_STATUSES.has(parent.status)
     if (request.archivedAt !== null || request.parentRequestId) return false
     if (request.source.kind === 'handoff') return false
     if (targetHostId === null && this.deps.sessions.botRefOf) {
@@ -3319,7 +3322,7 @@ export class BotManager {
     { report, rearmed }: { report: boolean; rearmed: boolean },
   ): void {
     const request = this.findLatestRequestForSession(targetHostId, sessionId)
-    if (!request || request.source.kind === 'routine') return
+    if (!request || (request.source.kind === 'routine' && !request.parentRequestId)) return
     const source = { ...request.source }
     if (report) delete source.reportPolicy
     else if (rearmed) source.reportPolicy = 'on_error'

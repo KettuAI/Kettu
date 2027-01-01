@@ -479,6 +479,7 @@ import { IdleReportController } from './sessions/idle-reports'
 import { hasOpenReportingChildSessions } from './sessions/routine-children'
 import {
   delegatedWorkCallerOf,
+  hasOpenDelegatedWork,
   shouldSuppressTurnEndedAttention,
   type TurnEndAttentionHost,
 } from './sessions/turn-end-attention'
@@ -1111,6 +1112,7 @@ export class SessionManager {
   private readonly reportsOwed = new Map<string, number>()
   /** Monotonic per-session stop epoch used to cancel in-flight report microtasks after `stop_session`. */
   private readonly reportStopEpoch = new Map<string, number>()
+  private readonly stoppedWork = new Set<string>()
   private readonly idleReports: IdleReportController
   /** Whether each started session last counted as unfinished work for its starter or parent. */
   private readonly busyShown = new Map<string, boolean>()
@@ -2010,6 +2012,10 @@ export class SessionManager {
     })
     this.sends = new Sends(deps.sends ?? null, () => this.now())
     this.idleReports = new IdleReportController({
+      syncQueue: (live) => {
+        this.interSession.syncPendingInterSessionView(live)
+        this.persist(live)
+      },
       stopped: () => this.stopped,
       now: () => this.now(),
       getLive: (sessionId) => this.live.get(sessionId),
@@ -3295,6 +3301,7 @@ export class SessionManager {
     })
     this.workReports = new WorkReports({
       deps: this.deps,
+      acceptsReports: (id) => this.acceptsReports(id),
       idleReports: this.idleReports,
       reportsOwed: this.reportsOwed,
       touch: (sessionId) => this.touch(sessionId),
@@ -5340,7 +5347,20 @@ export class SessionManager {
     const live = this.live.get(record.id)
     if (live && (live.handoffSendNext || this.restarts.goesOnAfterRestart(live))) return true
     if (this.hasPausedTurnFailure(record, live)) return false
+    if (record.origin === 'bot_work' && this.acceptsReports(record.id)) {
+      const host = { ...this.turnEndAttentionHost(), hasOpenReportingBotWorkFrom: undefined }
+      if (hasOpenDelegatedWork(host, record.id)) return true
+    }
     return this.familyBusy(record.id, false)
+  }
+
+  private acceptsReports(id: string, cur = this.live.get(id), r = this.toolRecord(id)): boolean {
+    if (r?.origin !== 'bot_work') return true
+    const busy = cur && (cur.turn || cur.handoffSendNext || this.restarts.goesOnAfterRestart(cur))
+    if (this.stoppedWork.has(id) || (!busy && r.lastTurn?.reason === 'cancelled')) return false
+    if (!busy && r.lastTurn?.continuesAt == null && this.hasPausedTurnFailure(r, cur)) return false
+    const open = this.deps.botWorkHasUnfinishedRequest ?? this.deps.botWorkHasActiveRequest
+    return r.bot?.homeHostId != null || open?.(id) !== false
   }
 
   /** Whether an idle session stopped on a turn failure so queued inter-session work stays paused. */
@@ -14764,6 +14784,7 @@ export class SessionManager {
       }
       // A session takes its connection only once it has attached, so its turn was never sent.
       const attaching = live.connection === null
+      if (attaching && live.pendingInterSession.length) continue
       live.connection = null
       live.connectionAgentId = null
       this.bridgeLeases.releaseLiveBridgeLease(live)
@@ -14788,6 +14809,7 @@ export class SessionManager {
       // Its attach fails with the exit and ends the turn as a failed attach does, so Retry sends
       // the prompt that never went out, and only once that attach has settled.
       if (turn && attaching) continue
+      if (!turn && !attaching) this.idleReports.interruptWork(live.id, null)
       const waitForPendingSwitch = live.applyingPendingSwitch
       if (!waitForPendingSwitch) {
         if (live.pendingProviderSwitch || live.pendingModelSwitch) {
@@ -19924,6 +19946,7 @@ export class SessionManager {
     live.errorSeen = true
     this.deps.events.seen(live.id)
     // A running turn has no ending, so a list never shows the last one's on it.
+    this.stoppedWork.delete(live.id)
     delete live.record.lastTurn
     if (!byAgent && live.userTurn) {
       // 用户主动发起新一轮消息时清除此前取消自动继续的限额窗口签名。
@@ -21180,6 +21203,7 @@ export class SessionManager {
     this.restarts.restartSoon(live)
     this.restarts.fillRestartLine(live)
     this.updateResume.releaseUpdateAutoResumeSlot(live.id)
+    if (stopReason === null) this.idleReports.interruptWork(live.id, null, turn)
     live.sendNext = false
     live.sendNextInterSession = false
     if (turn.attachments.length > 0) void this.deps.attachments?.release(turn.attachments)
@@ -21678,6 +21702,7 @@ export class SessionManager {
     }
     if (autoCompact) {
       if (stopReason !== 'end_turn') {
+        this.idleReports.interruptWork(live.id, stopReason, turn)
         this.pauseQueue(live)
         if (
           autoCompact.replay?.entryId &&
@@ -21689,6 +21714,7 @@ export class SessionManager {
         this.touch(live.id)
         this.applyPendingSwitchAfterTurn(live)
       } else if (autoCompactFailed) {
+        this.idleReports.interruptWork(live.id, null, turn)
         this.pauseQueue(live)
         this.compactions.emitContextOverflowNotice(live, {
           compactFailed: true,
@@ -21757,6 +21783,7 @@ export class SessionManager {
       ) {
         this.compactions.startAutoCompact(live, { chosen, chosenInterSession })
       } else if (hasInterSession || hasQueue || stopReason === 'max_tokens' || wasManualCompact) {
+        this.idleReports.interruptWork(live.id, null, turn)
         this.pauseQueue(live)
         this.compactions.emitContextOverflowNotice(live, {
           compactFailed: wasManualCompact || live.contextOverflowCompactTried,
@@ -21779,6 +21806,7 @@ export class SessionManager {
       const next = () => this.interSession.drainNextAfterTurn(live)
       if (!this.applyPendingSwitchAfterTurn(live, next)) next()
     } else {
+      this.idleReports.interruptWork(live.id, stopReason, turn)
       this.pauseQueue(live)
       this.applyPendingSwitchAfterTurn(live)
     }
@@ -24258,7 +24286,6 @@ export class SessionManager {
         outcome: 'Session archived',
       })
       for (const item of all) {
-        this.idleReports.flush(item.id, 'cancelled', null, { writeNow: true })
         await this.decisions.withdrawSessionDecisions(item.id)
         this.projectGate.withdraw(item.id)
       }
@@ -25556,6 +25583,7 @@ export class SessionManager {
     const userValue =
       live.record.botTurnRestore?.value ?? (typeof option?.value === 'string' ? option.value : null)
     live.deliveringInterSession = true
+    live.startingBotPrompt = item
     let ok = userValue !== null
     try {
       // A put-back still on its way is serialized before this, so it is set again after it.
@@ -25575,6 +25603,9 @@ export class SessionManager {
     if (ok && userValue !== null && userValue !== plan.mode) {
       live.record.botTurnRestore = { optionId: plan.optionId, value: userValue, applied: plan.mode }
     }
+    if (live.startingBotPrompt !== item)
+      return this.restoreBotMode(live).then(() => this.resumeDeferredDispatch(live))
+    delete live.startingBotPrompt
     if (
       !ok ||
       !canSend(live.thread.session.status) ||
@@ -26015,7 +26046,9 @@ export class SessionManager {
     // Invalidate any in-flight report microtasks and drop already-queued completion reports for
     // stopped sessions so a late report cannot wake the caller after `stop_session`.
     for (const id of stoppedSessionIds) {
+      if (this.isBotWork(id)) this.stoppedWork.add(id)
       this.reportStopEpoch.set(id, (this.reportStopEpoch.get(id) ?? 0) + 1)
+      this.idleReports.interruptWork(id, 'stop', undefined, stoppedSessionIds)
       this.idleReports.clearForStop(id)
     }
     const starterIds = new Set<string>()
@@ -26158,6 +26191,7 @@ export class SessionManager {
       this.refreshRelease(targetLive)
     }
 
+    for (const id of stoppedSessionIds) if (this.stoppedWork.has(id)) this.touch(id)
     const alreadyIdle =
       !stoppedTurn &&
       clearedQueue === 0 &&
@@ -27034,6 +27068,7 @@ export class SessionManager {
     options?: { preserveOutsideTail?: boolean; keepQueueState?: boolean },
   ): Promise<void> {
     if (!options?.keepQueueState) this.releasedQueues.forgetAll(records)
+    const exclude = new Set(records.map((record) => record.id))
     this.sideQuestions.endSide(
       records.map((record) => record.id),
       false,
@@ -27048,6 +27083,8 @@ export class SessionManager {
       const existing = this.closing.get(record.id)
       if (existing) prev.set(record.id, existing)
       const live = this.live.get(record.id)
+      if (!options?.keepQueueState && !live?.closing)
+        this.idleReports.interruptWork(record.id, 'close', undefined, exclude)
       if (live) {
         live.closing = true
         if (!kept) live.removing = true
@@ -27188,7 +27225,6 @@ export class SessionManager {
       if (!this.has(sessionId)) return
       const all = [...this.descendants(sessionId), record]
       for (const item of all) {
-        this.idleReports.flush(item.id, 'cancelled', null, { writeNow: true })
         await this.decisions.withdrawSessionDecisions(item.id)
         this.atLimit.clearSession(item.id)
         this.pluginRouting.turnStarted(item.id)
