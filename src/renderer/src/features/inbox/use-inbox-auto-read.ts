@@ -11,6 +11,8 @@ import type { InboxSenderRow } from './senders-model'
 const INBOX_SEL = '.k-ib-sheet, .k-ib-panel, .k-oi-two, .k-oi-empty-wrap'
 const SIDE_SEL = '[data-sidebar-activity-view], .ui-as-side, .kettu-ab-panel'
 const elOf = (e: Event) => (e.target instanceof Element ? e.target : null)
+const isTyping = (el: Element | null) =>
+  !!(el?.closest('input,textarea,select,.cm-editor') || (el as HTMLElement)?.isContentEditable)
 const rev = (i: AgentInboxItem) => `${i.updatedAt}\0${i.title}\0${i.context ?? ''}\0${i.times ?? 0}`
 const ids = <T>(r: Record<string, T>, p: (v: T) => boolean) =>
   new Set(Object.keys(r).filter((k) => p(r[k]!)))
@@ -26,22 +28,22 @@ function mergePre(a: ReturnType<typeof captureAck>, added: Set<string>, t0: numb
   const n = { items: new Map(a.items), sessions: new Set(a.sessions), bots: new Set(a.bots) }
   for (const i of pre) {
     const h = hs[i.id] ?? null
-    const b = i.botId ?? (i.sender?.kind === 'bot' ? i.sender.id : '')
+    const rawB = i.botId ?? (i.sender?.kind === 'bot' ? i.sender.id : '')
+    const sid = sessionKeyForHost(i.sessionId, h)
+    const bid = rawB ? (h ? botKey(h, rawB) : rawB) : ''
     n.items.set(i.id, rev(i))
-    if (i.sessionId) n.sessions.add(sessionKeyForHost(i.sessionId, h)!).add(i.sessionId)
-    if (b) n.bots.add(h ? botKey(h, b) : b).add(b)
+    if (sid && useSessionsStore.getState().byId[sid]?.attention === 'unread') n.sessions.add(sid)
+    if (bid && useBotsStore.getState().byId[bid]?.unread) n.bots.add(bid)
   }
   return n
 }
 const isFg = () => !vis.isPageHidden() && !vis.isWindowUnfocused() && document.hasFocus()
-
 export function useInboxAutoRead(sender: InboxSenderRow | null | undefined): boolean {
   const [inForeground, setInForeground] = useState(isFg)
   const byId = useAgentInboxStore((s) => s.byId)
   const [ack, setAck] = useState(captureAck)
   useEffect(() => {
     const t0 = Date.now()
-    let seen = new Set(Object.keys(useAgentInboxStore.getState().loadedHosts))
     const ac = new AbortController()
     const cap = { capture: true, signal: ac.signal }
     const sync = () => setInForeground(isFg())
@@ -55,29 +57,28 @@ export function useInboxAutoRead(sender: InboxSenderRow | null | undefined): boo
       useInboxUiStore.subscribe((s, p) => {
         if (s.heldUnreadSenderKey && s.heldUnreadSenderKey !== p.heldUnreadSenderKey) snap()
       }),
-      useAgentInboxStore.subscribe((s) => {
-        const added = new Set(Object.keys(s.loadedHosts).filter((h) => !seen.has(h)))
-        seen = new Set(Object.keys(s.loadedHosts))
-        if (added.size) setAck((a) => mergePre(a, added, t0))
+      useAgentInboxStore.subscribe((s, p) => {
+        const add = new Set(Object.keys(s.loadedHosts).filter((h) => !p.loadedHosts[h]))
+        if (add.size) setAck((a) => mergePre(a, add, t0))
       }),
     ]
     const onDown = (e: Event) => isFg() && elOf(e)?.closest(INBOX_SEL) && snap()
     const onKey = (e: KeyboardEvent) => {
-      if (!isFg() || e.metaKey || e.ctrlKey || e.altKey) return
+      if (!isFg() || e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey)
+        return
       if (/^(Shift|Control|Alt|Meta|Escape|Tab)$/.test(e.key)) return
       const el = elOf(e)
-      const nav = /^(ArrowUp|ArrowDown|r|R)$/.test(e.key) && !el?.closest(SIDE_SEL)
-      if (el?.closest(INBOX_SEL) || nav) snap()
+      const nav = /^(ArrowUp|ArrowDown|r|R)$/.test(e.key) && !isTyping(el) && !el?.closest(SIDE_SEL)
+      if (el?.closest(INBOX_SEL) || (nav && !useInboxUiStore.getState().requestCardOpen)) snap()
     }
-    ;['focus', 'blur'].forEach((e) => window.addEventListener(e, sync, { signal: ac.signal }))
+    for (const k of ['focus', 'blur'] as const) window.addEventListener(k, sync, cap)
     window.addEventListener('pointerdown', onDown, cap)
     window.addEventListener('keydown', onKey, cap)
     return () => (unsubs.forEach((u) => u()), ac.abort())
   }, [])
-  const s = sender?.session
-  const unreadSess = s?.attention === 'unread' && !s.manualUnread && sender?.sessionId
-  if (!inForeground || !sender || (unreadSess && !ack.sessions.has(unreadSess))) return false
-  if (sender.bot?.unread && !ack.bots.has(sender.bot.id)) return false
+  const { session: ss, bot, sessionId: sid } = sender ?? {}
+  if (!inForeground || !sender || (bot?.unread && !ack.bots.has(bot.id))) return false
+  if (ss?.attention === 'unread' && !ss.manualUnread && sid && !ack.sessions.has(sid)) return false
   const ok = (i?: AgentInboxItem) => !i?.unread || ack.items.get(i.id) === rev(i)
   return sender.itemIds.every((id) => ack.items.has(id) && ok(byId[id]))
 }
