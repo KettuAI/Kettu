@@ -123,6 +123,7 @@ describe('what an .xlsx file hides', () => {
           xml
             .replace('<sheetFormatPr ', '<sheetFormatPr zeroHeight="1" ')
             .replace('<sheetData>', '<cols><col min="7" max="16384" hidden="1"/></cols>$&')
+            .replace('<sheetFormatPr ', '<?note <sheetData >?>$&')
             .replace('<dimension ', '<sheetPr codeName="sheetData"/><!-- <sheetData> -->$&'),
       },
     )
@@ -178,6 +179,19 @@ describe('what an .xlsx file hides', () => {
     expect(Array.from({ length: 10 }, (_, r) => lines.row(r))).toEqual([
       ...[false, false, true, true, true, true, false, false, true, false],
     ])
+  })
+
+  it('counts a dropped filter between processing instructions on an empty sheet', async () => {
+    const zip = new JSZip()
+    zip.file(
+      SHEET,
+      '<worksheet><sheetData/><?probe <!-- ?>' +
+        '<autoFilter ref="A1:A2"><filterColumn colId="0"><top10 val="2"/></filterColumn></autoFilter>' +
+        '<?probe --> ?></worksheet>',
+    )
+    const bytes = await zip.generateAsync({ type: 'uint8array' })
+    const lost = await xlsxLosses(bytes, { charts: 0, filterValues: 1 })
+    expect(lost.filters).toBe(1)
   })
 
   it('counts links after prefixed cells, ignoring markup in cell text', async () => {

@@ -9,8 +9,8 @@ export const PART_NODES = ['drawing', 'picture', 'tableParts']
 
 /** Look for the tags, since both a sheet's code name and a filter value can contain sheetData. */
 export function sheetMetadata(source: string): { head: string; rest: string } {
-  // Neither comments nor CDATA contain markup, even when they spell a closing tag.
-  const xml = source.replace(/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>/g, '')
+  // Comments, CDATA and processing instructions can contain text that looks like a tag.
+  const xml = source.replace(/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>/g, '')
   const start = Math.max(0, xml.search(/<(?:[\w.-]+:)?sheetData[\s/>]/))
   const end = xml.search(/<\/(?:[\w.-]+:)?sheetData\s*>/)
   // An empty sheet can have a self-closing sheetData.
