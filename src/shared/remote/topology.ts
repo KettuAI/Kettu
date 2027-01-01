@@ -8,7 +8,15 @@ import type { PairedDevice } from './device'
 import type { DiscoveredHosts } from './discovery'
 import { isHostDisconnected, type ClientRelayNodes, type HostConnection } from './hosts'
 import { relayOrigin } from './relay'
-import { isRelayVia, privateAddress, type DeviceSessionReport, type SessionVia } from './sessions'
+import {
+  isRelayVia,
+  privateAddress,
+  type DataLaneReport,
+  type DeviceSessionReport,
+  type P2pLinkStatus,
+  type P2pNodeDiagnostics,
+  type SessionVia,
+} from './sessions'
 import type { RemoteStatus } from './status'
 
 /** How a link is drawn: its color. Direct covers the LAN and the owner's VPN or own addresses. */
@@ -111,6 +119,16 @@ export interface TopoStandby {
   relay?: string
 }
 
+export interface TopoDataLane {
+  via: SessionVia
+  path: PathKind
+  /** The relay node's id, when the Data Lane runs through a relay. */
+  relay?: string
+  streams: number
+  bytesIn?: number
+  bytesOut?: number
+}
+
 export interface TopoLink {
   id: string
   /** The end that connected: a device, or a computer as a client. */
@@ -128,6 +146,13 @@ export interface TopoLink {
   /** Bytes the host received and sent, when it reported them. */
   bytesIn?: number
   bytesOut?: number
+  /** Bytes carried specifically on companion Data Lanes (`role: 'data'`), when any. */
+  dataBytesIn?: number
+  dataBytesOut?: number
+  /** Active companion Data Lane (`kettu-data` or direct/relay `role: 'data'`) when open. */
+  dataLane?: TopoDataLane
+  /** Per-link WebRTC P2P negotiation state and last failure reason. */
+  p2p?: P2pLinkStatus
   /** A private LAN or VPN address of the device, for a direct link. */
   address?: string
   standby?: TopoStandby
@@ -145,6 +170,8 @@ export interface Topology {
   ends: TopoEnd[]
   relays: TopoRelay[]
   links: TopoLink[]
+  /** Local WebRTC P2P and zero-third-party STUN diagnostics for the viewed center computer. */
+  p2p?: P2pNodeDiagnostics
 }
 
 export const relayNodeId = (origin: string): string => `relay:${origin}`
@@ -185,6 +212,8 @@ export interface TopologyInput {
   selfDeviceId?: string | null
   /** What the account lists, to draw its computers that are not added too. */
   account?: DiscoveredHosts | null
+  /** Client-process P2P/STUN diagnostics fallback when `center.status` is absent. */
+  p2p?: P2pNodeDiagnostics | null
 }
 
 const sameName = (a: string, b: string): boolean =>
@@ -383,6 +412,20 @@ class Builder {
     }
   }
 
+  private toTopoDataLane(lane: DataLaneReport | undefined): TopoDataLane | undefined {
+    if (!lane) return undefined
+    const relay =
+      lane.relay && isRelayVia(lane.via) ? this.relayFor(lane.relay, poolOf(lane.via)) : undefined
+    return {
+      via: lane.via,
+      path: pathKindOf(lane.via),
+      ...(relay ? { relay } : {}),
+      streams: lane.streams,
+      ...(lane.bytesIn !== undefined ? { bytesIn: lane.bytesIn } : {}),
+      ...(lane.bytesOut !== undefined ? { bytesOut: lane.bytesOut } : {}),
+    }
+  }
+
   sessionLink(report: DeviceSessionReport, from: string, to: string): TopoLink {
     const relay =
       report.relay && isRelayVia(report.via)
@@ -397,6 +440,7 @@ class Builder {
             : {}),
         }
       : undefined
+    const dataLane = this.toTopoDataLane(report.dataLane)
     const address =
       report.via === 'lan-direct' || report.via === 'direct' ? privateAddress(report.address) : null
     return {
@@ -411,6 +455,10 @@ class Builder {
       since: report.since,
       bytesIn: report.bytesIn,
       bytesOut: report.bytesOut,
+      ...(report.dataBytesIn !== undefined ? { dataBytesIn: report.dataBytesIn } : {}),
+      ...(report.dataBytesOut !== undefined ? { dataBytesOut: report.dataBytesOut } : {}),
+      ...(dataLane ? { dataLane } : {}),
+      ...(report.p2p ? { p2p: report.p2p } : {}),
       ...(address ? { address } : {}),
       ...(standby ? { standby } : {}),
       ...(report.via === 'p2p' && standby?.relay ? { signal: standby.relay } : {}),
@@ -477,6 +525,7 @@ class Builder {
       'address' in connection && (via === 'lan-direct' || via === 'direct')
         ? privateAddress(connection.address.host)
         : null
+    const dataLane = this.toTopoDataLane(connection.dataLane)
     this.links.push({
       id: `${from}>${to}`,
       from,
@@ -488,6 +537,12 @@ class Builder {
       rtt: connection.rtt ?? (relay ? (this.relays.get(relay)?.rtt ?? null) : null),
       rttScope: connection.rtt !== undefined || !relay ? 'end' : 'relay',
       since: computer.lastOnlineAt ?? null,
+      ...(connection.bytesIn !== undefined ? { bytesIn: connection.bytesIn } : {}),
+      ...(connection.bytesOut !== undefined ? { bytesOut: connection.bytesOut } : {}),
+      ...(connection.dataBytesIn !== undefined ? { dataBytesIn: connection.dataBytesIn } : {}),
+      ...(connection.dataBytesOut !== undefined ? { dataBytesOut: connection.dataBytesOut } : {}),
+      ...(dataLane ? { dataLane } : {}),
+      ...(connection.p2p ? { p2p: connection.p2p } : {}),
       ...(address ? { address } : {}),
       ...(standby ? { standby } : {}),
       ...(via === 'p2p' && standby?.relay ? { signal: standby.relay } : {}),
@@ -495,12 +550,13 @@ class Builder {
     })
   }
 
-  done(center: string | null): Topology {
+  done(center: string | null, p2p?: P2pNodeDiagnostics | null): Topology {
     return {
       center,
       ends: [...this.ends.values()],
       relays: [...this.relays.values()],
       links: this.links,
+      ...(p2p ? { p2p } : {}),
     }
   }
 }
@@ -562,7 +618,7 @@ export function localTopology(input: TopologyInput): Topology {
     builder.addClientLink(computer, centerId, computerNodeId(computer.hostId))
   }
   builder.addAccount()
-  return builder.done(centerId)
+  return builder.done(centerId, center.status?.p2p ?? (center.self ? input.p2p : null))
 }
 
 /**
@@ -597,7 +653,7 @@ export function fleetTopology(input: TopologyInput): Topology {
     }
   }
   builder.addAccount()
-  return builder.done(null)
+  return builder.done(null, self?.status?.p2p ?? input.p2p)
 }
 
 /** The links a node takes part in, through a relay or straight. */
@@ -607,6 +663,7 @@ export function linksOf(topology: Topology, id: string): TopoLink[] {
       link.from === id ||
       link.to === id ||
       link.relay === id ||
+      link.dataLane?.relay === id ||
       link.standby?.relay === id ||
       link.signal === id,
   )

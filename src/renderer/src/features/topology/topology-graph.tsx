@@ -668,7 +668,10 @@ function Particles({
       if (edge.state === 'active' && edge.link) {
         count = 2 + (edge.geo.length > 1 ? 1 : 0)
         speed = Math.max(50, 150 - (edge.link.rtt ?? 40) * 1.2) * (compact ? 0.7 : 1)
-      } else if (edge.state === 'signal') {
+      } else if (
+        edge.state === 'signal' ||
+        (edge.state === 'standby' && edge.link?.via === 'p2p')
+      ) {
         count = 1
         speed = 40
       }

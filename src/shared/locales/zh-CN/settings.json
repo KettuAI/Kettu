@@ -5024,6 +5024,50 @@
         "relayIdle": "现在没有连接经过它。本机登录着它热备，主路断了马上能用。",
         "relayIdleOther": "现在没有连接经过它。{{name}} 登录着它热备，主路断了马上能用。",
         "signalOf": "{{name}} 的 P2P 信令",
+        "signalStandby": "信令 · 待命",
+        "dataVia": "数据面：{{path}}",
+        "dataLaneSection": "数据通道",
+        "dataLaneBadge": "数据通道",
+        "dataStreams_other": "{{count}} 条流活跃",
+        "dataIdle": "空闲待命",
+        "dataTransferred": "其中独立数据通道：↓ {{down}} · ↑ {{up}}",
+        "p2pTitle": "P2P 直连环境",
+        "p2pNat": "本机 NAT 类型",
+        "p2pStun": "STUN 来源",
+        "p2pUnavailable": "不可用",
+        "stunNone": "未配置",
+        "stunSummary": "{{sources}}（{{count}} 个）",
+        "stunSource": {
+          "own-relay": "自建中继",
+          "cloud": "官方签名",
+          "custom": "自定义"
+        },
+        "nat": {
+          "cone": "锥形 NAT · 易打通",
+          "symmetric_nat": "对称型 NAT",
+          "udp_blocked": "UDP 被拦截",
+          "unknown": "待检测"
+        },
+        "p2pNote": {
+          "unavailable": "当前运行环境未加载 WebRTC 组件，跨网连接将保持走中继转发。",
+          "noStun": "当前无可用 STUN 地址（例如开启了纯本地模式且自建中继未配置 STUN），跨网打洞已停用。",
+          "symmetric": "当前网络为对称型 NAT（端口随机映射）；若对端也是对称型 NAT，连接会自动保持在中继上。",
+          "udpBlocked": "当前网络或防火墙拦截了 UDP 出站流量，WebRTC 无法打洞，连接已自动保持走中继。"
+        },
+        "p2pDiagSection": "P2P 打洞诊断",
+        "retryP2p": "重试 P2P",
+        "p2pPunching": "正在后台尝试 NAT 打洞，打通后会自动无感切换到点对点直连…",
+        "p2pPending": "已先通过中继快速建连，后台会自动探测并尝试升级到 P2P 直连。",
+        "p2pRetryIn_other": "{{count}} 秒后可自动重试。",
+        "p2pFail": {
+          "symmetric_nat": "未打通：检测到对称型 NAT（端口随机映射），已自动保持中继连接。",
+          "udp_blocked": "未打通：UDP 出站流量被防火墙或网络拦截，已自动保持中继连接。",
+          "timeout": "未打通：跨网打洞握手超时（常见于多层 NAT 或企业/校园网），已保持中继连接。",
+          "ice_failed": "未打通：双端候选地址均不可达，已自动保持中继连接。",
+          "unsupported": "未启用：对端版本较旧或未启用 WebRTC P2P 支持。",
+          "rate_limited": "冷却退避中：近期打洞未成功，当前保持中继稳定连接。",
+          "closed": "上次 P2P 握手在完成前已关闭，当前保持中继连接。"
+        },
         "openRelay": "在中继设置里查看",
         "rules": "规则",
         "report": {
