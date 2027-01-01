@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GitServiceApi } from './api'
 import type { Exec, ExecResult } from './exec'
 import { viewCurrentMergeRequest } from './glab'
@@ -558,6 +558,93 @@ describe('the repository pull requests are looked for and created in', () => {
       viewCurrentMergeRequest(exec, ROOT, project, 'work', {}, crossProject)
     expect(await view(true)).toMatchObject({ ok: true, value: { number: 5 } })
     expect(await view(false)).toMatchObject({ ok: true, value: { number: 9 } })
+  })
+})
+
+describe('GitHub, asked for the windows that show a project', () => {
+  const url = 'https://github.com/me/app/pull/39'
+  let service: GitServiceApi
+  let calls: ReturnType<typeof fake>['calls']
+  let followed = false
+  const polls = (): number => calls.filter(({ args }) => args[1] === 'list').length
+  const reads = (): number => calls.filter(({ args }) => args.includes(url)).length
+
+  /** Passes the minutes, each with time for the files that are read before a question. */
+  async function pass(minutes: number): Promise<void> {
+    for (let minute = 0; minute < minutes; minute++) {
+      await vi.advanceTimersByTimeAsync(60_000)
+      for (let turn = 0; turn < 5; turn++) await stat(tmpdir())
+    }
+  }
+
+  /** Passes the minutes, in each of which GitHub is asked once. */
+  async function askedFor(minutes: number): Promise<void> {
+    for (let minute = 0; minute < minutes; minute++) {
+      const before = polls()
+      await pass(1)
+      await vi.waitFor(() => expect(polls()).toBe(before + 1))
+    }
+  }
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    followed = false
+    const github = fake({
+      branch: 'work',
+      config: {
+        'remote.origin.url': 'https://github.com/me/app.git',
+        'branch.work.remote': 'origin',
+        'branch.work.merge': 'refs/heads/work',
+      },
+      upstream: 'origin/work',
+      pullRequests: [{ repository: 'me/app', number: 39, headOwner: 'me', head: 'work' }],
+    })
+    calls = github.calls
+    service = createGitService(
+      { env: {}, log: () => {}, followsPullRequests: () => followed },
+      { exec: github.exec, watch: () => ({ on: () => {}, close: () => {} }) as never },
+    )
+    service.setHidden('window', false)
+    service.retain(ROOT, 'window')
+    await vi.waitFor(() => expect(polls()).toBe(1))
+    await askedFor(2)
+  })
+
+  afterEach(async () => {
+    await service.dispose()
+    vi.useRealTimers()
+  })
+
+  it('is left alone while they are hidden, and asked at once when one shows', async () => {
+    service.setHidden('window', true)
+    await pass(10)
+    await service.status(ROOT)
+    expect(service.knownPullRequest(url)).toEqual({ state: 'open', failing: false })
+    await pass(1)
+    expect([polls(), reads()]).toEqual([3, 0])
+    // What the rows of sessions say still has a bound to how old it grows.
+    await pass(5)
+    service.knownPullRequest(url)
+    await vi.waitFor(() => expect([polls(), reads()]).toEqual([3, 1]))
+
+    service.setHidden('window', false)
+    await vi.waitFor(() => expect(polls()).toBe(4))
+    await askedFor(1)
+  })
+
+  it.each([
+    [
+      'another window that shows the project',
+      () => {
+        service.setHidden('other', false)
+        service.retain(ROOT, 'other')
+      },
+    ],
+    ['a plugin that hears of pull requests', () => (followed = true)],
+  ])('goes on being asked for %s', async (_name, follow) => {
+    follow()
+    service.setHidden('window', true)
+    await askedFor(10)
   })
 })
 

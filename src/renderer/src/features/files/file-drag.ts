@@ -3,6 +3,7 @@
 
 import { create } from 'zustand'
 import { newSessionDraftId } from '@renderer/features/session/composer/drafts'
+import { queryShown } from '@renderer/lib/covered'
 import { useOverlayStore } from '@renderer/stores/overlays'
 
 export interface FileDragEntry {
@@ -65,8 +66,8 @@ export function reportFileGhostPose(
 
 export function findFileComposerElement(sessionId: string): HTMLElement | null {
   return (
-    document.querySelector<HTMLElement>(`[data-composer-session="${CSS.escape(sessionId)}"]`) ??
-    document.querySelector<HTMLElement>('[data-composer]')
+    queryShown(`[data-composer-session="${CSS.escape(sessionId)}"]`) ??
+    queryShown('[data-composer]')
   )
 }
 

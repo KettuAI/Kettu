@@ -413,6 +413,7 @@ function DrawnPath({ path, projectPath }: { path: string; projectPath: string })
       type="button"
       className="ks-drawing__file focus-ring"
       title={t('tool.openFile', { path: shown })}
+      data-opens="pane:files"
       onClick={() => openFile(projectPath, target.path, null, { preview: true })}
     >
       {shown}

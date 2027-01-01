@@ -81,7 +81,9 @@ export interface GitServiceDeps {
   /** The resolved agent environment, so git and gh are found as the agents find them. */
   env: NodeJS.ProcessEnv
   /** Waited for before a command that reaches the network; `setEnvironment` may come meanwhile. */
-  ready?: () => Promise<void>
+  ready?: (pool: 'network' | 'gh') => Promise<void>
+  /** Whether a plugin is told of pull requests that change, also while no window can be seen. */
+  followsPullRequests?: () => boolean
   log(level: 'info' | 'warn' | 'error', message: string): void
 }
 
@@ -92,6 +94,12 @@ export interface GitServiceApi {
   retain(projectPath: string, subscriberId: string): void
   release(projectPath: string, subscriberId: string): void
   releaseAll(subscriberId: string): void
+  /**
+   * Whether nobody can see a window or a device, which subscribes under the same id: it is hidden
+   * or in the background. GitHub is then no longer asked for it after a while, and at once when
+   * it can be seen again.
+   */
+  setHidden(viewerId: string, hidden: boolean): void
   /** `git fetch --prune`; rejects with git's message on failure. */
   fetch(projectPath: string): Promise<GitOperation>
   /**
@@ -351,7 +359,10 @@ export interface GitServiceApi {
   cachedPullRequest(url: string): PullRequest | null
   /** Collects failed CI logs and unresolved review context for PR AutoFix. */
   fetchAutoFixContext(projectPath: string, pr: PullRequest): Promise<AutoFixContext>
-  /** Independent background poll pool for PRs with AutoFix enabled. */
+  /**
+   * Independent background poll pool for PRs with AutoFix enabled: asked about often while checks
+   * run and after a change, less and less while nothing happens.
+   */
   watchAutoFixPullRequest(
     url: string,
     projectPath: string,
@@ -359,6 +370,8 @@ export interface GitServiceApi {
   ): void
   unwatchAutoFixPullRequest(url: string): void
   setAutoFixWatches(watches: ReadonlyArray<{ url: string; projectPath: string }>): void
+  /** The user looks at the pull request at `url`, so AutoFix asks about it often again. */
+  pullRequestOpened(url: string): void
   onAutoFixPullRequest(listener: (pr: PullRequest, projectPath: string) => void): () => void
   /**
    * Replaces the pull request and issue URLs a subscriber shows. The open ones are read again

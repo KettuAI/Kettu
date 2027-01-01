@@ -62,13 +62,14 @@ import {
   type SessionFamily,
   type SessionFamilyMember,
 } from './session-family-model'
+import { useLiveSessionFamily } from './session-header-hooks'
 
 /** Max visual nesting depth for indentation inside the family list. */
 const MAX_INDENT_DEPTH = 3
 
 /** Mounted only while the popover is open so usage queries stay lazy and zero-cost at rest. */
 export function SessionFamilyPopoverContent({
-  family,
+  family: shown,
   onClose,
   initialFinishedExpanded,
   initialFilterQuery = '',
@@ -81,6 +82,7 @@ export function SessionFamilyPopoverContent({
   const { t } = useTranslation('session')
   const tokenUnit = useTokenUnit()
   const finishedPanelId = useId()
+  const family = useLiveSessionFamily(shown)
   const parentId = family.root.id
   const storedFinishedExpanded = useViewStore((s) => s.familyFinishedExpanded[parentId] === true)
   const [localFinishedExpanded, setLocalFinishedExpanded] = useState<boolean | undefined>(

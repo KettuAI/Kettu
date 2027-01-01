@@ -19,8 +19,12 @@ import type { StartMode } from './login-item'
 import { revivePage, watchPage } from './page-recovery'
 import { loadRenderer, rendererPage } from './renderer'
 import { isSafeThemeInput } from './theme-safe-mode'
-import { resolveWindowMaterial, type ResolvedWindowMaterial } from './theme-window'
-import { windowColors, type WindowColors } from './themes'
+import {
+  resolveWindowMaterial,
+  windowColors,
+  type ResolvedWindowMaterial,
+  type WindowColors,
+} from './theme-window'
 import {
   boundsNeedReapply,
   captureWindowState,

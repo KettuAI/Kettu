@@ -4,7 +4,7 @@
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
 import type { UsageSource } from '@shared/usage'
-import prices from './prices.json'
+import prices from '../../../native/core/internal/usage/logs/prices.json'
 
 export type { UsageSource }
 

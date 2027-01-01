@@ -253,6 +253,18 @@ export function groupLabel(steps: RunStep[]): string {
 
 type Diff = DiffContentItem
 
+// The digests this window made of a diff that creates its file, which a digest does not say.
+const creating = new WeakSet<Diff>()
+
+/** Whether a diff creates its file. */
+export function createsFile(diff: Diff): boolean {
+  return diff.type === 'diff' ? diff.oldText === null && !diff.beforeUnknown : creating.has(diff)
+}
+
+export function markCreatesFile(digest: Diff): void {
+  creating.add(digest)
+}
+
 /** A step of a folded run, as its summary counts it. */
 export type RunStep =
   | { kind: 'thought'; durationMs?: number; streaming?: boolean }
@@ -442,11 +454,7 @@ export function runSummary(steps: RunStep[]): {
   const created = new Set<string>()
   for (const step of steps) {
     if (step.kind !== 'tool') continue
-    for (const diff of step.diffs ?? []) {
-      if (diff.type === 'diff' && diff.oldText === null && !diff.beforeUnknown) {
-        created.add(diff.path)
-      }
-    }
+    for (const diff of step.diffs ?? []) if (createsFile(diff)) created.add(diff.path)
   }
   const byPart = new Map<RunPart, Unit[]>()
   for (const step of steps) {

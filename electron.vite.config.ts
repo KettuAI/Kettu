@@ -9,7 +9,9 @@ import { csstreeInlineData } from './tools/build/csstree-inline-data'
 import { mermaidCore } from './tools/build/mermaid-core'
 import { noCircularChunks } from './tools/build/no-circular-chunks'
 import { pageRuntime } from './tools/build/page-runtime'
+import { partFiles } from './tools/build/part-files'
 import { pdfjsData } from './tools/build/pdfjs-data'
+import { plainStyles } from './tools/build/plain-styles'
 import { pluginFrame } from './tools/build/sandbox-shim'
 import { scriptNames } from './tools/build/script-names'
 import { ssh2PureJs } from './tools/build/ssh2-pure-js'
@@ -167,11 +169,13 @@ export default defineConfig({
       react(),
       tailwindcss(),
       cn({ full: true, out: 'src/lib/cn-tables.ts' }),
+      plainStyles({ fallbacks: false }),
       notices(),
       runtime(),
       pluginFrame(resolve('src/renderer/src/lib/plugin-frame/runtime.ts')),
       mermaidCore(),
       pdfjsData(),
+      partFiles(),
       noCircularChunks(),
       asciiSources(),
       scriptNames(SCRIPT_ORIGIN),

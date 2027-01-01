@@ -63,7 +63,13 @@ import { useStepTitleParts } from '@renderer/features/tasks/use-step-title'
 import { TaskCard } from '@renderer/features/tasks/task-card'
 import { badgeInUse } from './row-badges'
 import { RowToolTooltip } from './row-tool-tooltip'
-import { hasSessionIndicator, joinBackground, rowStatus, type RowStatus } from './row-status'
+import {
+  hasSessionIndicator,
+  joinBackground,
+  rowStatus,
+  useQuotaBack,
+  type RowStatus,
+} from './row-status'
 import { opens } from '@renderer/features/theme-components/active'
 import { drawnKey, useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { MenuPress, ThemedControl } from '@renderer/features/theme-components/themed-control'
@@ -258,6 +264,7 @@ export const TaskRow = memo(function TaskRow({
     taskRowStatus(task, sessions, !expanded, view),
     origin && !flat && !expanded ? rowStatus(origin, true) : null,
   )
+  useQuotaBack(origin)
   const { prs, sessionByUrl } = useMemo(() => pullRequestsOf(sessions), [sessions])
   const hasBadges = prs.length > 0
   const activeBadgeOpen = hasBadges && badgeOpen
@@ -442,6 +449,7 @@ export const TaskRow = memo(function TaskRow({
       data-kettu-slot="sidebar-item"
       data-sidebar-row=""
       data-task-id={task.id}
+      data-opens="task"
       data-row-stop={tabStopDisabled ? undefined : task.id}
       tabIndex={tabStop ? 0 : -1}
       role={selecting ? 'treeitem' : undefined}
@@ -869,7 +877,7 @@ export const StoppedWorkflowRow = memo(function StoppedWorkflowRow({
     menuMounted || moreMounted ? (
       <>
         <MenuWhat name={task.title} hostId={hostId} />
-        <DropdownMenuItem onClick={() => openTask(task.id)}>
+        <DropdownMenuItem data-opens="task" onClick={() => openTask(task.id)}>
           <MenuGlyph icon={LinkSquare02Icon} />
           {t('sidebar:row.open')}
         </DropdownMenuItem>
@@ -895,6 +903,7 @@ export const StoppedWorkflowRow = memo(function StoppedWorkflowRow({
       data-kettu-slot="sidebar-item"
       data-sidebar-row=""
       data-stopped-workflow-row=""
+      data-opens={hasSteps ? undefined : 'task'}
       data-task-id={task.id}
       data-row-stop={tabStopDisabled ? undefined : task.id}
       tabIndex={tabStop ? 0 : -1}
@@ -1348,6 +1357,7 @@ const StepRowItem = memo(function StepRowItem({
             className={cn('ui-as-side__item ui-as-chat-row__link', away && 'text-(--faint)!')}
             data-sidebar-row=""
             data-session-id={sessionId ?? undefined}
+            data-opens={sessionId ? undefined : 'task'}
             data-row-stop={tabStopDisabled ? undefined : row.id}
             tabIndex={tabStop ? 0 : -1}
             aria-current={current ? 'page' : undefined}

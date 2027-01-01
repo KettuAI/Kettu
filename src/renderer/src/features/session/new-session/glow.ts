@@ -1,5 +1,5 @@
 // Draws New session's glow on a canvas of its own. It runs only while it has something to move:
-// off, still or paused it holds no timer.
+// off or paused it holds no timer, and still only for as long as the composer moves.
 
 import { createCssColorResolver, parseCssColor } from '@renderer/lib/css-color'
 import { sharedWebglPolicy } from '@renderer/features/terminal/webgl-policy'
@@ -12,8 +12,12 @@ import {
 import { GLOW_FRAGMENT, GLOW_VERTEX } from './glow-shader'
 
 const COLORS = ['--start-glow-1', '--start-glow-2', '--start-glow-3', '--start-glow-4'] as const
-/** The drift is slow, so half the frames of a 60 Hz display show it as well. */
+/** While something moves, half the frames of a 60 Hz display show it as well. */
 const FRAME_MS = 32
+/** The drift alone is so slow that two frames this far apart look the same. */
+const REST_MS = 100
+/** A frame is asked for a little early, to come with the display's frame nearest to its time. */
+const EARLY_MS = 8
 /** How much is left, and how fast it still moves, with something in the composer. */
 const QUIET = 0.55
 const QUIET_PACE = 0.3
@@ -21,7 +25,7 @@ const QUIET_PACE = 0.3
 const START_TIME = 40
 
 export interface GlowState {
-  /** One frame that never moves. */
+  /** It does not move by itself. */
   still: boolean
   /** Something is in the composer. */
   quiet: boolean
@@ -39,16 +43,20 @@ export interface Glow {
 interface Program {
   gl: WebGL2RenderingContext
   at: (name: string) => WebGLUniformLocation | null
+  /** Without hardware acceleration the processor draws, and a moving light keeps it busy. */
+  software: boolean
 }
 
 function createProgram(canvas: HTMLCanvasElement): Program | null {
-  const gl = canvas.getContext('webgl2', {
+  const wanted: WebGLContextAttributes = {
     alpha: true,
     antialias: false,
     depth: false,
     powerPreference: 'low-power',
     premultipliedAlpha: true,
-  })
+  }
+  const fast = canvas.getContext('webgl2', { ...wanted, failIfMajorPerformanceCaveat: true })
+  const gl = fast ?? canvas.getContext('webgl2', wanted)
   const program = gl?.createProgram()
   if (!gl || !program) return null
   for (const [type, source] of [
@@ -65,7 +73,7 @@ function createProgram(canvas: HTMLCanvasElement): Program | null {
   gl.linkProgram(program)
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return null
   gl.useProgram(program)
-  return { gl, at: (name) => gl.getUniformLocation(program, name) }
+  return { gl, at: (name) => gl.getUniformLocation(program, name), software: !fast }
 }
 
 function readColors(host: HTMLElement): Float32Array {
@@ -90,6 +98,11 @@ function ease(value: number, to: number, elapsed: number, seconds: number): numb
   return Math.abs(next - to) < 0.002 ? to : next
 }
 
+function sameRect(a: DOMRect | null, b: DOMRect | null): boolean {
+  if (!a || !b) return a === b
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
+}
+
 /**
  * Starts the glow in `host`, behind the element `findBox` finds. Null where WebGL is missing: the
  * page is plain then.
@@ -105,7 +118,7 @@ export function createGlow(
   const made = createProgram(canvas)
   if (!made) return null
   const contextGeneration = sharedWebglPolicy.currentGeneration()
-  const { gl, at } = made
+  const { gl, at, software } = made
   const uniforms = {
     size: at('uSize'),
     scale: at('uScale'),
@@ -119,27 +132,57 @@ export function createGlow(
   host.append(canvas)
 
   let state = initial
+  const isStill = (): boolean => state.still || software
   let gone = false
   let leaving = false
   let timer: ReturnType<typeof setTimeout> | null = null
   let frame = 0
   let last = 0
+  /** Nothing but the drift moves, so the next frame is REST_MS away. */
+  let resting = false
   let time = START_TIME
-  let open = state.still ? 1 : 0
+  let open = isStill() ? 1 : 0
   let shown = 1
   let level = state.quiet ? QUIET : 1
   let base = 1
-  const pointer = { x: 0, y: 0, here: false, presence: 0 }
+  const pointer = { x: 0, y: 0, here: false, moved: false, presence: 0 }
+
+  // Where the page and the composer were last seen. It holds for REST_MS at most, since something
+  // may move them without a resize or a scroll, and not at all while they move.
+  let composer: Element | null = null
+  let page: DOMRect | null = null
+  let box: DOMRect | null = null
+  let seen = 0
+  /** When they last moved, or something said that they may. */
+  let shifted = 0
 
   const readTokens = (): void => {
     gl.uniform3fv(uniforms.colors, readColors(host))
     base = Number.parseFloat(getComputedStyle(host).getPropertyValue('--start-glow-strength')) || 1
   }
 
+  const look = (now: number): void => {
+    const found = findBox()
+    if (found !== composer) {
+      composer = found
+      sizes.disconnect()
+      sizes.observe(host)
+      // What moves the composer resizes the room above it or something around it.
+      if (found?.previousElementSibling) sizes.observe(found.previousElementSibling)
+      for (let part = found; part && part !== surface; part = part.parentElement) {
+        sizes.observe(part)
+      }
+    }
+    const nextPage = host.getBoundingClientRect()
+    const nextBox = found?.getBoundingClientRect() ?? null
+    if (!sameRect(page, nextPage) || !sameRect(box, nextBox)) shifted = now
+    page = nextPage
+    box = nextBox
+    seen = now
+  }
+
   const draw = (): void => {
-    const page = host.getBoundingClientRect()
-    const box = findBox()?.getBoundingClientRect()
-    if (!box || box.width === 0 || page.width === 0 || page.height === 0) return
+    if (!page || !box || box.width === 0 || page.width === 0 || page.height === 0) return
     // The light has no fine detail, so one pixel for each CSS pixel is enough on any display.
     const width = Math.round(page.width)
     const height = Math.round(page.height)
@@ -168,10 +211,12 @@ export function createGlow(
 
   const step = (now: number): void => {
     frame = 0
-    const elapsed = last === 0 ? FRAME_MS / 1000 : Math.min((now - last) / 1000, 0.1)
+    const passed = last === 0 ? FRAME_MS : now - last
     last = now
+    // What starts to move after a rest starts with this frame.
+    const elapsed = Math.min(passed, resting ? FRAME_MS : 100) / 1000
     const target = state.quiet ? QUIET : 1
-    if (state.still) {
+    if (isStill()) {
       open = 1
       level = target
       pointer.presence = 0
@@ -181,14 +226,25 @@ export function createGlow(
       level = ease(level, target, elapsed, 0.45)
       pointer.presence = ease(pointer.presence, pointer.here ? 1 : 0, elapsed, 0.3)
       shown = ease(shown, leaving ? 0 : 1, elapsed, 0.16)
-      time += elapsed * (state.quiet ? QUIET_PACE : 1)
+      time += (Math.min(passed, 2 * REST_MS) / 1000) * (state.quiet ? QUIET_PACE : 1)
     }
     if (leaving && shown === 0) {
       dispose()
       return
     }
+    if (now - shifted < REST_MS || now - seen > REST_MS / 2) look(now)
     draw()
-    if (!state.still && !paused()) timer = setTimeout(request, FRAME_MS - 8)
+    const shifting = now - shifted < REST_MS
+    resting =
+      !shifting &&
+      !pointer.moved &&
+      pointer.presence === (pointer.here ? 1 : 0) &&
+      open === 1 &&
+      level === target &&
+      shown === 1
+    pointer.moved = false
+    if (paused() || (isStill() && !shifting)) return
+    timer = setTimeout(request, (resting ? REST_MS : FRAME_MS) - EARLY_MS)
   }
 
   function request(): void {
@@ -197,11 +253,24 @@ export function createGlow(
     frame = requestAnimationFrame(step)
   }
 
-  /** Draws once, and goes on from there unless it is still or paused. */
-  const wake = (): void => {
-    if (timer !== null) return
-    last = 0
+  /** Draws as soon as the pace allows, and goes on from there unless it is still or paused. */
+  const hurry = (): void => {
+    if (gone || frame !== 0) return
+    if (timer === null) last = 0
+    else {
+      if (!resting) return
+      clearTimeout(timer)
+      const wait = last + FRAME_MS - EARLY_MS - performance.now()
+      if (wait > 0) {
+        timer = setTimeout(request, wait)
+        return
+      }
+    }
     request()
+  }
+  const wake = (): void => {
+    shifted = performance.now()
+    hurry()
   }
 
   function dispose(): void {
@@ -228,13 +297,20 @@ export function createGlow(
     dispose()
   }
 
+  const follow = (): void => {
+    pointer.moved = true
+    if (!isStill() && !paused()) hurry()
+  }
   const onPointerMove = (event: PointerEvent): void => {
+    if (pointer.here && pointer.x === event.clientX && pointer.y === event.clientY) return
     pointer.x = event.clientX
     pointer.y = event.clientY
     pointer.here = true
+    follow()
   }
   const onPointerLeave = (): void => {
     pointer.here = false
+    follow()
   }
   const surface = host.parentElement ?? host
   surface.addEventListener('pointermove', onPointerMove, { passive: true })
@@ -243,8 +319,6 @@ export function createGlow(
   canvas.addEventListener('webglcontextlost', onContextLost)
   const sizes = new ResizeObserver(wake)
   sizes.observe(host)
-  const box = findBox()
-  if (box) sizes.observe(box)
   const unsubscribeVisibility = subscribePageVisibility(wake)
   const unsubscribeBlur = subscribeWindowBlurred(wake)
   const unsubscribeWebgl = sharedWebglPolicy.onDisabled(dispose)

@@ -200,6 +200,7 @@ import { composerExtraSelectOptions, isSelect, onCycleKeys } from './options'
 import { clearArrived, dismissPendingSend, draftSend, keepDraftSend, runsWith } from './draft-send'
 import { hasMessage } from './drafts'
 import { HistoryHeader } from './history-header'
+import { holdForBots } from './hold-for-bots'
 import { RewoundHeader } from './rewound-header'
 import { dialStops, type SelectOption } from './levels'
 import { nameOfModel, shownChoice } from './model-list'
@@ -1644,7 +1645,7 @@ function ComposerInner({
       homes: botsState.homes,
       preferredHostId: hostId,
     })
-    if (!target) return false
+    if (!target) return holdForBots(sessionId, box.source)
     if (attachmentsBlock(attachments, raw)) return false
     const readyAttachments = attachments.filter(
       (item) => item.status === 'ready' && item.attachment !== null,

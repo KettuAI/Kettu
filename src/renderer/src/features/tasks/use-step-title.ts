@@ -26,7 +26,7 @@ export function useStepTitleParts({
   roundNumber,
 }: {
   density: StepTitleDensity
-  summary?: SessionSummary | null
+  summary?: Pick<SessionSummary, 'id' | 'title' | 'task'> | null
   step?: TaskStepSummary | null
   round?: RoundView | null
   task?: TaskSummary | null

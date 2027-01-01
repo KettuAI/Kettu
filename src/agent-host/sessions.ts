@@ -961,6 +961,7 @@ import { AccessRanks } from './sessions/access-ranks'
 import { ToolSessions } from './sessions/tool-sessions'
 import { HistoryReader } from './sessions/history-reader'
 import { Checkpoints } from './sessions/checkpoints'
+import { StoredOpens } from './sessions/stored-opens'
 import { StoredReads } from './sessions/stored-reads'
 import { UsagePanel } from './sessions/usage-panel'
 import { Rewinds } from './sessions/rewinds'
@@ -1417,6 +1418,7 @@ export class SessionManager {
   private readonly histories: HistoryReader
   private readonly checkpoints: Checkpoints
   private readonly storedReads: StoredReads
+  private readonly storedOpens: StoredOpens
   private readonly usagePanel: UsagePanel
   private readonly rewinds: Rewinds
   private readonly idleHolds: IdleHolds
@@ -3691,6 +3693,25 @@ export class SessionManager {
       readThread: (record, window) => this.readThread(record, window),
       hydrateTurnEntries: (sessionId, entries) => this.hydrateTurnEntries(sessionId, entries),
     })
+    this.storedOpens = new StoredOpens({
+      deps: this.deps,
+      live: this.live,
+      storedReads: this.storedReads,
+      botTargets: this.botTargets,
+      threadPages: this.threadPages,
+      projectGate: this.projectGate,
+      stopped: () => this.stopped,
+      has: (sessionId) => this.has(sessionId),
+      recordOf: (sessionId) => this.recordOf(sessionId),
+      staysStored: (record) => this.staysStored(record),
+      outsideWaiting: (record) =>
+        this.deps.starting?.() ??
+        (this.sharedOutside(record)
+          ? (this.deps.outside?.waiting?.(record.agentId) ?? null)
+          : null),
+      outsideState: (record) => this.outsideState(record),
+      open: (sessionId) => this.open(sessionId),
+    })
     this.usagePanel = new UsagePanel({
       rootOf: (live) => this.rootOf(live),
       blockingWaitingCount: (live) => this.blockingWaitingCount(live),
@@ -5524,6 +5545,10 @@ export class SessionManager {
     if (live.replaying) this.replays.note(live, patches)
     for (const rawPatch of patches) {
       let patch = endThinking(live.thread.session, rawPatch)
+      if (patch.op === 'session.update' && patch.changes.usage?.cost && live.costFromTurns) {
+        const usage = { ...patch.changes.usage, cost: null }
+        patch = { ...patch, changes: { ...patch.changes, usage } }
+      }
       if (patch.op === 'entry.add') {
         if (!patch.entry || typeof patch.entry !== 'object') {
           this.deps.diagnostics.log('warn', `Session ${live.id}: skipped malformed entry.add patch`)
@@ -8221,11 +8246,12 @@ export class SessionManager {
     return this.countBotWorkSessions(botId) + this.countBotMainSessions(botId)
   }
 
-  /** Whether any live session currently has an active turn in flight. */
+  /** Whether a turn, the agent's own included, or a side question is in flight in any session. */
   hasActiveTurn(): boolean {
-    if (this.runningSessionIds.size > 0) return true
+    if (this.runningSessionIds.size > 0 || this.sideRuns.size > 0) return true
     for (const live of this.live.values()) {
-      if (live.turn !== null || live.thread.session.status === 'running') return true
+      const { status } = live.thread.session
+      if (live.turn !== null || live.agentTurn || status === 'running') return true
     }
     return false
   }
@@ -8514,8 +8540,13 @@ export class SessionManager {
 
   /** Notes what a patch changed for the next checkpoint. */
   private track(live: Live, patch: Patch): void {
+    if (patch.op === 'entry.add' || patch.op === 'entry.update') {
+      const entry = patch.op === 'entry.add' ? patch.entry : live.thread.byId[patch.id]
+      if (entry?.kind === 'notice' && entry.runsOn != null) live.costFromTurns = true
+    }
     switch (patch.op) {
       case 'entry.add':
+        if (patch.entry.kind === 'takeover') live.costFromTurns = true
         if (!live.positions.has(patch.entry.id)) live.positions.set(patch.entry.id, live.nextPos++)
         live.dirty.add(patch.entry.id)
         live.emptyReplay = false
@@ -8543,6 +8574,7 @@ export class SessionManager {
         break
       case 'thread.truncate':
         trackTruncate(live, patch.id)
+        if (!live.partial && !live.replaying && !this.userMessages(live)) live.costFromTurns = false
         break
     }
   }
@@ -13732,6 +13764,32 @@ export class SessionManager {
   }
 
   /**
+   * Opens a stored session for a client while it cannot be told yet whether a program outside
+   * Kettu has it, which reaches the client later; null when `open` need not wait for that.
+   */
+  async openStored(
+    sessionId: string,
+    images: ImageMode = 'refs',
+    digest = false,
+  ): Promise<SessionSnapshot | null> {
+    const snapshot = await this.storedOpens.openUnchecked(sessionId, images, digest)
+    if (snapshot) this.importTimes.check(sessionId)
+    return snapshot
+  }
+
+  /** Whether a session opens from its stored thread as it is, with no entries to take back. */
+  private staysStored(record: SessionRecord): boolean {
+    return (
+      !this.runningTurns.takesBack(record) &&
+      !shouldReviveReleasedQueue(record, this.releasedQueues, {
+        archived: this.isArchived(record),
+        hasAgent: (agentId) => this.deps.agents.has(agentId),
+        isDisabled: this.deps.agents.isDisabled?.bind(this.deps.agents),
+      })
+    )
+  }
+
+  /**
    * Opens a session: a live one from memory, another from its stored thread without starting its
    * agent, which attaches once the session is used. One with no stored thread, as an imported
    * session, loads its history from the agent and stays live. Agent-side failures leave the
@@ -13809,25 +13867,10 @@ export class SessionManager {
     if (page) {
       if (!isEmptyStoredThread(record, page.entries, page.from, page.older)) {
         // Through its revive when a program outside Kettu has it, or entries are to be taken back.
-        const kept =
-          !this.runningTurns.takesBack(record) &&
-          !shouldReviveReleasedQueue(record, this.releasedQueues, {
-            archived: this.isArchived(record),
-            hasAgent: (agentId) => this.deps.agents.has(agentId),
-            isDisabled: this.deps.agents.isDisabled?.bind(this.deps.agents),
-          })
-        if (kept && (await this.outsideState(record)) === 'current') {
-          const hydrated = await this.storedReads.hydratePage(sessionId, page)
-          await this.botTargets.persistStaleBotTargetCards(record, hydrated?.entries)
-          if (this.live.has(sessionId) || !this.has(sessionId)) {
-            return this.open(sessionId, images, digest)
-          }
-          const snap = this.threadPages.storedSnapshot(record, hydrated)
-          if (this.projectGate.hasAnySkippedProjectConfig()) {
-            const skipped = await this.projectGate.computeProjectConfigSkipped(record)
-            if (skipped) snap.session = { ...snap.session, projectConfigSkipped: skipped }
-          }
-          return snap
+        if (this.staysStored(record) && (await this.outsideState(record)) === 'current') {
+          return (
+            (await this.storedOpens.answer(record, page)) ?? this.open(sessionId, images, digest)
+          )
         }
         const revived = await this.revive(sessionId).catch(unlessStopped)
         if (revived && !revived.connection && this.projectGate.hasAnySkippedProjectConfig()) {
@@ -15475,6 +15518,8 @@ export class SessionManager {
     const now = this.now()
     let settledBotTarget = false
     for (const { pos, entry } of entries) {
+      if (entry.kind === 'takeover') live.costFromTurns = true
+      if (entry.kind === 'notice' && entry.runsOn != null) live.costFromTurns = true
       const shown = settled(entry, now, this.folderQuestions.entryOf(live.id))
       if (shown !== entry) {
         live.dirty.add(entry.id)
@@ -15511,6 +15556,8 @@ export class SessionManager {
       subagent,
       swarm,
     } = stored.session ?? {}
+    const clearCost = usage && live.costFromTurns
+    if (clearCost && (usage.cost || stored.costCleared)) live.sessionDirty = true
     const isSubagent = live.record.origin === 'subagent'
     const staleSubagent = !isSubagent && subagent != null
     const restoredConfig = this.deps.agents.restoreConfig(live.record.agentId, config, live.record)
@@ -15525,7 +15572,7 @@ export class SessionManager {
           this.deps.options?.get(live.record.agentId)?.config ?? [],
         ),
         commands,
-        usage,
+        usage: clearCost ? { ...usage, cost: null } : usage,
         subagent: isSubagent ? (subagent ?? live.thread.session.subagent) : null,
         ...(swarm ? { swarm } : {}),
         ...storedContext(context),
@@ -17129,6 +17176,7 @@ export class SessionManager {
       }
     }
     if (prevPid !== nextPid) {
+      live.costFromTurns ||= hasTurns
       delete live.record.cache
       live.lastCacheSample = null
     }
@@ -17141,10 +17189,12 @@ export class SessionManager {
       live.contextOverflowNoticeShown = false
       live.agyAutoCompact = createAgyAutoCompactState()
     }
+    const usage = live.thread.session.usage
     this.update(live, {
       provider: live.record.provider ? { ...live.record.provider } : null,
       pendingProvider: null,
       ...(nextConfig ? { config: nextConfig } : {}),
+      ...(hasTurns && prevPid !== nextPid && usage?.cost ? { usage } : {}),
       ...(prevPid !== nextPid ? { cacheDrop: null } : {}),
       ...(modelChanged ? contextAfterSwitch(this.deps, live) : {}),
     })
@@ -17952,6 +18002,7 @@ export class SessionManager {
       }
       applySwitchedSuggestRoute(record, this.suggestions.wantsPromptSuggestions(record))
       this.sides.onHandOver(live, agentId)
+      live.costFromTurns = true
       if (earlier.length > 0) record.earlier = earlier
       record.carry = {
         entryId,
@@ -18036,8 +18087,8 @@ export class SessionManager {
         provider: record.provider ? { ...record.provider } : null,
         config: this.takeoverConfig.previewTakeoverConfig(agentId, cached, record.carry),
         commands: [],
-        // The totals stay the session's; the context is the new agent's, unknown until it reports.
-        usage: usage ? { used: 0, size: 0, cost: usage.cost, tokens: usage.tokens } : null,
+        // Tokens span agents, but the new agent's cost only covers its own turns.
+        usage: usage ? { used: 0, size: 0, cost: null, tokens: usage.tokens } : null,
         context: undefined,
         // The new agent says whether it reports background tasks once it attaches.
         background: undefined,
@@ -21270,12 +21321,16 @@ export class SessionManager {
     const { agentId } = live.record
     const status = this.deps.agents.has(agentId) ? this.deps.agents.status(agentId) : undefined
     const model = this.modelOptionOf(live.thread.session.config, live.record.model)
+    const agy = harnessOf(agentId) === 'antigravity' && !live.record.provider
     const cachedLimit = reachedLimit(status, model, now)
     const limit =
       cachedLimit ??
-      (status && harnessOf(agentId) === 'antigravity' && !live.record.provider
-        ? inferredAntigravityQuotaLimit(status.limits, model, message, now)
-        : null)
+      (status && agy ? inferredAntigravityQuotaLimit(status.limits, model, message, now) : null)
+    // agy does not say when a limit is used up. Only a new reading shows it, and one that comes
+    // right after the turn still corrects how it ended.
+    if (agy && !cachedLimit && typeof this.deps.agents.refreshLimits === 'function') {
+      void this.deps.agents.refreshLimits(agentId, { skipCooldown: true }).catch(() => {})
+    }
     if (!limit || !status) {
       return {
         reason: 'failed',
@@ -21283,9 +21338,6 @@ export class SessionManager {
         error,
         ...(exitCode !== undefined ? { exitCode } : {}),
       }
-    }
-    if (!cachedLimit && typeof this.deps.agents.refreshLimits === 'function') {
-      void this.deps.agents.refreshLimits(agentId).catch(() => {})
     }
     return {
       reason: 'limit',
@@ -21337,6 +21389,14 @@ export class SessionManager {
   /** A session's workflow suggestions changed, which its count of what waits includes. */
   cardsChanged(sessionId: string): void {
     this.touch(sessionId)
+  }
+
+  /** Sends the summaries that are no longer as they were `told` to a client. */
+  summariesTold(told: readonly SessionSummary[]): void {
+    for (const before of told) {
+      if (!this.has(before.id) || sameSummaryValue(before, this.summary(before.id))) continue
+      this.touch(before.id)
+    }
   }
 
   private endTurn(
@@ -23486,6 +23546,12 @@ export class SessionManager {
             live,
           )
           if (!cleared && (live.closing || this.live.get(sessionId) !== live)) return
+          if (cleared && (live.partial || this.userMessages(live))) {
+            const name = this.deps.agents.name(live.record.agentId)
+            this.emit(live, [providerLine(live.thread, this.nextId(live), null, name)])
+            const { usage } = live.thread.session
+            if (usage?.cost) this.update(live, { usage })
+          }
         } else if (
           codexModelSwitch &&
           !live.record.provider &&
@@ -26388,7 +26454,6 @@ export class SessionManager {
   private isProjectArchived(
     record: Pick<SessionRecord, 'projectPath' | 'projectOwner' | 'scratch'>,
   ): boolean {
-    if (this.isScratchRecord(record)) return false
     return this.owningProjectOf(record)?.archivedAt != null
   }
 

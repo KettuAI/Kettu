@@ -27,3 +27,6 @@ export function usePaneFocused(): boolean {
 
 /** Which visit to its pane the session around a component is on, or null while it is kept behind another. */
 export const VisitContext = createContext<number | null>(0)
+
+/** Whether the split waits behind a page: its panes keep their sessions at rest and show nothing. */
+export const SplitRestingContext = createContext(false)

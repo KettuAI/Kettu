@@ -3,14 +3,7 @@ import { useShallow } from 'zustand/react/shallow'
 import type { ProjectScript, SessionBranchesResult, SessionSummary } from '@shared/agent-host'
 import { resolveHarnessCapabilities } from '@shared/harness-capabilities'
 import { useBotWorkReadOnly } from '@renderer/stores/bots'
-import type {
-  ConfigOption,
-  PlanEntry,
-  PlanItem,
-  SessionStatus,
-  SessionView,
-  ThreadState,
-} from '@shared/thread'
+import type { ConfigOption, PlanEntry, PlanItem, SessionStatus, ThreadState } from '@shared/thread'
 import { mapWslPathToWindows } from '@shared/wsl-path'
 import { isLocalProject } from '@renderer/features/files/operations'
 import { useLocalWslDistroForHost } from '@renderer/features/files/wsl-local'
@@ -33,6 +26,7 @@ import {
   isSessionInArchivedProject,
   useProjectsStore,
 } from '@renderer/stores/projects'
+import { sameSteadyList, type SteadySummary } from '@renderer/stores/session-nodes'
 import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
@@ -48,6 +42,7 @@ import {
   selectSessionFamilyMembers,
   type SessionFamily,
 } from './session-family-model'
+import type { SessionHead } from './session-head'
 
 const READ_ONLY_MODES = new Set(['read-only', 'readonly', 'plan'])
 
@@ -58,10 +53,31 @@ function isReadOnlyConfig(config: readonly ConfigOption[] | undefined): boolean 
   return READ_ONLY_MODES.has(modeOption.value.toLowerCase())
 }
 
-/** The family a session belongs to, for `SessionFamilyMenu`; null for a session on its own. */
+function familySelector(sessionId: string) {
+  let latest: readonly SessionSummary[] = []
+  let members = latest
+  return ({ byId }: { byId: Record<string, SessionSummary> }): readonly SessionSummary[] => {
+    const next = selectSessionFamilyMembers(byId, sessionId)
+    if (!sameSteadyList(latest, next)) members = next
+    latest = next
+    return members
+  }
+}
+
+/**
+ * The family a session belongs to, for `SessionFamilyMenu`; null for a session on its own. It
+ * stands while its members' turns only go on, so when each last worked can be older here.
+ */
 export function useSessionFamily(sessionId: string): SessionFamily | null {
-  const members = useSessionsStore(useShallow((s) => selectSessionFamilyMembers(s.byId, sessionId)))
+  const members = useSessionsStore(useMemo(() => familySelector(sessionId), [sessionId]))
   return useMemo(() => buildSessionFamily(members, sessionId), [members, sessionId])
+}
+
+/** A family with its members as they are now, for its open list, which tells when each ended. */
+export function useLiveSessionFamily(family: SessionFamily): SessionFamily {
+  const { id } = family.current
+  const members = useSessionsStore(useShallow((s) => selectSessionFamilyMembers(s.byId, id)))
+  return useMemo(() => buildSessionFamily(members, id) ?? family, [members, id, family])
 }
 
 export interface WorkspaceFolderRow {
@@ -111,8 +127,8 @@ const EMPTY_SCRIPTS: ProjectScript[] = []
  * 统一承载单目录/多目录/worktree 会话的外部打开入口、项目级自定义脚本与多目录授权明细。
  */
 export function useSessionWorkspaceModel(
-  summary: SessionSummary,
-  session: SessionView | undefined,
+  summary: SteadySummary,
+  session: SessionHead | undefined,
 ): SessionWorkspaceModel | null {
   const hostId = hostOfSession(summary)
   const agentStatus = useAgentsStore((s) => agentsOn(s, hostId).byId[summary.agentId])
@@ -249,8 +265,8 @@ export interface BranchNavigatorState {
 
 /** The native session branches both the top bar's count and the open branch list show. */
 export function useBranchNavigatorState(
-  summary: SessionSummary,
-  session: SessionView | undefined,
+  summary: SteadySummary,
+  session: SessionHead | undefined,
   archived: boolean,
   enabled = true,
 ): BranchNavigatorState {

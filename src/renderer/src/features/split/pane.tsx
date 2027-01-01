@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useRef, type ReactNode } from 'react'
+import { useContext, useEffect, useMemo, useRef, type ReactNode } from 'react'
 import { cn } from '@renderer/lib/utils'
 import { focusPane } from '@renderer/stores/view'
 import { SHEET, SHEET_FOCUSED } from '@renderer/features/shell/sheet'
 import type { PaneView } from './layout'
-import { PaneContext } from './pane-context'
+import { PaneContext, SplitRestingContext } from './pane-context'
 import { registerPaneBox } from './session-drag-model'
 
 /**
@@ -38,10 +38,12 @@ export function Pane({
     [paneId, view, focused, cornered, split],
   )
 
+  const resting = useContext(SplitRestingContext)
   useEffect(() => {
+    if (resting) return
     registerPaneBox(paneId, element.current)
     return () => registerPaneBox(paneId, null)
-  }, [paneId])
+  }, [paneId, resting])
 
   return (
     <div

@@ -20,7 +20,7 @@ export function SessionTitleField({
   className,
   style,
 }: {
-  summary: SessionSummary
+  summary: Pick<SessionSummary, 'id' | 'title' | 'task' | 'routine'>
   onDone: (restoreFocus: boolean) => void
   className?: string
   style?: CSSProperties

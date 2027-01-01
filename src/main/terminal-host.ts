@@ -21,7 +21,7 @@ import {
 
 const log = createLogger('terminal-host')
 const TERMINAL_HOST_IDLE_MS = 5 * 60 * 1000
-const TERMINAL_HOST_EXEC_ARGV = ['--max-old-space-size=256', '--expose-gc']
+const TERMINAL_HOST_EXEC_ARGV = ['--max-old-space-size=256']
 const IDLE_PROBE_TIMEOUT_MS = 2_000
 
 export interface TerminalHostDeps {

@@ -14,7 +14,6 @@ import {
   ViewIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { SessionSummary } from '@shared/agent-host'
 import type { SessionGoal } from '@shared/session-goal'
 import { isMergeRequest, pullRequestNumberPrefix, type PullRequest } from '@shared/git'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -25,6 +24,7 @@ import { prStateText } from '@renderer/features/git/pr-text'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
 import { cn } from '@renderer/lib/utils'
+import type { SteadySummary } from '@renderer/stores/session-nodes'
 import { useHeaderChip } from './header-chip'
 import { BranchNavigatorPopoverContent } from './branch-navigator'
 import { sessionLinkProps, useLinkSessionId } from './open-link'
@@ -64,7 +64,7 @@ export interface HeaderOverflowWorkflowStopState {
 
 export interface SessionHeaderOverflowProps {
   hiddenIds: readonly HeaderChipId[]
-  summary: SessionSummary
+  summary: SteadySummary
   family: SessionFamily | null
   branchState: BranchNavigatorState
   workspaceModel: SessionWorkspaceModel | null

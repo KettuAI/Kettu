@@ -30,12 +30,12 @@ import { projectNameHints } from '@renderer/features/session/project-names'
 import { taskRowStatus } from '@renderer/features/tasks/model'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { isProjectArchived } from '@renderer/stores/projects'
+import { keepSameNodes } from '@renderer/stores/session-nodes'
 import {
   activeActivityTree,
   childSummaries,
   hostOfSession,
   isPersistentCompletedSummary,
-  keepSameNodes,
   listedOrigin,
   sessionSubagents,
   sideChatsOf,

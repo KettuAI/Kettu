@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -33,6 +34,7 @@ import {
   ResizablePanelGroup,
 } from '@renderer/components/ui/resizable'
 import { useToastArea } from '@renderer/components/ui/toast'
+import { SplitRestingContext } from '@renderer/features/split/pane-context'
 import { terminalFolderOptions } from '@renderer/features/terminal/terminal-folders'
 import { LinkSessionContext } from '@renderer/features/session/open-link'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -77,7 +79,7 @@ import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useNarrowWindow, usePhoneWindow } from './narrow'
 import { OverlayBoundaryContext } from './overlay-boundary'
 import { RowEndContext } from './corner'
-import { SHEET, SHEET_HEAD, SHEET_PANEL } from './sheet'
+import { SHEET, SHEET_HEAD, SHEET_PANEL, sheetHeadRef } from './sheet'
 import { beginShellResize, createShellResizeDeferrer } from './shell-resize'
 import {
   buildSidePanelLayout,
@@ -98,6 +100,23 @@ import {
 } from './side-panel-glide'
 import { createEdgeMotion, edgePlace, type EdgePlace } from './side-panel-fold'
 import { PaneBody, PaneEmpty, PaneIcon } from './panel-button'
+import {
+  ArtifactsListPane,
+  ArtifactViewer,
+  BoardPane,
+  BrowserPane,
+  ComputerPane,
+  DevicesPane,
+  DocPane,
+  FilesPanel,
+  GitPane,
+  PluginPane,
+  RequestsPane,
+  SideChatPane,
+  SwarmPane,
+  TerminalBottomDock,
+  TerminalPanel,
+} from './parts'
 import { SURFACE_ICON } from './surface-icons'
 
 const SurfaceTabs = lazySoon(() =>
@@ -107,36 +126,9 @@ const SurfacesPane = lazySoon(() =>
   import('./surfaces-pane').then((module) => ({ default: module.SurfacesPane })),
 )
 
-const TerminalBottomDock = lazyPart(() =>
-  import('@renderer/features/terminal/terminal-bottom-dock').then((module) => ({
-    default: module.TerminalBottomDock,
-  })),
-)
-const TerminalPanel = lazyPart(() =>
-  import('@renderer/features/terminal/terminal-panel').then((module) => ({
-    default: module.TerminalPanel,
-  })),
-)
-const FilesPanel = lazyPart(() => import('@renderer/features/files/files-panel'))
-const DocPane = lazyPart(() => import('@renderer/features/files/doc-pane'))
 const PreviewFloatingChat = lazyPart(() =>
   import('@renderer/features/files/preview-floating-chat').then((module) => ({
     default: module.PreviewFloatingChat,
-  })),
-)
-const ArtifactViewer = lazyPart(() => import('@renderer/features/artifacts/artifact-viewer'))
-const DevicesPane = lazyPart(() => import('@renderer/features/devices/devices-pane'))
-const ComputerPane = lazyPart(() => import('@renderer/features/computer/computer-pane'))
-const RequestsPane = lazyPart(() => import('@renderer/features/requests/requests-pane'))
-const BoardPane = lazyPart(() => import('@renderer/features/board/board-pane'))
-const SwarmPane = lazyPart(() => import('@renderer/features/swarm/swarm-pane'))
-const GitPane = lazyPart(() => import('@renderer/features/git/pane/git-pane'))
-const ArtifactsListPane = lazyPart(() => import('@renderer/features/artifacts/side-list'))
-const PluginPane = lazyPart(() => import('@renderer/features/plugin-views/plugin-pane'))
-const SideChatPane = lazyPart(() => import('@renderer/features/side-window/side-chat-pane'))
-const BrowserPane = lazyPart(() =>
-  import('@renderer/features/browser/browser-pane').then((module) => ({
-    default: module.BrowserPane,
   })),
 )
 
@@ -430,9 +422,11 @@ export function SidePanelArea({
   })
   const groupRef = useGroupRef()
   const areaRef = useRef<HTMLDivElement>(null)
+  // Behind a page, the area's size says nothing and toasts are the page's.
+  const resting = useContext(SplitRestingContext)
   useLayoutEffect(() => {
     const area = areaRef.current
-    if (!area) return
+    if (!area || resting) return
     const syncWidth = () => {
       const next = Math.round(area.clientWidth)
       if (next > 0) lastAreaWidth = next
@@ -447,7 +441,7 @@ export function SidePanelArea({
       resizeDefer.dispose()
       observer.disconnect()
     }
-  }, [])
+  }, [resting])
   const contentRef = usePanelRef()
   const contentBox = useRef<HTMLDivElement>(null)
   const sidePanelBox = useRef<HTMLDivElement>(null)
@@ -534,7 +528,7 @@ export function SidePanelArea({
   }, [glide, overlayGlide])
   // Toasts centre over the content, clear of the pane's native page; once the pane covers the
   // area they centre over all of it.
-  useToastArea('content', contentBox, !maximized && !folded)
+  useToastArea('content', contentBox, !maximized && !folded && !resting)
   // Layout changes made here wait a frame, out of the library's own callback.
   const onLayoutChanged = (next: Layout, meta: LayoutChangedMeta) => {
     if (liveDragLayoutRef.current) return
@@ -1031,7 +1025,10 @@ export function SidePanelArea({
                   >
                     <PartBoundary
                       fallback={
-                        <div className={cn('kp-head kp-head--tabs app-region-drag', SHEET_HEAD)} />
+                        <div
+                          ref={sheetHeadRef}
+                          className={cn('kp-head kp-head--tabs app-region-drag', SHEET_HEAD)}
+                        />
                       }
                     >
                       <SurfaceTabs

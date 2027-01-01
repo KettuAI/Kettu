@@ -2256,6 +2256,7 @@ class DeviceSession {
       case 'pace': {
         const wasForeground = this.foreground
         if (typeof ms === 'number' && Number.isFinite(ms)) this.paceMs = ms
+        this.port?.send({ type: 'pace', ms: this.paceMs })
         const paced = this.outbox.pace(ms)
         if (wasForeground !== this.foreground) {
           this.syncHostShown()

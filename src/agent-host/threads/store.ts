@@ -170,6 +170,7 @@ export async function decodeThreadLoad(
   }
   return {
     ...payload.window,
+    ...(payload.costCleared && { costCleared: true }),
     head: payload.head,
     session: payload.session,
     entries,

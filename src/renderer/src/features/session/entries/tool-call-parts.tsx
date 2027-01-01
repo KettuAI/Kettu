@@ -165,6 +165,7 @@ export const ToolBody = memo(function ToolBody({
           <ContextMenuTrigger render={<div className="min-w-0" />}>{shell}</ContextMenuTrigger>
           <ContextMenuContent>
             <ContextMenuItem
+              data-opens="pane:terminal"
               onClick={() => emitAppEvent({ kind: 'run-in-terminal', panel: sessionId, command })}
             >
               {t('tool.runInTerminal')}

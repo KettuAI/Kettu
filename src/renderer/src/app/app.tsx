@@ -22,6 +22,7 @@ import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { useBoardStore } from '@renderer/stores/board'
 import { useFileDragStore } from '@renderer/features/files/file-drag'
 import { LinkConfirmHost } from '@renderer/features/session/link-confirm'
+import { loadMarkdown } from '@renderer/features/session/markdown/preload'
 import { ThemeReplaceHost } from '@renderer/features/settings/theme-replace-dialog'
 import { useViewerStore } from '@renderer/stores/viewer'
 import { useTimeAsk } from '@renderer/features/reminders/model'
@@ -31,7 +32,7 @@ import { HostBanner } from '@renderer/features/shell/host-banner'
 import { HostNoticeCorner } from '@renderer/features/shell/host-notice-corner'
 import { useHostNoticeShift } from '@renderer/features/shell/host-notice'
 import { LaunchCover } from '@renderer/features/shell/launch-cover'
-import { useLaunchCoverShown } from '@renderer/features/shell/use-launch-cover'
+import { useLaunchCoverShown, useLaunching } from '@renderer/features/shell/use-launch-cover'
 import { SplitDragProvider } from '@renderer/features/split/session-drag'
 import { MainArea } from '@renderer/features/shell/main-area'
 import {
@@ -41,6 +42,7 @@ import {
   PeekDragHole,
 } from '@renderer/features/shell/top-bar'
 import { NARROW_WINDOW_MAX_WIDTH, usePhoneWindow } from '@renderer/features/shell/narrow'
+import { readPartsAhead } from '@renderer/features/shell/read-ahead'
 import { rideTitleRow } from '@renderer/features/shell/title-row-ride'
 import { SIDEBAR_WIDTH_STORAGE_KEY, useToolbarStore } from '@renderer/features/shell/toolbar-model'
 import { useToolbarLayout } from '@renderer/features/shell/use-toolbar-layout'
@@ -308,6 +310,7 @@ export function App() {
   const settingsOpen = useViewStore((s) => s.settings.open)
   const workbench = useRef<HTMLDivElement>(null)
   useCoverGuard(workbench, settingsOpen)
+  const launching = useLaunching()
   const launchCoverShown = useLaunchCoverShown()
   // A browser shows another computer's host, whose own app ran its onboarding.
   const onboarding = useSettingsStore(
@@ -332,7 +335,8 @@ export function App() {
   }
   const handleLaunchCoverExitComplete = useCallback(() => setLaunchCoverExiting(false), [])
   const handleOnboardingExitComplete = useCallback(() => setOnboardingExiting(false), [])
-  const shellInert = launchCoverShown || onboarding
+  // Not while the cover only stays over the chosen view, whose composer takes the focus as it opens.
+  const shellInert = launching || onboarding
   const shellProtectedSuppressed =
     launchCoverShown || launchCoverExiting || onboarding || onboardingExiting
   // Settings and global modals stay mounted once loaded, so they close with their own exits.
@@ -406,7 +410,13 @@ export function App() {
     usePluginProjectAddsStore((s) => s.asks.length > 0),
   )
   useEffect(loadSiteIcons, [])
-  useEffect(loadSoonParts, [])
+  useEffect(() => {
+    // A session needs the reply renderer first of all, and the dialogs are seldom asked for.
+    void loadMarkdown()
+      .catch(() => {})
+      .finally(loadSoonParts)
+  }, [])
+  useEffect(readPartsAhead, [])
   useEffect(installSessionImportEventBridge, [])
   // Prefetch the Settings JS chunk once startup settles so the first open does not wait on parse,
   // without mounting the modal or injecting Settings stylesheets ahead of time.
