@@ -83,7 +83,7 @@ import {
 import { appendConsoleError, parseCdpConsoleError } from './console-errors'
 import { deviceCommands, deviceOf, metricsOf } from './emulation'
 import { watchLoad } from './load-watch'
-import { isBlockingBrowserNotice, LocalMediaRangeTracker } from './media-range'
+import { isBlockingBrowserNotice, isUploadRequest, LocalMediaRangeTracker } from './media-range'
 import {
   classifyNavigationGuard,
   formResubmitMessage,
@@ -322,18 +322,6 @@ function delay(ms: number): Promise<void> {
 
 function abortReason(signal?: AbortSignal): unknown {
   return signal?.reason ?? new Error('aborted')
-}
-
-function isUploadRequest(details: Electron.OnBeforeRequestListenerDetails): boolean {
-  if (details.resourceType === 'ping' || details.resourceType === 'cspReport') return false
-  const method = details.method?.toUpperCase()
-  if (!isHttp(details.url) || method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
-    return false
-  }
-  return (
-    Array.isArray(details.uploadData) &&
-    details.uploadData.some((part) => Boolean(part?.file || part?.blobUUID || part?.bytes?.length))
-  )
 }
 
 function normalizeDialogType(value: unknown): BrowserDialogType {

@@ -860,9 +860,13 @@ export class BrowserCdp {
 
   private enableDomains(page: PageState, source: CdpTargetLike): void {
     const target = asCdpTarget(source)
-    for (const method of ['DOM.enable', 'Runtime.enable', 'Log.enable', 'Network.enable']) {
+    for (const method of ['DOM.enable', 'Runtime.enable', 'Log.enable']) {
       void target.sendCommand(method).catch(() => {})
     }
+    // Only the requests are listed, so the page keeps no response bodies for anyone to ask for.
+    void target
+      .sendCommand('Network.enable', { maxTotalBufferSize: 0, maxResourceBufferSize: 0 })
+      .catch(() => {})
     // A tab of another browser is attached only while an agent uses it. A page of the built-in one
     // always is, so `keepTree` turns this on and off with the turns that use it.
     if (isCdpTarget(source) || keepsTree(source)) {

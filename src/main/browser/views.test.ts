@@ -298,6 +298,18 @@ class FakeBrowserWindow extends EventEmitter {
   }
 }
 
+/** Electron calls a listener only for the types of request its filter names. */
+function filtered<T extends { resourceType: string }>(
+  filter: Electron.WebRequestFilter,
+  listener: ((details: T) => void) | null,
+): ((details: T) => void) | null {
+  const { types } = filter
+  if (!listener || !types) return listener
+  return (details) => {
+    if (types.some((type) => type === details.resourceType)) listener(details)
+  }
+}
+
 const createdViews = vi.hoisted(() => [] as FakeWebContentsView[])
 const closeAllConnectionsSpy = vi.hoisted(() => vi.fn(async () => {}))
 const openExternalSpy = vi.hoisted(() => vi.fn(async () => {}))
@@ -330,14 +342,16 @@ vi.mock('electron', () => ({
       webRequest: {
         onBeforeSendHeaders: () => {},
         onSendHeaders: (
+          filter: Electron.WebRequestFilter,
           listener: ((details: Electron.OnSendHeadersListenerDetails) => void) | null,
         ) => {
-          webRequestHooks.onSendHeaders = listener
+          webRequestHooks.onSendHeaders = filtered(filter, listener)
         },
         onResponseStarted: (
+          filter: Electron.WebRequestFilter,
           listener: ((details: Electron.OnResponseStartedListenerDetails) => void) | null,
         ) => {
-          webRequestHooks.onResponseStarted = listener
+          webRequestHooks.onResponseStarted = filtered(filter, listener)
         },
         onBeforeRequest: (
           listener:
@@ -350,19 +364,22 @@ vi.mock('electron', () => ({
           webRequestHooks.onBeforeRequest = listener
         },
         onBeforeRedirect: (
+          filter: Electron.WebRequestFilter,
           listener: ((details: Electron.OnBeforeRedirectListenerDetails) => void) | null,
         ) => {
-          webRequestHooks.onBeforeRedirect = listener
+          webRequestHooks.onBeforeRedirect = filtered(filter, listener)
         },
         onCompleted: (
+          filter: Electron.WebRequestFilter,
           listener: ((details: Electron.OnCompletedListenerDetails) => void) | null,
         ) => {
-          webRequestHooks.onCompleted = listener
+          webRequestHooks.onCompleted = filtered(filter, listener)
         },
         onErrorOccurred: (
+          filter: Electron.WebRequestFilter,
           listener: ((details: Electron.OnErrorOccurredListenerDetails) => void) | null,
         ) => {
-          webRequestHooks.onErrorOccurred = listener
+          webRequestHooks.onErrorOccurred = filtered(filter, listener)
         },
       },
       setPermissionRequestHandler: () => {},
