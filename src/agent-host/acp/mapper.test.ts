@@ -1,4 +1,4 @@
-import type { SessionUpdate, ToolCallUpdate } from '@agentclientprotocol/sdk/unstable'
+import type { SessionUpdate, ToolCall, ToolCallUpdate } from '@agentclientprotocol/sdk/unstable'
 import { describe, expect, it } from 'vitest'
 import type { PlanLimit } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
@@ -858,26 +858,30 @@ describe('tool calls', () => {
     expect(effects.map((e) => (e.kind === 'tool' ? e.phase : e.kind))).toEqual(['started', 'ended'])
   })
 
-  it('reports work that runs on in the background after its call, live only', () => {
-    const background = (update: Partial<ToolCallUpdate>): SessionUpdate => ({
-      sessionUpdate: 'tool_call_update',
-      toolCallId: 'bg',
-      status: 'completed',
-      ...update,
-    })
+  it('does not infer background work from generic ACP tool calls', () => {
+    function call(sessionUpdate: 'tool_call', update: Partial<ToolCall>): SessionUpdate
+    function call(sessionUpdate: 'tool_call_update', update: Partial<ToolCallUpdate>): SessionUpdate
+    function call(
+      sessionUpdate: 'tool_call' | 'tool_call_update',
+      update: Partial<ToolCall | ToolCallUpdate>,
+    ): SessionUpdate {
+      return {
+        sessionUpdate,
+        toolCallId: 'bg',
+        status: 'completed',
+        ...update,
+      } as SessionUpdate
+    }
     const kinds = (updates: SessionUpdate[], replaying = false) =>
       run(updates, { replaying }).effects.map((e) => e.kind)
-    const command = { rawInput: { command: 'npm run dev', run_in_background: true } }
-    expect(kinds([background(command)])).toContain('background')
-    expect(kinds([background({ _meta: { claudeCode: { toolName: 'Monitor' } } })])).toContain(
-      'background',
-    )
-    expect(kinds([background(command)], true)).not.toContain('background')
-    expect(kinds([background({ rawInput: { command: 'ls' } })])).not.toContain('background')
-    // A background agent is a subagent, whose own state says when it ends.
-    expect(
-      kinds([background({ rawInput: { prompt: 'Explore', run_in_background: true } })]),
-    ).not.toContain('background')
+    const updates = [
+      call('tool_call', { rawInput: { command: 'npm run dev', run_in_background: true } }),
+      call('tool_call_update', { rawInput: { command: 'npm run dev', run_in_background: true } }),
+      call('tool_call', { _meta: { claudeCode: { toolName: 'Monitor' } } }),
+      call('tool_call_update', { _meta: { claudeCode: { toolName: 'Monitor' } } }),
+    ]
+    expect(kinds(updates)).not.toContain('background')
+    expect(kinds(updates, true)).not.toContain('background')
   })
 
   it("keeps a command's description", () => {
