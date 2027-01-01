@@ -3,7 +3,6 @@
 
 import {
   HOST_METHODS,
-  REMOVED_PLUGIN_METHODS,
   type DeviceResult,
   type HostEvent,
   type HostMethod,
@@ -26,6 +25,7 @@ import { isReadMethod, logDeviceAnswer, logRequest } from '@shared/log/requests'
 import { forbiddenToDevices } from '@shared/remote/allow-list'
 import type { PortDevice } from '@shared/remote/device'
 import { findPlaces, isBinary } from '@shared/remote/places'
+import { REMOVED_PLUGIN_METHODS } from '@shared/removed-methods'
 import type { DigestedThreadEntry, ThreadEntry } from '@shared/thread'
 import { HostError, isHostError } from './errors'
 import { t } from './i18n'
@@ -58,6 +58,8 @@ export interface PortHubDeps {
   broadcasted?(event: HostEvent): void
   /** A request of this method was answered, whatever the answer. */
   onRequestEnd?(method: string): void
+  /** A request is about to run, and what it was made for. */
+  requested?(method: HostMethod, cause: WorkCause): void
   /** Whether nobody can see the window or the device of a port, told as it opens and changes. */
   hidden?(portId: string, hidden: boolean): void
   log(level: 'info' | 'warn' | 'error', message: string): void
@@ -690,7 +692,9 @@ export class PortHub {
       let ran = arrived
       const run = (): Promise<Outcome> => {
         ran = performance.now()
-        return because(causeOf(message.cause, method), () =>
+        const cause = causeOf(message.cause, method)
+        this.deps.requested?.(method as HostMethod, cause)
+        return because(cause, () =>
           withOperation(op, () => this.dispatch(method as HostMethod, message.params, ctx)),
         ).then(
           (result): Outcome => ({ ok: true, result }),

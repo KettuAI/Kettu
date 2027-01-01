@@ -7,6 +7,7 @@ import {
   useHostsStore,
   useOtherHosts,
 } from '@renderer/stores/hosts'
+import { useLaunchLists } from '@renderer/stores/launch-lists'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { activityBucketVersion, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -364,17 +365,28 @@ function subscribeActivityCounts(listener: () => void): () => void {
   }
 }
 
+const NOTHING_COUNTED: ActivityCounts = {
+  waiting: 0,
+  interrupted: 0,
+  running: 0,
+  background: 0,
+  completed: 0,
+  unreadCompleted: 0,
+  total: 0,
+}
+
 /**
  * The unified activity counts (sessions + workflow tasks) for the sidebar's head,
  * derived once per commit and shared across every mounted caller so toolbar buttons
- * only re-render when a count actually changes.
+ * only re-render when a count actually changes. None while a launch still reads what they count.
  */
 export function useActivityCounts(): ActivityCounts {
-  return useSyncExternalStore(
+  const counts = useSyncExternalStore(
     subscribeActivityCounts,
     getSharedActivityCounts,
     getSharedActivityCounts,
   )
+  return useLaunchLists((s) => s.reading) ? NOTHING_COUNTED : counts
 }
 
 const unreadCompleted = (): number => getSharedActivityCounts().unreadCompleted

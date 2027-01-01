@@ -155,7 +155,7 @@ export interface CreateExecOptions {
   /** 子进程并发信号量上限，默认 8；传 <= 0 时自动回退默认值。 */
   maxConcurrency?: number
   /** Waited for before a command that reaches the network, so it gets the environment of now. */
-  ready?: () => Promise<void>
+  ready?: (pool: 'network' | 'gh') => Promise<void>
 }
 
 /**
@@ -362,7 +362,7 @@ export function createExec(
     if (stopped) return failed('killed', 'The git service was disposed')
     if (options.signal?.aborted) return failed('killed', 'The command was aborted')
     const poolKind = classifyExecPool(file, args)
-    if (ready && (poolKind === 'network' || poolKind === 'gh')) await ready()
+    if (ready && (poolKind === 'network' || poolKind === 'gh')) await ready(poolKind)
     const startedAt = Date.now()
     const baseEnv = { ...getEnv(), ...CHILD_ENV, ...options.env }
     const baseName = file.replace(/^.*[\\/]/, '').toLowerCase()

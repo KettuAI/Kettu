@@ -31,7 +31,7 @@ import { HostBanner } from '@renderer/features/shell/host-banner'
 import { HostNoticeCorner } from '@renderer/features/shell/host-notice-corner'
 import { useHostNoticeShift } from '@renderer/features/shell/host-notice'
 import { LaunchCover } from '@renderer/features/shell/launch-cover'
-import { useLaunchCoverShown } from '@renderer/features/shell/use-launch-cover'
+import { useLaunchCoverShown, useLaunching } from '@renderer/features/shell/use-launch-cover'
 import { SplitDragProvider } from '@renderer/features/split/session-drag'
 import { MainArea } from '@renderer/features/shell/main-area'
 import {
@@ -308,6 +308,7 @@ export function App() {
   const settingsOpen = useViewStore((s) => s.settings.open)
   const workbench = useRef<HTMLDivElement>(null)
   useCoverGuard(workbench, settingsOpen)
+  const launching = useLaunching()
   const launchCoverShown = useLaunchCoverShown()
   // A browser shows another computer's host, whose own app ran its onboarding.
   const onboarding = useSettingsStore(
@@ -332,7 +333,8 @@ export function App() {
   }
   const handleLaunchCoverExitComplete = useCallback(() => setLaunchCoverExiting(false), [])
   const handleOnboardingExitComplete = useCallback(() => setOnboardingExiting(false), [])
-  const shellInert = launchCoverShown || onboarding
+  // Not while the cover only stays over the chosen view, whose composer takes the focus as it opens.
+  const shellInert = launching || onboarding
   const shellProtectedSuppressed =
     launchCoverShown || launchCoverExiting || onboarding || onboardingExiting
   // Settings and global modals stay mounted once loaded, so they close with their own exits.

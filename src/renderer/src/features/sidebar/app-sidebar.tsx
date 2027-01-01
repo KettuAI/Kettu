@@ -109,6 +109,7 @@ import {
   useOtherHosts,
 } from '@renderer/stores/hosts'
 import { useInsecureState } from '@renderer/stores/insecure-notice'
+import { useLaunchLists } from '@renderer/stores/launch-lists'
 import {
   activeProjects,
   canManageProjectGroups,
@@ -176,7 +177,7 @@ import { FoldedHostStatus, HostPinnedGroup } from './host-pinned-group'
 import { PinnedSection } from './pinned-section'
 import { usePinDragStore } from './pin-drag-drop'
 import { GroupRow } from './group-row'
-import { HostEmpty, HostHeading } from './host-groups'
+import { HostEmpty, HostHeading, NoMatches } from './host-groups'
 import { HostHover } from './host-hover'
 import { HostHoverContext } from './host-hover-context'
 import { useFlatCollapsibleScope } from './flat-scope'
@@ -336,7 +337,10 @@ export function SidebarList() {
   const nameHints = useMemo(() => projectNameHints(visibleProjects), [visibleProjects])
   const projectsLoaded = useProjectsStore((s) => s.loaded)
   const sessionsLoaded = useSessionsStore((s) => s.loaded)
-  const loaded = projectsLoaded && sessionsLoaded
+  const choosing = useLaunchLists((s) => s.choosing)
+  const loaded = projectsLoaded && sessionsLoaded && !choosing
+  // Activity mixes in the tasks and Bots.
+  const reading = useLaunchLists((s) => s.reading)
   const loadError = useProjectsStore((s) => s.error)
   const sessionsError = useSessionsStore((s) => s.error)
   const sidebarView = useViewStore((s) => s.sidebarView)
@@ -545,7 +549,7 @@ export function SidebarList() {
               {t('common:actions.retry')}
             </Button>
           </div>
-        ) : !loaded ? (
+        ) : !loaded || (sidebarView === 'activity' && reading) ? (
           // A group's label and its rows at their real sizes, so nothing moves as they arrive.
           <div className="ui-as-side__group">
             <span data-kettu-slot="sidebar-group" className="ui-as-side__label">
@@ -591,9 +595,7 @@ export function SidebarList() {
         ) : hosts && hosts.length > 1 ? (
           <HostHover hosts={hosts}>
             <SidebarFilterBar className="kettu-filter-bar--multi" />
-            {!hasMultiHostStatusMatch && (
-              <span className="ui-as-side__empty">{t('view.noMatches')}</span>
-            )}
+            {!hasMultiHostStatusMatch && <NoMatches />}
             <PinnedSection
               hosts={hosts}
               away={away}
@@ -1315,7 +1317,7 @@ const SingleHostProjects = memo(function SingleHostProjects({
       </ContextMenu>
       {flatHosts ? (
         <>
-          {!hasMatches && <span className="ui-as-side__empty">{t('view.noMatches')}</span>}
+          {!hasMatches && <NoMatches />}
           {flatHosts.map((flatHost) => (
             <FlatHostProjects
               key={flatHost ?? THIS_COMPUTER}
@@ -1334,9 +1336,7 @@ const SingleHostProjects = memo(function SingleHostProjects({
       ) : (
         <>
           {statusMatches
-            ? !hasVisibleUnpinnedEntries && (
-                <span className="ui-as-side__empty">{t('view.noMatches')}</span>
-              )
+            ? !hasVisibleUnpinnedEntries && <NoMatches />
             : own.length === 0 &&
               groups.length === 0 &&
               !scratch &&
@@ -1445,6 +1445,7 @@ export const HostSection = memo(function HostSection({
   const hasUnpinnedBotGroup =
     botGroupsByHost[hostId ?? '']?.groups.some((group) => group.pinnedAt == null) ?? false
   const botCount = remainingBotCount + (hasUnpinnedBotGroup ? 1 : 0)
+  const reading = useLaunchLists((s) => s.reading)
   const otherHost = useOtherHost(hostId)
   const wslHost = otherHost?.wsl ? otherHost : null
   const sshHost = otherHost?.ssh ? otherHost : null
@@ -1703,6 +1704,7 @@ export const HostSection = memo(function HostSection({
                   </div>
                 )}
                 {!statusMatches &&
+                  !reading &&
                   botCount === 0 &&
                   !hasPins &&
                   !hasProjects &&

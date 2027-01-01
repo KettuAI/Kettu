@@ -63,6 +63,7 @@ import {
   setHostWindowHidden,
   subscribeWindowBlurred,
 } from '@renderer/lib/page-visibility'
+import { afterLaunch, launchBegins } from '@renderer/lib/launch-shown'
 import { followCauses, noteCause } from '@renderer/lib/request-cause'
 import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
 import { initScreenWindows } from '@renderer/stores/screen-windows-init'
@@ -96,6 +97,7 @@ import {
   botPreparedRemoved,
   receiveBotPrepared,
 } from '@renderer/features/bots/bot-prepared'
+import { botOfChatSession } from '@renderer/features/bots/open-bot-chat'
 import { readHostDefaultAgent } from '@renderer/features/session/new-session/default-agent'
 import { followFirstProject } from '@renderer/features/session/new-session/draft-transfer'
 import {
@@ -203,6 +205,7 @@ import {
 } from '@renderer/stores/bots'
 import { routinesHostClosed, routinesHostOpened, useRoutinesStore } from '@renderer/stores/routines'
 import { useIdleReleaseStore } from '@renderer/stores/idle-release'
+import { followLaunchLists, launchChose } from '@renderer/stores/launch-lists'
 import { useProtocolBridgeStore } from '@renderer/stores/protocol-bridge'
 import {
   autoFixHostClosed,
@@ -221,6 +224,8 @@ import { notifyInboxMessageArrived } from '@renderer/features/inbox/inbox-notify
 import {
   agentInboxHostClosed,
   agentInboxHostOpened,
+  knownInboxItem,
+  loadInboxAtLaunch,
   useAgentInboxStore,
 } from '@renderer/stores/agent-inbox'
 import {
@@ -548,7 +553,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       receiveInboxSuggestion(event.suggestion)
       return
     case 'agentInbox.changed': {
-      const existed = event.item ? Boolean(useAgentInboxStore.getState().byId[event.item.id]) : true
+      const existed = event.item ? knownInboxItem(event.item, hostId) : true
       useAgentInboxStore.getState().receive(event, hostId)
       if (event.item && !existed) {
         notifyInboxMessageArrived(event.item, hostId)
@@ -705,19 +710,24 @@ async function finalizePendingSessionMigration(): Promise<void> {
   if (result.changedPromptStash) reloadPromptStashFromStorage()
 }
 
-/** What the shell needs before it can show a session. */
-function loadSessionState(): Promise<unknown> {
-  return Promise.allSettled([
-    readList(null, 'lists', () =>
-      Promise.all([useProjectsStore.getState().refresh(), useSessionsStore.getState().refresh()]),
-    ).then(() => finalizePendingSessionMigration()),
+/** The projects and sessions, by which launch chooses what to show. */
+function loadLists(): Promise<unknown> {
+  return readList(null, 'lists', () =>
+    Promise.all([useProjectsStore.getState().refresh(), useSessionsStore.getState().refresh()]),
+  ).then(() => finalizePendingSessionMigration())
+}
+
+/** What the shell shows beside them and the inbox; `bots` ends with the Bots. */
+function loadBesideLists(): { bots: Promise<unknown>; all: Promise<unknown> } {
+  const bots = useBotsStore.getState().load()
+  const all = Promise.allSettled([
     useRoutinesStore.getState().load(),
-    useBotsStore.getState().load(),
+    bots,
     useTasksStore.getState().load(),
-    useAgentInboxStore.getState().load(null),
     loadReminders(null),
     loadAgentOptions(),
   ])
+  return { bots, all }
 }
 
 /**
@@ -787,7 +797,9 @@ export async function loadHostState(): Promise<void> {
   hostLoadOpened(null)
   refreshLocalArtifacts()
   await Promise.allSettled([
-    loadSessionState(),
+    loadLists(),
+    loadBesideLists().all,
+    useAgentInboxStore.getState().load(null),
     loadAgents(),
     loadProxyHealth(),
     loadGitTools(),
@@ -824,6 +836,31 @@ let launched = false
 let recoveredFromPageCrash = false
 // The sessions of the panes a launch kept for hosts not listed yet.
 const waitingSessions = new Set<string>()
+
+/** Whether launch shows what the last run did, as the user's settings allow. */
+function restoresLastSession(): boolean {
+  return !recoveredFromPageCrash && useSettingsStore.getState().settings.general.restoreLastSession
+}
+
+/** Whether what launch opens is drawn from a Bot: one of its chats, or New session with it. */
+function launchShowsBot(): boolean {
+  const { byId } = useSessionsStore.getState()
+  const isChat = (sessionId: string | null) => {
+    const summary = sessionId ? byId[sessionId] : undefined
+    return summary !== undefined && botOfChatSession(summary) !== null
+  }
+  const own = ownSession()
+  if (own) return isChat(own.sessionId)
+  if (!restoresLastSession()) return false
+  const layout = readLayout(savedLayout)
+  const panes = layout ? allPanes(layout) : []
+  return (
+    isChat(lastSessionId) ||
+    panes.some(({ view }) =>
+      view.kind === 'session' ? isChat(view.sessionId) : Boolean(view.botId),
+    )
+  )
+}
 
 /** Hydrates local saved split/last sessions that are absent from `byId` (e.g. archived sessions). */
 async function hydrateSavedLaunchSessions(): Promise<void> {
@@ -875,8 +912,7 @@ function finishLaunch(): void {
   const over = main.kind === 'artifact' && main.back.kind === 'launch' ? main : null
   const { byId } = useSessionsStore.getState()
   const target = launchTarget({
-    enabled:
-      !recoveredFromPageCrash && useSettingsStore.getState().settings.general.restoreLastSession,
+    enabled: restoresLastSession(),
     layout: savedLayout,
     lastSessionId,
     main: over ? over.back : main,
@@ -1123,7 +1159,12 @@ export function bootstrap(): Promise<unknown> {
   recoveredFromPageCrash = consumePageRecoveryHash(window.location, window.history)
   if (recoveredFromPageCrash) clearLayoutForPageRecovery()
   document.documentElement.dataset.platform = platform
-  if (!isWeb) followCauses()
+  launchBegins()
+  if (!isWeb) {
+    followCauses()
+    // This computer's host put off what nobody waits for until then.
+    afterLaunch(() => void host('launch.shown', undefined).catch(() => {}))
+  }
   syncScrollbarStyles()
   installScrollbars()
   installFocusVisibleAncestors()
@@ -1434,28 +1475,38 @@ export function bootstrap(): Promise<unknown> {
   if (!own) void removeEmptySessions()
   draftReportHostOpened(null)
   refreshLocalArtifacts()
-  const sessionState = loadSessionState()
+  const lists = loadLists()
+  const beside = loadBesideLists()
+  const listsShow = followLaunchLists({
+    first: lists,
+    beside: beside.all,
+    inbox: loadInboxAtLaunch(),
+  })
   const sessionWindows = followSessionWindows()
   void loadAgents()
   void loadGitTools()
   void loadAutoFixSnapshot(null)
   void loadGitHubStar()
   void loadPendingPluginProjectAdds(null)
-  // Leaving the launch view waits for the session list, not for the agents or git tools, whose
-  // detection and `gh auth status` can take seconds.
-  void Promise.allSettled([settingsReady, sessionState, sessionWindows]).then(() =>
-    hydrateSavedLaunchSessions().finally(() => {
-      finishLaunch()
-      if (own) {
+  // Leaving the launch view waits for the projects and sessions, only for a moment for the lists
+  // beside them, and not for the agents or git tools, whose detection and `gh auth status` can take
+  // seconds.
+  void Promise.allSettled([settingsReady, lists, sessionWindows]).then(() =>
+    hydrateSavedLaunchSessions()
+      .finally(() => (launchShowsBot() ? beside.bots : listsShow))
+      .finally(() => {
+        launchChose(useViewStore.getState().main.kind === 'launch')
+        finishLaunch()
+        if (own) {
+          loadRestWhenIdle()
+          return
+        }
+        leaveSessionsElsewhere()
+        void showUnreadableNotices(null)
+        void watchUnreadFiles()
+        scheduleMarketplaceWarmup()
         loadRestWhenIdle()
-        return
-      }
-      leaveSessionsElsewhere()
-      void showUnreadableNotices(null)
-      void watchUnreadFiles()
-      scheduleMarketplaceWarmup()
-      loadRestWhenIdle()
-    }),
+      }),
   )
 
   // 同步页面遮挡/隐藏态到 DOM 属性及主进程，驱动按窗口独立的流式补丁节流。

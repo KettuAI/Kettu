@@ -589,7 +589,7 @@ import type {
   RegisterImportConfigDirParams,
   RegisterImportConfigDirResult,
 } from '@shared/agent-host'
-import { EnvironmentService } from './shell-env'
+import type { EnvironmentService } from './shell-env'
 import { hasUsableBoundProvider, type AgentProvidersConfig } from '@shared/agent-providers'
 import { ProviderLibrary, type ProviderLibraryService } from './providers'
 import { refuseOfPlugin, type ProviderPatch } from './plugin-runtime/provider-additions'
@@ -709,7 +709,10 @@ import { McpProblems } from './host/mcp-problems'
 import { sessionOwnMcp } from './host/session-own-mcp'
 import { SessionSkills } from './host/session-skills'
 import { projectOwnSkills } from './project-skills'
+import { startEnvironment } from './host/environment'
+import { FirstRequests } from './host/first-requests'
 import { type HostOptions, harnessesFolder } from './host/options'
+import { LaunchWork } from './host/launch-work'
 import {
   createProviderRunsGate,
   loadStartupStores,
@@ -1427,8 +1430,13 @@ export class AgentHost {
   private liveActivityEnabled: boolean
   /** True while startup stores (projects, sessions, bots, tasks) are still loading. */
   private startupLoading = true
+  private readonly firstRequests = new FirstRequests({
+    projects: () => this.projects,
+    sessions: () => this.sessions,
+  })
   /** Settles once initial workflow task loading has completed (immediately unless bounded past ready). */
   private tasksReady: Promise<void> = Promise.resolve()
+  private readonly launchWork = new LaunchWork((message) => writeLog('warn', 'host', message))
   private waitForProviderRuns: () => Promise<void> = () => Promise.resolve()
   private stopping: Promise<void> | null = null
   private readonly stopStorageWatch: () => void
@@ -1436,6 +1444,8 @@ export class AgentHost {
 
   private constructor(
     private readonly options: HostOptions,
+    diagnostics: Diagnostics,
+    env: EnvironmentService,
     folderMoves: readonly ProjectFolderMove[] = [],
     lastFolderChange: ProjectFolderChangeResult | null = null,
   ) {
@@ -1458,22 +1468,12 @@ export class AgentHost {
     this.settings = options.settings
     this.liveActivityEnabled = options.liveActivityEnabled ?? true
     setLocale(options.settings.locale)
-    this.diagnostics = new Diagnostics({ mirrorTraffic: options.mirrorTraffic ?? false })
+    this.diagnostics = diagnostics
     this.mainPaused = mainPausedCheck(options.processControlPath, process.ppid, (level, message) =>
       this.diagnostics.log(level, message),
     )
     const log = this.diagnostics.log.bind(this.diagnostics)
-    this.env = new EnvironmentService({
-      platform,
-      nodeRuntime: options.nodeRuntime,
-      baseEnv: options.baseEnv,
-      terminalShellPath: options.settings.terminalShellPath ?? null,
-      onGitBashWarning: (warning) => log('warn', warning),
-      // On a fresh Windows install, read registry PATH once so newly installed CLIs are visible.
-      ...(!options.settings.initialSetupDone ? { readRegistryOnStart: true } : {}),
-      ...(options.resolveEnv ? { resolve: options.resolveEnv } : {}),
-      ...(options.probeNode ? { probe: options.probeNode } : {}),
-    })
+    this.env = env
     const catalog = buildCatalog(options.fakeAgentPath)
     this.catalog = catalog
     this.env.setProxy(options.settings.proxy)
@@ -1495,7 +1495,13 @@ export class AgentHost {
           log('warn', `Cannot look for device tools: ${(error as Error).message}`),
       )
     const ready = (): Promise<void> => this.env.ready()
-    this.execRunner = createExec(() => this.env.agentEnv() as NodeJS.ProcessEnv, { ready })
+    const commandReady = async (pool: 'network' | 'gh'): Promise<void> => {
+      if (pool === 'gh') await this.launchWork.turn('github')
+      await ready()
+    }
+    this.execRunner = createExec(() => this.env.agentEnv() as NodeJS.ProcessEnv, {
+      ready: commandReady,
+    })
     const resolveSystemProxy: SystemProxyResolver | undefined =
       options.resolveSystemProxy || options.canResolveSystemProxy
         ? (url) => this.resolveSystemProxy(url)
@@ -3311,6 +3317,7 @@ export class AgentHost {
         this.usage.record(recordHidden(agentId, turn, sessionId, Date.now())),
       launcher: options.launcher ?? processLauncher(platform),
       settings: () => this.settings,
+      launchWork: this.launchWork,
       gateways: this.gateways,
       toolPlugins: () => this.pluginHooks.wants('session.beforeTool'),
       reportsDir: path.join(options.userDataPath, 'agent-reports'),
@@ -3605,6 +3612,8 @@ export class AgentHost {
       onProjectConfigConsentsChanged: (change) =>
         this.hub.broadcast({ type: 'projectConfig.consentsChanged', ...change }),
       folderDeclared: async (cwd, agentId) => {
+        // An agent's own folder can come from the login shell.
+        await this.env.variablesPending()
         // Grok loads a repository's own servers only where the user trusts it in Grok, by its
         // root. Kettu never grants that trust, which Grok would keep for good, so it runs the ones
         // the user allows, and none Grok starts itself in a repository the user trusted.
@@ -3976,63 +3985,42 @@ export class AgentHost {
         claudeCacheTtl({
           platform,
           home: options.homeDir ?? os.homedir(),
-          env: async () => {
-            await this.env.ready()
-            return this.env.agentEnv('claude-code')
-          },
+          env: () => this.env.variables('claude-code'),
           transcriptCache: claudeTranscriptCache,
           log,
         }),
       subagentRecord: claudeSubagentRecord({
         platform,
         home: options.homeDir ?? os.homedir(),
-        env: async () => {
-          await this.env.ready()
-          return this.env.agentEnv('claude-code')
-        },
+        env: () => this.env.variables('claude-code'),
       }),
       modelRequests: byHarness(
         {
           'claude-code': claudeModelRequests({
             platform,
             home: options.homeDir ?? os.homedir(),
-            env: async () => {
-              await this.env.ready()
-              return this.env.agentEnv('claude-code')
-            },
+            env: () => this.env.variables('claude-code'),
           }),
           codex: codexModelRequests({
             home: options.homeDir ?? os.homedir(),
-            env: async () => {
-              await this.env.ready()
-              return this.env.agentEnv('codex')
-            },
+            env: () => this.env.variables('codex'),
           }),
           opencode: opencodeModelRequests({ sessions: (agentId) => this.agents.openCode(agentId) }),
           pi: piModelRequests({
             platform,
             home: options.homeDir ?? os.homedir(),
-            env: async (agentId) => {
-              await this.env.ready()
-              return this.env.agentEnv(agentId)
-            },
+            env: (agentId) => this.env.variables(agentId),
           }),
           omp: ompModelRequests({
             platform,
             home: options.homeDir ?? os.homedir(),
-            env: async (agentId) => {
-              await this.env.ready()
-              return this.env.agentEnv(agentId)
-            },
+            env: (agentId) => this.env.variables(agentId),
             memory: acpModelRequests(this.acpMessages),
             mask: createRedactor({ secrets: logSecrets }),
           }),
           cline: clineModelRequests({
             home: options.homeDir ?? os.homedir(),
-            env: async () => {
-              await this.env.ready()
-              return this.env.agentEnv('cline')
-            },
+            env: () => this.env.variables('cline'),
           }),
           antigravity: antigravityModelRequests({
             home: options.homeDir ?? os.homedir(),
@@ -4046,22 +4034,15 @@ export class AgentHost {
         claudeOutside({
           platform,
           home: options.homeDir ?? os.homedir(),
-          env: async () => {
-            await this.env.ready()
-            return this.env.agentEnv('claude-code')
-          },
-          piEnv: async (agentId) => {
-            await this.env.ready()
-            return this.env.agentEnv(agentId)
-          },
-          codexEnv: async (agentId) => {
-            await this.env.ready()
-            return this.env.agentEnv(agentId)
-          },
+          env: () => this.env.variables('claude-code'),
+          piEnv: (agentId) => this.env.variables(agentId),
+          codexEnv: (agentId) => this.env.variables(agentId),
+          waiting: () => this.env.variablesPending(),
           ownPids: () => new Set(this.agents.processes().map((entry) => entry.pid)),
           transcriptCache: claudeTranscriptCache,
           log,
         }),
+      starting: () => this.firstRequests.waiting(),
       idleRelease: this.idleRelease,
       diagnostics: this.diagnostics,
       git: () => this.git,
@@ -5219,6 +5200,7 @@ export class AgentHost {
         this.pluginWorkspace.saw(event)
       },
       onRequestEnd: (method) => this.housekeeping.noteRequest(method),
+      requested: (method, cause) => this.launchWork.requested(method, cause),
       log,
     })
     this.housekeeping = createHostHousekeeping({
@@ -5286,7 +5268,7 @@ export class AgentHost {
       typeof options.git === 'function'
         ? options.git({
             env: this.env.agentEnv() as NodeJS.ProcessEnv,
-            ready,
+            ready: commandReady,
             followsPullRequests: () => this.pluginHooks.wants('session.pullRequestChanged'),
             log: (level, message) => log(level, `git: ${message}`),
           })
@@ -5340,6 +5322,8 @@ export class AgentHost {
 
   /** Loads the state, answers `host:ready`, and resolves the environment in the background. */
   static async start(given: HostOptions): Promise<AgentHost> {
+    const diagnostics = new Diagnostics({ mirrorTraffic: given.mirrorTraffic ?? false })
+    const env = startEnvironment(given, diagnostics)
     const startupLog = (level: 'info' | 'warn' | 'error', message: string): void => {
       writeLog(level, 'host', message)
       given.startup?.log?.(level, message)
@@ -5353,7 +5337,10 @@ export class AgentHost {
       writeLog(level, 'host', message),
     )
     const { options, moves, last } = pre
-    const host = startup.measureSync('construct', () => new AgentHost(options, moves, last))
+    const host = startup.measureSync(
+      'construct',
+      () => new AgentHost(options, diagnostics, env, moves, last),
+    )
     options.onCreated?.(host)
     const { remembered, updates, listing, manifest, pendingUpdateResume, loadedAgentProviders } =
       await loadStartupStores(startup, {
@@ -5397,11 +5384,9 @@ export class AgentHost {
     await startup.run('plugin-domains', () => host.pluginDomains.start(startedUp.promise))
     // Not before the start is over: its first read goes over every thread, and what the start asks
     // of the same worker would wait for it.
-    void startedUp.promise
-      .then(() => host.sessions.syncSearchIndexExclusions())
-      .catch((error: unknown) => {
-        writeLog('warn', 'host', `Could not sync initial search index exclusions: ${String(error)}`)
-      })
+    void startedUp.promise.then(() =>
+      host.launchWork.later('search', () => host.sessions.syncSearchIndexExclusions()),
+    )
     if (!piPermissionModesEnabled(host.settings)) host.agentOptions.dropModeOption('pi')
     const { value: interruptedIds } = await startup.bounded(
       'interrupted-sessions',
@@ -5418,6 +5403,11 @@ export class AgentHost {
     )
     if (interruptedIds.length > 0) {
       writeLog('info', 'host', `Flagged ${interruptedIds.length} interrupted session(s) on startup`)
+    }
+    // What a window asks for first is loaded.
+    if (options.isDesktopApp) {
+      host.firstRequests.open()
+      options.send({ type: 'host:early' })
     }
     const pendingFileAccessReopen = await readPendingFileAccessReopen(
       startup,
@@ -5561,6 +5551,7 @@ export class AgentHost {
     host.attachments.sent.start()
     host.agents.startLimitReads()
     void host.agents.removeAntigravityUsageServer()
+    host.launchWork.started()
     const agentsDetected = host.agents.detectAll()
     startPostReadyAgents({
       agentsDetected,
@@ -5587,6 +5578,7 @@ export class AgentHost {
           }
         : {}),
     })
+    host.firstRequests.started(Promise.all([botsStep.settled, tasksStep.settled]))
     return host
   }
 
@@ -6970,8 +6962,7 @@ export class AgentHost {
     }
 
     const wantedKey = await canonicalizeConfigDir(resolvedDir, home, platform)
-    await this.env.ready()
-    const env = this.env.agentEnv(harnessId)
+    const env = await this.env.variables(harnessId)
     const defaultDir = primaryConfigDirFor(
       harnessId,
       env,
@@ -10587,6 +10578,7 @@ export class AgentHost {
     }
     this.housekeeping.dispose()
     this.folderChange.dispose()
+    this.launchWork.stop()
     this.stopping ??= (async () => {
       for (const controller of this.activeWorkflowPlans.values()) controller.abort()
       this.activeWorkflowPlans.clear()
@@ -11468,7 +11460,7 @@ export class AgentHost {
         sessions.listImportable(agentId, projectPath, cursor ?? null, allFolders === true),
       'projects.list': () => {
         void projects.refreshMissing()
-        return projects.listScanned()
+        return this.firstRequests.projects()
       },
       'projects.refreshMissing': (params) => projects.recheckMissing(params?.path),
       'projects.add': ({ path, asNew }) =>
@@ -11563,7 +11555,7 @@ export class AgentHost {
         const listOptions = excludeArchived === true ? { excludeArchived: true } : undefined
         return since !== undefined
           ? sessions.listDelta(since, projectPath, listOptions)
-          : sessions.list(projectPath, listOptions)
+          : this.firstRequests.listed(sessions.list(projectPath, listOptions))
       },
       'sessions.listArchived': (params) => sessions.listArchived(params),
       'sessions.archivedStats': () => sessions.archivedStats(),
@@ -11647,7 +11639,10 @@ export class AgentHost {
       'sessions.registerImportConfigDir': (params) => this.registerImportConfigDir(params),
       'sessions.open': async ({ sessionId }, { device }) => {
         const wantsDigest = !device || device.toolDigests
-        const snapshot = await sessions.open(sessionId, imagesFor(device), wantsDigest)
+        const images = imagesFor(device)
+        const stored = await sessions.openStored(sessionId, images, wantsDigest)
+        if (!stored) await this.firstRequests.waiting()
+        const snapshot = stored ?? (await sessions.open(sessionId, images, wantsDigest))
         return { ...digestsFor(device, snapshot), epoch: this.epoch }
       },
       'sessions.snapshot': async ({ sessionId, from }, { device }) => {
@@ -11701,6 +11696,7 @@ export class AgentHost {
       'sessions.outputs': ({ sessionId }) => sessions.outputs(sessionId),
       'sessions.outlineTitles': ({ sessionId }) => sessions.outlineTitles(sessionId),
       'sessions.translateThought': (params) => this.translateThought(params),
+      'launch.shown': () => this.launchWork.begin(),
       'sessions.watch': ({ sessionId }, { portId }) => {
         sessions.watch(sessionId, portId)
         const page = sessions.browserSession(sessionId)

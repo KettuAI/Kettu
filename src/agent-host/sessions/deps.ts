@@ -652,6 +652,8 @@ export interface SessionManagerDeps {
    * it open; without it a session is imported and attached unchecked.
    */
   outside?: OutsideReader
+  /** Resolves once the host has started; null when it has. */
+  starting?(): Promise<void> | null
   /** 删除墓碑保留上限（默认 `SESSION_LIST_TOMBSTONE_LIMIT`），便于测试覆盖窗口溢出回退。 */
   listTombstoneLimit?: number
   /** When idle Claude Code sessions let their agent go; without it they follow `timings`. */

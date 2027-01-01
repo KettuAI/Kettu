@@ -141,10 +141,18 @@ export interface UtilityHostConfig<
   initMessage(failedStarts: number, replacesSilent: boolean): ToChild
   /** What follows init at each start, before any other message, as state the process needs first. */
   startMessages?(): ToChild[]
-  /** The message that hands the process a page's port; `webContents` is the page's. */
-  connectMessage?(windowId: number, webContents: WebContents): ToChild
+  /**
+   * The message that hands the process a page's port; `webContents` is the page's. `early`: the
+   * process still starts; null then has the page wait until it is ready.
+   */
+  connectMessage?(windowId: number, webContents: WebContents, early: boolean): ToChild | null
   shutdownMessage: ToChild
   readyType: FromChild['type']
+  /**
+   * Says that the process, which still starts, can answer the first requests of a page. Pages get
+   * their ports from then on, and hear on them when it is ready.
+   */
+  earlyType?: FromChild['type']
   stoppedType: FromChild['type']
   /** Says that the process ends itself and wants another in its place at once, which is no crash. */
   renewingType?: FromChild['type']
@@ -222,6 +230,8 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
   private restartTimer: NodeJS.Timeout | null = null
   private readyTimer: NodeJS.Timeout | null = null
   private idleTimer: NodeJS.Timeout | null = null
+  /** While it starts: whether it takes ports already. */
+  private early = false
   private startBeganAt = 0
   private startDeadlineAt = 0
   private slowStart = false
@@ -344,6 +354,7 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
       if (this.config.allowIdleWithClients) this.scheduleIdleCheck()
       return
     }
+    if (this.status === 'starting' && this.early && this.handOff(webContents, true)) return
     this.pendingConnects.set(webContents.id, webContents)
     this.start()
   }
@@ -591,6 +602,7 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     this.idleStopping = false
     this.restartAfterIdleStop = false
     this.status = 'starting'
+    this.early = false
     this.lastActivityAt = this.now()
     this.record('start')
     const ahead = this.config.ahead?.take()
@@ -710,6 +722,14 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
       }
       this.watchAlive()
       this.scheduleIdleCheck()
+      return
+    }
+    if (typed.type === this.config.earlyType) {
+      if (this.status !== 'starting') return
+      this.early = true
+      for (const [id, webContents] of [...this.pendingConnects]) {
+        if (this.handOff(webContents, true)) this.pendingConnects.delete(id)
+      }
       return
     }
     if (typed.type === this.config.slowStartType) {
@@ -840,21 +860,24 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     }, decision.delayMs)
   }
 
-  private handOff(webContents: WebContents): void {
+  /** Gives the page a port; false when it is still to get one, once the process is ready. */
+  private handOff(webContents: WebContents, early = false): boolean {
     const { channel, connectMessage } = this.config
-    if (webContents.isDestroyed() || !this.child || !channel || !connectMessage) return
+    if (webContents.isDestroyed() || !this.child || !channel || !connectMessage) return true
     // A page that lost its process asks again once it loads again.
-    if (webContents.isCrashed()) return
-    const windowId = this.runtime.windowIdOf(webContents)
+    if (webContents.isCrashed()) return true
+    const message = connectMessage(this.runtime.windowIdOf(webContents), webContents, early)
+    if (!message) return false
     const { port1, port2 } = this.runtime.createMessageChannel()
     try {
-      webContents.postMessage(`${channel}:port`, null, [port2])
+      webContents.postMessage(`${channel}:port`, early ? { early } : null, [port2])
     } catch (error) {
       // The frame can go before the page's gone event; that page asks again too.
       this.log.warn(`Could not hand a port to a page that is going away: ${String(error)}`)
-      return
+      return true
     }
-    this.child.postMessage(connectMessage(windowId, webContents), [port1])
+    this.child.postMessage(message, [port1])
+    return true
   }
 
   private resetClients(failed: boolean): void {

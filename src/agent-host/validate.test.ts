@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import {
-  HOST_METHODS,
-  REMOVED_PLUGIN_METHODS,
-  THOUGHT_TRANSLATE_MAX_CHARS,
-} from '@shared/agent-host'
+import { HOST_METHODS, THOUGHT_TRANSLATE_MAX_CHARS } from '@shared/agent-host'
+import { REMOVED_PLUGIN_METHODS } from '@shared/removed-methods'
 import { buildSshRevokeLeaseParams } from '@shared/ssh-vault'
 import { AcpMessages, acpModelRequests } from './model-requests/acp-messages'
 import { antigravityModelRequests, parseAgyTranscript } from './model-requests/antigravity'

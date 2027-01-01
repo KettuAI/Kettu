@@ -3913,6 +3913,9 @@ export interface HostContract
   'sessions.usages': { params: { sessionIds: string[] }; result: { sessions: SessionUsageItem[] } }
   // The memory state, the rule idle Claude Code sessions follow and any version in fallback.
   'sessions.idleRelease': { params: void; result: IdleReleaseState }
+  // A window of this computer has drawn what it opened with, so the host goes on with what it put
+  // off at its start.
+  'launch.shown': { params: void; result: void }
   // The host's load now, then `host.load` every LOAD_READ_MS to this port until the watch's lease
   // of LOAD_LEASE_MS ends; asking again renews it. The host reads its load only while watched.
   'host.load.watch': { params: void; result: HostLoadWatch }
@@ -5286,22 +5289,6 @@ export type DeviceResult<M extends HostMethod> = HostContract[M] extends { devic
   ? R
   : HostResult<M>
 
-/**
- * The methods that managed Claude Code's and Codex's plugins, which Kettu no longer does. A host
- * answers them with an error that says so.
- */
-export const REMOVED_PLUGIN_METHODS = [
-  'market.plugins',
-  'market.pluginDetails',
-  'market.pluginLogo',
-  'market.installPlugin',
-  'market.uninstallPlugin',
-  'market.setPluginEnabled',
-  'market.addMarketplace',
-  'market.removeMarketplace',
-  'market.installCommunityPlugin',
-] as const
-
 export const HOST_METHODS = [
   'agents.list',
   'agents.check',
@@ -5548,6 +5535,7 @@ export const HOST_METHODS = [
   'sessions.runningWork',
   'sessions.usages',
   'sessions.idleRelease',
+  'launch.shown',
   'host.load.watch',
   'host.load.unwatch',
   'sessions.stopTask',

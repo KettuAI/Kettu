@@ -66,9 +66,9 @@ export function hostTransport(
   return {
     requestPort: () => ipcRenderer.send(`${channel}:connect`),
     onPort: (listener) => {
-      ipcRenderer.on(portChannel, (event) => {
+      ipcRenderer.on(portChannel, (event, given?: { early?: boolean } | null) => {
         const [port] = event.ports as unknown as ClientPort[]
-        if (port) listener(port)
+        if (port) listener(port, given?.early === true)
       })
     },
     onReset: (listener) => {
