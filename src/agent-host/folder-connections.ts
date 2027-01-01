@@ -91,6 +91,7 @@ export interface FolderConnectionsOptions<C extends AgentConnection> {
     launch: ProviderProcessLaunch,
     cwd: string,
     signal: AbortSignal,
+    sessionId?: string,
   ): C | Promise<C>
   /** Whether the one process serves every session that is not on a model provider. */
   shared?: boolean
@@ -291,7 +292,11 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
    * The connection for a session attached with `options`: one of its own on a model provider, else
    * the second once the folder may load.
    */
-  private async connectionFor(options: SessionOptions | undefined, cwd: string): Promise<C> {
+  private async connectionFor(
+    options: SessionOptions | undefined,
+    cwd: string,
+    sessionId?: string,
+  ): Promise<C> {
     if (options?.signal?.aborted) throw abortReasonError(options.signal)
     const launch = options?.providerLaunch
     if (launch && this.options.makeForProvider && carriesLaunch(launch)) {
@@ -301,7 +306,13 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
       const stop = new AbortController()
       let own: C
       try {
-        own = await this.options.makeForProvider(!options?.projectTrusted, launch, cwd, stop.signal)
+        own = await this.options.makeForProvider(
+          !options?.projectTrusted,
+          launch,
+          cwd,
+          stop.signal,
+          sessionId,
+        )
       } catch (error) {
         stop.abort()
         throw error
@@ -471,7 +482,7 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     cwd: string,
     options?: SessionOptions,
   ): Promise<SessionSetup> {
-    const connection = await this.connectionFor(options, cwd)
+    const connection = await this.connectionFor(options, cwd, sessionId)
     this.attachOn(sessionId, connection)
     return this.attaching(connection, () => connection.loadSession(sessionId, cwd, options))
   }
@@ -481,7 +492,7 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     cwd: string,
     options?: SessionOptions,
   ): Promise<SessionSetup> {
-    const connection = await this.connectionFor(options, cwd)
+    const connection = await this.connectionFor(options, cwd, sessionId)
     this.attachOn(sessionId, connection)
     return this.attaching(connection, () =>
       connection.loadStandaloneSubagent
@@ -495,7 +506,7 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     cwd: string,
     options?: SessionOptions,
   ): Promise<SessionSetup> {
-    const connection = await this.connectionFor(options, cwd)
+    const connection = await this.connectionFor(options, cwd, sessionId)
     this.attachOn(sessionId, connection)
     return this.attaching(connection, () => connection.resumeSession(sessionId, cwd, options))
   }

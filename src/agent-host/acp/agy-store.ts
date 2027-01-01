@@ -90,9 +90,9 @@ export function agySummariesDbFile(
   return path.join(home, '.gemini', dir, 'conversation_summaries.db')
 }
 
-function trajectoryPaths(sessionId: string, appDataDir: string, home: string): string[] {
+function trajectoryPaths(sessionId: string, appDataDir: string, geminiDir: string): string[] {
   if (!isSafeAgySessionId(sessionId) || !isSafeAgyAppDataDir(appDataDir)) return []
-  const dir = path.join(home, '.gemini', appDataDir, 'conversations')
+  const dir = path.join(geminiDir, appDataDir, 'conversations')
   return TRAJECTORY_EXTENSIONS.map((ext) => path.join(dir, `${sessionId}${ext}`))
 }
 
@@ -102,12 +102,20 @@ export async function hasAgyTrajectory(
   appDataDir: string,
   home = os.homedir(),
 ): Promise<boolean> {
-  const candidates = trajectoryPaths(sessionId, appDataDir, home)
+  return hasAgyTrajectoryInGeminiDir(sessionId, appDataDir, agyGeminiDir(home))
+}
+
+export async function hasAgyTrajectoryInGeminiDir(
+  sessionId: string,
+  appDataDir: string,
+  geminiDir: string,
+): Promise<boolean> {
+  const candidates = trajectoryPaths(sessionId, appDataDir, geminiDir)
   for (const file of candidates) {
     try {
       if ((await stat(file)).isFile()) return true
-    } catch {
-      // Missing or unreadable candidate; check the next extension.
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
   }
   return false
@@ -119,7 +127,7 @@ export function hasAgyTrajectorySync(
   appDataDir: string,
   home = os.homedir(),
 ): boolean {
-  const candidates = trajectoryPaths(sessionId, appDataDir, home)
+  const candidates = trajectoryPaths(sessionId, appDataDir, agyGeminiDir(home))
   for (const file of candidates) {
     try {
       if (statSync(file).isFile()) return true
@@ -184,8 +192,16 @@ export async function readAgyConversationMeta(
   home = os.homedir(),
   appDataDir = DEFAULT_AGY_APP_DATA_DIR,
 ): Promise<AgyConversationMeta | null> {
+  return readAgyConversationMetaInGeminiDir(sessionId, agyGeminiDir(home), appDataDir)
+}
+
+async function readAgyConversationMetaInGeminiDir(
+  sessionId: string,
+  geminiDir: string,
+  appDataDir = DEFAULT_AGY_APP_DATA_DIR,
+): Promise<AgyConversationMeta | null> {
   if (!isSafeAgySessionId(sessionId) || !isSafeAgyAppDataDir(appDataDir)) return null
-  const file = agySummariesDbFile(home, appDataDir)
+  const file = path.join(geminiDir, appDataDir, 'conversation_summaries.db')
   try {
     return await withAgySqliteReadOnly(file, (db) => {
       const row = db
@@ -215,24 +231,32 @@ export async function resolveAgyAppDataDir(
   sessionId: string,
   home = os.homedir(),
 ): Promise<string | null> {
+  return resolveAgyAppDataDirInGeminiDir(sessionId, agyGeminiDir(home))
+}
+
+/** Resolves the store under the actual `--gemini-dir`, which need not be named `.gemini`. */
+export async function resolveAgyAppDataDirInGeminiDir(
+  sessionId: string,
+  geminiDir: string,
+): Promise<string | null> {
   if (!isSafeAgySessionId(sessionId)) return null
-  const meta = await readAgyConversationMeta(sessionId, home)
+  const meta = await readAgyConversationMetaInGeminiDir(sessionId, geminiDir)
   const fromDb = meta?.appDataDir ?? null
-  if (fromDb !== null) {
-    if (await hasAgyTrajectory(sessionId, fromDb, home)) return fromDb
-    for (const candidate of AGY_APP_DATA_DIRS) {
-      if (candidate !== fromDb && (await hasAgyTrajectory(sessionId, candidate, home))) {
-        return candidate
-      }
-    }
+  if (fromDb !== null && (await hasAgyTrajectoryInGeminiDir(sessionId, fromDb, geminiDir))) {
     return fromDb
   }
   for (const candidate of AGY_APP_DATA_DIRS) {
-    if (await hasAgyTrajectory(sessionId, candidate, home)) return candidate
+    if (
+      candidate !== fromDb &&
+      (await hasAgyTrajectoryInGeminiDir(sessionId, candidate, geminiDir))
+    ) {
+      return candidate
+    }
   }
+  if (fromDb !== null) return fromDb
   for (const candidate of AGY_APP_DATA_DIRS) {
     if (candidate === DEFAULT_AGY_APP_DATA_DIR) continue
-    const candidateMeta = await readAgyConversationMeta(sessionId, home, candidate)
+    const candidateMeta = await readAgyConversationMetaInGeminiDir(sessionId, geminiDir, candidate)
     if (candidateMeta !== null) return candidateMeta.appDataDir ?? candidate
   }
   return null

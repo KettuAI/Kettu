@@ -20,6 +20,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { resolveProviderRoute } from '@shared/agent-providers'
 import type { AcpProviderLaunchInput } from './acp-launch'
 import { buildAcpProviderLaunch } from './acp-launch'
+import { scopeAgyProviderLaunch } from './acp-launch-antigravity'
 import { createPrivateRun, sweepPrivateRuns } from './private-run'
 
 const KEY = 'sk-test-key-0123456789'
@@ -222,6 +223,47 @@ describe('the gateway of an Antigravity session', () => {
 })
 
 describe('the folder of an Antigravity session on a model API', () => {
+  it.each(['antigravity-cli', 'antigravity'])(
+    'reopens the original session from %s when switching providers twice',
+    async (store) => {
+      const home = await tempDir()
+      const gemini = path.join(home, '.gemini')
+      const trajectory = path.join(store, 'conversations', 'saved-session.db')
+      await mkdir(path.dirname(path.join(gemini, trajectory)), { recursive: true })
+      await writeFile(path.join(gemini, trajectory), 'original')
+      await writeFile(path.join(gemini, store, 'antigravity-oauth-token-unified'), 'secret')
+      const spec = launch({
+        user: { home, env: {}, platform: process.platform, configDir: null },
+      })
+      const root = await tempDir()
+      for (const contents of ['first close', 'second close']) {
+        const scoped = await scopeAgyProviderLaunch(spec, 'saved-session')
+        expect(scoped.mirrors?.[0]?.source).toBe(gemini)
+        const run = await createPrivateRun(root, {
+          files: {},
+          env: scoped.env,
+          args: scoped.args ?? [],
+          mirrors: scoped.mirrors,
+        })
+        const mirror = path.join(run.dir, 'gemini')
+        expect(run.args).toEqual([
+          '--gemini-dir',
+          mirror,
+          ...(store === 'antigravity' ? ['--app-data-dir', store] : []),
+        ])
+        expect(await readFile(path.join(mirror, trajectory), 'utf8')).toBe(
+          contents === 'first close' ? 'original' : 'first close',
+        )
+        await expect(
+          lstat(path.join(mirror, store, 'antigravity-oauth-token-unified')),
+        ).rejects.toMatchObject({ code: 'ENOENT' })
+        await writeFile(path.join(mirror, trajectory), contents)
+        await run.remove()
+      }
+      expect(await readFile(path.join(gemini, trajectory), 'utf8')).toBe('second close')
+    },
+  )
+
   async function userGemini(): Promise<string> {
     const user = await tempDir()
     const cli = path.join(user, 'antigravity-cli')

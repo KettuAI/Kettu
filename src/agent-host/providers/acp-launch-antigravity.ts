@@ -10,6 +10,12 @@
 import path from 'node:path'
 import { agyTakesGateway, antigravityCatalogEffortLevels } from '@shared/agent-providers'
 import { splitGeminiEndpoint } from '@shared/providers'
+import {
+  AGY_APP_DATA_DIR_FLAG,
+  DEFAULT_AGY_APP_DATA_DIR,
+  resolveAgyAppDataDirInGeminiDir,
+} from '../acp/agy-store'
+import type { ProviderProcessLaunch } from '../folder-connections'
 import type { AcpProviderLaunch, AcpProviderLaunchInput, ProviderUserContext } from './acp-launch'
 import {
   hasHeader,
@@ -19,7 +25,7 @@ import {
   unsupported,
   withoutVersion,
 } from './acp-launch-common'
-import { PRIVATE_DIR_TOKEN } from './private-run'
+import { PRIVATE_DIR_TOKEN, type PrivateRunMirror } from './private-run'
 
 /** Maximum number of model entries agy retains from `AGY_LLM_GATEWAY_MODELS`. */
 const AGY_GATEWAY_MAX_MODELS = 32
@@ -27,15 +33,9 @@ const AGY_GATEWAY_MAX_MODELS = 32
 /** The folder agy takes with `--gemini-dir`, in the run's own folder. */
 const GEMINI_FOLDER = 'gemini'
 
-/** The folder of agy's own in it, which holds its sign-in beside its sessions. */
-const CLI_FOLDER = 'antigravity-cli'
-
 /**
- * Persistent session subdirectories under `antigravity-cli` that a model-API run links (via
- * directory symlink on POSIX or directory junction on Windows) and pre-creates in the user's
- * folder before starting, so a first pure-provider run never writes session data into the
- * disposable mirror. Everything else there, the sign-in files and auth state above all, is the
- * process's own, made fresh and removed with it.
+ * Persistent parts of the selected agy store. Account files and settings beside these are not
+ * linked. The WAL summary index is snapshotted and merged back, not linked alongside its WAL.
  */
 const SESSION_DIRS: readonly string[] = [
   'conversations',
@@ -45,20 +45,36 @@ const SESSION_DIRS: readonly string[] = [
   'media_cas',
 ]
 
-/**
- * SQLite WAL summary index under `antigravity-cli`. Kept out of file-level symlinks and raw file
- * copies to prevent WAL/SHM split-brain and Windows EPERM copy loss; snapshotted consistently on
- * start and diff-merged back on exit.
- */
-const SUMMARY_DB = `${CLI_FOLDER}/conversation_summaries.db`
+function sessionMirror(source: string, appDataDir: string): PrivateRunMirror {
+  return {
+    source,
+    at: GEMINI_FOLDER,
+    overlay: {},
+    onlyIn: {
+      '': ['config', 'skills', 'AGENTS.md', 'GEMINI.md', appDataDir],
+      [appDataDir]: SESSION_DIRS,
+    },
+    ensureDirs: SESSION_DIRS.map((dir) => `${appDataDir}/${dir}`),
+    sqliteFiles: [`${appDataDir}/conversation_summaries.db`],
+  }
+}
 
-/** Sign-in files agy keeps beside its own folder, which no mirror of it carries. */
-const SIGN_IN_FILES: readonly string[] = [
-  'oauth_creds.json',
-  'google_accounts.json',
-  'jetski-standalone-oauth-token',
-  'antigravity-unified-session',
-]
+/** Selects the existing session's store before opening any provider process. */
+export async function scopeAgyProviderLaunch(
+  launch: ProviderProcessLaunch,
+  sessionId: string,
+): Promise<ProviderProcessLaunch> {
+  const source = launch.mirrors?.find((mirror) => mirror.at === GEMINI_FOLDER)?.source
+  if (!source) throw new Error('Antigravity provider launch has no Gemini session mirror')
+  const appDataDir = await resolveAgyAppDataDirInGeminiDir(sessionId, source)
+  return appDataDir && appDataDir !== DEFAULT_AGY_APP_DATA_DIR
+    ? {
+        ...launch,
+        args: [...(launch.args ?? []), AGY_APP_DATA_DIR_FLAG, appDataDir],
+        mirrors: [sessionMirror(source, appDataDir)],
+      }
+    : launch
+}
 
 /** The folder agy keeps its own files in for the account the session runs for. */
 function geminiFolder(user: ProviderUserContext): string {
@@ -189,17 +205,7 @@ export function antigravity(input: AcpProviderLaunchInput): AcpProviderLaunch {
       AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1',
     },
     args: ['--gemini-dir', path.posix.join(PRIVATE_DIR_TOKEN, GEMINI_FOLDER)],
-    mirrors: [
-      {
-        source: geminiFolder(user),
-        at: GEMINI_FOLDER,
-        overlay: {},
-        keepOut: SIGN_IN_FILES,
-        onlyIn: { [CLI_FOLDER]: SESSION_DIRS },
-        ensureDirs: SESSION_DIRS.map((dir) => `${CLI_FOLDER}/${dir}`),
-        sqliteFiles: [SUMMARY_DB],
-      },
-    ],
+    mirrors: [sessionMirror(geminiFolder(user), DEFAULT_AGY_APP_DATA_DIR)],
     acpModel: input.model,
   }
 }

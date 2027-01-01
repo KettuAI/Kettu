@@ -1,6 +1,6 @@
 import type { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { lstat, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -119,6 +119,12 @@ function fakeProcess(
           jsonrpc: '2.0',
           id: message.id,
           result: { sessionId: nextSessionId(), configOptions: modelConfig(currentModel) },
+        })
+      } else if (message.method === 'session/load' || message.method === 'session/resume') {
+        send({
+          jsonrpc: '2.0',
+          id: message.id,
+          result: { configOptions: modelConfig(currentModel) },
         })
       } else if (message.method === 'session/set_config_option') {
         currentModel = String(message.params?.value ?? currentModel)
@@ -607,6 +613,40 @@ describe('a session on a model provider and one off it, per harness', () => {
     } finally {
       persisted.close()
     }
+  })
+
+  it('antigravity passes the owning session store when resuming on a provider', async () => {
+    const providerRuns = path.join(await tempDir(), 'runs')
+    const userHome = await tempDir()
+    const { connection, spawned } = setup(ANTIGRAVITY, { providerRuns })
+    await connection.initialize('1.0.0')
+    const launch = buildAcpProviderLaunch({
+      harnessId: 'antigravity',
+      protocol: 'chat',
+      baseUrl: 'https://api.example.com/v1',
+      token: 'sk-provider-secret',
+      model: 'example-model',
+      headers: {},
+      modelIds: ['example-model'],
+      maxOutputTokens: null,
+      contextWindow: null,
+      user: { home: userHome, env: {}, platform: process.platform, configDir: null },
+    })!
+    const trajectory = path.join(
+      userHome,
+      '.gemini',
+      'antigravity',
+      'conversations',
+      'saved-session.db',
+    )
+    await mkdir(path.dirname(trajectory), { recursive: true })
+    await writeFile(trajectory, 'original')
+
+    await connection.resumeSession('saved-session', '/work', { providerLaunch: launch })
+
+    expect(spawned[1]!.options.args).toEqual(
+      expect.arrayContaining(['--app-data-dir', 'antigravity']),
+    )
   })
 })
 
