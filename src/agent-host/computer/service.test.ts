@@ -1951,6 +1951,39 @@ describe('delivery_mode escalation & schema/allowlist parity (#8303)', () => {
     },
   ]
 
+  describe.each([
+    { tool: 'computer_get_window_state', driverTool: 'get_window_state', input: READ },
+    ...ACTING_WINDOW_SAMPLES,
+  ])('$tool window ids', ({ tool, driverTool, input }) => {
+    it.each([0, 4_294_967_295, 4_294_967_296, 281_479_003_242_503, Number.MAX_SAFE_INTEGER])(
+      'passes safe window id %s unchanged',
+      async (window_id) => {
+        const args = { ...input, window_id }
+        const call = computerCall(tool, args, 'linux')
+        expect(call.windowId).toBe(window_id)
+        expect(call.args.target ?? call.args).toMatchObject({ pid: 10, window_id })
+        const h = harness({ platform: 'linux' })
+        expect((await answered(h, 'a', tool, args, 'session')).isError).toBeUndefined()
+        const sent = h.driver.calls.find((item) => item.tool === driverTool)
+        expect(JSON.parse(JSON.stringify(sent?.args))).toMatchObject(call.args)
+        await h.service.shutdown()
+      },
+    )
+
+    it.each([2 ** 53, -1, 0.5, NaN, Infinity, '1', true, null, undefined, {}])(
+      'rejects invalid window id %s',
+      (window_id) => {
+        expect(() => computerCall(tool, { ...input, window_id }, 'linux')).toThrow(/^window_id /)
+      },
+    )
+
+    it('keeps the uint32 pid limit', () => {
+      const parse = (pid: number) => computerCall(tool, { ...input, pid }, 'linux')
+      expect(parse(4_294_967_295).pid).toBe(4_294_967_295)
+      expect(() => parse(4_294_967_296)).toThrow(/^pid /)
+    })
+  })
+
   it('exposes delivery_mode schema and forwards background/foreground on all acting window tools', () => {
     const byName = new Map(COMPUTER_TOOLS.map((tool) => [tool.name, tool]))
     for (const sample of ACTING_WINDOW_SAMPLES) {
@@ -2073,6 +2106,11 @@ describe('delivery_mode escalation & schema/allowlist parity (#8303)', () => {
         (tool.inputSchema.properties ?? {}) as Record<string, unknown>,
       ).filter((key) => key !== 'host')
       const sample = fullInputs[tool.name]!
+      if (sample.window_id !== undefined) {
+        expect(tool.inputSchema.properties?.window_id).toMatchObject({
+          maximum: Number.MAX_SAFE_INTEGER,
+        })
+      }
       // computer_click element_token is mutually exclusive with x/y; test it separately.
       const expectedKeys =
         tool.name === 'computer_click'
