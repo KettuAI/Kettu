@@ -21,6 +21,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
@@ -253,7 +254,11 @@ try {
   await walkSettings()
   await step('frames of a running session', () => checkBeat(browser, page, join(root, 'project')))
   await step('frames of a Bot at rest', () => checkRest(browser, page))
-  await walkSessionWindow()
+  const sessionId = await fakeSession()
+  if (sessionId) {
+    await walkSessionWindow(sessionId)
+    await walkTabWindows(sessionId)
+  }
   await walkTitleBars()
 } catch (error) {
   steps.push({ name: 'walk', ok: false, error: describe(error), ms: 0 })
@@ -605,10 +610,11 @@ async function walkSshAddDialog(ids) {
   })
 }
 
-/** A session's own window shows its thread, and brings the session back when it closes. */
-async function walkSessionWindow() {
-  const sessionId = await fakeSession()
-  if (!sessionId) return
+/**
+ * A session's own window shows its thread, and brings the session back when it closes.
+ * @param {string} sessionId
+ */
+async function walkSessionWindow(sessionId) {
   const row = page.locator(`[data-session-id="${sessionId}"]`).first()
   /** @type {import('playwright-core').Page | undefined} */
   let own
@@ -617,13 +623,7 @@ async function walkSessionWindow() {
     // The menu shows a moment before it takes the keyboard.
     await page.locator('[role="menu"]:focus-within').first().waitFor()
     await page.keyboard.press('w')
-    const until = Date.now() + 15_000
-    while (!own && Date.now() < until) {
-      own = appPages().find((candidate) => candidate !== page)
-      if (!own) await sleep(200)
-    }
-    if (!own) throw new Error('no window opened for the session')
-    watch(own)
+    own = await openedWindow()
     await own.locator('[data-kettu-region="composer"]').first().waitFor({ timeout: 15_000 })
     await row.locator('[data-own-window-mark]').waitFor({ state: 'attached' })
     if ((await own.locator('[data-error-boundary], [data-session-id]').count()) > 0) {
@@ -637,6 +637,90 @@ async function walkSessionWindow() {
     await page.locator('[data-composer]:visible').first().waitFor()
     if (appPages().length !== 1) throw new Error('the window of the session stayed open')
   })
+}
+
+/**
+ * A terminal and a page each show in a window of their own, and go back to their panel.
+ * @param {string} sessionId the session the main window shows
+ */
+async function walkTabWindows(sessionId) {
+  const site = createServer((_request, response) => {
+    response.setHeader('content-type', 'text/html')
+    response.end('<title>Smoke page</title><p>A page</p>')
+  })
+  await new Promise((listening) => site.listen(0, '127.0.0.1', () => listening(undefined)))
+  const { port } = /** @type {import('node:net').AddressInfo} */ (site.address())
+  // Sessions shown before stay in the page, out of sight, with buttons and tabs of their own.
+  const tab = page.locator('.kp-stab[data-selected]:visible')
+  await step('tab window: terminal in the panel', async () => {
+    await page
+      .getByRole('button', { name: /^(show side panel|显示侧边面板)/i })
+      .filter({ visible: true })
+      .click()
+    await page.locator('[data-surface-list] [data-opens="pane:terminal"]:visible').click()
+    await tab.waitFor()
+    await page.locator('[data-kettu-pane="terminal"] .xterm-screen:visible').waitFor()
+  })
+  await walkTabWindow('terminal', '.xterm-screen')
+  await step('tab window: page in the panel', async () => {
+    await page.evaluate(
+      ([id, url]) => /** @type {any} */ (window).kettu.browser.openTab(id, url),
+      [sessionId, `http://127.0.0.1:${port}/`],
+    )
+    await page.locator('.kp-stab:visible').filter({ hasText: 'Smoke page' }).click()
+    await tab.filter({ hasText: 'Smoke page' }).waitFor()
+  })
+  await walkTabWindow('browser', '.k-tw-slot:not([hidden])')
+  site.close()
+}
+
+/**
+ * Moves the panel's selected tab to a window of its own and back.
+ * @param {string} kind
+ * @param {string} shows what its window has once the tab shows there
+ */
+async function walkTabWindow(kind, shows) {
+  const tabs = page.locator('.kp-stab:visible')
+  const away = page.locator('[data-tab-away]:visible')
+  /** @type {import('playwright-core').Page | undefined} */
+  let own
+  await step(`tab window: ${kind} › open`, async () => {
+    const alone = (await tabs.count()) === 1
+    await page.locator('.kp-stab[data-selected]:visible').click({ button: 'right' })
+    await page
+      .getByRole('menuitem', { name: /^(open in its own window|在独立窗口中打开)$/i })
+      .click()
+    own = await openedWindow()
+    await own.locator(`[data-tab-window="${kind}"]`).waitFor({ timeout: 15_000 })
+    await own.locator(shows).first().waitFor()
+    // The tab stays in its row, and the panel folds when it has no other tab to show.
+    if (alone) await tabs.waitFor({ state: 'detached' })
+    else await away.waitFor()
+    if ((await own.locator('[data-error-boundary]').count()) > 0) {
+      throw new Error(`the window of the ${kind} shows an error`)
+    }
+  })
+  await step(`tab window: ${kind} › put back`, async () => {
+    if (!own) throw new Error(`the ${kind} has no window to come back from`)
+    await own.getByRole('button', { name: /^(put back|放回原处)$/i }).click()
+    await away.waitFor({ state: 'detached' })
+    await page.locator(`[data-kettu-pane="${kind}"]:visible`).first().waitFor()
+    if (appPages().length !== 1) throw new Error(`the window of the ${kind} stayed open`)
+  })
+}
+
+/** The window that opened beside the main one, which fails the step under way if it crashes. */
+async function openedWindow() {
+  const until = Date.now() + 15_000
+  while (Date.now() < until) {
+    const own = appPages().find((candidate) => candidate !== page)
+    if (own) {
+      watch(own)
+      return own
+    }
+    await sleep(200)
+  }
+  throw new Error('no window opened')
 }
 
 // ---- Steps and checks
@@ -706,7 +790,7 @@ async function shoot(name) {
   return file
 }
 
-/** The pages of the app's windows: the main one and those of single sessions. */
+/** The pages of the app's windows: the main one and those of single sessions and tabs. */
 function appPages() {
   return browser
     .contexts()

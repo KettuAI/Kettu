@@ -10,6 +10,7 @@ import { shouldShowViewerBackButton } from '@shared/artifact-switcher'
 import { nodeName } from '@shared/diagram/drawing'
 import { backTo, canShow } from '@renderer/app/history'
 import { hostOfBotKey } from '@renderer/lib/host'
+import { ownTab } from '@renderer/lib/window-role'
 import { setDeckSlide } from '@renderer/stores/artifact-deck'
 import { setViewerState } from '@renderer/stores/artifact-viewer'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -94,7 +95,7 @@ export function useViewerBackButton(where: 'main' | 'panel'): {
   handleMainBack: () => void
 } {
   const { t } = useTranslation('artifacts')
-  const showBackButton = shouldShowViewerBackButton(where)
+  const showBackButton = !ownTab() && shouldShowViewerBackButton(where)
   const mainBack = useViewStore((s) =>
     where === 'main' && s.main.kind === 'artifact' ? s.main.back : null,
   )
@@ -155,6 +156,7 @@ export function useViewerBackButton(where: 'main' | 'panel'): {
     }
   })()
   const handleMainBack = useCallback(() => {
+    if (ownTab()) return window.kettu.app.closeWindow()
     const current = useViewStore.getState().main
     const back = current.kind === 'artifact' ? current.back : null
     if (back && back.kind !== 'launch' && canShow(back)) {

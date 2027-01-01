@@ -25,6 +25,7 @@ import {
   holdOwnSession,
   leaveSessionsElsewhere,
 } from '@renderer/app/session-window'
+import { followTabWindows, holdOwnTab, showOwnTab } from '@renderer/app/tab-window'
 import { restoreDraftAttachments } from '@renderer/features/session/composer/attachments'
 import { allPanes, focusedPane, MAX_PANES, readLayout } from '@renderer/features/split/layout'
 import { pluginForgotMemory } from '@renderer/features/marketplace/plugin-forgot-memory'
@@ -77,6 +78,7 @@ import { initConfigSync } from '@renderer/stores/config-sync'
 import { loadAgentOptions, receiveAgentOptions } from '@renderer/stores/agent-options'
 import { initDevices } from '@renderer/stores/devices'
 import { initBrowser } from '@renderer/stores/browser'
+import { initTabBrowser } from '@renderer/stores/tab-session'
 import { clearPlaceOutlineCache } from '@renderer/features/artifacts/place-outline'
 import { saveBackSyncStopped } from '@renderer/features/artifacts/save-back'
 import { clearArtifactThumbnailsCache } from '@renderer/features/artifacts/thumbnails'
@@ -251,7 +253,7 @@ import {
   useSessionsStore,
 } from '@renderer/stores/sessions'
 import { closeOwnWindow } from '@renderer/stores/session-windows'
-import { ownSession } from '@renderer/lib/window-role'
+import { isMainWindow, ownSession, ownTab } from '@renderer/lib/window-role'
 import { initSettings, useSettingsStore } from '@renderer/stores/settings'
 import {
   agentProvidersHostOpened,
@@ -851,6 +853,7 @@ function launchShowsBot(): boolean {
   }
   const own = ownSession()
   if (own) return isChat(own.sessionId)
+  if (ownTab()) return false
   if (!restoresLastSession()) return false
   const layout = readLayout(savedLayout)
   const panes = layout ? allPanes(layout) : []
@@ -872,6 +875,7 @@ async function hydrateSavedLaunchSessions(): Promise<void> {
     await hydrateSessionSummary(own.sessionId, null, { includeFamily: true })
     return
   }
+  if (ownTab()) return
   if (!useSettingsStore.getState().settings.general.restoreLastSession) return
   if (!hostSupportsArchivedLazy(null)) return
   const { byId } = useSessionsStore.getState()
@@ -903,6 +907,7 @@ async function hydrateSavedLaunchSessions(): Promise<void> {
  */
 function finishLaunch(): void {
   launched = true
+  if (ownTab()) return showOwnTab()
   if (hasPendingSessions()) return
   const own = ownSession()
   if (own) return showOwnSession(own)
@@ -1047,6 +1052,8 @@ function noteOpened(): string[] {
  * folded panes included.
  */
 function showFront(again = false): void {
+  // The window of a tab shows no session, and leaves what the app shows to the windows that do.
+  if (ownTab()) return
   const state = useViewStore.getState()
   const activeBotId = windowHidden ? null : shownBotId(state)
   const botsState = useBotsStore.getState()
@@ -1151,11 +1158,12 @@ let wasDisconnected = false
  * failed to load.
  */
 export function bootstrap(): Promise<unknown> {
-  const own = ownSession()
-  if (own) {
-    holdOwnSession(own.sessionId)
-    document.documentElement.dataset.ownWindow = ''
-  }
+  const session = ownSession()
+  const tab = ownTab()
+  const own = !isMainWindow()
+  if (session) holdOwnSession(session.sessionId)
+  if (tab) holdOwnTab(tab)
+  if (own) document.documentElement.dataset.ownWindow = ''
   recoveredFromPageCrash = consumePageRecoveryHash(window.location, window.history)
   if (recoveredFromPageCrash) clearLayoutForPageRecovery()
   document.documentElement.dataset.platform = platform
@@ -1434,7 +1442,8 @@ export function bootstrap(): Promise<unknown> {
     })
   }
   if (!isWeb) {
-    initBrowser()
+    if (tab) initTabBrowser(tab)
+    else initBrowser()
     initDevices()
     void initAccount()
     void initRemoteDataServices()
@@ -1482,7 +1491,7 @@ export function bootstrap(): Promise<unknown> {
     beside: beside.all,
     inbox: loadInboxAtLaunch(),
   })
-  const sessionWindows = followSessionWindows()
+  const ownWindows = Promise.all([followSessionWindows(), followTabWindows()])
   void loadAgents()
   void loadGitTools()
   void loadAutoFixSnapshot(null)
@@ -1491,7 +1500,7 @@ export function bootstrap(): Promise<unknown> {
   // Leaving the launch view waits for the projects and sessions, only for a moment for the lists
   // beside them, and not for the agents or git tools, whose detection and `gh auth status` can take
   // seconds.
-  void Promise.allSettled([settingsReady, lists, sessionWindows]).then(() =>
+  void Promise.allSettled([settingsReady, lists, ownWindows]).then(() =>
     hydrateSavedLaunchSessions()
       .finally(() => (launchShowsBot() ? beside.bots : listsShow))
       .finally(() => {

@@ -168,6 +168,8 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/restart-app.test.ts',
   'src/main/session-windows.test.ts',
   'src/main/system-model.test.ts',
+  'src/main/tab-outline.test.ts',
+  'src/main/tab-windows.test.ts',
   'src/main/terminal-host.test.ts',
   'src/main/tray-panel.test.ts',
   'src/main/tray.test.ts',

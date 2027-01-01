@@ -84,6 +84,7 @@ import { isPathWithinRepo, sameRepoPath } from './project-repos'
 import { forgetOutsideFiles } from './outside-files'
 import { useProjectsStore } from './projects'
 import { useSessionsStore } from './sessions'
+import { openInSessionPanel } from './tab-windows'
 import { useWebHostStore } from './web-host'
 import {
   changeDocs,
@@ -1604,7 +1605,9 @@ export function openFile(
     sessionId?: string
   } = {},
 ): void {
-  const resolved = !options.agent ? resolveRootFileRef(projectPath, path, options.root) : null
+  const { root } = options
+  if (openInSessionPanel({ kind: 'file', projectPath, path, line, ...(root && { root }) })) return
+  const resolved = !options.agent ? resolveRootFileRef(projectPath, path, root) : null
   const resolvedPath = resolved ? resolved.path : path
   const externalRoot = resolved?.root
   const botId = activeBotPageId(useViewStore.getState().main)

@@ -35,7 +35,8 @@ import {
   type UploadFileFingerprint,
   type ValidateUploadFilesOptions,
 } from './upload'
-import { NoBrowserWindowError, type BrowserViews, type NavigateResult } from './views'
+import type { NavigateResult } from './pane'
+import { NoBrowserWindowError, type BrowserViews } from './views'
 
 /** 单次文件上传审批令牌最长保留时长（覆盖审批卡等待窗口 + 重试缓冲）。 */
 const UPLOAD_APPROVAL_TTL_MS = SURFACE_ACCESS_WAIT_MS + 60_000

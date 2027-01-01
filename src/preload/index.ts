@@ -7,6 +7,7 @@ import { TERMINAL_METHODS, type TerminalEvent, type TerminalsApi } from '@shared
 import { DEVICE_METHODS, type DeviceEvent } from '@shared/device-host'
 import { REMOTE_DESKTOP_METHODS, type RemoteDesktopEvent } from '@shared/remote-desktop'
 import { readSessionWindowArg } from '@shared/session-window'
+import { readTabWindowArg } from '@shared/tab-window'
 import { hostRequestLimit } from '@shared/host-request-limits'
 import { filePaths } from './attachments'
 import { HostsClient } from './hosts-client'
@@ -626,6 +627,7 @@ const api: KettuApi = {
     close: (id) => invoke('browser:close', id),
     newTab: (id) => invoke('browser:new-tab', id),
     openTab: (id, url) => invoke('browser:open-tab', id, url),
+    resend: () => invoke('browser:resend'),
     restoreTab: (id, url) => invoke('browser:restore-tab', id, url),
     selectTab: (id, tab) => invoke('browser:select-tab', id, tab),
     closeTab: (id, tab) => invoke('browser:close-tab', id, tab),
@@ -847,6 +849,22 @@ const api: KettuApi = {
     pin: (sessionId, pinned) => send('session-window:pin', sessionId, pinned),
     archive: (subSessions) => send('session-window:archive', subSessions),
     showInMain: (view) => send('session-window:show-in-main', view),
+  },
+  tabWindows: {
+    own: readTabWindowArg(process.argv),
+    list: () => invoke('tab-windows:list'),
+    onChanged: subscribe('tab-windows:changed'),
+    open: (target, at) => send('tab-window:open', target, at ?? null),
+    show: (key, page) => send('tab-window:show', key, page ?? null),
+    onPage: subscribe('tab-window:page'),
+    close: (key) => invoke('tab-window:close', key),
+    putBack: (key) => send('tab-window:put-back', key),
+    pin: (key, pinned) => send('tab-window:pin', key, pinned),
+    showSession: () => send('tab-window:show-session'),
+    compose: (text) => send('tab-window:compose', text),
+    renewed: (id) => send('tab-window:renewed', id),
+    split: (beside) => send('tab-window:split', beside),
+    outline: (look) => send('tab-window:outline', look),
   },
   caret: {
     usualBlink: () => invoke('caret:usual-blink'),

@@ -5,7 +5,7 @@
 import { shouldPrefetchOnPointerDown } from '@shared/thread-prefetch'
 import { afterLaunch } from '@renderer/lib/launch-shown'
 import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
-import { ownSession } from '@renderer/lib/window-role'
+import { isMainWindow } from '@renderer/lib/window-role'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { isPartName, lastUsed, PARTS } from './parts'
 
@@ -88,8 +88,8 @@ function read(entry: Element): void {
 
 async function readLastUsed(signal: AbortSignal): Promise<void> {
   for (const name of lastUsed()) {
-    // The window of one session shows no pages.
-    if (ownSession() && !name.startsWith('pane:')) continue
+    // The window of one session or tab shows no pages.
+    if (!isMainWindow() && !name.startsWith('pane:')) continue
     for (const part of PARTS[name]) {
       if (part.isReady()) continue
       await idle()

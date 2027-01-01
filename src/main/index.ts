@@ -20,6 +20,7 @@ import {
 } from 'electron'
 import { ATTENTION_SETTING } from '@shared/attention'
 import { hostOfSessionKey, rawSessionId } from '@shared/session-keys'
+import { tabWindowKey } from '@shared/tab-window'
 import { electronApp } from '@electron-toolkit/utils'
 import { ARTIFACT_ID, parseArtifactRef } from '@shared/artifacts'
 import { BROWSER_PARTITION, isDraftBrowserSession, sessionBrowserTabsOf } from '@shared/browser'
@@ -240,6 +241,7 @@ import { QuitFlow } from './quit'
 import { loadStoredDevices } from './remote-devices'
 import { ScreenWindows } from './remote-desktop/screen-windows'
 import { sessionWindows } from './session-windows'
+import { tabWindows } from './tab-windows'
 import { watchWindowDrag } from './remote-desktop/window-drag'
 import { RemoteHost } from './remote-host'
 import { RemoteOffers } from './remote-offer'
@@ -359,7 +361,7 @@ import {
   isHiddenOnClose,
   isOverlayWindow,
   isPanelWindow,
-  isSessionWindow,
+  isOwnWindow,
   reloadMainWindow,
   setBeforeShowWindow,
   setWindowHistoryHandler,
@@ -381,6 +383,7 @@ const HIDDEN_LOCAL_PACE_MS = 2_000
 
 const log = createLogger('main')
 const actionLog = createLogger('action')
+const keptWindows = [sessionWindows, tabWindows]
 
 const chromiumFeatures = [
   // Lets the app refuse a frame the keyboard by its `allow`, which this Chromium has off: a
@@ -955,12 +958,17 @@ async function start(): Promise<void> {
         tabs,
       }) ?? false,
   })
+  // A page in a window of its own tells only that window, and the session's pages only the others.
+  const pageOf = (tabId: string | null) => (window: BrowserWindow) =>
+    tabId === null ? !tabWindows.showsPage(window) : tabWindows.windowOfPage(tabId) === window
   const browserViews = new BrowserViews({
-    window: windowForSession,
+    window: (sessionId, tabId) =>
+      (tabId !== undefined ? tabWindows.windowOfPage(tabId) : null) ?? windowForSession(sessionId),
     ensureWindow: () => (isAppQuitting() ? null : createHiddenBrowserHostWindow()),
     canEnsureWindow: () => !isAppQuitting(),
-    send: (state) => {
-      broadcast('browser:state', state)
+    send: (state, tabId) => {
+      broadcast('browser:state', state, pageOf(tabId))
+      if (tabId !== null) return tabWindows.pageMoved(tabId, state.url)
       if (!isDraftBrowserSession(state.sessionId)) {
         browserTabsReporter.update(state.sessionId, sessionBrowserTabsOf(state))
       }
@@ -1011,12 +1019,17 @@ async function start(): Promise<void> {
       if (favicons) void siteIcons.favicons(pageUrl, favicons)
       else siteIcons.visited(pageUrl)
     },
-    annotated: (event) => broadcast('browser:annotated', event),
-    findResult: (result) => broadcast('browser:find-result', result),
-    consoleErrors: (event) => broadcast('browser:console-errors', event),
+    annotated: (event) =>
+      broadcast('browser:annotated', event, (window) => tabWindows.hearsPick(window, event)),
+    findResult: (result, tabId) => broadcast('browser:find-result', result, pageOf(tabId)),
+    consoleErrors: (event, tabId) => broadcast('browser:console-errors', event, pageOf(tabId)),
+    openTabWindow: (tab) => tabWindows.openBeside(tab),
+    showTabWindow: (tabId) => tabWindows.show(tabWindowKey({ kind: 'browser', id: tabId })),
+    tabGone: (tabId) => tabWindows.gone('browser', tabId),
     createDevToolsWindow: (title) => createDevToolsWindow(title),
   })
   browserViewsRef.current = browserViews
+  tabWindows.usePages(browserViews)
   let browserExtensionUpdater: BrowserExtensionUpdater | null = null
   const externalBrowser = new ExternalBrowserManager({
     env: {
@@ -1111,7 +1124,9 @@ async function start(): Promise<void> {
       if (!remoteBrowser.askAnswered(sessionId, outcome))
         hostRef.current?.browserAskAnswered(sessionId, outcome)
     },
-    opened: (sessionId) => broadcast('browser:opened', { sessionId }),
+    opened: (sessionId) => {
+      if (!browserViews.agentIsAway(sessionId)) broadcast('browser:opened', { sessionId })
+    },
     log: (level, message) => log[level](`browser: ${message}`),
     waiting: (callId, waiting) => hostRef.current?.browserWaiting(callId, waiting),
   })
@@ -1225,11 +1240,13 @@ async function start(): Promise<void> {
         hostAdmin?.sshVaultChanged(snapshot)
       },
     }),
-    startupStep('sessionWindows', () =>
-      sessionWindows.load(userDataPath, {
-        leaving: () => quitFlow.quitting,
-        restore: settings.get().general.restoreLastSession,
-      }),
+    ...keptWindows.map((windows) =>
+      startupStep('keptWindows', () =>
+        windows.load(userDataPath, {
+          leaving: () => quitFlow.quitting,
+          restore: settings.get().general.restoreLastSession,
+        }),
+      ),
     ),
   ])
   registerSignInIpc(signIns.signIns)
@@ -1686,6 +1703,7 @@ async function start(): Promise<void> {
     onSessionsEnded: (sessionIds) => {
       externalBrowser.endSessions(sessionIds)
       browserViews.endSessions(sessionIds)
+      tabWindows.endSessions(sessionIds)
       terminalHost.endSessions(sessionIds)
       deviceHost.endSessions(sessionIds)
       for (const sessionId of sessionIds) remoteHost.seen(sessionId)
@@ -3007,6 +3025,7 @@ async function start(): Promise<void> {
           { name: 'settings', flush: () => settings.flush(EXIT_FLUSH_OPTIONS) },
           { name: 'window-state', flush: () => windowState.flush(EXIT_FLUSH_OPTIONS) },
           { name: 'session-windows', flush: () => sessionWindows.flush(EXIT_FLUSH_OPTIONS) },
+          { name: 'tab-windows', flush: () => tabWindows.flush(EXIT_FLUSH_OPTIONS) },
           { name: 'app-state', flush: () => appState.flush(EXIT_FLUSH_OPTIONS) },
           { name: 'updater', flush: () => updater.flush() },
           { name: 'sharing', flush: () => sharing.flush(EXIT_FLUSH_OPTIONS) },
@@ -3022,8 +3041,8 @@ async function start(): Promise<void> {
       )
     },
     onBeforeHideWindows: () => windowState.captureAll(),
-    keptWindow: (window) => sessionWindows.kept(window),
-    leavingWindows: () => sessionWindows.putAside(),
+    keptWindow: (window) => keptWindows.forEach((windows) => windows.kept(window)),
+    leavingWindows: () => keptWindows.forEach((windows) => windows.putAside()),
     onExitCommitted: () => {
       clearThemeStabilityTimer()
       themeSafeGuard.markCleanExit()
@@ -3301,9 +3320,11 @@ async function start(): Promise<void> {
     },
     alwaysOnTop: () =>
       sessionWindows.pinOf(BrowserWindow.getFocusedWindow()) ??
+      tabWindows.pinOf(BrowserWindow.getFocusedWindow()) ??
       settings.get().appearance.alwaysOnTop,
     toggleAlwaysOnTop: () => {
-      if (sessionWindows.togglePin(BrowserWindow.getFocusedWindow())) return
+      const window = BrowserWindow.getFocusedWindow()
+      if (sessionWindows.togglePin(window) || tabWindows.togglePin(window)) return
       settings.update({ appearance: { alwaysOnTop: !settings.get().appearance.alwaysOnTop } })
     },
     shortcuts: () => settings.get().shortcuts.overrides,
@@ -3629,7 +3650,9 @@ async function start(): Promise<void> {
   ipcReady = true
   markStartupStage('ipcReady')
   installMenu(menuDeps)
-  sessionWindows.followPins(() => syncAlwaysOnTopMenu(menuDeps.alwaysOnTop()))
+  keptWindows.forEach((windows) =>
+    windows.followPins(() => syncAlwaysOnTopMenu(menuDeps.alwaysOnTop())),
+  )
 
   const handleQuerySessionEnd = (reasons?: readonly string[]): void => {
     markPendingSessionEnd(reasons)
@@ -3751,7 +3774,7 @@ async function start(): Promise<void> {
     watchConsole(contents, 'renderer')
     quitFlow.watchWindow(window)
     followBrowserWindow(window, { views: browserViews, quit: quitFlow })
-    if (!isSessionWindow(window)) sessionWindows.restoreBeside(window)
+    if (!isOwnWindow(window)) keptWindows.forEach((windows) => windows.restoreBeside(window))
     watchSubframes(contents, {
       isOpenedArtifact: (url) => artifacts.origins.isOpenedIn(contents, url),
       isOpenedIsolatedFrame: (url) => genUiFrames.isOpenedIn(contents, url),
