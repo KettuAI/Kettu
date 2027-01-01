@@ -2000,6 +2000,8 @@ function collectProtectedOpenIds(
   return protectedIds
 }
 
+const listSt = new Map<string | null, 1 | 2>()
+export const sessionListState = (h: string | null) => listSt.get(h) ?? 0
 export const useSessionsStore = create<SessionsStore>()((set, get) => {
   const flushPendingSetAll = () => {
     if (pendingSetAll.size === 0) return
@@ -2014,6 +2016,7 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => {
 
     for (const [hostId, entry] of entries) {
       replacedHosts.add(hostId)
+      if (!entry.clearHydrated && !listSt.has(hostId)) listSt.set(hostId, 1)
       if (hostId === null) includesLocal = true
       for (const summary of entry.summaries) {
         archivedLazyBridge?.notePresent(summary.id)
@@ -2108,6 +2111,7 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => {
         error: includesLocal ? null : state.error,
       }
     })
+    entries.forEach(([h, e]) => (!h || e.clearHydrated ? listSt.delete(h) : listSt.set(h, 2)))
   }
 
   const evictArchivedSubtrees = (sessionIds: readonly string[]) => {
