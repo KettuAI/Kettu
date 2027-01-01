@@ -1149,6 +1149,40 @@ describe('Antigravity degraded mode-only session/new protection (#6524)', () => 
     expect(optionsStore.rememberedOf('antigravity')).toEqual({ model: 'gemini-4-neon' })
   })
 
+  it.each([
+    { during: 'initial newSession', attempts: 1 },
+    { during: 'retry ensureReady', attempts: 1 },
+    { during: 'retry newSession', attempts: 2 },
+  ])('discards mode-only sessions on shutdown during $during', async ({ during, attempts }) => {
+    const h = createHarness({
+      onNewSession: (attempt) => {
+        if (during !== 'retry ensureReady' && attempt === attempts) h.sessions.shutdown()
+        return { config: AGY_OMITTED_MODEL_CONFIG() }
+      },
+      onPrompt: async () => ({ stopReason: 'end_turn', tokens: null, models: [] }),
+    })
+    await h.sessions.load()
+    const ensureReady = h.agents.ensureReady.bind(h.agents)
+    vi.spyOn(h.agents, 'ensureReady').mockImplementation(async (agentId) => {
+      if (during === 'retry ensureReady' && h.newSessionCount() === 1) h.sessions.shutdown()
+      return ensureReady(agentId)
+    })
+
+    await expect(
+      h.sessions.create({
+        agentId: 'antigravity',
+        projectPath: '/repo',
+        options: { model: 'gemini-4-neon' },
+        prompt: [{ type: 'text', text: 'Interrupted start' }],
+      }),
+    ).rejects.toMatchObject({ code: 'agent_error' })
+    await h.sessions.startsSettled()
+    expect(h.newSessionCount()).toBe(attempts)
+    expect(h.closedSessionIds).toEqual(['acp-agy-1', 'acp-agy-2'].slice(0, attempts))
+    expect(h.sessions.list()).toEqual([])
+    expect(h.storedThreads.size).toBe(0)
+  })
+
   it('recycles both mode-only attempts when a model is explicitly requested without a cache', async () => {
     const recycleUnhealthy = vi.fn(async () => {})
     const h = createHarness({
