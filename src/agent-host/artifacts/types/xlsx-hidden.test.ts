@@ -13,6 +13,7 @@ import { sheetCsv } from '@shared/sheet-csv'
 import { hiddenLines } from '@shared/sheet-lines'
 import { officeFileLost } from '../office-summary'
 import { workbookXlsx, xlsxWorkbook } from './xlsx'
+import { xlsxLosses } from './xlsx-losses'
 
 type Change = (xml: string) => string
 
@@ -121,7 +122,8 @@ describe('what an .xlsx file hides', () => {
         [SHEET]: (xml) =>
           xml
             .replace('<sheetFormatPr ', '<sheetFormatPr zeroHeight="1" ')
-            .replace('<sheetData>', '<cols><col min="7" max="16384" hidden="1"/></cols>$&'),
+            .replace('<sheetData>', '<cols><col min="7" max="16384" hidden="1"/></cols>$&')
+            .replace('<dimension ', '<sheetPr codeName="sheetData"/><!-- <sheetData> -->$&'),
       },
     )
     const { book, lost, again, written } = await savedBack(bytes)
@@ -178,8 +180,23 @@ describe('what an .xlsx file hides', () => {
     ])
   })
 
+  it('counts links after prefixed cells, ignoring markup in cell text', async () => {
+    const zip = new JSZip()
+    zip.file(
+      SHEET,
+      '<x:worksheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+        '<x:sheetData><x:row r="1"><x:c r="A1" t="inlineStr"><x:is><x:t>' +
+        '<![CDATA[</x:sheetData><hyperlink ref="A1"/>]]></x:t></x:is></x:c></x:row></x:sheetData>' +
+        '<x:hyperlinks><x:hyperlink ref="A1" location="sheetData!A1"/></x:hyperlinks></x:worksheet>',
+    )
+    const bytes = await zip.generateAsync({ type: 'uint8array' })
+    const lost = await xlsxLosses(bytes, { charts: 0, filterValues: 1 })
+    expect(lost.links).toBe(1)
+  })
+
   it.each([
     ['<customFilter val="*foo*"/>', 'seafood'],
+    ['<customFilter val="*sheetData*"/>', 'sheetDataPro'],
     ['<customFilter val="a?b"/>', 'axb'],
     ['<customFilter operator="notEqual" val="a?b"/>', 'foo'],
   ])('drops only the column containing %s', async (rule, text) => {
@@ -229,6 +246,16 @@ const guard =
     xml.replace('</sheetData>', `$&<sheetProtection ${HASHED} sheet="1"${more}/>${inner}`)
 
 describe("an .xlsx file's protection", () => {
+  it('keeps protection before a filter that mentions sheetData', async () => {
+    const filter =
+      '<autoFilter ref="A1:A12"><filterColumn colId="0"><filters><filter val="sheetData"/>' +
+      '</filters></filterColumn></autoFilter>'
+    const bytes = await made(grid, { [SHEET]: guard('', filter) })
+    const { book, lost } = await xlsxWorkbook(bytes)
+    expect(book.sheets[0]!.protection).toMatchObject({ sheet: '1' })
+    expect(lost).toEqual([])
+  })
+
   it('is written back as it was, with the cells left open', async () => {
     const bytes = await made(
       (sheet, file) => {
