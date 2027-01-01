@@ -105,14 +105,14 @@ kettu.on('view.data', async ({ view }) => {
 
 The page's `kettu` is not the script's: it has no `kettu.call`.
 
-| In the page                                    | Meaning                                                                                                          |
-| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `kettu.view`, `kettu.params`                   | The view it is, and what it was opened with.                                                                     |
-| `kettu.composer`, `kettu.onComposer(listener)` | This window's `modelLine` (`order`, `hidden`, `source`), `indicators` and `tokenUnit`, updated in place.         |
-| `kettu.locale`, `kettu.onLocale(listener)`     | The language of the app the page is in, and each change of it. It is also the `lang` of the page.                |
-| `kettu.theme`, `kettu.onTheme(listener)`       | `mode` (`light` or `dark`) and `tokens`, and each change of them.                                                |
-| `kettu.postMessage(message)`                   | Tells the script something, as `ui.message`.                                                                     |
-| `kettu.onMessage(listener)`                    | Hears what the script says with `ui.postMessage`. What came before the first listener is kept for it, up to 100. |
+| In the page                                    | Meaning                                                                                                                |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `kettu.view`, `kettu.params`                   | The view it is, and what it was opened with.                                                                           |
+| `kettu.composer`, `kettu.onComposer(listener)` | This window's `modelLine`, `indicators`, `tokenUnit` and quota display (`limits`, `used` or `left`), updated in place. |
+| `kettu.locale`, `kettu.onLocale(listener)`     | The language of the app the page is in, and each change of it. It is also the `lang` of the page.                      |
+| `kettu.theme`, `kettu.onTheme(listener)`       | `mode` (`light` or `dark`) and `tokens`, and each change of them.                                                      |
+| `kettu.postMessage(message)`                   | Tells the script something, as `ui.message`.                                                                           |
+| `kettu.onMessage(listener)`                    | Hears what the script says with `ui.postMessage`. What came before the first listener is kept for it, up to 100.       |
 
 Each `on…` returns a function that takes the listener back. For types, write this in the page's code:
 

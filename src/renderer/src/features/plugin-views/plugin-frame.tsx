@@ -174,13 +174,14 @@ function OpenFrame({
   const modelLine = useSettingsStore((s) => s.settings.appearance.modelLine)
   const indicators = useSettingsStore((s) => s.settings.usage.indicators)
   const tokenUnit = useSettingsStore((s) => s.settings.usage.tokenUnit)
+  const limits = useSettingsStore((s) => s.settings.usage.limits)
   const [theme] = useState(frameTheme)
   const [html] = useState(() =>
     frameDocument(page, {
       view: entry.view,
       params: entry.params,
       locale: language,
-      composer: { modelLine, indicators, tokenUnit },
+      composer: { modelLine, indicators, tokenUnit, limits },
       theme,
       fit,
     }),
@@ -284,15 +285,15 @@ function OpenFrame({
     }
   }, [bridge, src, html, theme, id, open])
 
-  const sent = useRef(JSON.stringify({ modelLine, indicators, tokenUnit }))
+  const sent = useRef(JSON.stringify({ modelLine, indicators, tokenUnit, limits }))
   useEffect(() => {
     if (!live) return
-    const composer = { modelLine, indicators, tokenUnit }
+    const composer = { modelLine, indicators, tokenUnit, limits }
     const next = JSON.stringify(composer)
     if (sent.current === next) return
     sent.current = next
     link.current?.tell({ t: 'composer', composer })
-  }, [live, modelLine, indicators, tokenUnit])
+  }, [live, modelLine, indicators, tokenUnit, limits])
 
   const told = useRef(language)
   useEffect(() => {

@@ -2172,6 +2172,8 @@ export interface PageComposer {
   }
   readonly indicators: readonly ('context' | 'quota' | 'reset' | 'cacheHit')[]
   readonly tokenUnit: 'locale' | 'kmb'
+  /** Whether the quota percentage shows the share used or the share left. */
+  readonly limits: 'used' | 'left'
 }
 
 /** The theme as a page of a `custom` view has it. */

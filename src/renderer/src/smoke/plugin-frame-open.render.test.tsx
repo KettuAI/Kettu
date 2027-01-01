@@ -5,6 +5,7 @@ import { FRAME_READY } from '@shared/plugin-frame/protocol'
 import { PluginFrame } from '@renderer/features/plugin-views/plugin-frame'
 import { applyLanguage } from '@renderer/lib/i18n'
 import type { HostRequest } from '@renderer/lib/host'
+import { useSettingsStore } from '@renderer/stores/settings'
 
 let port: MessagePort | undefined
 let failures = 0
@@ -72,6 +73,40 @@ afterEach(() => {
   cleanup()
   port?.close()
   vi.restoreAllMocks()
+})
+
+it('updates just the composer preferences of an open page without reopening it', async () => {
+  failures = 0
+  await openPage()
+  const settings = useSettingsStore.getState().settings
+  const received: unknown[] = []
+  port!.onmessage = (event) => {
+    if (event.data.t === 'composer') received.push(event.data)
+  }
+  const modelLine = { ...settings.appearance.modelLine, source: 'full' as const }
+  const usage = {
+    ...settings.usage,
+    limits: 'left' as const,
+    tokenUnit: 'kmb' as const,
+    indicators: ['cacheHit' as const],
+  }
+  try {
+    act(() =>
+      useSettingsStore.setState({
+        settings: { ...settings, appearance: { ...settings.appearance, modelLine }, usage },
+      }),
+    )
+    await settled()
+    expect(received).toEqual([
+      {
+        t: 'composer',
+        composer: { modelLine, indicators: ['cacheHit'], tokenUnit: 'kmb', limits: 'left' },
+      },
+    ])
+    expect(calls).toEqual(['open'])
+  } finally {
+    act(() => useSettingsStore.setState({ settings }))
+  }
 })
 
 it('is told of again by the next message, once for all that wait', async () => {
