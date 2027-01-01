@@ -154,6 +154,7 @@ it('does not consult SSH for HTTPS or report an archive failure as an invalid fo
       return { code: null, failure: 'max-buffer', stdout: '', stderr: source.url, message: '' }
     }
     if (args.includes('clone')) {
+      expect(args).toContain('fetch.fsckObjects=true')
       expect(env?.GIT_ALLOW_PROTOCOL).toBe('https')
       expect(env).toMatchObject({
         GIT_CONFIG_KEY_0: `http.${source.url}.sslVerify`,
@@ -202,6 +203,7 @@ it.each([undefined, 'wrapper -i custom'])(
             expect(args).toContain('http.sslVerify=true')
             expect(env.GIT_SSL_NO_VERIFY).toBeUndefined()
             expect(env).toMatchObject({
+              GCM_INTERACTIVE: 'never',
               GIT_SSH_COMMAND: `${command ?? config} -o BatchMode=yes -o StrictHostKeyChecking=yes`,
               GIT_ALLOW_PROTOCOL: 'https:ssh',
               SSH_ASKPASS: '',

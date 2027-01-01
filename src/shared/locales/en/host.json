@@ -2419,6 +2419,7 @@
     "tooLarge": "it holds more than {{files}} files or {{mb}} MB.",
     "noPlugin": "There’s no plugin.json in {{url}}",
     "gitRecovery": "Reinstall this Git plugin from its original source before checking the server connection.",
+    "gitReportUnavailable": "Git plugins can’t be reported to the Marketplace.",
     "gitUnavailable": "Git couldn’t fetch the plugin. Check the address, branch or tag, and make sure Git on this computer can clone it without a prompt.",
     "gitFolder": "Choose a plugin folder inside the Git repository.",
     "gitSize": "The Git download exceeded 64 MiB. Try a smaller repository.",

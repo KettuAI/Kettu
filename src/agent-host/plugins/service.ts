@@ -2183,7 +2183,7 @@ export class PluginsService {
         source: 'plugin',
         origin: contents.name,
         version: contents.version,
-        ...itemAccess(record, kept),
+        ...itemAccess(record, kept, current !== undefined),
       })
     }
     const servers: MarketServer[] = []
@@ -2201,7 +2201,7 @@ export class PluginsService {
         source: 'plugin',
         version: contents.version,
         spec: serverSpec(portable, root, data),
-        ...itemAccess(record, kept),
+        ...itemAccess(record, kept, current !== undefined),
       })
     }
     const save = async () => {

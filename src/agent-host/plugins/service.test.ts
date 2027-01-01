@@ -4061,6 +4061,19 @@ describe('a recalled plugin', () => {
     expect(on(h)).toHaveLength(3)
   })
 
+  it('keeps individual switches when a clean update releases a startup recall', async () => {
+    const h = await recalling()
+    await installed(h)
+    h.settings.servers.find((item) => item.name === 'local')!.on = false
+    h.names({ listingId: LISTING, versions: '1.0.0' })
+    await h.plugins.holdRecalled()
+    expect(on(h).sort()).toEqual(['review', 'tracker'])
+    h.market.version = '1.1.0'
+    expect(await installed(h)).toMatchObject({ enabled: true, recall: null })
+    expect(on(h).sort()).toEqual(['review', 'tracker'])
+    expect(h.settings.servers.find((item) => item.name === 'local')?.on).toBe(false)
+  })
+
   it('holds back nothing without a list', async () => {
     const first = await recalling()
     await installed(first)

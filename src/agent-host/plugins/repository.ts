@@ -169,6 +169,7 @@ export async function readGit(
           'http.followRedirects=false',
           '-c',
           'fetch.unpackLimit=1',
+          ...(args[0] === 'clone' ? ['-c', 'fetch.fsckObjects=true'] : []),
           ...(local ? ['--git-dir=.'] : []),
           ...(archive
             ? [

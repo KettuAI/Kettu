@@ -38,11 +38,13 @@ export function serverSwitch(record: Pick<PluginRecord, 'source'>, id: string): 
 export function itemAccess(
   record: PluginRecord,
   kept: ItemAccess & Pick<MarketServer, 'toolsOff' | 'terminal'>,
+  existing: boolean,
 ) {
   const git = record.source.kind === 'git'
   return {
     agents: kept.agents !== 'all' ? [...kept.agents] : ('all' as const),
-    on: record.enabled && kept.on,
+    // A startup recall can hold the plugin before its individual switches are saved.
+    on: !git && existing ? kept.on : record.enabled && kept.on,
     ...(kept.projects ? { projects: kept.projects } : {}),
     ...(git && kept.toolsOff?.length ? { toolsOff: kept.toolsOff } : {}),
     ...(git && kept.terminal !== undefined ? { terminal: kept.terminal } : {}),
@@ -238,7 +240,7 @@ export function registrationAccess(
         record.added?.[kind].some(({ name }) => pluginItemId(record.id, name) === id))
     if (!known) return { agents: 'all', on: true }
   }
-  const choices = pending ? pendingAccess.choices : removed ? previous.removed : undefined
+  const choices = pending ? pendingAccess.choices : removed ? previous?.removed : undefined
   const server = kind === 'servers' ? choices?.servers[id] : undefined
   const choice = kind === 'skills' ? choices?.skills[id] : server
   if (!choice) return { agents: [], on: false, ...(kind === 'servers' ? { terminal: false } : {}) }

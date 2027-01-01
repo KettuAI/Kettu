@@ -5,6 +5,7 @@ import type { MarketCall } from '@shared/market-publish'
 import { repositoryAddress, type PluginReportInput } from '@shared/plugin-recalls'
 import type { InstalledKettuPlugin } from '@shared/plugins'
 import { invalidParams } from '../errors'
+import { t } from '../i18n'
 
 /**
  * The call that reports a plugin. One without a listing is named by its repository and the
@@ -16,8 +17,7 @@ export function pluginReportCall(
   { category, reason, activity }: PluginReportInput,
 ): Extract<MarketCall, { kind: 'report' | 'plugin-report' }> {
   const { source, contents } = plugin
-  if (source.kind === 'git')
-    throw invalidParams('Git plugins cannot be reported to the Marketplace')
+  if (source.kind === 'git') throw invalidParams(t('plugins.gitReportUnavailable'))
   const attached = activity ? { activity } : {}
   if (source.kind === 'kettu') {
     return { kind: 'report', id: source.id, message: reason, category, ...attached }
