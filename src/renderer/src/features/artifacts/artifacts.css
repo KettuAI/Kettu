@@ -285,12 +285,6 @@
   left: 0;
   right: 0;
 }
-.k-arts__grid-row {
-  display: grid;
-  grid-template-columns: repeat(var(--cols, 4), minmax(0, 1fr));
-  column-gap: calc(14px * var(--spacing-scale));
-}
-
 /* 仅对首屏初始入场卡片播放交错浮现动画，虚拟滚动动态挂载的新行即时呈现零闪烁。 */
 .k-arts__cell {
   min-width: 0;
@@ -490,6 +484,7 @@
   align-items: center;
   justify-content: center;
   gap: calc(6px * var(--spacing-scale));
+  width: max-content;
   max-width: calc(100% - 24px);
   padding: 7px 10px 7px 14px;
   border-radius: var(--radius-card);

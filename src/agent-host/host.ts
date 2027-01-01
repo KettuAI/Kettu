@@ -206,6 +206,7 @@ import type { DiagramExportPictures } from '@shared/diagram-embed'
 import { readDocumentFile, readImport, readSheetFile, readSlidesFile } from './artifacts/import'
 import { createDiagramArtifact, resolveEmbeddedDiagrams } from './artifacts/embedded-diagrams'
 import { PluginTemplates } from './artifacts/plugin-templates'
+import { type ArtifactShelves, shelvesOf } from './artifacts/shelf'
 import { ArtifactConsents } from './artifacts/runtime/consent'
 import type { DeclaredArtifact } from './artifacts/runtime/calls'
 import { ArtifactWriters } from './artifacts/writers'
@@ -810,6 +811,7 @@ export class AgentHost {
   readonly memory: MemoryService
   /** The artifacts' own data, which their pages and the agents read and write. */
   private readonly artifactData: ArtifactData
+  private readonly artifactShelf: ArtifactShelves
   private readonly artifactWriters: ArtifactWriters
   /** Agents using the desktop apps of this computer; null on a host without the driver. */
   private readonly computer: ComputerUse | null
@@ -2522,8 +2524,12 @@ export class AgentHost {
       saveEdits: (portId, request) =>
         this.hub.send([portId], { type: 'artifacts.saveEdits', ...request }),
       unwatched: (id) => this.consents.unwatched(id),
+      purged: () => this.artifactShelf.prune(),
     })
     this.artifactData = new ArtifactData({ store: this.artifacts })
+    this.artifactShelf = shelvesOf(this.artifacts, options.userDataPath, log, (patch) =>
+      this.hub.broadcast({ type: 'artifacts.shelf', patch }),
+    )
     this.artifactProjectFiles = new ArtifactProjectFiles({
       userDataPath: options.userDataPath,
       log,
@@ -12799,6 +12805,8 @@ export class AgentHost {
         }))
       },
       'artifacts.hidden': () => artifacts.hiddenIds(),
+      'artifacts.shelf': () => this.artifactShelf.get(),
+      'artifacts.changeShelf': ({ patch }) => this.artifactShelf.change(patch),
       'artifacts.read': async ({ id, version, types }, { device }) => {
         const [read, strict] = await Promise.all([
           artifacts.read(id, version === undefined ? {} : { version }),

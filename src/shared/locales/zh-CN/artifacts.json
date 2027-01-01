@@ -87,7 +87,13 @@
       "recent": "最近",
       "project": "按项目",
       "session": "按会话",
-      "name": "名称"
+      "name": "名称",
+      "custom": "自定义"
+    },
+    "sections": {
+      "pinned": "置顶",
+      "folders": "文件夹",
+      "rest": "其他"
     },
     "status": "状态",
     "statuses": {
@@ -170,7 +176,8 @@
     "versions": "v{{from}} → v{{to}}",
     "unseen": "上次打开后有改动",
     "replies_other": "{{count}} 条评论等你回复",
-    "slideOf": "第 {{number}} 张，共 {{count}} 张"
+    "slideOf": "第 {{number}} 张，共 {{count}} 张",
+    "pinned": "已置顶"
   },
   "menu": {
     "open": "打开",
@@ -207,7 +214,55 @@
     "copyReference": "复制引用",
     "referenceCopied": "已复制引用",
     "referenceCopyFailed": "无法复制引用",
-    "editInNewSession": "在新会话中编辑"
+    "editInNewSession": "在新会话中编辑",
+    "pin": "置顶",
+    "unpin": "取消置顶",
+    "moveToFolder": "移到文件夹"
+  },
+  "folder": {
+    "new": "新建文件夹",
+    "newEllipsis": "新建文件夹…",
+    "search": "搜索文件夹",
+    "noMatch": "没有名字带“{{query}}”的文件夹",
+    "moveOut": "移出文件夹",
+    "name": "文件夹名字",
+    "namePlaceholder": "给文件夹起个名字",
+    "nameHint": "按回车确定",
+    "nameTaken": "已经有同名的文件夹了",
+    "more": "{{name}} 的更多操作",
+    "rename": "重命名…",
+    "renameHint": "点一下改名",
+    "selectAll": "选中里面全部",
+    "dissolve": "解散文件夹",
+    "empty": "空的",
+    "facts_other": "{{count}} 个 · {{time}}",
+    "headFacts_other": "{{count}} 个 · 最近改动 {{time}}",
+    "emptyFacts": "还没有产物",
+    "unseen_other": "里面有 {{count}} 个改过，还没看",
+    "putHere": "放进这个文件夹",
+    "emptyTitle": "文件夹是空的",
+    "emptyText": "把产物拖进来，或者在产物的菜单里选“移到文件夹”。",
+    "pickSome": "挑几个放进来",
+    "pickHint": "点卡片，挑要放进「{{folder}}」的产物。",
+    "dropLead": "放到",
+    "dropLeadMany_other": "{{count}} 个产物放到",
+    "dropMore": "另外 {{count}} 个"
+  },
+  "shelf": {
+    "older": "要先更新 {{host}} 上的 Kettu",
+    "left_other": "另外 {{count}} 个没动：它们所在电脑上的 Kettu 要先更新",
+    "pinned": "已置顶",
+    "unpinned": "已取消置顶",
+    "pinnedMany_other": "已置顶 {{count}} 个产物",
+    "unpinnedMany_other": "已取消置顶 {{count}} 个产物",
+    "movedOut_other": "已移出文件夹",
+    "moved": "已把「{{title}}」移到「{{folder}}」",
+    "movedMany_other": "已把 {{count}} 个产物移到「{{folder}}」",
+    "dissolved": "已解散「{{folder}}」，里面的产物都还在",
+    "foldersOrdered": "已调整文件夹的先后",
+    "pinsOrdered": "已调整置顶的先后",
+    "ordered": "已调整顺序",
+    "orderedCustom": "排列改成了“自定义”"
   },
   "dialog": {
     "renameTitle": "重命名产物",
@@ -263,7 +318,8 @@
     "erased_other": "已永久删除 {{count}} 个产物",
     "emptiedTrash_other": "已清空回收站（永久删除 {{count}} 个产物）",
     "erasedPartial": "已永久删除 {{done}} / {{total}} 个产物（跳过 {{skipped}} 个）",
-    "eraseFailed": "没能永久删除产物"
+    "eraseFailed": "没能永久删除产物",
+    "putInto": "放进「{{folder}}」"
   },
   "viewer": {
     "back": "返回",

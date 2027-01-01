@@ -357,6 +357,7 @@ import type { WorkCause } from './perf'
 import type { ModeRank, WorkflowPermissionMode } from './permission-modes'
 import type { AgentProtocol } from './agent-protocol'
 export type { AgentProtocol } from './agent-protocol'
+import type { ArtifactShelf, ArtifactShelfPatch } from './artifact-shelf'
 import type { BotGroup, BotGroupsState } from './bot-groups'
 import {
   EXTERNAL_BOT_METHODS,
@@ -4693,6 +4694,10 @@ export interface HostContract
   // Permanently only from Recently deleted.
   'artifacts.delete': { params: { id: string; permanently?: boolean }; result: void }
   'artifacts.undelete': { params: { id: string }; result: void }
+  // How the user keeps this host's artifacts: folders, pins and their own order.
+  'artifacts.shelf': { params: void; result: ArtifactShelf }
+  // Changes it; every port hears the change as `artifacts.shelf`.
+  'artifacts.changeShelf': { params: { patch: ArtifactShelfPatch }; result: void }
   // Authored by the user; `conflict` when `baseVersion` is not the latest.
   'artifacts.restoreVersion': {
     params: { id: string; version: number; baseVersion: number }
@@ -5891,6 +5896,8 @@ export const HOST_METHODS = [
   'artifacts.saveBack',
   'artifacts.delete',
   'artifacts.undelete',
+  'artifacts.shelf',
+  'artifacts.changeShelf',
   'artifacts.restoreVersion',
   'artifacts.watch',
   'artifacts.unwatch',
@@ -6155,6 +6162,8 @@ export type HostEvent =
   // To a port watching the host's load: the reading.
   | { type: 'host.load'; load: HostLoad }
   | { type: 'artifacts.changed' } // the list changed; a page showing it reads again
+  // To every port: what a change of the shelf set. Applying it twice changes nothing.
+  | { type: 'artifacts.shelf'; patch: ArtifactShelfPatch }
   | { type: 'artifacts.version'; id: string; version: number }
   // To every port: the owner's seen version of the artifact moved, as `artifacts.seen` recorded it.
   | { type: 'artifacts.seen'; id: string; version: number }
