@@ -1323,6 +1323,7 @@ export type ExternalDesktopBrowserId =
   | 'dia'
   | 'vivaldi'
   | 'chromium'
+  | 'ego-lite'
 
 /** 宿主进程或浏览器扩展可上报的已知规范化外部浏览器标识集合。 */
 export const KNOWN_EXTERNAL_EXTENSION_BROWSER_IDS = [
@@ -1336,6 +1337,7 @@ export const KNOWN_EXTERNAL_EXTENSION_BROWSER_IDS = [
   'dia',
   'vivaldi',
   'chromium',
+  'ego-lite',
   'opera',
 ] as const
 
@@ -1358,6 +1360,7 @@ export const EXTERNAL_EXTENSION_BROWSER_NAMES: Record<KnownExternalExtensionBrow
   dia: 'Dia',
   vivaldi: 'Vivaldi',
   chromium: 'Chromium',
+  'ego-lite': 'ego lite',
   opera: 'Opera',
 }
 
@@ -1387,6 +1390,7 @@ export function inferExternalBrowserIdFromName(
   const lower = name.trim().toLowerCase()
   if (!lower) return null
   if (lower.includes('vivaldi')) return 'vivaldi'
+  if (lower.includes('ego lite') || lower.includes('ego-lite')) return 'ego-lite'
   if (lower.includes('edge')) return 'edge'
   if (lower.includes('brave')) return 'brave'
   if (/\barc\b/.test(lower)) return 'arc'

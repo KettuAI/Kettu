@@ -1277,8 +1277,8 @@
       "defaultName": "Default browser",
       "defaultDescription": "Built-in by default; switch to your desktop browser in any session.",
       "connectionName": "Desktop browser connection",
-      "connectionDescription": "Connect via the Kettu browser extension or Chrome 144+ remote debugging.",
-      "keywords": "browser engine external chrome edge brave arc extension download website install autoconnect remote debugging cdp native messaging",
+      "connectionDescription": "Connect via the Kettu browser extension or remote debugging in Chrome 144+ or ego lite.",
+      "keywords": "browser engine external chrome edge brave arc ego lite extension download website install autoconnect remote debugging cdp native messaging",
       "warning": "Allows agents in new sessions to use your desktop browser instead of Kettu’s isolated built-in browser.",
       "modes": {
         "builtin": "Kettu built-in",
@@ -1312,19 +1312,19 @@
       "notOpen": "Not connected",
       "registeredWaiting": "Native Messaging registered · Extension not connected",
       "notRegisteredWaiting": "Installed · Native Messaging not registered",
-      "step1Title": "Enable remote debugging in Chrome (once)",
-      "step1Body": "Chrome 144+ supports one-time native authorization without restarting or passing command-line flags.",
-      "step2Title": "Verify DevToolsActivePort and click Allow in Chrome",
-      "step2Body": "On first connection Chrome displays a native prompt asking you to allow remote debugging.",
+      "step1Title": "Enable remote debugging in Chrome or ego lite (once)",
+      "step1Body": "Chrome 144+ and ego lite support one-time native authorization without restarting or passing command-line flags.",
+      "step2Title": "Verify DevToolsActivePort and click Allow in the browser",
+      "step2Body": "On first connection the browser displays a native prompt asking you to allow remote debugging.",
       "copyUrl": "Copy address",
       "copied": "Copied",
       "testConnection": "Test connection",
-      "testing": "Waiting for Chrome…",
+      "testing": "Waiting for browser…",
       "disconnect": "Disconnect",
       "recheck": "Re-check",
       "connectedSummary": "Connected to {{browser}} ({{version}}) · port {{port}}",
       "readySummary": "Found remote debugging on port {{port}} · click Test connection to authorize",
-      "notReadySummary": "No active DevToolsActivePort found. Open Chrome 144+ and enable remote debugging above.",
+      "notReadySummary": "No active DevToolsActivePort found. Open Chrome 144+ or another supported Chromium browser such as ego lite and enable remote debugging above.",
       "errors": {
         "notConnected": "External Chrome is not connected. Open Chrome 144+ and enable remote debugging at chrome://inspect/#remote-debugging.",
         "authTimeout": "Timed out waiting for Chrome remote debugging authorization. Click Allow in Chrome and try again.",
@@ -1339,11 +1339,11 @@
       "portReady": "Remote debugging on",
       "installed": "Installed",
       "notInstalled": "Not detected",
-      "chromiumNote": "Supports Chromium browsers (Chrome, Edge, Brave, Arc, Dia, Vivaldi). Use Built-in or Bring sign-ins for Firefox and Safari.",
+      "chromiumNote": "Supports Chromium browsers (Chrome, Edge, Brave, Arc, Dia, Vivaldi, ego lite). Use Built-in or Bring sign-ins for Firefox and Safari.",
       "modeDescriptions": {
         "builtin": "Isolated Kettu browser window. Cookies and logins stay separate from your everyday browser.",
         "extension": "Control tabs in your everyday Chromium browser through the Kettu browser extension.",
-        "autoconnect": "Connect directly to Chrome 144+ over its built-in remote debugging channel."
+        "autoconnect": "Connect directly to Chrome 144+ or ego lite over its built-in remote debugging channel."
       }
     },
     "externalSafety": {

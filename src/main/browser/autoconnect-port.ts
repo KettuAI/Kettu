@@ -136,6 +136,17 @@ export function chromiumBrowserSpecs(env: AutoConnectEnv): ChromiumBrowserSpec[]
         apps: apps('Chromium.app'),
         supportsAutoConnect: true,
       },
+      {
+        id: 'ego-lite',
+        name: 'ego lite',
+        userDataDirs: [
+          join(support, 'Citro Labs', 'ego lite'),
+          join(support, 'Citro Labs', 'ego lite', 'User Data'),
+          join(support, 'ego lite'),
+        ],
+        apps: apps('ego lite.app'),
+        supportsAutoConnect: true,
+      },
     ]
   }
   if (platform === 'win32') {
@@ -178,6 +189,16 @@ export function chromiumBrowserSpecs(env: AutoConnectEnv): ChromiumBrowserSpec[]
         name: 'Chromium',
         userDataDirs: [join(local, 'Chromium', 'User Data')],
         apps: programs('Chromium', 'Application', 'chrome.exe'),
+        supportsAutoConnect: true,
+      },
+      {
+        id: 'ego-lite',
+        name: 'ego lite',
+        userDataDirs: [join(local, 'Citro Labs', 'ego lite', 'User Data')],
+        apps: [
+          ...programs('Citro Labs', 'ego lite', 'Application', 'ego.exe'),
+          join(local, 'Programs', 'ego lite', 'ego.exe'),
+        ],
         supportsAutoConnect: true,
       },
     ]
@@ -224,6 +245,17 @@ export function chromiumBrowserSpecs(env: AutoConnectEnv): ChromiumBrowserSpec[]
       name: 'Chromium',
       userDataDirs: [join(config, 'chromium')],
       apps: ['/usr/bin/chromium', '/usr/bin/chromium-browser'],
+      supportsAutoConnect: true,
+    },
+    {
+      id: 'ego-lite',
+      name: 'ego lite',
+      userDataDirs: [
+        join(config, 'ego-lite'),
+        join(config, 'ego lite'),
+        join(config, 'Citro Labs', 'ego lite'),
+      ],
+      apps: ['/usr/bin/ego-lite', '/usr/bin/ego', '/opt/ego-lite/ego', '/opt/ego/ego'],
       supportsAutoConnect: true,
     },
   ]

@@ -635,6 +635,7 @@ describe('external browser extension identity resolution & dedupe (#4265)', () =
     expect(inferExternalBrowserIdFromName('Obsidian')).toBeNull()
     expect(inferExternalBrowserIdFromName('Arc')).toBe('arc')
     expect(inferExternalBrowserIdFromName('Dia')).toBe('dia')
+    expect(inferExternalBrowserIdFromName('ego lite')).toBe('ego-lite')
     expect(inferExternalBrowserIdFromName('Google Chrome Beta')).toBe('chrome-beta')
     expect(inferExternalBrowserIdFromName('Google Chrome')).toBe('chrome')
     expect(isGenericChromeBrowserName('Google Chrome')).toBe(true)
