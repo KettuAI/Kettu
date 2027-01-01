@@ -539,6 +539,35 @@ describe('Side-chat status propagation in sidebar, collapsed projects, and Activ
       const node1 = (pass1.find((i) => i.id === 'cyc-a') as { node: unknown }).node
       const node2 = (pass2.find((i) => i.id === 'cyc-a') as { node: unknown }).node
       expect(node1).toBe(node2)
+
+      // Finished subagents under a visited Bot chat stay in `node.subagents` only (never duplicated in
+      // `node.children`), while non-subagent sub-sessions spawned under a subagent surface in `children`.
+      const botRoot = makeSummary('vis-bot-root', { origin: 'bot_main', createdAt: 10 })
+      const finishedSub = makeSummary('vis-sub', {
+        origin: 'subagent',
+        parentId: 'vis-bot-root',
+        createdAt: 20,
+      })
+      const subChild = makeSummary('vis-sub-child', {
+        origin: 'user',
+        empty: true,
+        parentId: 'vis-sub',
+        createdAt: 30,
+      })
+      const subTreeMap = {
+        'vis-bot-root': botRoot,
+        'vis-sub': finishedSub,
+        'vis-sub-child': subChild,
+      }
+      const subRes = activityItems(subTreeMap, {}, [project], {
+        visitedIds: new Set(['vis-bot-root']),
+      })
+      const visRootItem = subRes.find((i) => i.id === 'vis-bot-root')
+      expect(visRootItem?.kind).toBe('session')
+      if (visRootItem?.kind === 'session') {
+        expect(visRootItem.node.subagents.map((s) => s.id)).toEqual(['vis-sub'])
+        expect(visRootItem.node.children.map((c) => c.summary.id)).toEqual(['vis-sub-child'])
+      }
     } finally {
       spy.restore()
     }
