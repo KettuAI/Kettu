@@ -9,11 +9,29 @@ import { requestMove, resumeMove } from '../../agent-host/project-move/move'
 import { AgentHostSyncBridge } from '../../agent-host/sync-bridge'
 import { SettingsStore } from '../settings'
 import { InMemorySyncKeyStore } from './crypto'
+import { mayStillExist } from './deletions'
 import { DesktopLocalSyncAdapter } from './local-adapter'
 import { ConfigSyncManager } from './manager'
 import { FakeVault } from './testing/fakes'
 
 const tempDirs: string[] = []
+
+it('does not send plugin deletions for incomplete source records during recovery', () => {
+  const exported = { recoveringPluginIds: ['p0123456789ab'] }
+  const check = (value: unknown) =>
+    mayStillExist({ domain: 'plugins', itemId: 'unknown', value }, exported, {})
+  for (const value of [
+    null,
+    undefined,
+    {},
+    { source: {} },
+    { source: { kind: 'local' } },
+    { source: { kind: 'github', url: 5 } },
+    { source: { kind: 'kettu', id: '' } },
+  ])
+    expect(check(value)).toBe(true)
+  expect(check({ source: { kind: 'kettu', id: 'unrelated' } })).toBe(false)
+})
 
 afterEach(async () => {
   for (const dir of tempDirs.splice(0)) await rm(dir, { recursive: true, force: true })

@@ -1945,7 +1945,8 @@ export class AgentHost {
         await this.pluginScripts.whenReady()
         // A script stopped for crashing runs again once its folder is loaded again.
         if (plugin.contents.script) await this.pluginHost.enable(plugin.id)
-        return { ...(await this.plugins.view(plugin.id)), recovered: plugin.recovered }
+        const view = await this.plugins.view(plugin.id)
+        return plugin.recovered ? { ...view, recovered: true as const } : view
       },
       startPlugin: async (id) => {
         const script = this.plugins.scripts().find((item) => item.id === id)
@@ -2683,7 +2684,11 @@ export class AgentHost {
         void this.bots.syncChannels()
       },
       fetch: net,
-      recalls: { list: () => this.pluginRecalls.list(), fresh: () => this.pluginRecalls.fresh() },
+      recalls: {
+        read: () => this.pluginRecalls.read(),
+        list: () => this.pluginRecalls.list(),
+        fresh: () => this.pluginRecalls.fresh(),
+      },
     })
     this.pluginRecalls = new PluginRecalls({
       file: recallsFile(options.userDataPath, log),

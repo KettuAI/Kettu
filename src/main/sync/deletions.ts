@@ -50,8 +50,11 @@ export function mayStillExist(
   items: Readonly<Record<string, Tracked>>,
 ): boolean {
   if (record.domain === 'tasks-board') return true
-  if (record.domain === 'plugins' && exported.recoveringPluginIds) {
-    const { source } = record.value as PortablePluginItem
+  if (record.domain === 'plugins' && exported.recoveringPluginIds?.length) {
+    const source = (record.value as PortablePluginItem | null)?.source
+    if (source?.kind !== 'kettu' && source?.kind !== 'github') return true
+    const key = source.kind === 'kettu' ? source.id : source.url
+    if (typeof key !== 'string' || !key.trim()) return true
     return exported.recoveringPluginIds.includes(pluginId(source))
   }
   if (record.domain !== 'memory') return false

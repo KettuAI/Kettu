@@ -17,6 +17,7 @@ import {
   PLUGIN_ID,
   PLUGIN_ITEM_NAME,
   PLUGIN_NAME,
+  PLUGIN_REVISION_MAX,
   PLUGIN_TOOL_NAME,
   isPluginHookEvent,
   isPluginPermission,
@@ -780,9 +781,9 @@ function accessDigestsOf(value: unknown): PluginAccessDigests | undefined {
 }
 
 function heldOf(value: unknown): PluginHeldUpdate | null {
-  if (!isRecord(value) || !text(value.revision, 200) || typeof value.foundAt !== 'number') {
-    return null
-  }
+  if (!isRecord(value)) return null
+  const update = availableUpdateOf(value)
+  if (!update) return null
   const servers = heldServersOf(value.servers)
   const native = value.native === true
   const allows = allowsOf(value.allows)
@@ -791,8 +792,7 @@ function heldOf(value: unknown): PluginHeldUpdate | null {
       ? value.nativeDigest
       : undefined
   return {
-    version: nullableText(value.version),
-    revision: value.revision,
+    ...update,
     ...(value.local === true ? { local: true as const } : {}),
     script: value.script === true,
     permissions: Array.isArray(value.permissions)
@@ -811,13 +811,15 @@ function heldOf(value: unknown): PluginHeldUpdate | null {
     ...(native ? { native: true } : {}),
     ...(native && nativeDigest ? { nativeDigest } : {}),
     ...(allows && allows.length > 0 ? { allows } : {}),
-    ...storedUpdateSends(value.sends),
-    foundAt: value.foundAt,
   }
 }
 
 function skippedUpdateOf(value: unknown): PluginSkippedUpdate | null {
-  if (!isRecord(value) || !text(value.revision, 200) || typeof value.skippedAt !== 'number') {
+  if (
+    !isRecord(value) ||
+    !text(value.revision, PLUGIN_REVISION_MAX) ||
+    typeof value.skippedAt !== 'number'
+  ) {
     return null
   }
   return {
@@ -829,7 +831,11 @@ function skippedUpdateOf(value: unknown): PluginSkippedUpdate | null {
 }
 
 function availableUpdateOf(value: unknown): PluginAvailableUpdate | null {
-  if (!isRecord(value) || !text(value.revision, 200) || typeof value.foundAt !== 'number') {
+  if (
+    !isRecord(value) ||
+    !text(value.revision, PLUGIN_REVISION_MAX) ||
+    typeof value.foundAt !== 'number'
+  ) {
     return null
   }
   return {

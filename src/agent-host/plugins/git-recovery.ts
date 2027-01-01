@@ -76,7 +76,8 @@ export class MissingGitPlugins {
 
   restored(plugins: PluginsService) {
     const before = this.missing.size
-    for (const id of this.missing) if (plugins.packageDirOf(id)) this.missing.delete(id)
+    // A recovered plugin can still be held off by a recall.
+    for (const id of this.missing) if (plugins.on(id)) this.missing.delete(id)
     if (this.missing.size === before) return
     const settings = this.original
     this.original = undefined

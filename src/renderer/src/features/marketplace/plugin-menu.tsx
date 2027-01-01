@@ -33,6 +33,7 @@ import {
   rollBackPlugin,
 } from './plugin-actions'
 import { PluginUninstallDialog } from './plugin-ui'
+import { updateVersion } from './plugin-model'
 import { openPublishFolder } from './publish-flow'
 import { usePublishedStore } from './published-hooks'
 import { ItemReport } from './item-report'
@@ -55,6 +56,8 @@ export function usePluginMenu(
   const busy = useBusy(pluginBusy(plugin.id))
   const off = busy || offline
   const { source, previous, skippedUpdate } = plugin
+  const skippedVersion = skippedUpdate && updateVersion(plugin, skippedUpdate)
+  const previousVersion = previous && updateVersion(plugin, previous)
   const share = useShareAction(listing?.shareUrl, listing?.minKettuVersion ?? null)
   // One added from a .zip is no plugin its user develops: nothing to publish or load again.
   const folder = source.kind === 'local' && plugin.development ? source.path : null
@@ -100,16 +103,16 @@ export function usePluginMenu(
       },
       skippedUpdate != null && {
         label: t('get.update.restore'),
-        line: skippedUpdate.version
-          ? t('market.is.skipped', { version: skippedUpdate.version })
+        line: skippedVersion
+          ? t('market.is.skipped', { version: skippedVersion })
           : t('get.update.skippedTitleNoVersion'),
         icon: Notification03Icon,
         disabled: off,
         onSelect: () => void restoreSkippedUpdate(scope, plugin),
       },
       previous != null && {
-        label: previous.version
-          ? t('plugin.menu.rollBackTo', { version: previous.version })
+        label: previousVersion
+          ? t('plugin.menu.rollBackTo', { version: previousVersion })
           : t('plugin.menu.rollBack'),
         icon: Undo02Icon,
         disabled: off,

@@ -82,12 +82,27 @@ async function githubPackage(url: string, appVersion: string, fetch?: typeof glo
   }
 }
 
+// Keep user-level credentials and rewrites, but never discover the host's repository.
+function repositoryEnv(cwd: string): NodeJS.ProcessEnv {
+  return {
+    GIT_CEILING_DIRECTORIES: path.dirname(cwd),
+    GIT_DIR: undefined,
+    GIT_WORK_TREE: undefined,
+    GIT_CONFIG: undefined,
+    GIT_COMMON_DIR: undefined,
+    GIT_OBJECT_DIRECTORY: undefined,
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
+    GIT_INDEX_FILE: undefined,
+  }
+}
+
 async function sshCommand(exec: Exec, cwd: string) {
   const env = execBaseEnv(exec) ?? process.env
   let command = env.GIT_SSH_COMMAND
   if (!command) {
     const config = await exec('git', ['config', '--get', 'core.sshCommand'], {
       cwd,
+      env: repositoryEnv(cwd),
       timeoutMs: 15000,
     })
     if (config.code !== 0 && config.code !== 1)
@@ -102,13 +117,14 @@ async function sshCommand(exec: Exec, cwd: string) {
   return `${command} -o BatchMode=yes -o StrictHostKeyChecking=yes`
 }
 
-// fetch.unpackLimit=1 keeps fetched objects packed. Count temporary packs too, while Git writes.
-async function checkPackSize(cwd: string): Promise<void> {
-  const dir = path.join(cwd, 'objects', 'pack')
+// Include loose objects and temporary packs while Git writes them.
+async function checkObjectSize(cwd: string): Promise<void> {
+  const dir = path.join(cwd, 'objects')
   let bytes = 0
   try {
-    for (const name of await readdir(dir)) {
-      bytes += (await stat(path.join(dir, name))).size
+    for (const entry of await readdir(dir, { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile()) continue
+      bytes += (await stat(path.join(entry.parentPath, entry.name))).size
       if (bytes > TAR_LIMITS.downloadBytes) throw new HostError('unavailable', t('plugins.gitSize'))
     }
   } catch (error) {
@@ -132,6 +148,7 @@ export async function readGit(
   let cwd: string | undefined
   try {
     cwd = await mkdtemp(path.join(tmpdir(), 'kettu-plugin-'))
+    const env = repositoryEnv(cwd)
     const https = source.url.startsWith('https://')
     const command = https ? undefined : await sshCommand(exec, cwd)
     const git = async (args: string[], bytes = false, signal?: AbortSignal) => {
@@ -176,6 +193,7 @@ export async function readGit(
           maxBuffer: TAR_LIMITS.downloadBytes,
           timeoutMs: args[0] === 'ls-remote' ? 15000 : TAR_LIMITS.timeoutMs,
           env: {
+            ...env,
             GIT_ALLOW_PROTOCOL: local ? 'none' : https ? 'https' : 'https:ssh',
             GIT_TERMINAL_PROMPT: '0',
             // A URL-specific setting takes precedence over http.sslVerify. URLs may contain '='.
@@ -215,7 +233,10 @@ export async function readGit(
           )
         )
           throw new HostError('unavailable', t('plugins.gitAuth'))
-        if (/repository .*not found|remote branch .*not found/i.test(result.stderr))
+        if (
+          (args[0] === 'ls-remote' && result.code === 2) ||
+          /repository .*not found|remote branch .*not found/i.test(result.stderr)
+        )
           throw new HostError('unavailable', t('plugins.gitNotFound'))
         throw new HostError('unavailable', t('plugins.gitUnavailable'))
       }
@@ -234,7 +255,7 @@ export async function readGit(
     const folder = cwd
     let checking: Promise<void> | undefined
     const timer = setInterval(() => {
-      checking ??= checkPackSize(folder)
+      checking ??= checkObjectSize(folder)
         .catch((error: unknown) => controller.abort(error))
         .finally(() => {
           checking = undefined
@@ -261,7 +282,7 @@ export async function readGit(
       await checking
       controller.signal.throwIfAborted()
     }
-    await checkPackSize(cwd)
+    await checkObjectSize(cwd)
     const commit = (await git(['rev-parse', '--verify', 'HEAD^{commit}'])).stdout.trim()
     const tree = (await git(['rev-parse', '--verify', `${commit}:${source.path}`])).stdout.trim()
     if ((await git(['cat-file', '-t', tree])).stdout.trim() !== 'tree')

@@ -651,6 +651,83 @@ it.each(['menu', 'restart', 'server only', 'missing', 'invalid'])(
   30000,
 )
 
+it.each([false, true])(
+  'unblocks Git items once a failed inventory read recovers (read-only: %s)',
+  async (readOnly) => {
+    const { h, source } = await gitFixture()
+    await h.plugins.install((await h.plugins.inspect(source)).token)
+    h.plugins.stop()
+    const missing = new MissingGitPlugins()
+    const server = h.settings.servers[0]!
+    let blocked = true
+    const onChanged = vi.fn(() => {
+      missing.restored(reopened.plugins)
+    })
+    const reopened = await host(h.saved(), {
+      readOnly,
+      onChanged,
+      beforeLoad: () => {
+        if (blocked) throw new Error('EIO')
+      },
+    })
+    const settings = {
+      ...hostSettings(DEFAULT_SETTINGS, 'en'),
+      marketplace: { skills: [], mcp: [server] },
+    }
+    await missing.load(reopened.plugins, settings)
+    expect(missing.blocks(server.id)).toBe(true)
+    await reopened.plugins.list()
+    expect(onChanged).not.toHaveBeenCalled()
+    blocked = false
+    await Promise.all([reopened.plugins.list(), reopened.plugins.list()])
+    expect(missing.blocks(server.id)).toBe(false)
+    expect(onChanged).toHaveBeenCalledOnce()
+  },
+)
+
+it('holds recalled Git scripts and servers before publishing a recovered inventory', async () => {
+  const { h, source, commit } = await gitFixture()
+  await commit('1.1.0', true)
+  const { id } = await h.plugins.install((await h.plugins.inspect(source)).token)
+  const server = h.settings.servers[0]!
+  const recall: PluginRecall = {
+    id: 'r-1',
+    reason: { en: 'Recalled', 'zh-CN': '召回' },
+    recalledAt: 1,
+    fingerprints: [await h.plugins.fingerprint(id)],
+  }
+  h.plugins.stop()
+  const missing = new MissingGitPlugins()
+  let blocked = true
+  let read = false
+  const seen: boolean[] = []
+  const reopened = await host(h.saved(), {
+    beforeLoad: () => {
+      if (blocked) throw new Error('EIO')
+    },
+    recalls: {
+      read: async () => {
+        read = true
+      },
+      list: () => (read ? { version: 1, updatedAt: 1, recalls: [recall] } : null),
+      fresh: async () => {},
+    },
+    onChanged: () => {
+      missing.restored(reopened.plugins)
+      seen.push(reopened.plugins.scripts().length > 0 || !missing.blocks(server.id))
+    },
+  })
+  await missing.load(reopened.plugins, {
+    ...hostSettings(DEFAULT_SETTINGS, 'en'),
+    marketplace: { skills: [], mcp: [server] },
+  })
+  blocked = false
+  expect((await reopened.plugins.view(id)).enabled).toBe(false)
+  expect(seen).toEqual([false])
+  await reopened.plugins.setEnabled(id, true, recall.id)
+  expect(missing.blocks(server.id)).toBe(false)
+})
+
 it('re-reads the original inventory before installing after a temporary read failure', async () => {
   const first = await host()
   const { plugin } = await installFolder(first)
@@ -943,10 +1020,20 @@ it('refuses uninstall, edits and installs while the inventory is read-only', asy
   // A compatible copy can be restored while this instance still refuses writes.
   await writeFile(file.file, JSON.stringify(first.saved()))
   const restored = await file.load()
-  const h = await host(restored, { readOnly: file.readOnly })
+  const exec = vi.fn<Exec>()
+  const h = await host(restored, { readOnly: file.readOnly, exec })
   expect(await h.plugins.list()).toMatchObject([{ id, enabled: true }])
   expect(h.plugins.scripts()).toMatchObject([{ id }])
   expect((await h.plugins.view(id)).id).toBe(id)
+  expect(await h.plugins.fingerprint(id)).toBe(await first.plugins.fingerprint(id))
+  expect(await h.plugins.extensions.list(id)).toEqual([])
+  await expect(h.plugins.extensions.remove(id, 'skill', 'review')).rejects.toMatchObject({
+    code: 'unavailable',
+  })
+  await expect(
+    h.plugins.inspect({ kind: 'git', url: 'https://example.org/team/repo', ref: '', path: '' }),
+  ).rejects.toMatchObject({ code: 'unavailable' })
+  expect(exec).not.toHaveBeenCalled()
   expect(h.plugins.packageDirOf(id)).toBe(dir)
   await expect(h.plugins.checkUpdates(id)).rejects.toMatchObject({ code: 'unavailable' })
   await expect(h.plugins.checkUpdates()).rejects.toMatchObject({ code: 'unavailable' })
@@ -1016,6 +1103,15 @@ it.each([true, false])(
     else await expect(installed).rejects.toMatchObject({ code: 'unavailable' })
     expect(flushWritten).toHaveBeenCalledOnce()
     expect(existsSync(old)).toBe(!written)
+    if (!written) {
+      expect(saved().pendingRemovals).toContain(`${id}/${path.basename(old)}`)
+      await plugins.cleanupPendingRemovals()
+      expect(existsSync(old)).toBe(true)
+      flushWritten.mockResolvedValue(true)
+      await plugins.cleanupPendingRemovals()
+      expect(existsSync(old)).toBe(false)
+      expect(saved().pendingRemovals).toBeUndefined()
+    }
     expect(saved().plugins[id]!.declined).toBe(skipped.revision)
     expect((await plugins.checkUpdates())[0]?.availableUpdate).toBeNull()
   },
@@ -1066,6 +1162,21 @@ it('preserves restricted packaged items dropped by Git rollback and later restor
   await commit('1.3.0')
   await install()
   expect(h.settings).toMatchObject({ skills: [skill], servers: [server] })
+}, 30000)
+
+it('drops deferred access after rollback brings back every item missing during repair', async () => {
+  const { h, run, commit, source } = await gitFixture()
+  const install = async () => h.plugins.install((await h.plugins.inspect(source)).token)
+  const { id } = await install()
+  const server = h.settings.servers[0]!
+  await run('rm', '--', 'kit/mcp.json')
+  await commit('1.1.0')
+  await install()
+  await rm(path.join(h.plugins.packageDirOf(id)!, 'plugin.json'))
+  await install()
+  expect(h.saved().plugins[id]!.pendingAccess?.servers).toEqual([server.id])
+  await h.plugins.rollBack(id)
+  expect(h.saved().plugins[id]!.pendingAccess).toBeUndefined()
 }, 30000)
 
 it('applies recall consent without replacing an identical Git tree', async () => {

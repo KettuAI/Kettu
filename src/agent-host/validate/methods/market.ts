@@ -97,7 +97,7 @@ import {
   isValidAvatarPackAvatarId,
   isAvatarPackImageMime,
 } from '@shared/avatar-packs'
-import { PLUGIN_SECRET_BYTES } from '@shared/plugins'
+import { PLUGIN_REVISION_MAX, PLUGIN_SECRET_BYTES } from '@shared/plugins'
 import { PLUGIN_REF_LIMITS } from '@shared/plugin-refs'
 import type { ValidatorsOf } from './types'
 import type { Platform } from '@shared/platform'
@@ -932,7 +932,7 @@ export function marketValidators(
         ? {}
         : installedPlugin(params),
     'plugins.applyUpdate': (params) => {
-      const revision = optionalString(fields(params), 'revision', 129)
+      const revision = optionalString(fields(params), 'revision', PLUGIN_REVISION_MAX)
       return revision === undefined
         ? installedPlugin(params)
         : { ...installedPlugin(params), revision }

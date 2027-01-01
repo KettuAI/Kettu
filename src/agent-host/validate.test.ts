@@ -818,7 +818,9 @@ describe('createValidators', () => {
     expect(posix['plugins.checkUpdates'](undefined)).toEqual({})
     const revision = `${'a'.repeat(64)}:${'b'.repeat(64)}`
     expect(posix['plugins.applyUpdate']({ pluginId, revision })).toEqual({ pluginId, revision })
-    for (const invalid of ['', 123, `${revision}x`])
+    const longest = { pluginId, revision: 'x'.repeat(200) }
+    expect(posix['plugins.applyUpdate'](longest)).toEqual(longest)
+    for (const invalid of ['', 123, 'x'.repeat(201)])
       rejects(() => posix['plugins.applyUpdate']({ pluginId, revision: invalid }))
     expect(posix['plugins.checkUpdates']({ pluginId })).toEqual({ pluginId })
     rejects(() => posix['plugins.checkUpdates']({ pluginId: 'x' }))

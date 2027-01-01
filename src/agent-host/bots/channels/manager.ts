@@ -531,7 +531,7 @@ function upsertOwner(
   return [...owners.filter((item) => item.id !== owner.id), owner]
 }
 
-function newConnectionId(local = false): string {
+export function newConnectionId(local = false): string {
   return `bcc_${local ? 'git_' : ''}${randomBytes(12).toString('base64url')}`
 }
 

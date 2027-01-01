@@ -79,7 +79,10 @@ const program = ({ url, sha256, size }: Release, extra: object = {}) => ({
   ...extra,
 })
 
-async function host(releases: readonly Release[], options: { desktop?: boolean } = {}) {
+async function host(
+  releases: readonly Release[],
+  options: { desktop?: boolean; platform?: 'win32' | 'linux' } = {},
+) {
   let saved: PluginsFile = emptyPluginsFile()
   const market: { version: string; files: Record<string, string>; native?: ListedNative } = {
     version: '1.0.0',
@@ -91,7 +94,7 @@ async function host(releases: readonly Release[], options: { desktop?: boolean }
   const asked: string[] = []
   const gate: { wait: Promise<void> | null } = { wait: null }
   /** Whether writing the plugins' file fails. */
-  const broken = { file: false }
+  const broken = { file: false, readOnly: false }
   /** The program folders there were each time the file had reached the disk. */
   const written: string[][] = []
   const recalls: PluginRecall[] = []
@@ -118,6 +121,9 @@ async function host(releases: readonly Release[], options: { desktop?: boolean }
   const plugins = new PluginsService({
     userDataPath: root,
     file: {
+      get readOnly() {
+        return broken.readOnly
+      },
       load: async () => structuredClone(saved),
       save: (value) => {
         saved = structuredClone(value)
@@ -130,7 +136,7 @@ async function host(releases: readonly Release[], options: { desktop?: boolean }
     },
     log: () => {},
     appVersion: '0.3.0',
-    platform: 'linux',
+    platform: options.platform ?? 'linux',
     arch: 'x64',
     desktop: options.desktop ?? true,
     settings: async () => ({ skills: [], servers: [] }),
@@ -198,6 +204,19 @@ const programs = async (folder: string): Promise<string[]> =>
   (await readdir(folder).catch(() => [])).filter((name) => name.startsWith('p-'))
 
 describe('getting the program of a plugin', () => {
+  it('can use an intact program but cannot replace it with a read-only inventory', async () => {
+    const one = release('1.0.0')
+    const platform = windows ? 'win32' : 'linux'
+    const h = await host([one], { platform })
+    h.publish('1.0.0', manifest('1.0.0', [program(one, { platform })]))
+    await h.install()
+    h.broken.readOnly = true
+    const { file } = await h.plugins.readyProgram(ID)
+    await rm(file)
+    await expect(h.plugins.readyProgram(ID)).rejects.toMatchObject({ code: 'unavailable' })
+    expect(h.asked).toEqual([one.url])
+  })
+
   it('downloads it only once the user agreed, checked and into the folder of the plugin', async () => {
     const one = release('1.0.0')
     const h = await host([one])

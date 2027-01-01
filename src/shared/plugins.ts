@@ -91,6 +91,8 @@ export const PLUGIN_STORAGE_KEY_CHARS = 128
 export const PLUGIN_METADATA_LIMITS = LISTING_METADATA_LIMITS
 /** A secret's size in bytes at most. */
 export const PLUGIN_SECRET_BYTES = 8_192
+/** Maximum length of a stored update revision and its approval token. */
+export const PLUGIN_REVISION_MAX = 200
 /** The one line of plain text a script may say about itself, such as who it is signed in as. */
 export const PLUGIN_STATUS_CHARS = 120
 /** Maximum raw byte length accepted by zero-permission plugin crypto and encoding primitives. */

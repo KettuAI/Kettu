@@ -308,6 +308,7 @@ export class PluginsService {
   private data: PluginsFile | null = null
   readonly choices = new PluginChoices((id) => this.data?.plugins[id])
   private loading: Promise<PluginsFile> | null = null
+  private loadFailed = false
   private readonly plans = new Map<string, Plan>()
   /** Changes run one at a time. */
   private queue: Promise<unknown> = Promise.resolve()
@@ -361,6 +362,7 @@ export class PluginsService {
     })
     this.extensions = new PluginExtensions(deps, {
       queued: (run) => this.queued(run),
+      readRecord: (id) => this.readRecord(id),
       record: (id) => this.record(id),
       folderOf: (id) => this.folderOf(id),
       packageDir: (record) => this.packageDir(record),
@@ -431,10 +433,7 @@ export class PluginsService {
     this.stopped = true
     for (const timer of this.timers) clearTimeout(timer)
     this.timers = []
-    if (this.pendingRemovalTimer) {
-      clearTimeout(this.pendingRemovalTimer)
-      this.pendingRemovalTimer = null
-    }
+    this.clearPendingRemovalTimer()
   }
 
   flush(): Promise<void> {
@@ -450,9 +449,7 @@ export class PluginsService {
 
   /** One installed plugin as `list` shows it. */
   async view(id: string): Promise<InstalledKettuPlugin> {
-    const record = (await this.load()).plugins[id]
-    if (!record) throw notFound(t('plugins.notFound'))
-    return this.installed(record)
+    return this.installed(await this.readRecord(id))
   }
 
   /** A plugin's title for the thread's lines; null when it is not installed. */
@@ -583,7 +580,7 @@ export class PluginsService {
   async readyProgram(id: string): Promise<{ file: string; app: boolean; cwd: string }> {
     const cwd = this.dataDir(id)
     const find = async (): Promise<{ file: string; app: boolean } | null> => {
-      const record = await this.record(id)
+      const record = await this.readRecord(id)
       const { programs } = record.contents
       if (!record.enabled || !programs) throw notFound(t('plugins.notFound'))
       return this.shelf.ready(programs, this.folderOf(id), record.program)
@@ -1121,12 +1118,12 @@ export class PluginsService {
 
   /** Fetches a package and holds it for the user's answer, or for that of the plan it goes with. */
   private async plan(asked: PluginSource, of: string | null): Promise<PluginPlan> {
+    const file = await this.inventory()
     const [fetched] = await Promise.all([
       fetchPackage(asked, this.deps),
       this.deps.recalls?.fresh(),
     ])
     const source = fetched.source ?? asked
-    const file = await this.inventory()
     const id = pluginId(source, this.platform)
     const token = randomUUID()
     for (const [key, plan] of this.plans) {
@@ -1360,6 +1357,12 @@ export class PluginsService {
         this.pendingRemovalAttempts = 0
         return
       }
+      // A failed repair may still have the old version on disk as the active package.
+      if (
+        pending.some((entry) => entry.includes('/v-git-')) &&
+        (await this.deps.file.flushWritten?.()) === false
+      )
+        return this.schedulePendingRemovalRetry()
       const remaining: string[] = []
       for (const entry of pending) {
         const target = parsePendingRemoval(entry)
@@ -1396,11 +1399,7 @@ export class PluginsService {
         }
       }
       this.setPendingRemovals(file, remaining)
-      if (remaining.length === 0) {
-        this.clearPendingRemovalTimer()
-      } else {
-        this.schedulePendingRemovalRetry()
-      }
+      if (remaining.length) this.schedulePendingRemovalRetry()
     })
   }
 
@@ -1416,12 +1415,10 @@ export class PluginsService {
     }
   }
 
-  private setPendingRemovals(file: PluginsFile, entries: readonly string[]): boolean {
+  private setPendingRemovals(file: PluginsFile, entries: readonly string[]): void {
     const next = sanitizePendingRemovals(entries, file.plugins)
     const prev = file.pendingRemovals ?? []
-    if (next.length === prev.length && next.every((item, index) => item === prev[index])) {
-      return false
-    }
+    if (next.length === prev.length && next.every((item, index) => item === prev[index])) return
     if (next.length === 0) {
       delete file.pendingRemovals
       this.clearPendingRemovalTimer()
@@ -1429,7 +1426,6 @@ export class PluginsService {
       file.pendingRemovals = next
     }
     this.deps.file.save(file)
-    return true
   }
 
   private async removePluginFolderLocked(id: string, file: PluginsFile): Promise<void> {
@@ -1634,7 +1630,7 @@ export class PluginsService {
 
   /** The fingerprint of the package in place, which names a plugin that no listing names. */
   async fingerprint(id: string): Promise<string> {
-    return this.recalls.fingerprint(await this.record(id))
+    return this.recalls.fingerprint(await this.readRecord(id))
   }
 
   /** The plugins as the sync of the user's settings carries them to other computers. */
@@ -2054,18 +2050,13 @@ export class PluginsService {
     this.dropTrash(id)
     // A version the recall does not name lets go of a plugin the one before kept off.
     await this.recalls.settle(record)
-    if (file.pendingRemovals) {
-      const nextPending = sanitizePendingRemovals(file.pendingRemovals, file.plugins)
-      if (nextPending.length === 0) {
-        delete file.pendingRemovals
-        this.clearPendingRemovalTimer()
-      } else {
-        file.pendingRemovals = nextPending
-      }
-    }
+    if (file.pendingRemovals) this.setPendingRemovals(file, file.pendingRemovals)
     this.save()
-    if (repair && (await this.deps.file.flushWritten?.()) === false)
+    if (repair && (await this.deps.file.flushWritten?.()) === false) {
+      if (stale) this.setPendingRemovals(file, [...(file.pendingRemovals ?? []), `${id}/${stale}`])
+      this.schedulePendingRemovalRetry()
       throw new HostError('unavailable', t('plugins.repairNotSaved'))
+    }
     for (const gone of [stale, keep ? undefined : old?.dir]) {
       if (gone && gone !== dir) {
         await this.removePackageDirLocked(id, gone, file)
@@ -2327,9 +2318,14 @@ export class PluginsService {
     }
   }
 
-  private async record(id: string, undoInstall?: string): Promise<PluginRecord> {
-    const record = (await this.inventory()).plugins[id]
+  private async readRecord(id: string, file = this.load()): Promise<PluginRecord> {
+    const record = (await file).plugins[id]
     if (!record) throw notFound(t('plugins.notFound'))
+    return record
+  }
+
+  private async record(id: string, undoInstall?: string): Promise<PluginRecord> {
+    const record = await this.readRecord(id, this.inventory())
     if (undoInstall && installRevision(record) !== undoInstall)
       throw new HostError('conflict', t('plugins.installChanged'))
     return record
@@ -2372,20 +2368,30 @@ export class PluginsService {
       })
       .then(async (file) => {
         if (!file) {
+          this.loadFailed = true
           this.loading = null
           return emptyPluginsFile()
         }
-        await readAllowances(Object.values(file.plugins), (record) => this.packageDir(record))
-        if (this.deps.file.readOnly) return (this.data = file)
-        const refreshed = await refreshStaleManifests(Object.values(file.plugins), {
-          appVersion: this.deps.appVersion,
-          packageDir: (record) => this.packageDir(record),
-          now: this.now,
-          touch: (record) => this.touch(record),
-          log: this.deps.log,
-        })
-        if (refreshed) this.deps.file.save(file)
-        return (this.data = file)
+        const records = Object.values(file.plugins)
+        await readAllowances(records, (record) => this.packageDir(record))
+        const refreshed =
+          !this.deps.file.readOnly &&
+          (await refreshStaleManifests(records, {
+            appVersion: this.deps.appVersion,
+            packageDir: (record) => this.packageDir(record),
+            now: this.now,
+            touch: (record) => this.touch(record),
+            log: this.deps.log,
+          }))
+        const held = this.loadFailed && (await this.recalls.holdBack(records, (r) => this.touch(r)))
+        if ((refreshed || held) && !this.deps.file.readOnly) this.deps.file.save(file)
+        this.data = file
+        if (held) this.deps.workflows.changed()
+        if (this.loadFailed) {
+          this.loadFailed = false
+          this.deps.changed()
+        }
+        return file
       })
     return this.loading
   }

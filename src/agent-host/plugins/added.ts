@@ -163,6 +163,7 @@ function checkTexts(what: string, files: readonly { path: string; data: Buffer }
 export interface ExtensionsHome {
   /** Runs one change of the installed plugins at a time. */
   queued<T>(run: () => Promise<T>): Promise<T>
+  readRecord(pluginId: string): Promise<PluginRecord>
   record(pluginId: string): Promise<PluginRecord>
   /** The plugin's own folder, and in it the package in place and where the plugin keeps files. */
   folderOf(pluginId: string): string
@@ -333,7 +334,7 @@ export class PluginExtensions {
 
   /** What the script added and has not taken back. */
   async list(pluginId: string): Promise<AddedItem[]> {
-    const record = await this.home.record(pluginId)
+    const record = await this.home.readRecord(pluginId)
     if (!record.added) return []
     const { skills, servers } = await this.deps.settings()
     const root = this.home.packageDir(record)

@@ -201,7 +201,10 @@ export function deferDynamicAccess(record: PluginRecord, before: Before, rollbac
   }
   const skills = missing('skills')
   const servers = missing('servers')
-  if (!skills.length && !servers.length) return
+  if (!skills.length && !servers.length) {
+    delete record.pendingAccess
+    return
+  }
   const latest = removedSettings(record, before)
   const choices: RemovedSettings = { skills: {}, servers: {}, channelKinds: {} }
   for (const id of skills) {
