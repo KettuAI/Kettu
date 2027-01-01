@@ -1,6 +1,7 @@
 // Where a channel's messages go: the Bot's chat that holds what they are about, or for an app many
 // Bots share, a work session of their own. Each carries who wrote it and what they may do.
 
+import { isExternalAgent, pluginAgent } from '@shared/agents'
 import { BOT_OWNER_ROLE } from '@shared/bot-channel-roles'
 import {
   BOT_CHAT_TITLE_CHARS,
@@ -23,6 +24,7 @@ import { hostReachable } from '@shared/host-reach'
 import type { Platform } from '@shared/platform'
 import { FROM_CHANNEL_QUOTE_CHARS, type FromChannel, type FromSession } from '@shared/thread'
 import { cutText, repairCutText } from '@shared/whole-text'
+import { HostError } from '../errors'
 import { t } from '../i18n'
 import type { BotSessionBridge, DispatchParams } from './manager-deps'
 import type { ChannelCommandPlace } from './channels/inbound-fields'
@@ -56,6 +58,7 @@ export interface InboundAnswer {
   accepted: boolean
   reply?: string
   reason?: string
+  permanent?: boolean
 }
 
 /** What it needs of the Bot manager. */
@@ -145,6 +148,23 @@ const TOLD_OR_MEANT = new Set([
   'paused',
   'private',
 ])
+function permanentTag(error: unknown): { permanent?: true } {
+  if (!(error instanceof HostError) || !error.data || typeof error.data !== 'object') return {}
+  const { reason, agentId } = error.data as { reason?: unknown; agentId?: unknown }
+  const permanent =
+    (error.code === 'agent_unavailable' && reason === 'agent_gone') ||
+    (error.code === 'invalid_params' && reason === 'agent_unknown')
+  if (!permanent) return {}
+  if (
+    typeof agentId !== 'string' ||
+    !agentId ||
+    pluginAgent(agentId) !== null ||
+    isExternalAgent(agentId)
+  ) {
+    return {}
+  }
+  return { permanent: true }
+}
 
 function firstWords(text: string): string {
   const line = text.replace(/\s+/g, ' ').trim()
@@ -198,7 +218,7 @@ export class ChannelInbound {
       try {
         answer = await this.hand(message, message, true, work)
       } catch (error) {
-        const reason = (error as Error).message
+        const reason = error instanceof Error ? error.message : String(error)
         host.log('warn', `A message that waited for work ${requestId} was not taken: ${reason}`)
         answer = { accepted: false, reply: t('bot.channel.reply.notHandled'), reason }
       }
@@ -495,7 +515,8 @@ export class ChannelInbound {
         : { accepted: true, reply: t('bot.channel.reply.received') }
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
-      return { accepted: false, reply: this.unavailable(bot, message, reason), reason }
+      const reply = this.unavailable(bot, message, reason)
+      return { accepted: false, reply, reason, ...permanentTag(error) }
     }
   }
 
@@ -628,8 +649,9 @@ export class ChannelInbound {
       const reply = `Accepted by ${bot.name}. Working in an isolated session…`
       return { accepted: true, ...(later ? {} : { reply }) }
     } catch (error) {
-      const reason = (error as Error).message
-      return { accepted: false, reply: this.unavailable(bot, message, reason), reason }
+      const reason = error instanceof Error ? error.message : String(error)
+      const reply = this.unavailable(bot, message, reason)
+      return { accepted: false, reply, reason, ...permanentTag(error) }
     }
   }
 
@@ -692,10 +714,13 @@ export class ChannelInbound {
         await host.noteNotSent(bot, request, error as Error)
         return { accepted: false, reply: outsideReason(error), reason: cause }
       }
+      const reason = cause ?? (error instanceof Error ? error.message : String(error))
+      if (!TOLD_OR_MEANT.has(reason)) host.noteUnanswered(bot, message, reason)
       return {
         accepted: false,
         ...(turn.later ? {} : { reply: outsideReason(error) }),
-        reason: cause ?? (error as Error).message,
+        reason,
+        ...permanentTag(error),
       }
     }
   }

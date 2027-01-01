@@ -6891,7 +6891,10 @@ export class SessionManager {
   ): Promise<{ sessionId: string }> {
     const { agents } = this.deps
     if (!agents.has(params.bot.agentId)) {
-      throw invalidParams(t('agent.unknown', { agent: params.bot.agentId }))
+      throw invalidParams(t('agent.unknown', { agent: params.bot.agentId }), {
+        reason: 'agent_unknown',
+        agentId: params.bot.agentId,
+      })
     }
     agents.assertEnabled(params.bot.agentId)
     await mkdir(params.workspaceDir, { recursive: true })
