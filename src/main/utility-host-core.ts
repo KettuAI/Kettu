@@ -101,6 +101,8 @@ export interface HostProcess {
   serviceName: string
   /** Optional extra environment variables merged into the forked process environment. */
   env?: Record<string, string | undefined>
+  /** Starts another program in place of the module; null for the module after all. */
+  program?(): UtilityProcess | null
 }
 
 export interface UtilityHostConfig<
@@ -191,6 +193,8 @@ export const SILENT_AFTER_MS = 30_000
 const HISTORY_LIMIT = 100
 
 export function forkHost(host: HostProcess, runtime: UtilityHostRuntime): UtilityProcess {
+  const program = host.program?.()
+  if (program) return program
   const env: NodeJS.ProcessEnv = { ...process.env, ...host.env, ...logEnvironment() }
   delete env[INSPECT_ENV]
   return runtime.fork(host.modulePath, [], {

@@ -117,7 +117,7 @@ vi.mock('../terminal-host/index?modulePath', () => ({
 
 vi.mock('electron', () => ({
   MessageChannelMain: FakeMessageChannelMain,
-  app: { getVersion: () => '0.1.0' },
+  app: { getVersion: () => '0.1.0', getAppPath: () => '/app' },
 }))
 
 const { TerminalHost } = await import('./terminal-host')
