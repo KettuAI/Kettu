@@ -23,12 +23,14 @@ import type { AgentStatus } from '@shared/agent-host'
 import {
   botChats,
   DEFAULT_BOT_LIMITS,
+  type Bot,
   type BotChat,
   type BotMoveBundle,
   type BotRemoteAnswer,
   type BotRemoteCall,
   type BotRequest,
 } from '@shared/bots'
+import type { HostSyncBotPersonaItem } from '@shared/config-sync-bridge'
 import type { Platform } from '@shared/platform'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentManager } from '../agents'
@@ -39,6 +41,8 @@ import { SessionManager } from '../sessions'
 import type { SessionEvents } from '../sessions/deps'
 import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
 import { BotManager } from './manager'
+import { withStubChats } from './bot-moves'
+import { blankMainChat } from './moved-chats'
 import * as moveFiles from './move-files'
 import * as botStorage from './storage'
 import type { BotSessionBridge } from './manager-deps'
@@ -199,6 +203,10 @@ async function start(
     agents: () => [agent],
     sessions: bridge as BotSessionBridge,
     memoryDir: (botId) => path.join(dir, 'memory', botId),
+    memoryCount: async (botId) =>
+      (await readdir(path.join(dir, 'memory', botId)).catch(() => [])).filter((f) =>
+        f.endsWith('.md'),
+      ).length,
     remote: async (call: BotRemoteCall): Promise<BotRemoteAnswer> => {
       if (call.kind === 'move_bot') return deliver(call.bundle)
       if (call.kind !== 'list_targets') return { ok: true, data: null }
@@ -1741,5 +1749,1070 @@ describe('moving workspace entries, verification and pack avatars', () => {
       ),
     ).rejects.toThrow(/\u017f\/one\.txt.*S\/two\.txt/)
     await expect(stat(folderFoldDest)).rejects.toThrow()
+  })
+})
+
+describe('moving a Bot back over a relocated former-host stub (#13673)', () => {
+  let studio: Computer
+  let laptop: Computer
+
+  const persona = (over: Partial<HostSyncBotPersonaItem> = {}): HostSyncBotPersonaItem => ({
+    kind: 'bot_persona',
+    id: BOT,
+    name: 'Mover',
+    handle: 'mover',
+    description: 'Synced single-host Bot',
+    avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+    agentId: 'claude-code',
+    model: null,
+    effort: null,
+    limits: { ...DEFAULT_BOT_LIMITS },
+    roleMarkdown: '# Takeover Role',
+    syncMode: 'single_host',
+    ...over,
+  })
+
+  beforeEach(async () => {
+    studio = await studioWithBot()
+    laptop = await start('laptop', 'studio')
+    deliver = async (bundle) => {
+      const to = bundle.toHostId === 'laptop' ? laptop : studio
+      try {
+        const view = await to.bots.moveIn(
+          bundle,
+          bundle.toHostId === 'laptop' ? 'studio' : 'laptop',
+        )
+        return { ok: true, data: view }
+      } catch (error) {
+        return { ok: false, message: (error as Error).message } as BotRemoteAnswer
+      }
+    }
+  })
+
+  it('replaces a relocated stub on moveHome while preserving local chats, backing up old files, and bumping homeClaimedAt', async () => {
+    await studio.bots.groups.create('Ops', [BOT])
+    const studioSpace = path.join(studio.dir, 'bots', BOT, 'workspace')
+    const studioMem = path.join(studio.dir, 'memory', BOT)
+    await mkdir(studioMem, { recursive: true })
+    await writeFile(path.join(studioSpace, 'old.txt'), 'from-studio')
+    await writeFile(path.join(studioMem, 'old-mem.md'), 'old-memory')
+    // Prime studio's cached memoryCount (1) before relocation.
+    expect((await studio.bots.get(BOT)).memoryCount).toBe(1)
+
+    // Simulate cloud-sync takeover on laptop (with clock ahead) leaving a relocated stub on studio.
+    const futureClaim = Date.now() + 60_000
+    await laptop.bots.syncUpsertPersona(
+      persona({ forceInstantiate: true, homeClaimedAt: futureClaim }),
+    )
+    await studio.bots.syncUpsertPersona(
+      persona({
+        homeClaimedAt: futureClaim,
+        relocatedTo: { hostId: 'laptop', hostName: 'laptop', at: futureClaim },
+      }),
+    )
+    expect((await studio.bots.get(BOT)).relocatedTo).toMatchObject({ hostId: 'laptop' })
+    expect((await studio.bots.get(BOT)).paused).toBe(true)
+    const { pausedCalls } = studio.bots as unknown as {
+      pausedCalls: Map<string, Array<{ id: string; at: number; kind: string; text: string }>>
+    }
+    pausedCalls.set(BOT, [{ id: 'p1', at: Date.now(), kind: 'webhook', text: 'while-stub' }])
+
+    // Evolve the Bot on laptop (same @mover handle first, new workspace + 2 memories + updated role).
+    const laptopSpace = path.join(laptop.dir, 'bots', BOT, 'workspace')
+    const laptopMem = path.join(laptop.dir, 'memory', BOT)
+    await mkdir(laptopMem, { recursive: true })
+    await writeFile(path.join(laptopSpace, 'new.txt'), 'from-laptop')
+    await writeFile(path.join(laptopMem, 'm1.md'), 'mem-1')
+    await writeFile(path.join(laptopMem, 'm2.md'), 'mem-2')
+    await laptop.bots.update(BOT, { name: 'Traveller', roleMarkdown: '# Moved Back Role' })
+
+    // Move back to studio over the hidden relocated stub (keeping the same @mover handle).
+    await laptop.bots.moveHome(BOT, 'studio')
+
+    expect(await has(laptop)).toBe(false)
+    const active = await studio.bots.get(BOT)
+    expect(active.relocatedTo).toBeUndefined()
+    expect(active.paused).toBe(false)
+    expect(pausedCalls.has(BOT)).toBe(false)
+    expect(
+      await studio.bots.syncUpsertPersona(
+        persona({ relocatedTo: { hostId: 'laptop', hostName: 'laptop', at: futureClaim } }),
+      ),
+    ).toEqual({ status: 'skipped' })
+    expect((await studio.bots.get(BOT)).relocatedTo).toBeUndefined()
+    expect(active.name).toBe('Traveller')
+    expect(active.handle).toBe('mover')
+    expect(active.roleMarkdown).toBe('# Moved Back Role')
+    expect(active.memoryCount).toBe(2)
+    expect(active.homeClaimedAt).toBeGreaterThan(futureClaim)
+    // Laptop was ungrouped, so studio's stale group membership from before relocation is cleared.
+    expect((await studio.bots.groups.list()).members).toEqual({})
+
+    // Pre-takeover personal chats on studio remain attached, with default chat & identity updated.
+    expect(active.mainSessionId).toBe('chat-topic')
+    const activeChats = botChats(active).filter((c) => c.sessionId !== null)
+    expect(activeChats.map((c) => [c.sessionId, c.archived]).sort()).toEqual([
+      ['chat-blank', false],
+      ['chat-main', false],
+      ['chat-old', true],
+      ['chat-topic', false],
+    ])
+    expect(activeChats.find((c) => c.sessionId === 'chat-topic')?.level).toBe('write')
+    expect(studio.sessions.botRefOf('chat-topic')?.botName).toBe('Traveller')
+
+    // Old stub folders were backed up under .before-move.* and incoming files are active.
+    expect(await readFile(path.join(studioSpace, 'new.txt'), 'utf8')).toBe('from-laptop')
+    await expect(stat(path.join(studioSpace, 'old.txt'))).rejects.toThrow()
+    const botBackups = (await readdir(path.join(studio.dir, 'bots'))).filter((n) =>
+      n.startsWith(`${BOT}.before-move.`),
+    )
+    expect(botBackups).toHaveLength(1)
+
+    studio = await restart(studio, 'laptop')
+    expect((await studio.bots.list()).bots.map((b) => b.id)).toEqual([BOT])
+    expect((await studio.bots.get(BOT)).relocatedTo).toBeUndefined()
+  })
+
+  it('still rejects active copies, cut-move leaving records, other-Bot handle collisions, and rolls back stub on failure', async () => {
+    await laptop.bots.syncUpsertPersona(persona({ forceInstantiate: true }))
+    await expect(laptop.bots.moveHome(BOT, 'studio')).rejects.toThrow(/already lives/i)
+
+    await studio.bots.syncUpsertPersona(
+      persona({ relocatedTo: { hostId: 'laptop', hostName: 'laptop', at: 5000 } }),
+    )
+    const taken = await studio.bots.create({
+      name: 'Taken',
+      handle: 'taken',
+      agentId: 'claude-code',
+    })
+    await laptop.bots.update(BOT, { handle: 'taken' })
+    await expect(laptop.bots.moveHome(BOT, 'studio')).rejects.toThrow(/already uses @taken/i)
+    await laptop.bots.update(BOT, { handle: 'mover' })
+
+    const {
+      bots: studioBotsMap,
+      deps: studioDeps,
+      storage: studioStorage,
+      requests: studioRequests,
+    } = studio.bots as unknown as {
+      bots: Map<string, Bot>
+      deps: { sessions: BotSessionBridge; disableRoutines?: (id: string) => Promise<void> }
+      storage: BotStorage
+      requests: Map<string, BotRequest>
+    }
+    const stubLeave: Bot = {
+      ...studioBotsMap.get(BOT)!,
+      relocatedTo: { hostId: 'laptop', hostName: 'laptop', at: 5000, leaving: true },
+    }
+    studioBotsMap.set(BOT, stubLeave)
+    await studioStorage.saveBotConfig(stubLeave)
+    await expect(laptop.bots.moveHome(BOT, 'studio')).rejects.toThrow(/already lives/i)
+
+    const stubReady: Bot = {
+      ...stubLeave,
+      relocatedTo: { hostId: 'laptop', hostName: 'laptop', at: 5000 },
+    }
+    studioBotsMap.set(BOT, stubReady)
+    await studioStorage.saveBotConfig(stubReady)
+    const runningReq = { id: 'req-live', botId: BOT, status: 'running' } as BotRequest
+    studioRequests.set(runningReq.id, runningReq)
+    await expect(laptop.bots.moveHome(BOT, 'studio')).rejects.toThrow(/work running or waiting/i)
+    studioRequests.delete(runningReq.id)
+    vi.spyOn(studioDeps.sessions, 'isSessionRunning').mockReturnValueOnce(true)
+    await expect(laptop.bots.moveHome(BOT, 'studio')).rejects.toThrow(/work running or waiting/i)
+
+    const savedReq = {
+      id: 'req-stub-1',
+      botId: BOT,
+      title: 'Old work',
+      prompt: 'Old',
+      source: { kind: 'main' },
+      targetHostId: null,
+      targetHostName: 'studio',
+      targetPlatform: 'darwin',
+      projectPath: studio.dir,
+      projectName: 'app',
+      agentId: 'claude-code',
+      model: null,
+      scope: { level: 'write', web: true },
+      worktree: false,
+      branch: null,
+      sessionId: 'w-old',
+      status: 'delivered',
+      summary: 'Done',
+      error: null,
+      dedupKey: null,
+      createdAt: 10,
+      updatedAt: 20,
+      startedAt: 10,
+      endedAt: 20,
+      archivedAt: null,
+    } as unknown as BotRequest
+    await studioStorage.saveRequests([savedReq], [])
+    await writeFile(path.join(studio.dir, 'bots', BOT, 'workspace', 'keep.txt'), 'stub-file')
+    await laptop.bots.update(BOT, { handle: 'fresh-mover' })
+    vi.spyOn(studioStorage, 'saveRole').mockImplementationOnce(async () => {
+      await expect(studio.bots.syncDeletePersona(BOT)).rejects.toThrow(/busy/i)
+      await expect(studio.bots.delete(BOT)).rejects.toThrow(/busy/i)
+      await expect(studio.bots.update(BOT, { description: 'race' })).rejects.toThrow(/busy/i)
+      await expect(studio.bots.newChat(BOT)).rejects.toThrow(/busy/i)
+      await expect(studio.bots.archiveChat(BOT, 'main')).rejects.toThrow(/busy/i)
+      expect(await studio.bots.syncUpsertPersona(persona({ description: 'race' }))).toEqual({
+        status: 'skipped',
+      })
+      await expect(
+        studio.bots.create({ name: 'Dup', handle: 'fresh-mover', agentId: 'claude-code' }),
+      ).rejects.toThrow(/@fresh-mover/i)
+      throw new Error('Disk is full')
+    })
+
+    await expect(laptop.bots.moveHome(BOT, 'studio')).rejects.toThrow(/Disk is full/)
+    expect((await studio.bots.get(BOT)).relocatedTo).toEqual({
+      hostId: 'laptop',
+      hostName: 'laptop',
+      at: 5000,
+    })
+    expect((await studioStorage.records.allRequests(BOT))?.map((r) => r.id)).toEqual(['req-stub-1'])
+    expect(
+      await readFile(path.join(studio.dir, 'bots', BOT, 'workspace', 'keep.txt'), 'utf8'),
+    ).toBe('stub-file')
+
+    let releaseRoutine = () => {}
+    let releaseDirDelete = () => {}
+    let markRoutine = () => {}
+    const routineEntered = new Promise<void>((r) => (markRoutine = r))
+    studioDeps.disableRoutines = () => {
+      markRoutine()
+      return new Promise<void>((r) => (releaseRoutine = r))
+    }
+    let markDirDelete = () => {}
+    const dirDeleteEntered = new Promise<void>((r) => (markDirDelete = r))
+    const realDeleteBotDir = studioStorage.deleteBotDir.bind(studioStorage)
+    vi.spyOn(studioStorage, 'deleteBotDir').mockImplementationOnce(async (id) => {
+      markDirDelete()
+      await new Promise<void>((r) => (releaseDirDelete = r))
+      return realDeleteBotDir(id)
+    })
+    await studio.bots.syncUpsertPersona(
+      persona({
+        id: taken.id,
+        name: 'Taken',
+        handle: 'taken',
+        relocatedTo: { hostId: 'laptop', hostName: 'laptop', at: 6000 },
+      }),
+    )
+    const takenBundle = {
+      toHostId: 'studio',
+      bot: { ...studioBotsMap.get(taken.id)!, handle: 'taken2' },
+      roleMarkdown: '',
+      avatar: null,
+      memory: [],
+      workspace: [],
+      requests: [],
+    }
+    const deleting = studio.bots.syncDeletePersona(taken.id)
+    await routineEntered
+    // Blocked both before removing.add (disableRoutines) and after bots.delete (deleteBotDir),
+    // even when a sibling cleanup operation (persistHandoffs) rejects before deleteBotDir finishes.
+    let markHandoffsRejected = () => {}
+    const handoffsRejected = new Promise<void>((r) => (markHandoffsRejected = r))
+    vi.spyOn(
+      studio.bots as unknown as { persistHandoffs: () => Promise<void> },
+      'persistHandoffs',
+    ).mockImplementationOnce(() => {
+      queueMicrotask(markHandoffsRejected)
+      return Promise.reject(new Error('Handoffs write failed'))
+    })
+    await expect(studio.bots.moveIn(takenBundle, 'laptop')).rejects.toThrow(/already lives/i)
+    releaseRoutine()
+    await Promise.all([dirDeleteEntered, handoffsRejected])
+    await Promise.resolve()
+    expect(studioBotsMap.has(taken.id)).toBe(false)
+    await expect(studio.bots.moveIn(takenBundle, 'laptop')).rejects.toThrow(/already lives/i)
+    releaseDirDelete()
+    await expect(deleting).rejects.toThrow(/Handoffs write failed/)
+    delete studioDeps.disableRoutines
+
+    await laptop.bots.moveHome(BOT, 'studio')
+    expect((await studio.bots.get(BOT)).relocatedTo).toBeUndefined()
+    expect(await has(laptop)).toBe(false)
+  })
+
+  it('serializes target writes, creation/sync/update handle races, request persistence rollback, and stale sync generations', async () => {
+    await laptop.bots.syncUpsertPersona(persona({ forceInstantiate: true }))
+    await studio.bots.syncUpsertPersona(
+      persona({ relocatedTo: { hostId: 'laptop', hostName: 'laptop', at: 5000 } }),
+    )
+    const {
+      bots: studioBotsMap,
+      storage: studioStorage,
+      avatars: studioAvatars,
+      channels: studioChannels,
+      requests: studioRequests,
+      targets: studioTargets,
+    } = studio.bots as unknown as {
+      bots: Map<string, Bot>
+      storage: BotStorage
+      avatars: { resolveSynced: (...args: unknown[]) => Promise<unknown> }
+      channels: { syncAll: () => Promise<void> }
+      requests: Map<string, BotRequest>
+      targets: { host: { writeBot: (id: string, fn: () => Promise<void>) => Promise<void> } }
+    }
+    const { storage: laptopStorage, requests: laptopRequests } = laptop.bots as unknown as {
+      storage: BotStorage
+      requests: Map<string, BotRequest>
+    }
+
+    // 1. Expiring competing handle reservation during admission must still reject moveIn (!g).
+    const realSaveRole = studioStorage.saveRole.bind(studioStorage)
+    let failCreate = () => {}
+    let createWriting!: Promise<void>
+    const createGate = new Promise<void>((_, reject) => {
+      createWriting = new Promise<void>((w) => {
+        failCreate = () => reject(new Error('Create disk fail'))
+        vi.spyOn(studioStorage, 'saveRole').mockImplementationOnce(async () => {
+          w()
+          await createGate
+          return realSaveRole(BOT, '')
+        })
+      })
+    })
+    const creating = studio.bots.create({
+      name: 'First',
+      handle: 'race-h',
+      agentId: 'claude-code',
+    })
+    await createWriting
+    const racingMoveIn = studio.bots.moveIn(
+      {
+        toHostId: 'studio',
+        bot: { ...studioBotsMap.get(BOT)!, id: 'bot-other999', handle: 'race-h' },
+        roleMarkdown: '',
+        avatar: null,
+        memory: [],
+        workspace: [],
+        requests: [],
+      },
+      'laptop',
+    )
+    failCreate()
+    await expect(creating).rejects.toThrow(/Create disk fail/)
+    await expect(racingMoveIn).rejects.toThrow(/@race-h/i)
+
+    // 2. Same-Bot update reserving @stub-x is not overwritten by concurrent moveIn reserving @in-y,
+    // and failed moveIn rolls back to the updated stub snapshot.
+    let releaseUpdate = () => {}
+    let updateWriting!: Promise<void>
+    const updateGate = new Promise<void>((r) => {
+      updateWriting = new Promise<void>((w) => {
+        releaseUpdate = r
+        vi.spyOn(studioStorage, 'saveRole')
+          .mockImplementationOnce(async (id, md, opts) => {
+            w()
+            await updateGate
+            return realSaveRole(id, md, opts)
+          })
+          .mockRejectedValueOnce(new Error('Move Y disk fail'))
+      })
+    })
+    const updatingStub = studio.bots.update(BOT, {
+      handle: 'stub-x',
+      roleMarkdown: '# Updated Stub',
+    })
+    await updateWriting
+    const failingMoveY = studio.bots.moveIn(
+      {
+        toHostId: 'studio',
+        bot: { ...studioBotsMap.get(BOT)!, handle: 'in-y' },
+        roleMarkdown: '# Incoming Y',
+        avatar: null,
+        memory: [],
+        workspace: [],
+        requests: [],
+      },
+      'laptop',
+    )
+    expect(studio.bots.findByHandle('stub-x')).toBeNull()
+    expect(studio.bots.findByHandle('in-y')).toBeNull()
+    await expect(
+      studio.bots.create({ name: 'StealX', handle: 'stub-x', agentId: 'claude-code' }),
+    ).rejects.toThrow(/@stub-x/i)
+    await expect(
+      studio.bots.create({ name: 'StealY', handle: 'in-y', agentId: 'claude-code' }),
+    ).rejects.toThrow(/@in-y/i)
+    releaseUpdate()
+    expect((await updatingStub).handle).toBe('stub-x')
+    await expect(failingMoveY).rejects.toThrow(/Move Y disk fail/)
+    expect((await studio.bots.get(BOT)).handle).toBe('stub-x')
+    expect((await studio.bots.get(BOT)).relocatedTo).toBeDefined()
+    expect(studio.bots.findByHandle('in-y')).toBeNull()
+
+    // 3. Pre-activation failure never leaks incoming requests into the destination ledger,
+    // and successful folder restore re-saves the stub's SQLite chat rows (including channel chats).
+    const stubWithChannelChat: Bot = {
+      ...studioBotsMap.get(BOT)!,
+      chats: [
+        ...botChats(studioBotsMap.get(BOT)!),
+        chat('chan-1', 's-chan-1', { kind: 'channel' }),
+      ],
+    }
+    studioBotsMap.set(BOT, stubWithChannelChat)
+    await studioStorage.saveBotConfig(stubWithChannelChat)
+    const movedReq = {
+      id: 'req-moved-1',
+      botId: BOT,
+      title: 'Laptop work',
+      prompt: 'Ship it',
+      source: { kind: 'main' },
+      targetHostId: null,
+      targetHostName: 'laptop',
+      targetPlatform: 'darwin',
+      projectPath: laptop.dir,
+      projectName: 'app',
+      agentId: 'claude-code',
+      model: null,
+      scope: { level: 'write', web: true },
+      worktree: false,
+      branch: null,
+      sessionId: 'w-laptop',
+      status: 'delivered',
+      summary: 'Done',
+      error: null,
+      dedupKey: null,
+      createdAt: 30,
+      updatedAt: 40,
+      startedAt: 30,
+      endedAt: 40,
+      archivedAt: null,
+    } as unknown as BotRequest
+    laptopRequests.set(movedReq.id, movedReq)
+    await laptopStorage.saveRequests([movedReq], [])
+    vi.spyOn(studioStorage, 'saveRole').mockRejectedValueOnce(new Error('Role write failed'))
+    await expect(laptop.bots.moveHome(BOT, 'studio')).rejects.toThrow(/Role write failed/)
+    expect(await has(laptop)).toBe(true)
+    expect((await studio.bots.get(BOT)).relocatedTo).toBeDefined()
+    expect(studioRequests.has('req-moved-1')).toBe(false)
+    expect(
+      (await studioStorage.records.readLists<{ id: string }>('chat', (r) => r as { id: string }))
+        .get(BOT)
+        ?.map((c) => c.id),
+    ).toContain('chan-1')
+
+    // 4. Stale syncUpsertPersona from pre-move generation is skipped after moveIn completes,
+    // peer sync re-resolves handle, and post-activation channel sync error does not split-brain.
+    const peer = await studio.bots.create({
+      name: 'Peer',
+      handle: 'peer',
+      agentId: 'claude-code',
+    })
+    const realResolve = studioAvatars.resolveSynced.bind(studioAvatars)
+    let releaseAvatars = () => {}
+    let avatarsPausedCount = 0
+    let markAllPaused = () => {}
+    const allAvatarsPaused = new Promise<void>((r) => (markAllPaused = r))
+    const avatarGate = new Promise<void>((r) => (releaseAvatars = r))
+    const pauseResolve = async (...args: Parameters<typeof realResolve>) => {
+      if (++avatarsPausedCount === 3) markAllPaused()
+      await avatarGate
+      return realResolve(...args)
+    }
+    vi.spyOn(studioAvatars, 'resolveSynced')
+      .mockImplementationOnce(pauseResolve)
+      .mockImplementationOnce(pauseResolve)
+      .mockImplementationOnce(pauseResolve)
+    const syncingStale = studio.bots.syncUpsertPersona(
+      persona({ id: BOT, name: 'StaleBeforeMove', roleMarkdown: '# Stale Role' }),
+    )
+    const syncingStaleForced = studio.bots.syncUpsertPersona(
+      persona({
+        id: BOT,
+        name: 'StaleForcedBeforeMove',
+        forceInstantiate: true,
+        homeClaimedAt: 5001,
+      }),
+    )
+    const syncingPeer = studio.bots.syncUpsertPersona(
+      persona({ id: peer.id, name: 'Peer', handle: 'mover' }),
+    )
+    await allAvatarsPaused
+
+    let targetSawRelocated: unknown = 'unset'
+    let targetQueued!: Promise<void>
+    vi.spyOn(studioStorage, 'saveRole').mockImplementationOnce(async (id, md, opts) => {
+      targetQueued = studioTargets.host.writeBot(BOT, async () => {
+        targetSawRelocated = studioBotsMap.get(BOT)?.relocatedTo
+      })
+      return realSaveRole(id, md, opts)
+    })
+    const realSaveBotConfig = studioStorage.saveBotConfig.bind(studioStorage)
+    const persistInternal = (
+      studio.bots as unknown as { persistBot: (id: string) => Promise<void> }
+    ).persistBot.bind(studio.bots)
+    let releaseFirstSave = () => {}
+    let p1!: Promise<void>
+    let secondSaveStarted = false
+    let markSyncAllReturned = () => {}
+    const syncAllReturned = new Promise<void>((r) => (markSyncAllReturned = r))
+    vi.spyOn(studioChannels, 'syncAll').mockImplementationOnce(async () => {
+      let markFirstEntered = () => {}
+      const firstEntered = new Promise<void>((r) => (markFirstEntered = r))
+      vi.spyOn(studioStorage, 'saveBotConfig')
+        .mockImplementationOnce(async (b) => {
+          markFirstEntered()
+          await new Promise<void>((r) => (releaseFirstSave = r))
+          return realSaveBotConfig(b)
+        })
+        .mockImplementationOnce(async (b) => {
+          secondSaveStarted = true
+          return realSaveBotConfig(b)
+        })
+      const cur1 = studioBotsMap.get(BOT)!
+      studioBotsMap.set(BOT, {
+        ...cur1,
+        chats: [...botChats(cur1), { ...chat('c-a', 'x'), sessionId: null }],
+      })
+      p1 = persistInternal(BOT)
+      await firstEntered
+      queueMicrotask(markSyncAllReturned)
+      throw new Error('Channel sync transient')
+    })
+
+    const movingHome = laptop.bots.moveHome(BOT, 'studio')
+    // Queue p2 AFTER syncAll has returned while moveIn is waiting in the p.q drain:
+    // p2 must wait for p1 to finish rather than overlapping p1 via outer writeBot.
+    await syncAllReturned
+    await Promise.resolve()
+    const cur2 = studioBotsMap.get(BOT)!
+    studioBotsMap.set(BOT, {
+      ...cur2,
+      chats: [...botChats(cur2), { ...chat('c-b', 'x'), sessionId: null }],
+    })
+    const p2 = persistInternal(BOT)
+    await Promise.resolve()
+    expect(secondSaveStarted).toBe(false)
+    releaseFirstSave()
+    await Promise.all([movingHome, p1, p2])
+    await targetQueued
+    expect(targetSawRelocated).toBeUndefined()
+    expect(await has(laptop)).toBe(false)
+    expect((await studio.bots.get(BOT)).relocatedTo).toBeUndefined()
+    expect((await studio.bots.get(BOT)).handle).toBe('mover')
+
+    releaseAvatars()
+    expect(await syncingStale).toEqual({ status: 'skipped' })
+    expect(await syncingStaleForced).toEqual({ status: 'skipped' })
+    expect((await studio.bots.get(BOT)).name).toBe('Mover')
+    expect(await syncingPeer).toEqual({ status: 'updated' })
+    expect((await studio.bots.get(peer.id)).handle).toBe('mover-2')
+
+    // Replaying the old relocation sync payload cannot re-pause or relocate the moved-back Bot.
+    const claimedAt = (await studio.bots.get(BOT)).homeClaimedAt!
+    expect(
+      await studio.bots.syncUpsertPersona(
+        persona({
+          id: BOT,
+          relocatedTo: { hostId: 'laptop', hostName: 'laptop', at: claimedAt },
+        }),
+      ),
+    ).toEqual({ status: 'skipped' })
+    expect((await studio.bots.get(BOT)).relocatedTo).toBeUndefined()
+    expect((await studio.bots.get(BOT)).paused).toBe(false)
+
+    // Fresh forced takeover started after replacement remains permitted.
+    expect(
+      await studio.bots.syncUpsertPersona(
+        persona({
+          id: BOT,
+          name: 'FreshForcedAfterMove',
+          handle: 'mover',
+          forceInstantiate: true,
+          roleMarkdown: '# Fresh Role',
+        }),
+      ),
+    ).toEqual({ status: 'updated' })
+    expect((await studio.bots.get(BOT)).name).toBe('FreshForcedAfterMove')
+
+    studio = await restart(studio, 'laptop')
+    expect(botChats(await studio.bots.get(BOT)).map((c) => c.id)).toEqual(
+      expect.arrayContaining(['c-a', 'c-b']),
+    )
+    expect(
+      (
+        (await (studio.bots as unknown as { storage: BotStorage }).storage.records.allRequests(
+          BOT,
+        )) ?? []
+      ).map((r) => r.id),
+    ).toContain('req-moved-1')
+  })
+
+  it('withStubChats drops missing sessions, archives non-active ones, and falls back when empty', () => {
+    const base = {
+      id: BOT,
+      name: 'Mover',
+      handle: 'mover',
+      agentId: 'claude-code',
+      createdAt: 1,
+      updatedAt: 2,
+      mainSessionId: null,
+      chats: [],
+    } as unknown as Bot
+    const incoming = { ...base, chats: blankMainChat(base) }
+    const stub: Bot = {
+      ...base,
+      mainSessionId: 's-main',
+      chats: [
+        chat('m', 's-main', { kind: 'main' }),
+        chat('g', 's-gone'),
+        chat('u', 's-open'),
+        chat('ch', 's-chan', { kind: 'channel' }),
+      ],
+    }
+    const merged = withStubChats(incoming, stub, {
+      chatSessionState: (sid) =>
+        sid === 's-gone' ? 'missing' : sid === 's-main' ? ('unreadable' as never) : 'active',
+    })
+    expect(merged.mainSessionId).toBe('s-open')
+    expect(botChats(merged).map((c) => [c.sessionId, c.kind, c.archived])).toEqual([
+      ['s-open', 'user', false],
+      ['s-main', 'main', true],
+    ])
+    expect(blankMainChat(merged)).toHaveLength(1)
+    const fallback = withStubChats(incoming, stub, { chatSessionState: () => 'missing' })
+    expect(fallback.mainSessionId).toBeNull()
+    expect(botChats(fallback)).toHaveLength(1)
+    expect(botChats(fallback)[0]?.sessionId).toBeNull()
+
+    // Advances homeClaimedAt past stub.relocatedTo.at without mutating incoming in place.
+    const unmutated = { ...incoming, homeClaimedAt: 5_000 }
+    const fromRelocated = withStubChats(unmutated, {
+      ...stub,
+      relocatedTo: { hostId: 'laptop', hostName: 'laptop', at: 7_000 },
+    })
+    expect(fromRelocated.homeClaimedAt).toBe(7_001)
+    expect(unmutated.homeClaimedAt).toBe(5_000)
+  })
+
+  it('does not rewrite stub bot.json into a set-aside path when rollback restore fails', async () => {
+    await laptop.bots.syncUpsertPersona(persona({ forceInstantiate: true, homeClaimedAt: 9_000 }))
+    await studio.bots.syncUpsertPersona(
+      persona({ relocatedTo: { hostId: 'laptop', hostName: 'laptop', at: 9_000 } }),
+    )
+    const laptopBot = () => (laptop.bots as unknown as { bots: Map<string, Bot> }).bots.get(BOT)!
+    const b64 = (text: string) => Buffer.from(text).toString('base64')
+
+    // Rejects reserved filenames in avatar / avatarFiles before touching disk.
+    for (const reserved of ['bot.json', 'BOT.JSON', 'bot.moved.json', 'ROLE.md', 'workspace']) {
+      await expect(
+        studio.bots.moveIn(
+          {
+            toHostId: 'studio',
+            bot: { ...laptopBot(), avatar: { kind: 'image', file: reserved } },
+            roleMarkdown: '# Role',
+            avatar: { fileName: reserved, data: b64(JSON.stringify(laptopBot())) },
+            memory: [],
+            workspace: [],
+            requests: [],
+          },
+          'laptop',
+        ),
+        reserved,
+      ).rejects.toThrow(/Unsafe avatar filename/i)
+    }
+
+    // Holds create and sync-create handle reservations until this.bots.set installs the Bot:
+    // pause/intercept right when moves.end releases the handle reservation and verify the Bot is
+    // already in this.bots and a competing moveIn at that exact boundary is rejected.
+    const studioStorage0 = (studio.bots as unknown as { storage: BotStorage }).storage
+    const realSaveRole0 = studioStorage0.saveRole.bind(studioStorage0)
+    const studioInternal0 = studio.bots as unknown as {
+      bots: Map<string, Bot>
+      moves: { end: (i?: string, c?: boolean) => unknown }
+    }
+    const realMovesEnd = studioInternal0.moves.end.bind(studioInternal0.moves)
+    let raceMoveCreate!: Promise<unknown>
+    let mapHadCreateAtRelease = false
+    vi.spyOn(studioInternal0.moves, 'end').mockImplementationOnce((i, c) => {
+      const res = realMovesEnd(i, c)
+      mapHadCreateAtRelease = Boolean(i && studioInternal0.bots.has(i))
+      raceMoveCreate = studio.bots.moveIn(
+        {
+          toHostId: 'studio',
+          bot: { ...laptopBot(), id: 'bot-gapcreate1', handle: 'no-gap-1' },
+          roleMarkdown: '',
+          avatar: null,
+          memory: [],
+          workspace: [],
+          requests: [],
+        },
+        'laptop',
+      )
+      raceMoveCreate.catch(() => {})
+      return res
+    })
+    const created1 = await studio.bots.create({
+      name: 'NoGap1',
+      handle: 'no-gap-1',
+      agentId: 'claude-code',
+    })
+    expect(created1.handle).toBe('no-gap-1')
+    expect(mapHadCreateAtRelease).toBe(true)
+    await expect(raceMoveCreate).rejects.toThrow(/@no-gap-1/i)
+
+    let raceMoveSync!: Promise<unknown>
+    let mapHadSyncAtRelease = false
+    vi.spyOn(studioInternal0.moves, 'end').mockImplementationOnce((i, c) => {
+      const res = realMovesEnd(i, c)
+      mapHadSyncAtRelease = Boolean(i && studioInternal0.bots.has(i))
+      raceMoveSync = studio.bots.moveIn(
+        {
+          toHostId: 'studio',
+          bot: { ...laptopBot(), id: 'bot-gapsync002', handle: 'no-gap-2' },
+          roleMarkdown: '',
+          avatar: null,
+          memory: [],
+          workspace: [],
+          requests: [],
+        },
+        'laptop',
+      )
+      raceMoveSync.catch(() => {})
+      return res
+    })
+    expect(
+      await studio.bots.syncUpsertPersona(
+        persona({ id: 'bot-syncnew002', name: 'NoGap2', handle: 'no-gap-2' }),
+      ),
+    ).toEqual({ status: 'created' })
+    expect(mapHadSyncAtRelease).toBe(true)
+    await expect(raceMoveSync).rejects.toThrow(/@no-gap-2/i)
+
+    // Verification failure AFTER ROLE.md, workspace, and avatar files are written on disk,
+    // combined with injected restore and directory-removal failures, still leaves no bot.json
+    // for startup loadBots() to activate across restart.
+    const studioBotDir = path.join(studio.dir, 'bots', BOT)
+    const freshId = 'bot-freshfail01'
+    const freshBotDir = path.join(studio.dir, 'bots', freshId)
+    await writeFile(path.join(studioBotDir, 'workspace', 'keep.txt'), 'original')
+    let lockedDir = false
+    vi.spyOn(studioStorage0, 'saveRole').mockImplementationOnce(async (id, md, opts) => {
+      const snap = await realSaveRole0(id, md, opts)
+      await writeFile(path.join(studioBotDir, 'workspace', 'tampered.txt'), 'unexpected')
+      return snap
+    })
+    const realRename = studioStorage0.renamePath.bind(studioStorage0)
+    let renames = 0
+    vi.spyOn(studioStorage0, 'renamePath').mockImplementation(async (from, to) => {
+      if (++renames === 1) return realRename(from, to)
+      throw new Error('Restore rename failed')
+    })
+    const saveSpy = vi.spyOn(studioStorage0, 'saveBotConfig')
+    try {
+      await expect(
+        studio.bots.moveIn(
+          {
+            toHostId: 'studio',
+            bot: { ...laptopBot(), avatar: { kind: 'image', file: 'avatar.svg' } },
+            roleMarkdown: '# Role',
+            avatar: { fileName: 'avatar.svg', data: b64('<svg/>') },
+            workspace: [{ path: 'clean.txt', kind: 'file', data: b64('clean') }],
+            memory: [{ path: 'm.md', kind: 'file', data: b64('mem') }],
+            requests: [],
+          },
+          'laptop',
+        ),
+      ).rejects.toThrow(/verification failed/i)
+      expect(saveSpy).toHaveBeenCalledTimes(0)
+
+      // Inject directory-removal failure after ROLE.md, workspace, and avatar writes for BOTH
+      // a fresh incoming Bot (deleteBotDir rejects) and a relocated stub (read-only botDir).
+      const delSpy = vi
+        .spyOn(studioStorage0, 'deleteBotDir')
+        .mockRejectedValueOnce(new Error('Directory removal failed'))
+      vi.spyOn(studioStorage0, 'saveRole').mockImplementationOnce(async (id, md, opts) => {
+        const snap = await realSaveRole0(id, md, opts)
+        await writeFile(path.join(freshBotDir, 'workspace', 'tampered.txt'), 'unexpected')
+        return snap
+      })
+      await expect(
+        studio.bots.moveIn(
+          {
+            toHostId: 'studio',
+            bot: {
+              ...laptopBot(),
+              id: freshId,
+              handle: 'fresh-fail',
+              avatar: { kind: 'image', file: 'avatar.svg' },
+            },
+            roleMarkdown: '# Fresh Role',
+            avatar: { fileName: 'avatar.svg', data: b64('<svg/>') },
+            workspace: [{ path: 'clean.txt', kind: 'file', data: b64('clean') }],
+            memory: [{ path: 'm.md', kind: 'file', data: b64('mem') }],
+            requests: [],
+          },
+          'laptop',
+        ),
+      ).rejects.toThrow(/verification failed/i)
+      expect(delSpy).toHaveBeenCalledWith(freshId)
+      expect((await stat(path.join(freshBotDir, 'ROLE.md'))).isFile()).toBe(true)
+      expect((await stat(path.join(freshBotDir, 'workspace', 'clean.txt'))).isFile()).toBe(true)
+      expect((await stat(path.join(freshBotDir, 'avatar.svg'))).isFile()).toBe(true)
+      await expect(stat(path.join(freshBotDir, 'bot.json'))).rejects.toThrow()
+
+      vi.spyOn(studioStorage0, 'saveRole').mockImplementationOnce(async (id, md, opts) => {
+        const snap = await realSaveRole0(id, md, opts)
+        await writeFile(path.join(studioBotDir, 'avatar.svg'), '<svg/>')
+        await writeFile(path.join(studioBotDir, 'workspace', 'tampered.txt'), 'unexpected')
+        await chmod(studioBotDir, 0o555)
+        lockedDir = true
+        return snap
+      })
+      await expect(
+        studio.bots.moveIn(
+          {
+            toHostId: 'studio',
+            bot: laptopBot(),
+            roleMarkdown: '# Role',
+            avatar: null,
+            workspace: [],
+            memory: [],
+            requests: [],
+          },
+          'laptop',
+        ),
+      ).rejects.toThrow(/verification failed/i)
+      expect((await stat(path.join(studioBotDir, 'ROLE.md'))).isFile()).toBe(true)
+      await expect(stat(path.join(studioBotDir, 'bot.json'))).rejects.toThrow()
+
+      const reloadedAfterFailedCleanup = await restart(studio, 'laptop')
+      const reloadedIds = (await reloadedAfterFailedCleanup.bots.list()).bots.map((b) => b.id)
+      expect(reloadedIds).not.toContain(BOT)
+      expect(reloadedIds).not.toContain(freshId)
+      studio = reloadedAfterFailedCleanup
+    } finally {
+      if (lockedDir) await chmod(studioBotDir, 0o755).catch(() => {})
+      await rm(studioBotDir, { recursive: true, force: true }).catch(() => {})
+      await rm(freshBotDir, { recursive: true, force: true }).catch(() => {})
+    }
+
+    vi.restoreAllMocks()
+    const terminalReq = {
+      id: 'req-durable-1',
+      botId: BOT,
+      title: 'Durable task',
+      prompt: 'Keep history',
+      source: { kind: 'main' },
+      targetHostId: null,
+      targetHostName: 'laptop',
+      targetPlatform: 'darwin',
+      projectPath: laptop.dir,
+      projectName: 'app',
+      agentId: 'claude-code',
+      model: null,
+      scope: { level: 'write', web: true },
+      worktree: false,
+      sessionId: 'work-durable-1',
+      branch: null,
+      status: 'delivered',
+      summary: 'Done',
+      error: null,
+      dedupKey: null,
+      createdAt: 100,
+      startedAt: 101,
+      endedAt: 102,
+      updatedAt: 102,
+      archivedAt: null,
+    } as unknown as BotRequest
+    const freshReq = {
+      ...terminalReq,
+      id: 'req-durable-2',
+      summary: 'Fresh incoming',
+      updatedAt: 105,
+    } as unknown as BotRequest
+    const laptopInternal = laptop.bots as unknown as {
+      storage: BotStorage
+      requests: Map<string, BotRequest>
+    }
+    laptopInternal.requests.set(terminalReq.id, terminalReq)
+    laptopInternal.requests.set(freshReq.id, freshReq)
+    await laptopInternal.storage.saveRequests([terminalReq, freshReq], [])
+
+    // Rebind storage on the restarted studio manager!
+    // 1. Pre-activation request persistence failure (rejected saveRequests OR stuck RequestStore
+    // when database save returns false) fails before activation and rolls back cleanly.
+    const restartedStorage = (studio.bots as unknown as { storage: BotStorage }).storage
+    const failSaveReq = vi
+      .spyOn(restartedStorage, 'saveRequests')
+      .mockRejectedValueOnce(new Error('Ledger disk fail'))
+    await expect(laptop.bots.moveHome(BOT, 'studio')).rejects.toThrow(/Ledger disk fail/)
+    expect(failSaveReq).toHaveBeenCalledTimes(1)
+    expect(await has(laptop)).toBe(true)
+    expect(await has(studio)).toBe(false)
+
+    const dbFailSpy = vi
+      .spyOn(restartedStorage.records, 'saveRequests')
+      .mockResolvedValueOnce(false)
+    Reflect.set(restartedStorage.requests, 'stuck', true)
+    try {
+      await expect(laptop.bots.moveHome(BOT, 'studio')).rejects.toThrow()
+      expect(dbFailSpy).toHaveBeenCalledTimes(1)
+      expect(await has(laptop)).toBe(true)
+      expect(await has(studio)).toBe(false)
+    } finally {
+      Reflect.set(restartedStorage.requests, 'stuck', false)
+    }
+
+    // If saveBotConfig fails after pre-activation saveRequests succeeded, catch restores any
+    // overlapping row that existed only in destination storage (absent from memory) and deletes
+    // only rows newly inserted by this move attempt.
+    const studioRequestsMap = (studio.bots as unknown as { requests: Map<string, BotRequest> })
+      .requests
+    const priorOverlapReq = {
+      ...terminalReq,
+      summary: 'Prior destination row',
+      updatedAt: 50,
+    } as unknown as BotRequest
+    await restartedStorage.records.saveRequests([priorOverlapReq], [])
+    expect(studioRequestsMap.has(priorOverlapReq.id)).toBe(false)
+
+    const cfgFailSpy = vi
+      .spyOn(restartedStorage, 'saveBotConfig')
+      .mockRejectedValueOnce(new Error('Config disk fail'))
+    await expect(laptop.bots.moveHome(BOT, 'studio')).rejects.toThrow(/Config disk fail/)
+    expect(cfgFailSpy).toHaveBeenCalledTimes(1)
+    expect(await has(laptop)).toBe(true)
+    expect(await has(studio)).toBe(false)
+    expect(studioRequestsMap.has(priorOverlapReq.id)).toBe(false)
+    expect((await restartedStorage.records.allRequests(BOT)) ?? []).toEqual([
+      expect.objectContaining({
+        id: 'req-durable-1',
+        summary: 'Prior destination row',
+        updatedAt: 50,
+      }),
+    ])
+
+    // Seed a relocated stub + pending handoff (with no unfinished requests) on studio so move-back
+    // exercises replacement teardown: enabled local routines are NOT permanently disabled, and the
+    // settled handoff ledger is flushed to disk.
+    await studio.bots.syncUpsertPersona(persona({ forceInstantiate: true, homeClaimedAt: 8_000 }))
+    await studio.bots.syncUpsertPersona(
+      persona({ relocatedTo: { hostId: 'laptop', hostName: 'laptop', at: 8_500 } }),
+    )
+    const studioHandoffs = (
+      studio.bots as unknown as {
+        handoffs: Map<string, Record<string, unknown>>
+      }
+    ).handoffs
+    const pendingHandoff = {
+      id: 'handoff-stub-1',
+      botId: BOT,
+      sourceSessionId: 'caller-stub',
+      entryId: 'entry-stub',
+      prompt: 'Check status',
+      phase: 'waiting_requests',
+      requestIds: [],
+      fromBotId: null,
+      title: 'Check status',
+      chain: [BOT],
+      origin: 'owner',
+      createdAt: 10,
+      updatedAt: 10,
+    }
+    studioHandoffs.set(pendingHandoff.id, pendingHandoff)
+    await restartedStorage.saveHandoffs([pendingHandoff as never])
+    expect((await restartedStorage.loadHandoffs()).map((h) => h.id)).toEqual(['handoff-stub-1'])
+
+    // 2. Fallback-file staging remains durable across an intervening unrelated persistRequests()
+    // while saveBotConfig is pending, even if the post-activation final saveRequests, syncAll,
+    // memoryCount, and emitBotChanged all reject. Also check moveIn's direct return value.
+    const studioChannels = (
+      studio.bots as unknown as { channels: { syncAll: () => Promise<void> } }
+    ).channels
+    const studioDeps = (
+      studio.bots as unknown as {
+        deps: {
+          memoryCount: (id: string) => Promise<number>
+          disableRoutines?: (id: string) => Promise<void>
+          sessions: { pendingTargetAsks?: (id: string) => never }
+        }
+      }
+    ).deps
+    const disableRoutinesSpy = vi.fn().mockResolvedValue(undefined)
+    studioDeps.disableRoutines = disableRoutinesSpy
+    failSaveReq.mockRestore()
+    dbFailSpy.mockRestore()
+    cfgFailSpy.mockRestore()
+
+    const fallbackDbSpy = vi
+      .spyOn(restartedStorage.records, 'saveRequests')
+      .mockResolvedValue(false)
+    const realSaveReq = restartedStorage.saveRequests.bind(restartedStorage)
+    let saveReqCalls = 0
+    const postSaveReqSpy = vi
+      .spyOn(restartedStorage, 'saveRequests')
+      .mockImplementation(async (reqs, removed) => {
+        // Call 1: pre-activation staging; Call 2: intervening fallback save during saveBotConfig;
+        // Call 3: post-activation final persistRequests (fails transiently).
+        if (++saveReqCalls === 3) throw new Error('Ledger transient')
+        return realSaveReq(reqs, removed)
+      })
+    const realSaveBotCfg = restartedStorage.saveBotConfig.bind(restartedStorage)
+    const studioPersistRequests = (
+      studio.bots as unknown as { persistRequests: () => Promise<void> }
+    ).persistRequests.bind(studio.bots)
+    vi.spyOn(restartedStorage, 'saveBotConfig').mockImplementationOnce(async (cfg, maxChats) => {
+      await studioPersistRequests()
+      return realSaveBotCfg(cfg, maxChats)
+    })
+    const syncAllSpy = vi
+      .spyOn(studioChannels, 'syncAll')
+      .mockRejectedValueOnce(new Error('Channel transient'))
+    const memSpy = vi
+      .spyOn(studioDeps, 'memoryCount')
+      .mockRejectedValueOnce(new Error('Memory transient'))
+    const asksSpy = vi.fn((): never => {
+      throw new Error('Persistent toView failure outside readMemoryCount')
+    })
+    studioDeps.sessions.pendingTargetAsks = asksSpy
+    const emitSpy = vi.spyOn(
+      studio.bots as unknown as { emitBotChanged: (b: Bot) => Promise<unknown> },
+      'emitBotChanged',
+    )
+    const moveInSpy = vi.spyOn(studio.bots, 'moveIn')
+
+    await laptop.bots.moveHome(BOT, 'studio')
+    expect(fallbackDbSpy).toHaveBeenCalled()
+    expect(postSaveReqSpy).toHaveBeenCalledTimes(3)
+    expect(disableRoutinesSpy).toHaveBeenCalledTimes(0)
+    expect((await restartedStorage.loadHandoffs()).map((h) => h.id)).toEqual([])
+    expect(syncAllSpy).toHaveBeenCalledTimes(1)
+    expect(emitSpy).toHaveBeenCalledTimes(2)
+    expect(memSpy).toHaveBeenCalledTimes(2)
+    expect(asksSpy).toHaveBeenCalledTimes(1)
+    expect(await has(laptop)).toBe(false)
+
+    const moveInRes = await moveInSpy.mock.results[0]!.value
+    expect(typeof moveInRes.memoryCount).toBe('number')
+    expect(typeof moveInRes.roleHash).toBe('string')
+    expect(typeof moveInRes.status).toBe('string')
+    expect(Array.isArray(moveInRes.ownTools)).toBe(true)
+
+    delete studioDeps.sessions.pendingTargetAsks
+    memSpy.mockRestore()
+    const activeView = await studio.bots.get(BOT)
+    expect(typeof activeView.memoryCount).toBe('number')
+    expect(typeof activeView.roleHash).toBe('string')
+    expect(typeof activeView.status).toBe('string')
+    expect(Array.isArray(activeView.ownTools)).toBe(true)
+    expect(activeView.relocatedTo).toBeUndefined()
+
+    fallbackDbSpy.mockRestore()
+    studio = await restart(studio, 'laptop')
+    const afterRestartStorage = (studio.bots as unknown as { storage: BotStorage }).storage
+    const afterRestartIds = ((await afterRestartStorage.records.allRequests(BOT)) ?? []).map(
+      (r) => r.id,
+    )
+    expect(afterRestartIds).toContain('req-durable-1')
+    expect(afterRestartIds).toContain('req-durable-2')
+    expect(await afterRestartStorage.loadHandoffs()).toEqual([])
   })
 })

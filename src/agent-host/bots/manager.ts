@@ -1233,7 +1233,7 @@ export class BotManager {
       writeBot: (botId, write) => this.writeBot(botId, write),
       refreshRole: (botId, options) => this.refreshRole(botId, options),
       openChatSessions: (bot) => this.openChatSessions(bot),
-      emitBotChanged: (bot, options) => this.emitBotChanged(bot, options),
+      emitBotChanged: (b, o) => this.emitBotChanged(b, o).catch(() => this.moves.v(this, b)),
       persistRequests: () => this.persistRequests(),
       persistBot: (botId) => this.persistBot(botId),
       syncChatArchived: (sessionId) => this.syncChatArchivedFromSession(sessionId),
@@ -1995,12 +1995,12 @@ export class BotManager {
 
   private writeBot(botId: string, write: () => Promise<void>): Promise<void> {
     const prev = this.botWrites.get(botId) ?? Promise.resolve()
-    if (this.disposed) return prev.catch(() => {})
+    if (this.moves.at(botId, 4) || this.disposed) return this.moves.w(botId, write, prev)!
     const next = prev.then(write, write)
     this.botWrites.set(botId, next)
     void next
       .finally(() => {
-        if (this.botWrites.get(botId) === next) this.botWrites.delete(botId)
+        if (this.botWrites.get(botId) === next) this.moves.end(botId, this.botWrites.delete(botId))
         // A lower level, a lost grant or a switched agent holds for webhook sessions at once.
         return this.webhookSessions.settingsChanged(botId)
       })
@@ -4731,7 +4731,7 @@ export class BotManager {
 
   private async writeRequestsToStorage(): Promise<void> {
     const { removed } = this.requests
-    if (!(await this.storage.saveRequests([...this.requests.values()], removed))) return
+    if (!(await this.storage.saveRequests([...this.moves.r().values()], removed))) return
     this.requests.removalsSaved(removed)
     const canGo = (request: BotRequest) =>
       this.storage.records.isRequestSaved(request) && !this.goesOn(request)
@@ -4910,7 +4910,7 @@ export class BotManager {
         invalidParams('Bot handle must start with a letter or digit and use a-z, 0-9, -, _.'),
       )
     }
-    if (this.findByHandle(handle)) {
+    if (this.moves.hasHandle(handle)) {
       throw handleTaken(handle)
     }
     assertBotAgentUsable(draft.agentId, this.deps.agents(), this.deps.settings())
@@ -4973,11 +4973,12 @@ export class BotManager {
   /** Saves a new Bot and tells the clients of it. */
   private async add(bot: Bot, roleMarkdown: string): Promise<BotView> {
     const createdRole: { snapshot: BotRoleSnapshot | null } = { snapshot: null }
+    this.moves.hasHandle(bot.handle.trim().toLowerCase(), bot.id, 1)
     await this.writeBot(bot.id, async () => {
       await this.storage.saveBotConfig(bot)
       createdRole.snapshot = await this.storage.saveRole(bot.id, roleMarkdown)
+      this.bots.set(bot.id, bot)
     })
-    this.bots.set(bot.id, bot)
     if (createdRole.snapshot) this.roles.set(bot.id, createdRole.snapshot)
     await this.channels.syncAll()
     this.deps.log('info', `Bot created: ${bot.id} (@${bot.handle}, agent=${bot.agentId})`)
@@ -5004,6 +5005,7 @@ export class BotManager {
   }
 
   private validChanges(current: Bot, changes: BotChanges): { grants: BotGrant[] | null } {
+    if (this.moves.at(current.id)) throw new HostError('conflict', `Bot ${current.id} is busy`)
     assertKeepsAccount(current, changes)
     if (changes.name !== undefined) {
       const name = changes.name.trim()
@@ -5019,8 +5021,7 @@ export class BotManager {
       if (!isBotHandle(handle)) {
         throw botChangeError('invalid_handle', invalidParams('Invalid Bot handle.'))
       }
-      const existing = this.findByHandle(handle)
-      if (existing && existing.id !== current.id) throw handleTaken(handle)
+      if (this.moves.hasHandle(handle, current.id)) throw handleTaken(handle)
     }
     if (changes.avatar !== undefined && !normalizeBotAvatar(changes.avatar)) {
       throw invalidParams('Invalid Bot avatar.')
@@ -5058,6 +5059,7 @@ export class BotManager {
     const initial = this.bots.get(botId)
     if (!initial) throw botChangeError('not_found', notFound(`Bot ${botId} not found`))
     this.validChanges(initial, changes)
+    if (changes.handle) this.moves.hasHandle(changes.handle.trim().toLowerCase(), botId, 1)
 
     const requestedRole =
       changes.roleMarkdown !== undefined ? changes.roleMarkdown.slice(0, BOT_ROLE_CHARS) : undefined
@@ -5341,6 +5343,7 @@ export class BotManager {
         warning: `Skipped synced Bot persona with invalid id: ${String(item?.id)}`,
       }
     }
+    if (this.moves.at(item.id)) return { status: 'skipped' }
     const name = typeof item.name === 'string' ? cutText(item.name.trim(), BOT_NAME_CHARS) : ''
     if (!name || !isAgentId(item.agentId)) {
       return {
@@ -5362,7 +5365,6 @@ export class BotManager {
       BOT_ROLE_CHARS,
     )
     const limits = normalizeBotLimits(item.limits)
-    const resolvedHandle = this.resolveUniqueSyncHandle(item.handle, name, item.id)
     const now = this.now()
     const current = this.bots.get(item.id)
     const incomingRelocation =
@@ -5375,7 +5377,7 @@ export class BotManager {
       let savedRelocated: Bot | null = null
       await this.writeBot(current.id, async () => {
         const latest = this.bots.get(current.id)
-        if (!latest) return
+        if (!latest || this.moves.skip(latest, incomingRelocation.at - 1)) return
         const next: Bot = {
           ...latest,
           paused: true,
@@ -5398,6 +5400,7 @@ export class BotManager {
       normalizedAvatar,
       current,
     )
+    const resolvedHandle = this.resolveUniqueSyncHandle(item.handle, name, item.id)
 
     if (current) {
       const syncOutcome: {
@@ -5408,7 +5411,7 @@ export class BotManager {
       } = { before: current, saved: null, roleChanged: false }
       await this.writeBot(current.id, async () => {
         const latest = this.bots.get(current.id)
-        if (!latest) return
+        if (!latest || this.moves.skip(latest, current.homeClaimedAt, item.homeClaimedAt)) return
         syncOutcome.before = latest
         // Security boundary: preserve local channels, webhooks, grants (hostId), chats and sessions.
         const next: Bot = {
@@ -5608,10 +5611,12 @@ export class BotManager {
     }
     const syncedRole: { snapshot: BotRoleSnapshot | null } = { snapshot: null }
     await this.writeBot(created.id, async () => {
+      if (this.bots.has(created.id) || this.moves.at(created.id)) return
       await this.storage.saveBotConfig(created)
       syncedRole.snapshot = await this.storage.saveRole(created.id, roleMarkdown)
+      this.bots.set(created.id, created)
     })
-    this.bots.set(created.id, created)
+    if (this.bots.get(created.id) !== created) return { status: 'skipped' }
     if (syncedRole.snapshot) this.roles.set(created.id, syncedRole.snapshot)
     await this.moves.bringBack(created.id)
     await this.emitBotChanged(this.bots.get(created.id) ?? created)
@@ -5655,8 +5660,7 @@ export class BotManager {
     const baseCandidate = (rawHandle?.trim() || slugifyBotHandle(name)).toLowerCase()
     const base = isBotHandle(baseCandidate) ? baseCandidate : slugifyBotHandle(name) || 'bot'
     const takenByOther = (candidate: string): boolean => {
-      const existing = this.findByHandle(candidate)
-      return existing !== null && existing.id !== selfId
+      return this.moves.hasHandle(candidate, selfId, 1)
     }
     if (!takenByOther(base)) return base
     for (let n = 2; n < 1000; n++) {
@@ -5674,12 +5678,13 @@ export class BotManager {
       | { kind: 'moved'; hostId: string; keepFiles?: boolean },
   ): Promise<void> {
     await this.load()
+    using held = mode.kind ? this.moves.go(botId) : null
     const initialBot = this.bots.get(botId)
     if (!initialBot) throw notFound(`Bot ${botId} not found`)
 
     // Disable bound Routines first for both deleted and moved Bots so no scheduled timer or
     // queued run can fire while sessions, channels, and files are being torn down on this host.
-    await this.deps.disableRoutines?.(botId).catch((error: unknown) => {
+    await (held && this.deps.disableRoutines?.(botId))?.catch((error: unknown) => {
       const verb = mode.kind === 'moved' ? 'moved' : 'deleted'
       this.deps.log(
         'warn',
@@ -5716,7 +5721,7 @@ export class BotManager {
       } else if (mode.keepSessions) {
         await this.stopOpenWork(botId)
         await this.releaseSessions(bot)
-      } else {
+      } else if (held) {
         const deletedLocal = new Set<string>(
           (await this.deps.sessions.deleteBotSessions?.(botId).catch(() => [])) ?? [],
         )
@@ -5782,7 +5787,7 @@ export class BotManager {
     }
     let releasedStartupSlot = false
     for (const [reqId, req] of this.requests.entries()) {
-      if (req.botId === botId) {
+      if (held && req.botId === botId) {
         if (req.sessionId) this.clearTrackedWorkPermissionsSync(req.sessionId, 'cancelled')
         if (this.startupAutoResuming.delete(reqId)) releasedStartupSlot = true
         const clock = this.clocks.get(reqId)
@@ -5810,6 +5815,7 @@ export class BotManager {
     }
     this.webhookCalls.removeBot(botId)
     this.chatViews.forget(botId)
+    if (!held) return void (botHandoffs[0] && (await this.persistHandoffs().catch(() => {})))
     const previousShown = new Set<string>()
     for (const [portId, shownId] of this.shownBots.entries()) {
       if (shownId === botId) {
@@ -5825,7 +5831,7 @@ export class BotManager {
     await this.botWrites.get(botId)?.catch(() => {})
     await this.channels.removeBot(botId)
     const memoryDir = mode.kind === 'delete' ? (this.deps.memoryDir?.(botId) ?? null) : null
-    await Promise.all([
+    await ((p: unknown[]) => Promise.allSettled(p).then(() => Promise.all(p)))([
       mode.kind === 'moved' && mode.keepFiles
         ? this.storage.retireBotKeepFiles(botId)
         : this.storage.deleteBotDir(botId),
@@ -8067,6 +8073,7 @@ export class BotManager {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
+    if (this.moves.at(botId)) throw new HostError('conflict', `Bot ${botId} is busy`)
     if (bot.external) return this.external.newChat(bot)
     const empty = botChats(bot).find(
       (chat) => chat.kind === 'user' && !chat.archived && chat.sessionId === null,
@@ -8092,6 +8099,7 @@ export class BotManager {
   }
 
   private chatOf(bot: Bot, chatId: string): BotChat {
+    if (this.moves.at(bot.id)) throw new HostError('conflict', `Bot ${bot.id} is busy`)
     const chat = botChats(bot).find((item) => item.id === chatId)
     if (!chat) throw notFound(`Chat ${chatId} of Bot ${bot.id} not found`)
     return chat
