@@ -721,6 +721,52 @@ it("lowers the session again for other work's message when a raise comes in betw
   )
 })
 
+it.each([
+  { way: 'sent', granted: true },
+  { way: 'sent', granted: false },
+  { way: 'resumed', granted: true },
+])(
+  "fails the user's message during a raise that came as other work's was set up ($way, raised: $granted)",
+  async ({ way, granted }) => {
+    const h = await startHost({ raiseWaitMs: 100 })
+    const work = await h.deliver('full', 'auto')
+    h.liveOf(work.id).record.bot!.visibility = 'project'
+    let lower: (() => void) | undefined
+    h.hooks.beforeMode = () => new Promise<void>((resolve) => (lower = resolve))
+    await h.sessions.sendFromBot(work.id, 'Meanwhile', fromReader(work.bot.id))
+    await vi.waitFor(() => expect(lower).toBeDefined())
+    let take: (() => void) | undefined
+    h.hooks.beforeMode = () => new Promise<void>((resolve) => (take = resolve))
+    if (!granted) h.hooks.beforeRaise = () => h.bots.update(work.bot.id, { grants: [] })
+    const asked = work.change({ mode: 'full-access' })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    lower!()
+    await vi.waitFor(() => expect(take).toBeDefined())
+    expect(h.liveOf(work.id).record.botTurnRestore).toMatchObject({ value: 'auto' })
+
+    if (way === 'resumed') await h.sessions.resumeQueue(work.id)
+    await h.sessions.queue(work.id, [{ type: 'text', text: 'Too early' }])
+    await vi.waitFor(() => expect(h.sessions.summary(work.id).error).toContain('still changing'))
+
+    h.hooks.beforeMode = undefined
+    take!()
+    expect((await asked).isError).toBe(granted ? undefined : true)
+    await vi.waitFor(() =>
+      expect(h.seen.find((item) => item.text.includes('Meanwhile'))).toMatchObject({
+        mode: 'default',
+      }),
+    )
+    // The mode from before the raise does not come back over it.
+    await vi.waitFor(async () =>
+      expect(await h.sessions.toolMode(work.id)).toMatchObject({
+        id: granted ? 'bypassPermissions' : 'default',
+      }),
+    )
+    expect(await work.level()).toBe(granted ? 'full' : 'commands')
+    expect(h.seen.some((item) => item.text.includes('Too early'))).toBe(false)
+  },
+)
+
 it('holds a message back while the agent is still taking the mode of a raise', async () => {
   const h = await startHost()
   const work = await h.deliver('full', 'plan')

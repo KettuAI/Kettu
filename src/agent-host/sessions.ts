@@ -25608,6 +25608,8 @@ export class SessionManager {
     const restore = live.record.botTurnRestore
     // Another Bot turn is being set up or runs: its own end puts the mode back.
     if (!restore || live.botTurn || live.outsideTurn || live.deliveringInterSession) return
+    // Nor during a raise, which settles the mode itself: a message would wait here without end.
+    if (this.botLevels.isHeldForRaise(live)) return
     const forget = () => {
       this.showNextMode(live, restore.optionId, null)
       if (live.record.botTurnRestore !== restore) return
