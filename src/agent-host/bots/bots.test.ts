@@ -1149,6 +1149,277 @@ describe('BotManager & BotTools', () => {
     })
   })
 
+  it('broadcasts bot.removed even when Windows keeps the Bot folder locked (#13689)', async () => {
+    const bot = await manager.create({ name: 'Locked', handle: 'locked', agentId: 'codex' })
+    const busy = Object.assign(new Error('EBUSY: resource busy or locked, rmdir'), {
+      code: 'EBUSY',
+    })
+    const spy = vi.spyOn(BotStorage.prototype, 'removeBotDirTree').mockRejectedValue(busy)
+    try {
+      await manager.delete(bot.id)
+    } finally {
+      spy.mockRestore()
+    }
+    expect(events).toContainEqual({ type: 'bot.removed', botId: bot.id })
+    // No reloadable identity is left behind, so a restart cannot resurrect the ghost Bot.
+    await expect(readFile(path.join(tmpDir, 'bots', bot.id, 'bot.json'), 'utf8')).rejects.toThrow()
+  })
+
+  it('keeps a Bot retryable when retirement fails, without broadcasting (#13689)', async () => {
+    const bot = await manager.create({ name: 'Fail', handle: 'failretire', agentId: 'codex' })
+    const spy = vi
+      .spyOn(BotStorage.prototype, 'retireBot')
+      .mockRejectedValueOnce(new Error('disk full'))
+    try {
+      await expect(manager.delete(bot.id)).rejects.toThrow(/disk full/)
+      // Nothing destructive happened: identity still on disk, no removal broadcast.
+      await expect(
+        readFile(path.join(tmpDir, 'bots', bot.id, 'bot.json'), 'utf8'),
+      ).resolves.toBeTruthy()
+      expect(events).not.toContainEqual({ type: 'bot.removed', botId: bot.id })
+      // A second delete completes normally once retirement can succeed.
+      await manager.delete(bot.id)
+      expect(events).toContainEqual({ type: 'bot.removed', botId: bot.id })
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('emits bot.removed once for concurrent deletes of the same Bot (#13689)', async () => {
+    const bot = await manager.create({ name: 'Twice', handle: 'twice', agentId: 'codex' })
+    await Promise.all([manager.delete(bot.id), manager.delete(bot.id)])
+    expect(events.filter((e) => e.type === 'bot.removed' && e.botId === bot.id)).toHaveLength(1)
+  })
+  it('drains pending writes before retirement and queues same-ID writes behind cleanup (#13689)', async () => {
+    const bot = await manager.create({ name: 'Race', handle: 'race', agentId: 'codex' })
+    const order: string[] = []
+    const queue = manager as unknown as {
+      writeBot: (id: string, write: () => Promise<void>) => Promise<void>
+    }
+    const realRetire = BotStorage.prototype.retireBot
+    const realCleanup = BotStorage.prototype.cleanupBotDir
+    let late: Promise<void> = Promise.resolve()
+    const retireSpy = vi
+      .spyOn(BotStorage.prototype, 'retireBot')
+      .mockImplementation(async function (this: BotStorage, id: string) {
+        order.push('retire')
+        // A same-ID sync lands during retirement; it must queue behind cleanup, not interleave.
+        late = queue.writeBot(id, async () => {
+          order.push('late-write')
+          await this.saveBotConfig(bot)
+        })
+        return realRetire.call(this, id)
+      })
+    const cleanupSpy = vi
+      .spyOn(BotStorage.prototype, 'cleanupBotDir')
+      .mockImplementation(async function (
+        this: BotStorage,
+        id: string,
+        options?: { retryDelaysMs?: readonly number[] },
+      ) {
+        order.push('cleanup')
+        return realCleanup.call(this, id, options)
+      })
+    const pending = queue.writeBot(bot.id, async () => {
+      order.push('pending-write')
+    })
+    try {
+      await manager.delete(bot.id)
+      await pending
+      await late
+    } finally {
+      retireSpy.mockRestore()
+      cleanupSpy.mockRestore()
+    }
+    expect(order.slice(0, 3)).toEqual(['pending-write', 'retire', 'cleanup'])
+    expect(order.indexOf('late-write')).toBeGreaterThan(order.indexOf('cleanup'))
+    // The resynced folder written after cleanup must survive: cleanup never touches it.
+    await expect(
+      readFile(path.join(tmpDir, 'bots', bot.id, 'bot.json'), 'utf8'),
+    ).resolves.toBeTruthy()
+  })
+
+  it('retires the source folder for a verified move without keepFiles (#13689)', async () => {
+    const bot = await manager.create({ name: 'Mover', handle: 'mover', agentId: 'codex' })
+    const record = manager as unknown as {
+      removeBotRecord: (
+        id: string,
+        mode: { kind: 'moved'; hostId: string; keepFiles?: boolean },
+      ) => Promise<void>
+    }
+    await record.removeBotRecord(bot.id, { kind: 'moved', hostId: 'host-linux', keepFiles: false })
+    expect(events).toContainEqual({ type: 'bot.removed', botId: bot.id })
+    await expect(readFile(path.join(tmpDir, 'bots', bot.id, 'bot.json'), 'utf8')).rejects.toThrow()
+  })
+  it('rejects updates queued behind the deletion instead of resurrecting the Bot (#13689)', async () => {
+    const bot = await manager.create({ name: 'Stale', handle: 'stale', agentId: 'codex' })
+    const realRetire = BotStorage.prototype.retireBot
+    let late: Promise<unknown> = Promise.resolve()
+    const spy = vi.spyOn(BotStorage.prototype, 'retireBot').mockImplementation(async function (
+      this: BotStorage,
+      id: string,
+    ) {
+      late = manager.update(id, { name: 'Too late' }).catch((e: unknown) => e)
+      return realRetire.call(this, id)
+    })
+    try {
+      await manager.delete(bot.id)
+      expect(await late).toBeInstanceOf(Error)
+      expect(manager.toolFields(bot.id)).toBeUndefined()
+      await expect(
+        readFile(path.join(tmpDir, 'bots', bot.id, 'bot.json'), 'utf8'),
+      ).rejects.toThrow()
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('publishes bot.removed before a same-ID resync can recreate the Bot (#13689)', async () => {
+    const bot = await manager.create({ name: 'Sync', handle: 'syncrace', agentId: 'codex' })
+    const realCleanup = BotStorage.prototype.cleanupBotDir
+    let late: Promise<unknown> = Promise.resolve()
+    const spy = vi.spyOn(BotStorage.prototype, 'cleanupBotDir').mockImplementation(async function (
+      this: BotStorage,
+      id: string,
+    ) {
+      // Memory is already invalidated here, so the sync takes the create branch.
+      late = manager.syncUpsertPersona({
+        kind: 'bot_persona',
+        id,
+        name: 'Resynced',
+        handle: 'syncrace',
+        description: '',
+        avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+        agentId: 'codex',
+        model: null,
+        effort: null,
+        roleMarkdown: '',
+        limits: DEFAULT_BOT_LIMITS,
+      })
+      return realCleanup.call(this, id)
+    })
+    try {
+      await manager.delete(bot.id)
+      await late
+    } finally {
+      spy.mockRestore()
+    }
+    const removedAt = events.findIndex((e) => e.type === 'bot.removed' && e.botId === bot.id)
+    const changedAt = events.findIndex((e, i) => i > removedAt && e.type === 'bot.changed')
+    expect(removedAt).toBeGreaterThanOrEqual(0)
+    expect(changedAt).toBeGreaterThan(removedAt)
+    expect(manager.toolFields(bot.id)).toBeDefined()
+  })
+
+  it('rejects deletion when shutdown begins during session teardown (#13689)', async () => {
+    const bot = await manager.create({ name: 'Mid', handle: 'midshutdown', agentId: 'codex' })
+    const flag = manager as unknown as { disposed: boolean }
+    const spy = vi.spyOn(sessions.bridge, 'releaseBotSessions').mockImplementation(async () => {
+      flag.disposed = true
+      return []
+    })
+    try {
+      await expect(manager.delete(bot.id)).rejects.toThrow(/disposed/)
+      expect(events).not.toContainEqual({ type: 'bot.removed', botId: bot.id })
+      expect(manager.toolFields(bot.id)).toBeDefined()
+      await expect(
+        readFile(path.join(tmpDir, 'bots', bot.id, 'bot.json'), 'utf8'),
+      ).resolves.toBeTruthy()
+    } finally {
+      spy.mockRestore()
+      flag.disposed = false
+    }
+  })
+
+  it('lets a same-ID resync finish only after the whole deletion, keeping its new data (#13689)', async () => {
+    const bot = await manager.create({ name: 'Own', handle: 'ownrace', agentId: 'codex' })
+    const group = await manager.groups.create('G', [bot.id])
+    const realCleanup = BotStorage.prototype.cleanupBotDir
+    let late: Promise<unknown> = Promise.resolve()
+    const settled: string[] = []
+    const spy = vi.spyOn(BotStorage.prototype, 'cleanupBotDir').mockImplementation(async function (
+      this: BotStorage,
+      id: string,
+    ) {
+      late = manager
+        .syncUpsertPersona({
+          kind: 'bot_persona',
+          id,
+          name: 'Replacement',
+          handle: 'ownrace',
+          description: '',
+          avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+          agentId: 'codex',
+          model: null,
+          effort: null,
+          roleMarkdown: '',
+          limits: DEFAULT_BOT_LIMITS,
+        })
+        .then(() => settled.push('sync-end'))
+      return realCleanup.call(this, id)
+    })
+    const deletion = manager.delete(bot.id).then(() => settled.push('delete-end'))
+    try {
+      await deletion
+      await late
+    } finally {
+      spy.mockRestore()
+    }
+    expect(settled).toEqual(['delete-end', 'sync-end'])
+    await manager.groups.assign(bot.id, group.id)
+    expect(JSON.stringify(await manager.groups.list())).toContain(bot.id)
+    expect(manager.toolFields(bot.id)).toBeDefined()
+  })
+
+  it('serializes a concurrent move and delete without losing the Bot twice (#13689)', async () => {
+    const bot = await manager.create({ name: 'Both', handle: 'bothops', agentId: 'codex' })
+    remoteTargets[0]!.online = true
+    const outcomes = await Promise.allSettled([
+      manager.moveHome(bot.id, 'host-linux'),
+      manager.delete(bot.id),
+    ])
+    expect(outcomes.some((o) => o.status === 'fulfilled')).toBe(true)
+    expect(manager.toolFields(bot.id)).toBeUndefined()
+    expect(events.filter((e) => e.type === 'bot.removed' && e.botId === bot.id)).toHaveLength(1)
+  })
+
+  it('rejects a second move to another computer instead of reporting false success (#13689)', async () => {
+    const bot = await manager.create({ name: 'Two', handle: 'twomoves', agentId: 'codex' })
+    remoteTargets[0]!.online = true
+    remoteTargets.push({ ...remoteTargets[0]!, hostId: 'host-mac', name: 'Mac' })
+    const outcomes = await Promise.allSettled([
+      manager.moveHome(bot.id, 'host-linux'),
+      manager.moveHome(bot.id, 'host-mac'),
+    ])
+    expect(outcomes.filter((o) => o.status === 'rejected')).toHaveLength(1)
+  })
+
+  it('rejects an incoming move while the destination is shutting down (#13689)', async () => {
+    const bot = await manager.create({ name: 'In', handle: 'inshutdown', agentId: 'codex' })
+    const flag = manager as unknown as { disposed: boolean }
+    flag.disposed = true
+    try {
+      await expect(manager.moveIn({ bot } as never, 'host-linux')).rejects.toThrow(/disposed/)
+    } finally {
+      flag.disposed = false
+    }
+  })
+
+  it('rejects deletion after shutdown instead of broadcasting an unretired removal (#13689)', async () => {
+    const bot = await manager.create({ name: 'Shut', handle: 'shutdown', agentId: 'codex' })
+    const flag = manager as unknown as { disposed: boolean }
+    flag.disposed = true
+    try {
+      await expect(manager.delete(bot.id)).rejects.toThrow(/disposed/)
+      expect(events).not.toContainEqual({ type: 'bot.removed', botId: bot.id })
+      await expect(
+        readFile(path.join(tmpDir, 'bots', bot.id, 'bot.json'), 'utf8'),
+      ).resolves.toBeTruthy()
+    } finally {
+      flag.disposed = false
+    }
+  })
+
   it('exports a Bot with its chats, memory and space, then deletes its memory and turns off its Routines', async () => {
     const isolatedDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-export-'))
     const memoryRoot = path.join(isolatedDir, 'memory')

@@ -296,6 +296,7 @@ import {
 import { DeliveryTriage } from './delivery-triage'
 import {
   BOT_ID_RE,
+  BotDirCleanupError,
   BotRoleConflictError,
   BotStorage,
   MAX_HANDOFF_HISTORY,
@@ -651,6 +652,8 @@ export class BotManager {
   private readonly shownChats = new Map<string, string>()
   /** Serializes per-Bot atomic writes to `bot.json` to prevent concurrent `.tmp` races. */
   private readonly botWrites = new Map<string, Promise<void>>()
+  private readonly botLeaves = new Map<string, { key: string; promise: Promise<void> }>()
+  private readonly incoming = new Set<string>()
   readonly ownTools: BotOwnTools
   /** 按 Bot ID 缓存记忆条数及并发单飞请求，避免每次 `toView()` / `bots.list` 同步扫盘读取 `.md` 文件。 */
   private readonly memoryCountCache = new Map<string, number>()
@@ -1995,7 +1998,7 @@ export class BotManager {
 
   private writeBot(botId: string, write: () => Promise<void>): Promise<void> {
     const prev = this.botWrites.get(botId) ?? Promise.resolve()
-    if (this.disposed) return prev.catch(() => {})
+    if (this.disposed && !this.incoming.has(botId)) return prev.catch(() => {})
     const next = prev.then(write, write)
     this.botWrites.set(botId, next)
     void next
@@ -5286,7 +5289,22 @@ export class BotManager {
    * unless `keepSessions` is false; work in its own space goes with it.
    */
   async delete(botId: string, keepSessions = true): Promise<void> {
-    await this.removeBotRecord(botId, { kind: 'delete', keepSessions })
+    return this.leave(botId, `delete:${keepSessions}`, () =>
+      this.removeBotRecord(botId, { kind: 'delete', keepSessions }),
+    )
+  }
+
+  private leave(botId: string, key: string, run: () => Promise<void>): Promise<void> {
+    const prev = this.botLeaves.get(botId)
+    if (key !== 'move' && prev?.key === key) return prev.promise
+    const promise = (prev?.promise.catch(() => {}) ?? Promise.resolve()).then(run)
+    void promise
+      .catch(() => {})
+      .finally(() => {
+        if (this.botLeaves.get(botId)?.promise === promise) this.botLeaves.delete(botId)
+      })
+    this.botLeaves.set(botId, { key, promise })
+    return promise
   }
 
   /** What a Bot brings to its sessions, read as they start; undefined for one not of this host. */
@@ -5335,6 +5353,9 @@ export class BotManager {
     item: HostSyncBotPersonaItem,
   ): Promise<{ status: 'created' | 'updated' | 'skipped'; warning?: string }> {
     await this.load()
+    const inflightDelete = this.botLeaves.get(item.id)?.promise
+    if (inflightDelete) await inflightDelete.catch(() => {})
+    if (this.disposed) return { status: 'skipped', warning: 'Bot host is disposed' }
     if (typeof item.id !== 'string' || !BOT_ID_RE.test(item.id)) {
       return {
         status: 'skipped',
@@ -5611,8 +5632,11 @@ export class BotManager {
       await this.storage.saveBotConfig(created)
       syncedRole.snapshot = await this.storage.saveRole(created.id, roleMarkdown)
     })
+    if (this.disposed) return { status: 'skipped', warning: 'Bot host is disposed' }
     this.bots.set(created.id, created)
     if (syncedRole.snapshot) this.roles.set(created.id, syncedRole.snapshot)
+    const inflightLeave = this.botLeaves.get(created.id)?.promise
+    if (inflightLeave) await inflightLeave.catch(() => {})
     await this.moves.bringBack(created.id)
     await this.emitBotChanged(this.bots.get(created.id) ?? created)
     return { status: 'created' }
@@ -5688,6 +5712,7 @@ export class BotManager {
     })
     const bot = this.bots.get(botId)
     if (!bot) return
+    if (this.disposed) throw new Error('Bot host is disposed')
 
     this.invalidateMainSessionOpening(botId)
     await this.deps.sessions.dropPreparedForBot?.(botId).catch(() => {})
@@ -5739,6 +5764,21 @@ export class BotManager {
       for (const sid of retiringSessionIds) this.retiringMainSessions.delete(sid)
       this.removing.delete(botId)
     }
+    if (this.disposed) throw new Error('Bot host is disposed')
+    await this.writeBot(botId, async () => {
+      if (this.disposed) throw new Error('Bot host is disposed')
+      const keepFiles = mode.kind === 'moved' && mode.keepFiles
+      await (keepFiles ? this.storage.retireBotKeepFiles(botId) : this.storage.retireBot(botId))
+      this.bots.delete(botId)
+      if (!keepFiles) {
+        await this.storage.cleanupBotDir(botId).catch((error: unknown) => {
+          if (!(error instanceof BotDirCleanupError)) throw error
+          this.deps.log('warn', `Could not fully clean up Bot ${botId} folder: ${String(error)}`)
+        })
+      }
+      await this.external.removed(bot)
+      this.deps.emit({ type: 'bot.removed', botId })
+    })
     const timer = this.reportTimers.get(botId)
     if (timer) {
       clearTimeout(timer)
@@ -5800,7 +5840,6 @@ export class BotManager {
         this.requests.delete(reqId)
       }
     }
-    this.bots.delete(botId)
     this.roles.delete(botId)
     // What it had handed on goes on with the other Bots.
     await this.workLevels.lowerRunning()
@@ -5826,15 +5865,10 @@ export class BotManager {
     await this.channels.removeBot(botId)
     const memoryDir = mode.kind === 'delete' ? (this.deps.memoryDir?.(botId) ?? null) : null
     await Promise.all([
-      mode.kind === 'moved' && mode.keepFiles
-        ? this.storage.retireBotKeepFiles(botId)
-        : this.storage.deleteBotDir(botId),
       memoryDir ? rm(memoryDir, { recursive: true, force: true }) : null,
       this.persistRequests(),
       this.persistHandoffs(),
     ])
-    await this.external.removed(bot)
-    this.deps.emit({ type: 'bot.removed', botId })
     await this.ownTools.removed(bot, mode.kind === 'delete')
     await this.groups.forget(botId).catch((error: unknown) => {
       this.deps.log('warn', `Could not take Bot ${botId} out of its group: ${String(error)}`)
@@ -5915,7 +5949,7 @@ export class BotManager {
    * sessions stay owned by the Bot with their home host updated.
    */
   moveHome(botId: string, hostId: string): Promise<void> {
-    return this.moves.moveHome(botId, hostId)
+    return this.leave(botId, 'move', () => this.moves.moveHome(botId, hostId))
   }
 
   /**
@@ -5923,7 +5957,12 @@ export class BotManager {
    * its own becomes that computer, and what named this one becomes this computer's own.
    */
   moveIn(bundle: BotMoveBundle, fromHostId: string): Promise<BotMoveInResult> {
-    return this.moves.moveIn(bundle, fromHostId)
+    const id = bundle.bot.id
+    if (this.disposed) return Promise.reject(new Error('Bot host is disposed'))
+    const prev = this.botLeaves.get(id)?.promise
+    if (prev) return prev.catch(() => {}).then(() => this.moveIn(bundle, fromHostId))
+    this.incoming.add(id)
+    return this.moves.moveIn(bundle, fromHostId).finally(() => this.incoming.delete(id))
   }
 
   /** Detaches a single Bot work session so it becomes a regular project session (D9). */

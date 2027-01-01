@@ -188,6 +188,8 @@ export class BotMoves {
     const bot = this.host.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
     // The other computer has it already, and only clearing this copy away failed.
+    if (bot.relocatedTo?.leaving && bot.relocatedTo.hostId !== hostId)
+      throw new HostError('conflict', 'Bot is already leaving for another computer.')
     if (bot.relocatedTo?.leaving) return this.finishLeaving(bot)
     assertMayLeave(bot)
     const unfinished = [...this.host.requests.values()].some(
