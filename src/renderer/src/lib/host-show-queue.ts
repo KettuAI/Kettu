@@ -5,10 +5,61 @@ const blurQueues = new Map<string | null, Promise<unknown>>()
 const blurEpochs = new Map<string | null, number>()
 const sessionShowSeqs = new Map<string | null, number>()
 const pendingOpened = new Map<string | null, Map<string, number>>()
+const abortListeners = new Map<string | null, Set<() => void>>()
+
+function notifyQueueAbort(hostId: string | null): void {
+  const set = abortListeners.get(hostId)
+  if (!set) return
+  for (const fn of [...set]) fn()
+}
+
+function waitOrAbort<T>(
+  hostId: string | null,
+  shouldAbort: () => boolean,
+  work: Promise<T>,
+): Promise<T | null> {
+  if (shouldAbort()) return Promise.resolve(null)
+  return new Promise<T | null>((resolve, reject) => {
+    let settled = false
+    const cleanup = () => {
+      const set = abortListeners.get(hostId)
+      if (!set) return
+      set.delete(onAbort)
+      if (set.size === 0) abortListeners.delete(hostId)
+    }
+    const onAbort = () => {
+      if (settled || !shouldAbort()) return
+      settled = true
+      cleanup()
+      resolve(null)
+    }
+    let set = abortListeners.get(hostId)
+    if (!set) {
+      set = new Set()
+      abortListeners.set(hostId, set)
+    }
+    set.add(onAbort)
+    work.then(
+      (value) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve(shouldAbort() ? null : value)
+      },
+      (err) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(err)
+      },
+    )
+  })
+}
 
 export function nextSessionShowSeq(hostId: string | null): number {
   const seq = (sessionShowSeqs.get(hostId) ?? 0) + 1
   sessionShowSeqs.set(hostId, seq)
+  notifyQueueAbort(hostId)
   return seq
 }
 
@@ -107,6 +158,7 @@ export function dispatchHostShow<T>(
   if (blur) {
     const epoch = (blurEpochs.get(hostId) ?? 0) + 1
     blurEpochs.set(hostId, epoch)
+    notifyQueueAbort(hostId)
     const sent = enqueueInMap(blurQueues, hostId, () => run(() => false))
     const settled = sent.then(
       () => undefined,
@@ -180,13 +232,16 @@ export function dispatchLocalSessionShow(params: {
   }
   recordOpened(null, opened, seq)
   return dispatchHostShow(null, false, async (isSuperseded) => {
-    if (isSuperseded()) return
+    const aborted = () => isSuperseded() || !isCurrentSessionShow(null, seq)
+    if (aborted()) return
     let kept = [...ids]
     if (!ids.every(isKnownLocal)) {
-      const keep = await Promise.all(
-        ids.map((id) => (isKnownLocal(id) ? true : probeLocal(id).catch(() => false))),
+      const keep = await waitOrAbort(
+        null,
+        aborted,
+        Promise.all(ids.map((id) => (isKnownLocal(id) ? true : probeLocal(id).catch(() => false)))),
       )
-      if (isSuperseded()) return
+      if (!keep || aborted()) return
       kept = ids.filter((_, i) => keep[i])
     }
     const result = await send(kept, mergeOpened(null, kept, opened))
@@ -201,4 +256,6 @@ export function forgetHostShowQueue(hostId: string): void {
   blurEpochs.delete(hostId)
   sessionShowSeqs.delete(hostId)
   pendingOpened.delete(hostId)
+  notifyQueueAbort(hostId)
+  abortListeners.delete(hostId)
 }

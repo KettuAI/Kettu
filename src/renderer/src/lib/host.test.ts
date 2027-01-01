@@ -4745,15 +4745,26 @@ describe('strict session host resolution and no silent local fallback (#11158)',
           opened: [],
         })
         await blurDuringProbe
+        // Refocusing on a known-local session does NOT block behind the obsolete stalled probe!
+        const refocusWhileProbeStalled = host('sessions.show', {
+          sessionIds: ['known-local-1'],
+          focused: true,
+          opened: [],
+        })
+        await refocusWhileProbeStalled
         expect(payloadsLocal).toEqual([
           {
             method: 'sessions.show',
             params: { sessionIds: ['known-local-1'], reminders: true, focused: false, opened: [] },
           },
+          {
+            method: 'sessions.show',
+            params: { sessionIds: ['known-local-1'], reminders: true, focused: true, opened: [] },
+          },
         ])
         releaseBareProbe({ summary: { id: 'unprobed-bare-before-blur' } as unknown as null })
         await fgDuringProbe
-        expect(payloadsLocal).toHaveLength(1)
+        expect(payloadsLocal).toHaveLength(2)
         forgetSessionHost('unprobed-bare-before-blur')
 
         // A blur report carrying both a known local session and an unresolved bare ID delivers
