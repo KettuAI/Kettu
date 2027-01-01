@@ -10107,6 +10107,58 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(await lists(1)).toEqual([{ projectPath: '/a', background: true }])
     })
 
+    it('lists the folders a turn worked in at its end, and the rest when needed', async () => {
+      const filesMod = await import('./files')
+      const { foldersOfTurn } = await import('./turn-repositories')
+      const { useThreadsStore } = await import('./threads')
+      const roots = new Set(['/work/api', '/work/web', '/work/docs', '/work/site'])
+      const listed: string[] = []
+      hostMock.mockImplementation((method: string, params: HostParams<'files.list'>) => {
+        if (method !== 'files.list') return Promise.resolve(undefined)
+        listed.push(params.projectPath)
+        return Promise.resolve({ paths: ['a.ts'], truncated: false })
+      })
+      const lists = async (ms = 0) => {
+        await vi.advanceTimersByTimeAsync(ms)
+        return listed.splice(0).sort()
+      }
+      const endTurn = (...entries: object[]) => {
+        const all = [
+          { kind: 'user', id: 'prompt' },
+          ...entries.map((e, i) => ({ id: `e${i}`, ...e })),
+        ]
+        const state = {
+          order: all.map(({ id }) => id),
+          byId: Object.fromEntries(all.map((e) => [e.id, e])),
+        }
+        useThreadsStore.setState({ replicas: { s1: { state } } } as never)
+        const summary = { id: 's1', projectPath: '/work/api' } as SessionSummary
+        filesMod.sessionTurnEnded('s1', roots, true, foldersOfTurn(summary, roots))
+      }
+      const tool = { kind: 'tool', title: '', content: [], locations: [] }
+      for (const root of roots) filesMod.keepFilesFresh(root)
+      expect(await lists()).toEqual([...roots].sort())
+
+      endTurn({ ...tool, toolKind: 'edit', locations: [{ path: '/work/api/a.ts' }] })
+      expect(await lists(1_000)).toEqual(['/work/api'])
+      // What a command names and the reply speaks of counts as well.
+      endTurn(
+        { ...tool, toolKind: 'execute', rawInput: 'make -C ../docs' },
+        { kind: 'agent', markdown: 'Wrote `/work/web/new.ts`' },
+      )
+      expect(await lists(1_000)).toEqual(['/work/api', '/work/docs', '/work/web'])
+
+      // Opening the list of a folder that was left out reads it, and its end follows it from then on.
+      const hide = filesMod.showFileList('/work/site')
+      expect(await lists()).toEqual(['/work/site'])
+      endTurn()
+      expect(await lists(1_000)).toEqual(['/work/api', '/work/site'])
+      hide()
+      // A subagent's calls are not in this thread, so its turn may have worked anywhere.
+      endTurn({ kind: 'subagent', sessionId: 's2' })
+      expect(await lists(1_000)).toEqual([...roots].sort())
+    })
+
     it('reads the repositories a turn worked in, the others and a hidden project later', async () => {
       const { loadProjectRepositories, showProjects, useGitStore } = await import('./git')
       const { projectTurnEnded } = await import('./turn-repositories')

@@ -2914,21 +2914,24 @@ function projectMediaChanged(projectPath: string): void {
 }
 
 /**
- * A session's turn ended: its folders' lists are read again, and the media its tools may have
- * changed is checked once. `followed` when its thread is loaded here, which has noted those tools;
- * otherwise the turn may have written anything.
+ * A session's turn ended: the lists of the folders it `worked` in and of those a view shows are
+ * read again, the others once they are needed, and the media its tools may have changed is checked
+ * once. `followed` when its thread is loaded here, which has noted those tools; otherwise the turn
+ * may have written anything.
  */
 export function sessionTurnEnded(
   sessionId: string,
   folders: Iterable<string>,
   followed: boolean,
+  worked: ReadonlySet<string> | null = null,
 ): void {
   const paths = [...folders]
   if (!followed) markSessionMediaStale(sessionId, paths)
   for (const projectPath of paths) {
     notifyProjectMediaListeners(projectPath)
     invalidateFilePreviewCache({ projectPath })
-    refreshSoon(projectPath, CHANGED_DELAY_MS)
+    const lists = !worked || worked.has(projectPath) || isListShown(projectPath)
+    refreshSoon(projectPath, CHANGED_DELAY_MS, lists)
   }
   recheckStaleMedia()
 }

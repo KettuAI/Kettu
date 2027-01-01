@@ -380,16 +380,18 @@ function SessionBody({
     }
   }, [workspaceRootsKey])
 
-  // The end of a turn refreshes them by itself, whether the session shows or not.
-  const rootsBefore = useRef(workspaceRootsKey)
+  const before = useRef({ key: workspaceRootsKey, running })
   useEffect(() => {
     const roots = workspaceRootsKey.split('\0').filter(Boolean)
-    if (rootsBefore.current !== workspaceRootsKey) retryFileLists(roots)
-    rootsBefore.current = workspaceRootsKey
+    const sameRoots = before.current.key === workspaceRootsKey
+    // The end of a turn refreshes the lists it changed by itself, whether the session shows or not.
+    const turnEnded = sameRoots && before.current.running && !running
+    if (!sameRoots) retryFileLists(roots)
+    before.current = { key: workspaceRootsKey, running }
     if (roots.length === 0) return
     return scheduleAfterPaintIdle(() => {
       for (const root of roots) {
-        if (running) ensureFiles(root)
+        if (running || turnEnded) ensureFiles(root)
         else ensureFreshFiles(root)
       }
     })
