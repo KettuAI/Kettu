@@ -73,6 +73,22 @@ describe('buildIslandSnapshot', () => {
     ['Review https://github.com/org/repo/pull/123', 'Review https://github.com/org/repo/pull/123'],
     ['Debug http://localhost:3000', 'Debug http://localhost:3000'],
     ['Debug http://localhost:3000/api/v1', 'Debug http://localhost:3000/api/v1'],
+    ['看https://example.com和/Users/alice/.env', '看https://example.com和'],
+    ['See (https://a.com),/Users/alice/.env', 'See (https://a.com),'],
+    ['See https://a.com;C:\\Users\\alice\\secret.txt', 'See https://a.com;'],
+    ['See https://a.com/test),/home/alice/key', 'See https://a.com/test),'],
+    ['See https://a.com;~/private/file', 'See https://a.com;'],
+    ['https://example.com/a;v=1/b', 'https://example.com/a;v=1/b'],
+    ['https://example.com/文档/指南', 'https://example.com/文档/指南'],
+    ['https://example.com/文档/指南/首页', 'https://example.com/文档/指南/首页'],
+    ['Run `cat /Users/alice/.env` and verify', 'Run `cat ` and verify'],
+    ['Run `cat /Users/alice/.env`now', 'Run `cat `now'],
+    ['Run `cat C:\\data\\key`now', 'Run `cat `now'],
+    ['Run `cat ~/private/key`now', 'Run `cat `now'],
+    ['Run `cat \\\\host\\share\\key`now', 'Run `cat `now'],
+    ['See `https://a.com`/home/bob/key', 'See `https://a.com`'],
+    ['Fix regex:\\d+ parsing', 'Fix regex:\\d+ parsing'],
+    ['修复C:\\Users\\alice\\secret.txt', '修复'],
     ['https://a.com/login?next=/admin/users', 'https://a.com/login?next=/admin/users'],
     ['https://zh.wikipedia.org/wiki/中文/a/b', 'https://zh.wikipedia.org/wiki/中文/a/b'],
     ['https://example.org/?p=~/a', 'https://example.org/?p=~/a'],
@@ -93,6 +109,15 @@ describe('buildIslandSnapshot', () => {
     ['Fix "$HOME"/src/app.ts in "README.md"', 'Fix "$HOME" in "README.md"'],
     ['Bot\'s "/Users/alice/Private Project/a.ts"', "Bot's"],
     ["Don't open '/Users/alice/Private Project/a.ts'", "Don't open"],
+    ["Fix café's '/Users/alice/Private Project/payroll.csv'", "Fix café's"],
+    ["Fix (Bot)'s '/Users/alice/Private Project/payroll.csv'", "Fix (Bot)'s"],
+    ['Fix "See \'/Users/alice/Private Project/payroll.csv\'"', 'Fix "See "'],
+    ['Fix 15" monitor "/Users/alice/Private Project/payroll.csv"', 'Fix 15" monitor'],
+    ['Fix 15" and 17" monitors "/Users/alice/Private Project/key"', 'Fix 15" and 17" monitors'],
+    ['Fix "See `~/Private Project/key` now"', 'Fix "See now"'],
+    ['Fix `foo`/src/app.ts and "/home/bob/Secret Files/key"', 'Fix `foo` and'],
+    ['Fix "/compact" and "/home/bob/Secret Files/key"', 'Fix "/compact" and'],
+    ['Fix "/Users/alice/Private Project/key"/home/bob/secret', 'Fix'],
     ["Don't: open '/Users/alice/Private Project/payroll.csv'", "Don't: open"],
     ["Let's: check 'C:\\Users\\alice\\Private Project\\secret.env'", "Let's: check"],
     ['Fix `/Users/alice/Private Project/payroll.csv`', 'Fix'],
@@ -251,6 +276,13 @@ describe('buildIslandSnapshot', () => {
       makeSession({ ...work, id: 'empty', bot: { ...bot, botId: '' }, origin: '' as never }),
       makeSession({ ...work, id: 'unknown', origin: 'unknown_kind' as never, title: 42 as never }),
       makeSession({ ...work, id: 'blank', origin: '   ' as never }),
+      makeSession({
+        ...work,
+        id: 'badPath',
+        bot: { ...bot, botId: 'b' },
+        projectPath: 42 as never,
+      }),
+      makeSession({ ...work, id: 'nullPath', origin: 'user', projectPath: null as never }),
       makeSession({ ...work, id: 'routine', origin: 'routine' }),
       makeSession({ ...work, id: 'task', origin: 'task', title: 'Valid title' }),
       makeSession({
@@ -291,6 +323,8 @@ describe('buildIslandSnapshot', () => {
       empty: { origin: 'user', project: 'my-project' },
       unknown: { origin: 'user', title: null },
       blank: { origin: 'user' },
+      badPath: { botName: 'Saved', project: '' },
+      nullPath: { project: '' },
       routine: { origin: 'routine' },
       task: { origin: 'task', title: 'Valid title' },
       malformed: { origin: 'user', botName: null, project: 'my-project', title: null },
@@ -916,6 +950,44 @@ describe('IslandSnapshotWriter', () => {
       activeSessions: [],
     }
   }
+
+  it('clears titles when disabled during an in-flight titled write', async () => {
+    const writer = new IslandSnapshotWriter({ filePath: snapshotFile, throttleMs: 60_000 })
+    const session = makeSession({
+      id: 's',
+      agentId: 'codex',
+      status: 'running',
+      title: 'Private title',
+    })
+    const host = makeHostInput({
+      id: 'local',
+      name: 'Local',
+      platform: 'darwin',
+      sessions: new Map([[session.id, session]]),
+    })
+    const build = (includeSessionTitles: boolean) =>
+      buildIslandSnapshot({
+        now: NOW,
+        appVersion: '1',
+        quotaDisplayMode: 'used',
+        hosts: [host],
+        includeSessionTitles,
+      })
+    writer.publish(build(false))
+    await writer.flush()
+
+    const titled = build(true)
+    expect(titled.activeSessions[0]?.title).toBe('Private title')
+    writer.publish(titled)
+    // flush starts the atomic write synchronously. Disable before yielding to the filesystem.
+    const writing = writer.flush()
+    writer.publish(build(false))
+    await Promise.all([writing, writer.flush()])
+
+    const saved = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
+    expect(saved.activeSessions[0]?.title).toBeNull()
+    writer.dispose()
+  })
 
   it('throttles bursts at 500ms and deduplicates identical semantic payloads ignoring updatedAt', async () => {
     vi.useFakeTimers()

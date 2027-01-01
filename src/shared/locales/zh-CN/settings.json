@@ -1143,7 +1143,7 @@
     "islandSnapshotTitles": {
       "name": "在 island-snapshot.json 中包含会话标题",
       "description": "本地应用和脚本可以读取本机及配对主机的会话标题。标题可能含有敏感信息。",
-      "keywords": "灵动岛 快照 状态栏 导出 隐私"
+      "keywords": "灵动岛 快照 状态栏 导出 隐私 island-snapshot title snapshot"
     },
     "island": {
       "name": "灵动岛",

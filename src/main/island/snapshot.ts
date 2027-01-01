@@ -192,14 +192,13 @@ const TOKEN_PREFIX_RE =
 const SECRET_KV_RE =
   /\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|secret|password|passwd|token)\s*[:=]\s*\S+/gi
 const QUOTED =
-  /"[^"\p{Cc}]*"|`[^`\p{Cc}]*`|(?:(?<!\w)|(?='(?:file:\/|[a-z]:[\\/]|~[\\/]|\\\\[^\\]+\\|\/+[^/]+\/)))'[^'\p{Cc}]*'/giu
-const QUOTED_PATH = /^(?:file:\/|[a-z]:[\\/]|~[\\/]|\\\\[^\\]+\\|\/+[^/]+\/)/i
-const FILE_OR_DRIVE = /(?:[a-z]:\\|(?<![a-z])(?:file:\/+|[a-z]:\/(?!\/)))[^\s"'<>|]+(?<![),;\]])/
-const UNC_PATH_RE = /\\\\[^\s"'\\<>|]+\\[^\s"'<>|]+(?<![),;\]])/
-const HOME_PATH = /(?<![\w./-])~[\\/][^\s"'<>|]+(?<![),;\]])/
-const UNIX_PATH = /(?:(?<![\w.:/~%#?&@+-])|(?<=:)(?!\/\/))\/+[^/\s"'<>|]+\/[^\s"'<>|]+(?<![),;\]])/
-const PATHS = [/(https?:\/\/[^\s"'<>|]+)/, UNC_PATH_RE, FILE_OR_DRIVE, HOME_PATH, UNIX_PATH]
-const PATH_RE = new RegExp(PATHS.map((r) => r.source).join('|'), 'gi')
+  /(["'`])(?:file:\/|[a-z]:[\\/]|~[\\/]|\\\\(?:(?!\1)[^\\\p{Cc}])+\\|\/+(?:(?!\1)[^/\p{Cc}])+\/)(?:(?!\1)[^\p{Cc}])*\1|(["'`])(?:(?!\2)[^\s\p{Cc}])+\2(?=[\\/])/giu
+const URL_RE =
+  /(https?:\/\/(?:(?!(?:[),;\]，；）。、]|(?<=[\w.-])\p{Script=Han}+)(?:\/|\\\\|(?:~|[a-z]:)[\\/]|file:\/))[^\s"'`<>|])+)/u
+const WIN = /(?<![a-z])(?:file:\/+|[a-z]:(?:\\|\/(?!\/)))|\\\\[^\s"'`\\<>|]+\\/
+const UNIX = /(?<![\w./-])~[\\/]|(?:(?<![\w.:/~%#?&@+-])|(?<=:)(?!\/\/))\/+[^/\s"'`<>|]+\//
+const LOCAL_PATH = `(?:${WIN.source}|${UNIX.source})` + /[^\s"'`<>|]+(?<![),;\]])/.source
+const PATH_RE = new RegExp(`${URL_RE.source}|${LOCAL_PATH}`, 'giu')
 
 /**
  * Strips control characters, redacts accidental emails/secrets/filesystem paths, collapses
@@ -207,7 +206,7 @@ const PATH_RE = new RegExp(PATHS.map((r) => r.source).join('|'), 'gi')
  */
 function sanitizeText(raw: string, maxChars: number): string {
   let text = raw
-    .replace(QUOTED, (s) => (QUOTED_PATH.test(s.slice(1, -1)) ? ' ' : s))
+    .replace(QUOTED, (s, pathQuote) => (pathQuote ? ' ' : s))
     .replace(CONTROL_CHARS_RE, ' ')
     .replace(BEARER_RE, '')
     .replace(TOKEN_PREFIX_RE, '')
@@ -240,6 +239,7 @@ export function basenameOnly(rawPath: string): string {
 
 function projectDisplayName(summary: SessionSummary, botName: string | null, win: boolean): string {
   const { projectPath, scratch, bot, origin } = summary
+  if (typeof projectPath !== 'string') return ''
   const id = bot?.botId
   if (botName && typeof id === 'string' && id) {
     const path = projectPath.trim().replace(/[\\/]+/g, '/')
