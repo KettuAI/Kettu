@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import type { SessionReminder } from '@shared/session-reminders'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { useToday } from '@renderer/lib/use-now'
 import { usePendingReminder } from '@renderer/stores/reminders'
 import { openTimeMenu, sessionTimeAsk, subjectOf } from './model'
 import { reminderTime } from './times'
@@ -24,8 +25,9 @@ export function RowClock({
   onPopupOpenChange?: (open: boolean) => void
 }) {
   const { t } = useTranslation('sidebar')
+  const today = useToday()
   const [mounted, setMounted] = useState(false)
-  const label = t('remind.tooltip', { time: reminderTime(reminder.at) })
+  const label = t('remind.tooltip', { time: reminderTime(reminder.at, today) })
   return (
     <Tooltip
       onOpenChange={(open) => {

@@ -1,6 +1,6 @@
 // @ts-check
 // electron-builder's afterPack hook. The programs Kettu ships beside the app on Windows come out of
-// Cargo with no name, publisher, version or icon, so Windows and security software see anonymous
+// Cargo and Go with no name, publisher, version or icon, so Windows and security software see anonymous
 // programs, one of them a remote control. This gives them what Kettu.exe has. It runs on the packed
 // copies only: the downloads were checked against their SHA-256 when they were fetched.
 
@@ -13,6 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 export const WINDOWS_PROGRAMS = [
   { file: 'helpers/kettu-mcp-bridge.exe', description: 'Kettu MCP Bridge' },
   { file: 'helpers/kettu-browser-host.exe', description: 'Kettu Browser Connector' },
+  { file: 'helpers/kettu-core.exe', description: 'Kettu Core' },
   { file: 'remote-desktop/kettu-remote-desktop.exe', description: 'Kettu Remote Desktop' },
 ]
 
@@ -48,7 +49,7 @@ function loadEditor() {
 
 /**
  * Names the programs in `resources` that are there: an arm64 build has no Remote Desktop, and a
- * build without Rust has no bridge.
+ * build without Rust has no bridge, and one without Go no core.
  *
  * @param {string} resources
  * @param {AppInfo} app

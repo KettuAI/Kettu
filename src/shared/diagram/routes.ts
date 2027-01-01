@@ -157,7 +157,10 @@ class Router {
   private readonly solid: PlacedNode[]
   private readonly borders: Line[]
   /** The lines drawn so far that run level or upright, by which strip of the page they run in. */
-  private readonly drawn = new Map<string, Line[]>()
+  private readonly drawn = {
+    level: new Map<number, Line[]>(),
+    upright: new Map<number, Line[]>(),
+  }
   private budget = SEARCH_BUDGET
   /** The words of the other edges, once they have their places. */
   words: readonly Box[] = []
@@ -246,11 +249,14 @@ class Router {
       }
     }
     if (this.fine) {
-      for (const lines of this.drawn.values()) {
-        for (const line of lines) {
-          if (line.from !== edge.from && line.to !== edge.to && over(a, b, line)) {
-            cost += this.plain ? OVER_LINE * 8 : OVER_LINE
-          }
+      // Only the strips of the other way that it runs through can hold a line it crosses.
+      const flat = a.y === b.y
+      const strips = flat ? this.drawn.upright : this.drawn.level
+      const [p, q] = flat ? [a.x, b.x] : [a.y, b.y]
+      const last = Math.floor(Math.max(p, q) / STRIP)
+      for (let at = Math.floor(Math.min(p, q) / STRIP); at <= last; at++) {
+        for (const line of strips.get(at) ?? []) {
+          if (over(a, b, line)) cost += this.plain ? OVER_LINE * 8 : OVER_LINE
         }
       }
     }
@@ -262,7 +268,7 @@ class Router {
     const way = a.y === b.y ? 'level' : a.x === b.x ? 'upright' : null
     if (!way) return []
     const strip = Math.floor((way === 'level' ? a.y : a.x) / STRIP)
-    return [strip - 1, strip, strip + 1].flatMap((at) => this.drawn.get(`${way} ${at}`) ?? [])
+    return [strip - 1, strip, strip + 1].flatMap((at) => this.drawn[way].get(at) ?? [])
   }
 
   /** How far two level or upright lines run on top of each other. */
@@ -563,20 +569,22 @@ class Router {
       const b = points[i]!
       const way = a.y === b.y ? 'level' : a.x === b.x ? 'upright' : null
       if (!way) continue
-      const at = `${way} ${Math.floor((way === 'level' ? a.y : a.x) / STRIP)}`
-      const lines = this.drawn.get(at)
+      const at = Math.floor((way === 'level' ? a.y : a.x) / STRIP)
+      const lines = this.drawn[way].get(at)
       const line = { a, b, from: edge.from, to: edge.to, edge }
       if (lines) lines.push(line)
-      else this.drawn.set(at, [line])
+      else this.drawn[way].set(at, [line])
     }
   }
 
   /** Takes back the lines of one edge, or of all. */
   forget(edge?: DiagramEdge): void {
-    for (const [at, lines] of this.drawn) {
-      const kept = edge ? lines.filter((line) => line.edge !== edge) : []
-      if (kept.length > 0) this.drawn.set(at, kept)
-      else this.drawn.delete(at)
+    for (const strips of [this.drawn.level, this.drawn.upright]) {
+      for (const [at, lines] of strips) {
+        const kept = edge ? lines.filter((line) => line.edge !== edge) : []
+        if (kept.length > 0) strips.set(at, kept)
+        else strips.delete(at)
+      }
     }
   }
 }

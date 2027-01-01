@@ -184,7 +184,7 @@ import { focusSurfaceList, requestSurfaceListFocus, SURFACE_ICON } from './surfa
 import { PaneIcon, PaneSpinner, PanelButton } from './panel-button'
 import { TabMark } from './tab-mark'
 import { useTabRowFit } from './tab-row-fit'
-import { SHEET_HEAD } from './sheet'
+import { SHEET_HEAD, sheetHeadRef } from './sheet'
 import { BarRoom, CaptionSpace, CornerControlsSpace } from './top-bar'
 
 // The row of tabs at the top of a session's side panel: every terminal, page, device and pane the
@@ -1212,6 +1212,7 @@ export function SurfaceTabs({
   const asked = closing[0] ?? null
   return (
     <div
+      ref={sheetHeadRef}
       data-corner-head={maximized ? '' : undefined}
       className={cn(
         'kp-head kp-head--tabs app-region-drag',

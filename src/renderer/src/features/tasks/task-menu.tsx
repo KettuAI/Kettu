@@ -41,6 +41,7 @@ import { hostSupportsSidebarPins, useProjectsStore } from '@renderer/stores/proj
 import { useTasksStore } from '@renderer/stores/tasks'
 import { openTask, useViewStore } from '@renderer/stores/view'
 import { archiveTask, updateTask } from './actions'
+import { TaskLeaveOutMenu } from './leave-out-menu'
 import { stepTitle } from './model'
 import { activeWorkflowStep, afterWorkflowStopped } from './workflow-stop'
 
@@ -109,6 +110,7 @@ export function TaskMenuItems({
           </DropdownMenuItem>
         )}
       </DropdownMenuGroup>
+      {running && <TaskLeaveOutMenu task={task} disabled={away} />}
       <DropdownMenuGroup>
         <DropdownMenuSeparator />
         {running ? (

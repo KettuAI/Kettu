@@ -5,6 +5,7 @@ import {
   CancelCircleIcon,
   CheckmarkCircle02Icon,
   MinusSignCircleIcon,
+  SparklesIcon,
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -61,23 +62,26 @@ function StepRow({ view, step }: { view: TaskView; step: WorkflowStep }) {
   const models = useModelText(hostId, round?.by ?? null)
   const line = useModelLine()
   const session = useSessionsStore((s) => (round?.sessionId ? s.byId[round.sessionId] : undefined))
+  const skipped = view.steps.some((s) => s.id === step.id && s.skipped)
   const ran = rounds.length > 0
   const time = rounds.reduce((sum, r) => sum + ((r.endedAt ?? r.startedAt!) - r.startedAt!), 0)
-  const backs = rounds.length - 1
+  const backs = rounds.filter((r) => r.sentBack).length
   const state =
     round?.state === 'done'
       ? { icon: CheckmarkCircle02Icon, tone: 'text-success' }
       : round?.state === 'stuck'
         ? { icon: CancelCircleIcon, tone: 'text-danger' }
         : { icon: MinusSignCircleIcon, tone: 'text-tertiary' }
-  const who = !ran
-    ? t('steps.notRun')
-    : [
-        round?.by ? pickLine(line, round.by, hostId, models) : t('flow.you'),
-        rounds.length > 1 ? t('steps.rounds', { count: rounds.length }) : null,
-      ]
-        .filter(Boolean)
-        .join(t('separator'))
+  const who = skipped
+    ? t('state.skipped')
+    : !ran
+      ? t('steps.notRun')
+      : [
+          round?.by ? pickLine(line, round.by, hostId, models) : t('flow.you'),
+          rounds.length > 1 ? t('steps.rounds', { count: rounds.length }) : null,
+        ]
+          .filter(Boolean)
+          .join(t('separator'))
   const name = stepTitle(view.workflow, step.id)
   const open = session ? () => openSession(session.id, session.projectPath) : undefined
   return (
@@ -93,14 +97,14 @@ function StepRow({ view, step }: { view: TaskView; step: WorkflowStep }) {
           {round?.by ? (
             <AgentMark agent={round.by.agentId} size={13} hostId={hostId} />
           ) : (
-            <Glyph icon={UserIcon} size={13} />
+            <Glyph icon={step.by === 'you' ? UserIcon : SparklesIcon} size={13} />
           )}
         </span>
         <span className="flex min-w-0 flex-1 flex-col">
           <span
             className={cn(
               'truncate text-label font-medium',
-              ran ? 'text-(--thread-ink)' : 'text-(--thread-faint)',
+              ran && !skipped ? 'text-(--thread-ink)' : 'text-(--thread-faint)',
             )}
           >
             {name}

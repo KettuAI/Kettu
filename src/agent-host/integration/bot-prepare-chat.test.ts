@@ -94,12 +94,17 @@ describe('Bot blank chat prepare warm-up and adoption (#7744)', () => {
     expect(siblingPrep.preparedId).toBeTruthy()
     expect(threadStarts).toBe(2)
 
+    const queue = vi.spyOn(SessionManager.prototype, 'queue')
     const siblingSent = await window.request('bots.sendChat', {
       botId: botA.id,
       chatId: siblingChatId,
       text: 'Hello warm sibling chat',
+      language: 'zh-CN',
       preparedId: siblingPrep.preparedId!,
     })
+    const sent = queue.mock.calls.find(([id]) => id === siblingSent.sessionId)
+    queue.mockRestore()
+    expect(sent?.[5]?.language).toBe('zh-CN')
     expect(siblingSent.sessionId).toBe(siblingPrep.preparedId)
     expect(threadStarts).toBe(2)
     await vi.waitFor(() => expect(turnStarts).toBe(2))

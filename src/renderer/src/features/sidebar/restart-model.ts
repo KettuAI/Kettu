@@ -45,7 +45,12 @@ export const useRestartQuestion = create<{ question: RestartQuestion | null }>((
 }))
 
 /** The session's restart option; null for one that has none, as a subagent's. */
-export function useRestartOption(summary: SessionSummary | null): RestartOption | null {
+export function useRestartOption(
+  summary: Pick<
+    SessionSummary,
+    'id' | 'agentId' | 'projectPath' | 'origin' | 'bot' | 'archivedAt' | 'restart'
+  > | null,
+): RestartOption | null {
   const { t } = useTranslation('sidebar')
   const hostId = summary ? hostOfSession(summary) : null
   const version = useProjectHostVersion(hostId)

@@ -1,6 +1,8 @@
 // Entry of the agent host utility process: Electron's parent port and MessagePorts adapted to the
 // host's channels. The only file of the host that uses Electron.
 
+import v8 from 'node:v8'
+import { exposeGc } from '@shared/expose-gc'
 import { startHostInspector } from '@shared/log/debug-inspector'
 import { startHostLog } from '@shared/log/process-log'
 import type { MessagePortMain } from 'electron'
@@ -13,6 +15,10 @@ import { startAgentHost } from './start'
 
 startHostLog('agent-host')
 startHostInspector()
+exposeGc()
+// Collects garbage once it is half the size of what is in use. With Electron's heap limit of 4 GB,
+// V8 otherwise lets it grow to more than that while agents work.
+v8.setFlagsFromString('--heap-growing-percent=50')
 
 const parentPort = process.parentPort
 

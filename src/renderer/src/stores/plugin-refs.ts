@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useLayoutEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { create } from 'zustand'
 import {
@@ -8,8 +8,10 @@ import {
   type PluginRefSource,
 } from '@shared/plugin-refs'
 import type { PluginViewError } from '@shared/plugin-views'
+import { countCache } from '@renderer/lib/cache-sizes'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
+import { limitLinkCards } from './link-card-limit'
 
 /** What a link's lookup has come to: on its way, a card, or why there is none. */
 export type LinkCardState =
@@ -22,12 +24,19 @@ interface PluginRefsStore {
   byHost: Record<string, readonly PluginRefSource[]>
   /**
    * The cards looked up, by host, plugin, kind of link, address and the language they were asked
-   * for in; kept while the window is.
+   * for in.
    */
   cards: Record<string, LinkCardState>
 }
 
 export const usePluginRefsStore = create<PluginRefsStore>()(() => ({ byHost: {}, cards: {} }))
+countCache('pluginCards', () => Object.keys(usePluginRefsStore.getState().cards).length)
+
+const limit = limitLinkCards<LinkCardState>(
+  () => usePluginRefsStore.getState().cards,
+  (cards) => usePluginRefsStore.setState({ cards }),
+)
+countCache('pluginCardsKb', limit.sizeKb)
 
 const NONE: readonly PluginRefSource[] = []
 const keyOf = (hostId: string | null): string => hostId ?? ''
@@ -172,6 +181,7 @@ function lookUp(hostId: string | null, found: LinkMatch, url: string, retry: boo
   const set = (next: LinkCardState) => {
     if (inFlight.get(key) !== seq) return
     usePluginRefsStore.setState((s) => ({ cards: { ...s.cards, [key]: next } }))
+    limit.check()
   }
   set({ status: 'loading' })
   hostAt(hostId, 'plugins.linkCard', {
@@ -207,6 +217,8 @@ export function useLinkCard(
   const key = found ? cardKey(hostId, found.source.pluginId, found.link.id, url) : ''
   const state = usePluginRefsStore((s) => s.cards[key])
   const missing = state === undefined
+  // With the commit that shows it, so that no check comes between the two.
+  useLayoutEffect(() => (key ? limit.hold(key) : undefined), [key])
   useEffect(() => {
     if (wanted && found && missing) lookUp(hostId, found, url, false)
   }, [wanted, found, missing, hostId, url, language])

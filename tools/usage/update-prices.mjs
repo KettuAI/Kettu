@@ -9,7 +9,10 @@ import { pathToFileURL } from 'node:url'
 
 export const SOURCE =
   'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json'
-export const TARGET = resolve(import.meta.dirname, '../../src/agent-host/usage/prices.json')
+export const TARGET = resolve(
+  import.meta.dirname,
+  '../../native/core/internal/usage/logs/prices.json',
+)
 
 const EFFORTS = new Set([
   'minimal',

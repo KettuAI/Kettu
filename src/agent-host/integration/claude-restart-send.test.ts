@@ -99,7 +99,9 @@ it('gives a message sent while an account change lets the session go to the new 
   const sessions = host.host.sessions as unknown as {
     deps: { outside: OutsideReader }
     live: Map<string, { connection: unknown; releaseAfterIdle: string | null }>
-    holdReason(live: unknown): string | null
+    idleHolds: {
+      holdReason(live: unknown): string | null
+    }
   }
   // The first start may itself have settled the account and let the session go, so attach it again.
   await vi.waitFor(
@@ -108,7 +110,7 @@ it('gives a message sent while an account change lets the session go to the new 
       const live = sessions.live.get(id)
       expect(live?.connection).toBeTruthy()
       expect(live?.releaseAfterIdle).toBeNull()
-      expect(sessions.holdReason(live)).toBeNull()
+      expect(sessions.idleHolds.holdReason(live)).toBeNull()
     },
     { timeout: 10_000 },
   )

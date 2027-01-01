@@ -484,6 +484,16 @@ describe('resolvePreviewColors and resolveThemeColors (#8070)', () => {
   })
 })
 
+describe('themeCss toast shadow', () => {
+  it('puts the shadow a theme sets on every toast of a stack', () => {
+    const shadow = '0px 2px 0px rgb(0 0 0 / 40%)'
+    const css = themeCss({ ...themeWith({}), tokens: { 'elevation-toast': shadow } })
+    expect(css).toContain(`--elevation-toast: ${shadow}`)
+    expect(css).toContain('--elevation-toast-stacked: var(--elevation-toast)')
+    expect(themeCss(themeWith({}))).not.toContain('--elevation-toast-stacked')
+  })
+})
+
 describe('themeCss heights', () => {
   it('scales the heights a theme sets with the interface text size, and nothing else', () => {
     const css = themeCss({

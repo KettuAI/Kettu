@@ -1,5 +1,4 @@
 import { useLayoutEffect, useRef, type RefObject } from 'react'
-import { isShellResizing, observeShellResize } from '@renderer/features/shell/shell-resize'
 
 interface ObservedMeta {
   el: HTMLElement
@@ -7,10 +6,8 @@ interface ObservedMeta {
 }
 
 const pending = new Set<HTMLElement>()
-const deferredDuringResize = new Set<HTMLElement>()
 const observedHeads = new Map<Element, ObservedMeta>()
 let resizeObserver: ResizeObserver | null = null
-let stopResizeWatch: (() => void) | null = null
 let flushScheduled = false
 
 /** 在单次微任务批次中将所有待测元素的 DOM 写与读彻底分离，消除卡片挂载时的同步重排风暴。 */
@@ -76,7 +73,6 @@ function scheduleFit(el: HTMLElement): void {
 function getResizeObserver(): ResizeObserver | null {
   if (typeof ResizeObserver === 'undefined') return null
   resizeObserver ??= new ResizeObserver((entries) => {
-    const shellResizing = isShellResizing()
     for (const entry of entries) {
       const item = observedHeads.get(entry.target)
       if (!item) continue
@@ -87,22 +83,7 @@ function getResizeObserver(): ResizeObserver | null {
           : Math.round(entry.contentRect.width)
       if (width === item.width) continue
       item.width = width
-      if (shellResizing) {
-        deferredDuringResize.add(item.el)
-      } else {
-        scheduleFit(item.el)
-      }
-    }
-    if (shellResizing && deferredDuringResize.size > 0) {
-      stopResizeWatch ??= observeShellResize(null, (resizing) => {
-        if (resizing) return
-        stopResizeWatch?.()
-        stopResizeWatch = null
-        if (deferredDuringResize.size === 0) return
-        const batch = [...deferredDuringResize]
-        deferredDuringResize.clear()
-        for (const el of batch) scheduleFit(el)
-      })
+      scheduleFit(item.el)
     }
   })
   return resizeObserver
@@ -128,14 +109,11 @@ export function useMetaFit(contentKey?: string): RefObject<HTMLSpanElement | nul
 
     return () => {
       pending.delete(el)
-      deferredDuringResize.delete(el)
       observedHeads.delete(head)
       ro?.unobserve(head)
       if (observedHeads.size === 0 && resizeObserver) {
         resizeObserver.disconnect()
         resizeObserver = null
-        stopResizeWatch?.()
-        stopResizeWatch = null
       }
     }
   }, [])

@@ -1,3 +1,4 @@
+import '@renderer/styles/git-controls.css'
 import type { ReactNode } from 'react'
 import { ArrowDown01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'

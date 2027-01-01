@@ -63,7 +63,6 @@ import { SidebarFold } from './sidebar-fold'
 import { ThemedRowMenu } from './themed-row-menu'
 import { statusFields } from './themed-rows'
 import { retryHostState } from '@renderer/app/bootstrap'
-import { RemoteDesktopMenuItem } from '@renderer/features/remote-desktop/remote-desktop-entry'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -130,15 +129,10 @@ import {
   hostGroup,
   hostOfSession,
   hostOrderedSidebarEntries,
-  keepSameNodes,
   noProjectGroup,
   pinnedSummaries,
   pinnedTree,
-  projectGroupSummaries,
-  groupSessionTree,
-  sideChatsForSummaries,
   sidebarTabStop,
-  sortedSidebarRows,
   type SessionNode,
   type SidebarRow,
   useSessionsStore,
@@ -177,11 +171,11 @@ import { archiveProjectWithCheck, type ProjectArchiveWorkState } from './archive
 import { BotsGroup, GlobalBotsGroup, HostBots } from './bot-group'
 import { HostFoldAvatars } from './bot-head'
 import { isBotInTopPinned } from './bot-group-hooks'
-import { BotWorkGroupRow } from './bot-work-group-row'
 import { useBotGroupsStore } from '@renderer/stores/bot-groups'
 import { FoldedHostStatus, HostPinnedGroup } from './host-pinned-group'
 import { PinnedSection } from './pinned-section'
 import { usePinDragStore } from './pin-drag-drop'
+import { GroupRow } from './group-row'
 import { HostEmpty, HostHeading } from './host-groups'
 import { HostHover } from './host-hover'
 import { HostHoverContext } from './host-hover-context'
@@ -193,6 +187,7 @@ import { resolveRemoteHostPill } from './host-pill-model'
 import { openSessionImportDialog } from '@renderer/stores/session-import'
 import { switchHost } from '@renderer/stores/host-switch'
 import { InsecureCard } from './insecure-card'
+import { projectLiveTree, useLiveRows } from './live-rows'
 import { RemoteOfferCard } from './remote-offer-card'
 import { useRemoteOffer } from './use-remote-offer'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
@@ -218,7 +213,6 @@ import { RenameScope } from './rename-scope'
 import { collapsedFolderStatus, folderStatusText } from './folder-status'
 import { MIN_HIDDEN_ROWS, resolveGroupRows, ROWS_SHOWN } from './row-limit'
 import { RowEnd, SessionIndicator } from './session-indicator'
-import { SessionRow } from './session-row'
 import {
   readRememberedSidebarScrollTop,
   rememberSidebarScrollTop,
@@ -239,7 +233,6 @@ import {
 import { useSidebarStatusMatches, type SidebarStatusMatches } from './use-sidebar-status-matches'
 import { useStableActiveRows } from './use-stable-active-rows'
 import { SortableGroup, SortableList } from './sortable-list'
-import { TaskRow } from './task-row'
 import { RowHostName } from './row-host-name'
 import { UnreadHosts } from './unread-hosts'
 
@@ -257,6 +250,11 @@ const BetaVerifyCard = lazyPart(() =>
 const UpdateCardView = lazyPart(() =>
   import('@renderer/features/updates/update-card').then((module) => ({
     default: module.UpdateCardView,
+  })),
+)
+const RemoteDesktopMenuItem = lazyPart(() =>
+  import('@renderer/features/remote-desktop/remote-desktop-entry').then((module) => ({
+    default: module.RemoteDesktopMenuItem,
   })),
 )
 
@@ -1600,7 +1598,11 @@ export const HostSection = memo(function HostSection({
             : t('settings:hosts.page.ssh.disconnect')}
         </DropdownMenuItem>
       )}
-      {hostId !== null && <RemoteDesktopMenuItem hostId={hostId} hostName={label} online={!away} />}
+      {hostId !== null && (
+        <PartBoundary>
+          <RemoteDesktopMenuItem hostId={hostId} hostName={label} online={!away} />
+        </PartBoundary>
+      )}
       <DropdownMenuItem onClick={() => openComputerSettings(hostId)}>
         <MenuGlyph icon={Settings02Icon} />
         {t('rowMenu.hostSettings')}
@@ -1828,27 +1830,19 @@ export const ProjectGroup = memo(function ProjectGroup({
     () => (project ? ownedProjectFolders(project, allProjects) : []),
     [project, allProjects],
   )
-  const summaries = useSessionsStore(
-    useSameList((s) => projectGroupSummaries(s.byId, project, hostId, allProjects)),
-  )
-  const sideChats = useSessionsStore(
-    useSameList((s) =>
-      sideChatsForSummaries(s.byId, projectGroupSummaries(s.byId, project, hostId, allProjects)),
-    ),
-  )
-  const tree = useKeptNodes(
-    useMemo(
-      () => groupSessionTree(summaries, project, hostId, allProjects, shownBotIds, sideChats),
-      [summaries, project, allProjects, hostId, shownBotIds, sideChats],
-    ),
+  const live = useMemo(
+    () => projectLiveTree(project, hostId, allProjects, shownBotIds),
+    [project, hostId, allProjects, shownBotIds],
   )
   const tasks = useTasksStore(
     useShallow((s) => (project ? listedTasks(s.summaries, ownedFolders) : [])),
   )
-  const baseRows = useMemo(
-    () => sortedSidebarRows(tree, tasks, sortMode, customOrder, 'top', undefined, key),
-    [tree, tasks, sortMode, customOrder, key],
-  )
+  const { tree, rows: baseRows } = useLiveRows(live, tasks, {
+    mode: sortMode,
+    custom: customOrder,
+    unlisted: 'top',
+    projectKey: key,
+  })
   const projectDraftKey = useDraftedSelector((ids) => draftedIdsKeyForRows(baseRows, ids), '')
   const draftProjectPath = useDraftedSelector(
     (ids) =>
@@ -2383,6 +2377,7 @@ export const ProjectGroup = memo(function ProjectGroup({
                 <GroupRow
                   key={row.id}
                   row={row}
+                  live={live}
                   indent
                   sortGroupKey={canSort && !hasStatusFilters && rows.length > 1 ? key : undefined}
                   pastLimit={limited.hidden > 0 && index >= ROWS_SHOWN}
@@ -2414,60 +2409,6 @@ export const ProjectGroup = memo(function ProjectGroup({
     </>
   )
 })
-
-/** A session's row or a task's, as a group lists it. */
-const GroupRow = memo(function GroupRow({
-  row,
-  indent,
-  tabStopDisabled,
-  showHost,
-  sortGroupKey,
-  pastLimit,
-}: {
-  row: SidebarRow
-  indent?: boolean
-  tabStopDisabled?: boolean
-  showHost?: boolean
-  sortGroupKey?: string
-  pastLimit?: boolean
-}) {
-  if (row.kind === 'session') {
-    return (
-      <SessionRow
-        node={row.node}
-        stoppedTasks={row.stoppedTasks}
-        indent={indent}
-        tabStopDisabled={tabStopDisabled}
-        showHost={showHost}
-        sortGroupKey={sortGroupKey}
-        pastLimit={pastLimit}
-      />
-    )
-  }
-  if (row.kind === 'bot-work') {
-    return <BotWorkGroupRow groupKey={row.id} botId={row.botId} nodes={row.nodes} />
-  }
-  return (
-    <TaskRow
-      task={row.task}
-      origin={row.origin}
-      indent={indent}
-      tabStopDisabled={tabStopDisabled}
-      showHost={showHost}
-      sortGroupKey={sortGroupKey}
-      pastLimit={pastLimit}
-    />
-  )
-})
-
-/** `next`, with the nodes of rows that did not change kept from before, so those rows skip a render. */
-function useKeptNodes(next: SessionNode[]): SessionNode[] {
-  const [kept, setKept] = useState({ from: next, nodes: next })
-  if (kept.from === next) return kept.nodes
-  const nodes = keepSameNodes(kept.nodes, next)
-  setKept({ from: next, nodes })
-  return nodes
-}
 
 /**
  * The cards over the account row: the web client's insecure page, agents that need sign-in, the

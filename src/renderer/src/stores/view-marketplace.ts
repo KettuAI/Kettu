@@ -1,10 +1,7 @@
 // Marketplace route types, legacy route resolution, and persistence sanitization for `view.ts`.
 
-import type {
-  BotTemplateGrantHint,
-  BotTemplateSuggestedRoutine,
-  BotTemplateToolRef,
-} from '@shared/bot-templates'
+import type { BotTemplateGrantHint, BotTemplateToolRef } from '@shared/bot-templates'
+import type { TemplateRoutine } from '@shared/template-view'
 import type { SessionView } from './view'
 
 /** Preparation metadata carried into New Bot when instantiating from a Marketplace Bot template. */
@@ -14,12 +11,13 @@ export interface BotTemplatePrefillMeta {
   listingId?: string
   packRef?: string
   packAvatarId?: string
-  staticAvatarDataUrl?: string | null
   grants: BotTemplateGrantHint[]
   skills: BotTemplateToolRef[]
   mcp: BotTemplateToolRef[]
-  routines: BotTemplateSuggestedRoutine[]
-  starters: string[]
+  /** The suggested routines the new Bot gets, all off. */
+  routines: TemplateRoutine[]
+  /** The names of those the template gives without a usable time or instructions. */
+  incompleteRoutines: string[]
 }
 
 /** The Marketplace section rail routes. */

@@ -31,7 +31,8 @@
   background: var(--attention-dot);
 }
 
-/* The edge between the main area and a pane: thin 1px fading line with a wider centered hit strip. */
+/* The edge between the main area and a pane: the gap between the cards, with a wider centered hit
+   strip and the shared grip (.kettu-grip). */
 .kp-resizer.kp-resizer {
   position: relative;
   z-index: 5;
@@ -48,37 +49,8 @@
   cursor: col-resize;
   -webkit-app-region: no-drag;
 }
-/* The line runs down the cards, not through the title row. */
-.kp-resizer::before {
-  content: '';
-  position: absolute;
-  top: var(--sheet-head);
-  bottom: 0;
-  left: 50%;
-  width: 1px;
-  pointer-events: none;
-  background: linear-gradient(
-    to bottom,
-    transparent,
-    var(--border-strong) 22%,
-    var(--border-strong) 78%,
-    transparent
-  );
-  opacity: 0;
-  translate: -50% 0;
-  transition: opacity var(--duration-base) ease;
-}
 .kp-resizer::after {
   content: none;
-}
-.kp-resizer:is(
-    :hover,
-    [data-separator='hover'],
-    [data-separator='active'],
-    [data-dragging],
-    :focus-visible
-  )::before {
-  opacity: 1;
 }
 /* Full-viewport drag shield keeps the resize cursor and suppresses selection without universal rules. */
 [data-slot='resizable-handle']:is([data-separator='active'], [data-dragging]) {

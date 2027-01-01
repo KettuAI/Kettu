@@ -1323,7 +1323,7 @@
       "disconnect": "Disconnect",
       "recheck": "Re-check",
       "connectedSummary": "Connected to {{browser}} ({{version}}) · port {{port}}",
-      "readySummary": "Found DevToolsActivePort on port {{port}} · click Test connection to authorize",
+      "readySummary": "Found remote debugging on port {{port}} · click Test connection to authorize",
       "notReadySummary": "No active DevToolsActivePort found. Open Chrome 144+ and enable remote debugging above.",
       "errors": {
         "notConnected": "External Chrome is not connected. Open Chrome 144+ and enable remote debugging at chrome://inspect/#remote-debugging.",
@@ -1438,6 +1438,13 @@
       "empty": "No site is remembered yet.",
       "remove": "Remove",
       "removed": "Removed {{site}}"
+    },
+    "imageSites": {
+      "group": "Images in replies",
+      "name": "Websites whose images load by themselves",
+      "description": "Images from these websites load when you scroll to them.",
+      "keywords": "image picture external site website always load automatic remove",
+      "empty": "None yet. Add one from an image’s Load menu."
     },
     "allowedSites": {
       "name": "Always allowed sites",
@@ -7068,7 +7075,7 @@
       "none": "None",
       "sites": {
         "name": "Sites",
-        "description": "Websites agents can open without asking and remembered link destinations."
+        "description": "Websites agents can open without asking, remembered link destinations, and websites whose images load by themselves."
       },
       "devices": {
         "name": "Simulators & devices",

@@ -9,6 +9,7 @@ import {
 } from '@shared/mention-menu'
 import type { ThreadEntry, ThreadState } from '@shared/thread'
 import { resolveWorkspaceRoots } from '@renderer/features/files/multi-root'
+import { useShownFileLists } from '@renderer/features/files/use-shown-file-lists'
 import { selectDraft, useAttachmentsStore } from '@renderer/stores/attachments'
 import { loadFiles, useFilesStore, watchFiles, type ProjectFiles } from '@renderer/stores/files'
 import { sameRepoPath } from '@renderer/stores/project-repos'
@@ -248,6 +249,7 @@ export function useMentionList(
   const multiRoot = roots.length > 1
   const rootsKey = roots.map((r) => r.path).join('\0')
   const active = query !== null && projectPath !== null
+  useShownFileLists(active ? roots.map((root) => root.path) : [])
 
   useEffect(() => {
     if (!active) return

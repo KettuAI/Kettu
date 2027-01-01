@@ -122,9 +122,11 @@ export function ActivityView() {
   const { items, showHost, activeIds, activeTaskIds } = useActivitySessions()
   const [archivingCompleted, setArchivingCompleted] = useState(false)
   const activeIdsRef = useRef(activeIds)
+  const activeTaskIdsRef = useRef(activeTaskIds)
   useLayoutEffect(() => {
     activeIdsRef.current = activeIds
-  }, [activeIds])
+    activeTaskIdsRef.current = activeTaskIds
+  }, [activeIds, activeTaskIds])
 
   // Leaving Activity is the last thing an Escape does, after an open menu or dialog, the selection
   // and a running turn. What is open is read before any handler closes it, and the press is taken
@@ -254,13 +256,13 @@ export function ActivityView() {
     setSidebarTabStopKey(tabStopKeyValue)
   }, [tabStopKeyValue])
 
-  const handleMarkAllRead = () => {
-    const sessionIds = collectUnreadSessionIds(completed, activeIds)
-    const taskIds = collectUnreadTaskIds(completed, activeTaskIds)
+  const handleMarkAllRead = useCallback(() => {
+    const sessionIds = collectUnreadSessionIds(completed, activeIdsRef.current)
+    const taskIds = collectUnreadTaskIds(completed, activeTaskIdsRef.current)
     markCompletedRead({ sessionIds, taskIds })
-  }
+  }, [completed])
 
-  const handleArchiveAllCompleted = () => {
+  const handleArchiveAllCompleted = useCallback(() => {
     if (archivingCompleted || archivableCompleted.total === 0) return
     const { sessionIds, taskIds } = archivableCompleted
     setArchivingCompleted(true)
@@ -273,12 +275,12 @@ export function ActivityView() {
     }).finally(() => {
       setArchivingCompleted(false)
     })
-  }
+  }, [archivingCompleted, archivableCompleted, t])
 
-  const handleDismissAllInterrupted = () => {
+  const handleDismissAllInterrupted = useCallback(() => {
     if (dismissibleInterruptedIds.length === 0) return
     void dismissInterruptedSessions(dismissibleInterruptedIds)
-  }
+  }, [dismissibleInterruptedIds])
 
   const handleOpenCompletedSession = useCallback(
     (item: ActivitySession, opened: SessionSummary, rolledUp: boolean) => {
@@ -296,6 +298,69 @@ export function ActivityView() {
     const stepSessionIds = collectUnreadSessionIds([item], activeIdsRef.current, true)
     if (stepSessionIds.length > 0) void markSessionsRead(stepSessionIds)
   }, [])
+
+  // Kept, or every render of the view would draw the section's rows as well.
+  const canDismissInterrupted = dismissibleInterruptedIds.length > 0
+  const interruptedAction = useMemo(
+    () =>
+      canDismissInterrupted ? (
+        <button
+          type="button"
+          data-activity-dismiss-all=""
+          onClick={handleDismissAllInterrupted}
+          className="kettu-activity-section__action"
+        >
+          {t('activity.dismissAll')}
+        </button>
+      ) : undefined,
+    [canDismissInterrupted, handleDismissAllInterrupted, t],
+  )
+  const canArchiveCompleted = archivableCompleted.total > 0
+  const canSelectCompleted = pickOrder.length > 1
+  const completedAction = useMemo(
+    () =>
+      selecting ? (
+        <button
+          type="button"
+          data-activity-select-cancel=""
+          onClick={endCompletedSelection}
+          className="kettu-activity-section__action"
+        >
+          {t('activity.cancelSelect')}
+        </button>
+      ) : hasUnreadCompleted || canArchiveCompleted ? (
+        <span className="flex flex-none items-center gap-0.5">
+          {hasUnreadCompleted && (
+            <button
+              type="button"
+              data-activity-mark-all-read=""
+              onClick={handleMarkAllRead}
+              className="kettu-activity-section__action"
+            >
+              {t('activity.markAllRead')}
+            </button>
+          )}
+          {canArchiveCompleted && (
+            <CompletedOverflowMenu
+              canSelect={canSelectCompleted}
+              disabled={archivingCompleted}
+              onSelect={startCompletedSelection}
+              onArchiveAll={handleArchiveAllCompleted}
+            />
+          )}
+        </span>
+      ) : undefined,
+    [
+      selecting,
+      hasUnreadCompleted,
+      canArchiveCompleted,
+      canSelectCompleted,
+      archivingCompleted,
+      handleMarkAllRead,
+      handleArchiveAllCompleted,
+      t,
+    ],
+  )
 
   return (
     <section
@@ -335,18 +400,7 @@ export function ActivityView() {
               items={interrupted}
               showHost={showHost}
               rangeOrder={rangeOrder}
-              action={
-                dismissibleInterruptedIds.length > 0 ? (
-                  <button
-                    type="button"
-                    data-activity-dismiss-all=""
-                    onClick={handleDismissAllInterrupted}
-                    className="kettu-activity-section__action"
-                  >
-                    {t('activity.dismissAll')}
-                  </button>
-                ) : undefined
-              }
+              action={interruptedAction}
             />
           )}
           {running.length > 0 && (
@@ -371,39 +425,7 @@ export function ActivityView() {
               rangeOrder={rangeOrder}
               onOpenSession={handleOpenCompletedSession}
               onOpenTask={handleOpenCompletedTask}
-              action={
-                selecting ? (
-                  <button
-                    type="button"
-                    data-activity-select-cancel=""
-                    onClick={endCompletedSelection}
-                    className="kettu-activity-section__action"
-                  >
-                    {t('activity.cancelSelect')}
-                  </button>
-                ) : hasUnreadCompleted || archivableCompleted.total > 0 ? (
-                  <span className="flex flex-none items-center gap-0.5">
-                    {hasUnreadCompleted && (
-                      <button
-                        type="button"
-                        data-activity-mark-all-read=""
-                        onClick={handleMarkAllRead}
-                        className="kettu-activity-section__action"
-                      >
-                        {t('activity.markAllRead')}
-                      </button>
-                    )}
-                    {archivableCompleted.total > 0 && (
-                      <CompletedOverflowMenu
-                        canSelect={pickOrder.length > 1}
-                        disabled={archivingCompleted}
-                        onSelect={startCompletedSelection}
-                        onArchiveAll={handleArchiveAllCompleted}
-                      />
-                    )}
-                  </span>
-                ) : undefined
-              }
+              action={completedAction}
             />
           )}
         </div>

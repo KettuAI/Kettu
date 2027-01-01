@@ -38,6 +38,14 @@ export interface ExecResult {
 
 export type ExecPriority = 'normal' | 'low'
 
+/** The place in the queue of commands that belong together, read again whenever one may start. */
+export interface ExecLane {
+  /** Raising it moves the ones still queued ahead of the background work. */
+  priority: ExecPriority
+  /** Set once the first of them left the queue. */
+  begun?: boolean
+}
+
 export interface ExecOptions {
   cwd?: string
   timeoutMs: number
@@ -45,6 +53,8 @@ export interface ExecOptions {
   queueTimeoutMs?: number
   /** Queue scheduling priority; `'normal'` runs ahead of queued `'low'` background tasks. */
   priority?: ExecPriority
+  /** Says the priority instead, for commands that may be raised while they wait. */
+  lane?: ExecLane
   /** Merged over the base environment. */
   env?: NodeJS.ProcessEnv
   maxBuffer?: number
@@ -211,7 +221,7 @@ export function createExec(
   let stopping: Promise<void> | null = null
 
   interface SlotWaiter {
-    priority: ExecPriority
+    lane: ExecLane
     settled: boolean
     grant(): void
     cancel(result: ExecResult): void
@@ -238,7 +248,8 @@ export function createExec(
   function releaseSlot(pool: ExecPool): void {
     if (pool.active > 0) pool.active -= 1
     while (pool.active < pool.limit && pool.waiters.length > 0) {
-      const next = pool.waiters.shift()!
+      const normal = pool.waiters.findIndex((waiter) => waiter.lane.priority === 'normal')
+      const next = pool.waiters.splice(Math.max(normal, 0), 1)[0]!
       if (next.settled) continue
       pool.active += 1
       next.grant()
@@ -255,7 +266,7 @@ export function createExec(
     timeoutMs: number,
     deadline: number,
     signal: AbortSignal | undefined,
-    priority: ExecPriority,
+    lane: ExecLane,
   ): Promise<{ granted: true; release(): void } | { granted: false; result: ExecResult }> {
     if (stopped) {
       return Promise.resolve({
@@ -303,7 +314,7 @@ export function createExec(
         if (idx >= 0) pool.waiters.splice(idx, 1)
       }
       const waiter: SlotWaiter = {
-        priority,
+        lane,
         settled: false,
         grant() {
           if (waiter.settled) {
@@ -330,13 +341,7 @@ export function createExec(
         waiter.cancel(failed('timeout', `timed out after ${timeoutMs} ms`))
       }, waitMs)
       timer.unref?.()
-      if (priority === 'low') {
-        pool.waiters.push(waiter)
-      } else {
-        const firstLow = pool.waiters.findIndex((entry) => entry.priority === 'low')
-        if (firstLow >= 0) pool.waiters.splice(firstLow, 0, waiter)
-        else pool.waiters.push(waiter)
-      }
+      pool.waiters.push(waiter)
     })
   }
 
@@ -385,10 +390,11 @@ export function createExec(
           : options.timeoutMs)
     const queueDeadline = (separateQueueTimeout ? Date.now() : startedAt) + queueTimeoutMs
     const pool = pools[poolKind]
-    const priority: ExecPriority = options.priority ?? 'normal'
+    const lane: ExecLane = options.lane ?? { priority: options.priority ?? 'normal' }
     const queueStartedAt = Date.now()
-    const slot = await acquireSlot(pool, queueTimeoutMs, queueDeadline, options.signal, priority)
+    const slot = await acquireSlot(pool, queueTimeoutMs, queueDeadline, options.signal, lane)
     if (!slot.granted) return slot.result
+    lane.begun = true
     const queueMs = Math.max(0, Date.now() - queueStartedAt)
     const parsedCmd = isGitExecutable(file)
       ? (parseGitInvocation(args, undefined).subcommand ?? 'git')

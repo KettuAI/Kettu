@@ -8,16 +8,30 @@ import type { Box, DiagramNode, DiagramPage, Direction, PlacedNode, PlacedPage }
 import { isPlaced } from './format'
 import { LANE_TITLE, nodeSize, stackedTitle, textWidth } from './measure'
 
-const RANK_GAP = 56
-const NODE_GAP = 28
+/** How far apart a page's nodes stand. */
+export interface Spacing {
+  /** Between two ranks. */
+  rank: number
+  /** Between the nodes of one rank. */
+  node: number
+  /** Between loose nodes, and the parts of a page that no edge joins. */
+  part: number
+  /** Between two ranks one under another with words on an edge between them. */
+  words: number
+  /** Beside the words of an edge between two ranks side by side. */
+  beside: number
+  /** Between the lines that turn between two ranks. */
+  track: number
+}
+
+const BOARD: Spacing = { rank: 56, node: 28, part: 48, words: 64, beside: 44, track: 14 }
+/** The spacing of the page `placeNodes` lays out right now. */
+let space = BOARD
 const LANE_PADDING = 28
-/** Between loose nodes, and the parts of a page that no edge joins. */
-const PART_GAP = 48
 const LOOSE_IN_ROW = 6
 /** The clear space a new node takes around itself among placed ones. */
 const CLEAR = 20
-/** Between the lines that turn between two ranks, and how many have room there as it is. */
-const TRACK = 14
+/** How many lines that turn between two ranks have room there as it is. */
 const TRACKS = 3
 
 /** A box as the layout sees it: `a` along and `c` across, with its sizes in both. */
@@ -154,12 +168,14 @@ function rankGaps(
     const a = rank.get(edge.from)
     const b = rank.get(edge.to)
     if (!edge.text || a === undefined || b === undefined || Math.abs(a - b) !== 1) continue
-    const room = flat ? Math.min(180, textWidth(edge.text, 12)) + 44 : 64
-    gaps.set(Math.min(a, b), Math.max(gaps.get(Math.min(a, b)) ?? RANK_GAP, room))
+    const room = flat ? Math.min(180, textWidth(edge.text, 12)) + space.beside : space.words
+    gaps.set(Math.min(a, b), Math.max(gaps.get(Math.min(a, b)) ?? space.rank, room))
   }
   return (r, turns = 0) => {
     const room = gaps.get(r)
-    return (room ?? RANK_GAP) + Math.max(0, Math.min(turns, 16) - (room ? 0 : TRACKS)) * TRACK
+    return (
+      (room ?? space.rank) + Math.max(0, Math.min(turns, 16) - (room ? 0 : TRACKS)) * space.track
+    )
   }
 }
 
@@ -297,7 +313,7 @@ function layPart(
   }
   order(rows, chain)
 
-  const blocks = new Blocks(rows, (id) => size.get(id)!.lc, NODE_GAP, chain)
+  const blocks = new Blocks(rows, (id) => size.get(id)!.lc, space.node, chain)
   for (const pair of mainWays(rows, items, links)) blocks.join(pair)
   for (const way of ways) if (way.length > 3) blocks.join(way.slice(1, -1))
   // One that alone leads to one that nothing else leads to stands in line with it.
@@ -421,7 +437,7 @@ function layWhole(page: DiagramPage, direction: Direction): Map<string, Flat> {
     )
     const { c0, c1 } = extent(laid.values())
     for (const [id, flat] of laid) flats.set(id, { ...flat, c: flat.c - c0 + c })
-    c += c1 - c0 + PART_GAP
+    c += c1 - c0 + space.part
   }
   const loose = parts.filter((p) => p.length === 1).map((p) => p[0]!)
   const inRow = Math.max(LOOSE_IN_ROW, Math.ceil(Math.sqrt(loose.length)))
@@ -431,10 +447,10 @@ function layWhole(page: DiagramPage, direction: Direction): Map<string, Flat> {
     for (const id of loose.slice(i, i + inRow)) {
       const size = flatSize(byId.get(id)!, direction)
       flats.set(id, { a, c, ...size })
-      a += size.la + NODE_GAP
+      a += size.la + space.node
       deep = Math.max(deep, size.lc)
     }
-    c += deep + NODE_GAP
+    c += deep + space.node
   }
   return flats
 }
@@ -594,14 +610,17 @@ function layLanes(
     if (here.length === 0) continue
     a += Math.max(...here.map((node) => sizes.get(node.id)!.la)) + gap(r)
   }
-  const long = Math.max(a - RANK_GAP + LANE_PADDING, ...lanes.map((l) => flatSize(l, direction).la))
+  const long = Math.max(
+    a - space.rank + LANE_PADDING,
+    ...lanes.map((l) => flatSize(l, direction).la),
+  )
   const flats = new Map<string, Flat>()
   const seat = new Map<string, number>()
   let c = 0
   for (const lane of [...lanes, null]) {
     const own = nodes.filter((node) => (node.lane ?? null) === (lane?.id ?? null))
     if (lane === null && own.length === 0) break
-    if (lane === null) c += PART_GAP
+    if (lane === null) c += space.part
     const rows: string[][] = Array.from({ length: deepest + 1 }, () => [])
     for (const node of own) rows[rank.get(node.id)!]!.push(node.id)
     const inside = new Set(own.map((node) => node.id))
@@ -620,7 +639,7 @@ function layLanes(
       row.sort((x, y) => pull(x) - pull(y))
     }
     const deep = (row: readonly string[]): number =>
-      row.reduce((sum, id) => sum + sizes.get(id)!.lc + NODE_GAP, -NODE_GAP)
+      row.reduce((sum, id) => sum + sizes.get(id)!.lc + space.node, -space.node)
     const wide = Math.max(
       lane ? laneDepth(lane, direction) : 0,
       ...rows.map((row) => deep(row) + (lane ? 2 * LANE_PADDING : 0)),
@@ -632,7 +651,7 @@ function layLanes(
         const size = sizes.get(id)!
         flats.set(id, { a: starts[r]! + (column - size.la) / 2, c: at, ...size })
         seat.set(id, at)
-        at += size.lc + NODE_GAP
+        at += size.lc + space.node
       }
     })
     if (lane) flats.set(lane.id, { a: 0, c, la: long, lc: wide })
@@ -688,7 +707,7 @@ function fitIn(page: DiagramPage, direction: Direction): Map<string, Flat> {
     )
     const flat: Flat = {
       a: peer?.a ?? all.a0,
-      c: all.c1 + (peer && all.c1 === peer.c + peer.lc ? 0 : peer ? 0 : PART_GAP),
+      c: all.c1 + (peer && all.c1 === peer.c + peer.lc ? 0 : peer ? 0 : space.part),
       la: peer?.la ?? Math.max(480, all.a1 - all.a0),
       lc,
     }
@@ -715,9 +734,9 @@ function fitIn(page: DiagramPage, direction: Direction): Map<string, Flat> {
     let a: number
     if (before.length > 0 && after.length > 0 && start > end(before)) {
       a = (end(before) + start - size.la) / 2
-    } else if (before.length > 0) a = end(before) + RANK_GAP
-    else if (after.length > 0) a = start - RANK_GAP - size.la
-    else if (lane) a = own.length > 0 ? end(own) + RANK_GAP : lane.a + LANE_TITLE + LANE_PADDING
+    } else if (before.length > 0) a = end(before) + space.rank
+    else if (after.length > 0) a = start - space.rank - size.la
+    else if (lane) a = own.length > 0 ? end(own) + space.rank : lane.a + LANE_TITLE + LANE_PADDING
     else a = extent(placed.values()).a0
     const around = [...before, ...after]
     let c =
@@ -725,7 +744,7 @@ function fitIn(page: DiagramPage, direction: Direction): Map<string, Flat> {
         ? mid(around) - size.lc / 2
         : lane
           ? lane.c + (lane.lc - size.lc) / 2
-          : extent(placed.values()).c1 + PART_GAP
+          : extent(placed.values()).c1 + space.part
     if (lane) {
       const slack = Math.max(0, (lane.lc - size.lc) / 2)
       const pad = Math.min(LANE_PADDING / 2, slack)
@@ -760,8 +779,8 @@ function fitIn(page: DiagramPage, direction: Direction): Map<string, Flat> {
     }
     // Nothing near is free: past everything, where the lane or the page grows.
     flat ??= lane
-      ? { ...size, a: Math.max(end([lane]), ...solid.map((f) => f.a + f.la)) + RANK_GAP, c }
-      : { ...size, a, c: extent(placed.values()).c1 + PART_GAP }
+      ? { ...size, a: Math.max(end([lane]), ...solid.map((f) => f.a + f.la)) + space.rank, c }
+      : { ...size, a, c: extent(placed.values()).c1 + space.part }
     placed.set(node.id, flat)
     added.set(node.id, flat)
     solid.push(flat)
@@ -797,7 +816,16 @@ function fitIn(page: DiagramPage, direction: Direction): Map<string, Flat> {
 }
 
 /** The page with every node placed: those that had a place keep it, and the rest get one. */
-export function placeNodes(page: DiagramPage): PlacedPage {
+export function placeNodes(page: DiagramPage, spacing: Spacing = BOARD): PlacedPage {
+  space = spacing
+  try {
+    return place(page)
+  } finally {
+    space = BOARD
+  }
+}
+
+function place(page: DiagramPage): PlacedPage {
   const direction = page.direction ?? 'right'
   // A place without a size is one an agent wrote: the size comes from the words.
   const sized = page.nodes.map((node) =>

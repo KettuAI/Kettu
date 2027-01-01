@@ -18,6 +18,7 @@ import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { CopyButton } from '@renderer/features/git/copy-button'
+import { queryShown } from '@renderer/lib/covered'
 import { limitPhrase, resetTime } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import {
@@ -123,7 +124,7 @@ export function ProtocolConversionFailedActions({
     })
   }
   const useAnotherProvider = (): void => {
-    const trigger = document.querySelector<HTMLElement>('[data-model-picker-trigger]')
+    const trigger = queryShown('[data-model-picker-trigger]')
     if (trigger) {
       trigger.click()
       return

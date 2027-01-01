@@ -20,7 +20,7 @@ import {
 } from '@shared/shortcuts'
 import { recordAction } from '@renderer/lib/action-log'
 import { deepActiveElement, eventOriginTarget } from '@renderer/lib/affect-popover'
-import { isOutOfReach } from '@renderer/lib/covered'
+import { isOutOfReach, queryShown } from '@renderer/lib/covered'
 import { errorMessage } from '@renderer/lib/host'
 import { isMac, isMod, platform } from '@renderer/lib/platform'
 import { dialogOpen, hasVisibleOverlay, layerOpen, popupOpen } from '@renderer/lib/overlay-layers'
@@ -945,7 +945,7 @@ function focusComposerOfPane(): void {
     const pane = document.querySelector<HTMLElement>(
       `[data-split-pane="${CSS.escape(layout.focus)}"]`,
     )
-    const composer = pane?.querySelector<HTMLElement>('.cm-content, [contenteditable=true]')
+    const composer = pane && queryShown('.cm-content, [contenteditable=true]', pane)
     ;(composer ?? pane)?.focus()
   })
 }

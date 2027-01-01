@@ -81,6 +81,11 @@ export function toUnifiedLineAnnotations(
   }))
 }
 
+/** Keep the discussion button inside the track for both measured and fallback percentages. */
+export function clampDiscussionTop(percent: number): number {
+  return Math.max(0.5, Math.min(98.5, percent))
+}
+
 /** Maps anchored discussions to percentage positions along the right-edge diff overview strip. */
 export function discussionOverviewMarks(
   anchored: readonly AnchoredDiscussion[],
@@ -113,7 +118,7 @@ export function discussionOverviewMarks(
           : item.lineNumber - 0.5 + removedBefore
       ratio = pos / unifiedTotal
     }
-    const top = Math.max(0.5, Math.min(98.5, ratio * 100))
+    const top = clampDiscussionTop(ratio * 100)
     const who =
       item.thread.comments[0]?.author?.name?.trim() || item.thread.comments[0]?.author?.login || ''
     const label = who ? `${who} :${item.lineNumber}` : `:${item.lineNumber}`

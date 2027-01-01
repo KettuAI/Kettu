@@ -106,6 +106,7 @@ import { getReenterableRemoteDesktopSession } from '@renderer/stores/remote-desk
 import { useSessionsStore } from '@renderer/stores/sessions'
 import type { RoutineExampleId } from '@renderer/features/routines/examples'
 import type { RoutineDuplicateDraft } from '@renderer/features/routines/model'
+import type { EncodedSquareAvatar } from '@shared/bot-avatar-image'
 import type { BotAvatar, BotCreatedBy, BotExampleId, BotGrant, BotLimits } from '@shared/bots'
 import type { ExternalProvider } from '@shared/external-bots'
 import { isNarrowWindow, isPhoneWindow, NARROW_WINDOW } from '@renderer/features/shell/narrow'
@@ -115,10 +116,13 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { triggerOnDemandHostWake } from './host-wake'
 import { normalizeOpenSessionId } from '@renderer/lib/host-session-routing'
 import { ensureSessionStorageMigrated } from '@renderer/lib/session-storage-migration'
-import { readJson, writeRaw } from '@renderer/lib/storage'
+import { writeRaw } from '@renderer/lib/storage'
+import { ownSession } from '@renderer/lib/window-role'
 import { dropFormDrafts, newBotDraftKey } from '@renderer/stores/form-drafts'
 import { resetArtifactsListState, useArtifactsStore } from '@renderer/stores/artifacts'
 import { detachPendingPane, reconcilePendingPanes } from '@renderer/stores/pending-sessions'
+import { readSavedView, viewStorageKey } from '@renderer/stores/session-window-view'
+import { showOwnWindow } from '@renderer/stores/session-windows'
 import { useSettingsStore } from '@renderer/stores/settings-store'
 import {
   botOfPanel,
@@ -164,6 +168,8 @@ export interface BotPrefillDraft {
   name: string
   handle: string
   avatar: BotAvatar
+  /** The picture of an `image` avatar, which the Bot gets once it is made. */
+  upload?: EncodedSquareAvatar
   agentId: AgentId
   model: string | null
   effort: string | null
@@ -237,7 +243,8 @@ type PageView =
   // the session whose side panel opened the listing, which its Back returns to.
   | MarketplaceRouteView
   // A task's page, opened from its row in the sidebar: its flowchart (default) or timeline.
-  | { kind: 'task'; taskId: string; flow?: true }
+  // `stepId` is the step it was opened for, at what waits for the user there.
+  | { kind: 'task'; taskId: string; flow?: true; stepId?: string }
   // Hybrid dual-mode workflow editor (visual canvas <-> YAML <-> AI rewrite), opened on demand.
   | { kind: 'workflow-editor'; workflowId: string | null; hostId?: string | null }
   // Unified Remote Desktop hub listing active/paused connections, paired desktop hosts, and local status.
@@ -473,6 +480,8 @@ interface ViewStore {
   lastViewedSession: LastViewedSessionTarget | null
   /** Columns of panes, and the pane in focus; the pane's view mirrors `main`. */
   layout: Layout
+  /** Monotonic sequence incremented on atomic created-session handoffs so MainArea commits without a stale New session frame. */
+  createdHandoffSeq: number
   /** The panes the split has room to show, as it measures its box. */
   visiblePanes: string[]
   /**
@@ -665,9 +674,9 @@ interface Persisted {
   lastMarketplaceView?: MarketplaceView | null
 }
 
-const KEY = 'view:v1'
 ensureSessionStorageMigrated()
-const saved = readJson<Partial<Persisted>>(KEY, {})
+const KEY = viewStorageKey()
+const saved = readSavedView() as Partial<Persisted>
 
 /** 从持久化存储读取 `hostFilter`，向后兼容旧版 `null`、`THIS_COMPUTER`、远端 ID 与新版 `ONLINE_HOSTS`。 */
 export function readHostFilter(value: unknown): string | null {
@@ -749,6 +758,7 @@ export const useViewStore = create<ViewStore>()(() => ({
   sideArtifactPage: {},
   sidePaneMaximized: false,
   retainedSidePanel: null,
+  createdHandoffSeq: 0,
   artifactsView: { arrange: savedArrange(saved.artifactsDisplay) },
 }))
 
@@ -915,6 +925,23 @@ function savedPanels(from: Partial<Persisted>): SidePanels {
     boardPlacement,
     floatingBoardOpen,
   }
+}
+
+/** Takes over the panel its session's own window left, as this window docks its panes. */
+export function adoptPanel(panel: string, left: Record<string, unknown>): void {
+  useViewStore.setState((s) => {
+    const { terminalPlacement, boardPlacement } = s
+    const from = savedPanels({ ...left, terminalPlacement, boardPlacement })
+    const changes: Partial<ViewStore> = {}
+    for (const map of PANEL_MAPS) {
+      const entries: Record<string, unknown> = { ...s[map] }
+      const kept = from[map][panel]
+      if (kept === undefined) delete entries[panel]
+      else entries[panel] = kept
+      Object.assign(changes, { [map]: entries })
+    }
+    return changes
+  })
 }
 
 /** The entries of a saved map whose value is a string. */
@@ -1825,6 +1852,11 @@ export function guardViewChange(
   proceed: () => void,
   options?: { leavesSettings?: boolean; leavesMain?: boolean },
 ): boolean {
+  // Another view of a session's window opens in the main window, so nothing is left here.
+  if (ownSession()) {
+    proceed()
+    return true
+  }
   const s = useViewStore.getState()
   const scopes: UnsavedGuardScope[] = []
   if ((options?.leavesSettings ?? true) && s.settings.open) scopes.push('settings')
@@ -1842,6 +1874,7 @@ export function openSession(
   options?: { created?: boolean },
 ): void {
   const sessionId = normalizeOpenSessionId(rawId, projectPath)
+  if (showOwnWindow(sessionId)) return
   const before = useViewStore.getState()
   const leavesMain = before.main.kind !== 'session' || before.main.sessionId !== sessionId
   guardViewChange(
@@ -2172,6 +2205,7 @@ export function showCreatedSession(
         ...(clearDraft ? { newSessionDraft: null } : {}),
         ...(handedPanels ?? {}),
         retainedSidePanel,
+        createdHandoffSeq: s.createdHandoffSeq + 1,
       }
     }),
   )
@@ -3157,13 +3191,21 @@ export function replaceMarketplaceItem(item: string, next: string): void {
 const marketplaceView = makeMarketplaceView
 
 /** A task's page, on its flowchart by default unless `flow: false` asks for its timeline. */
-export function openTask(taskId: string, { flow = true }: { flow?: boolean } = {}): void {
+export function openTask(
+  taskId: string,
+  { flow = true, stepId }: { flow?: boolean; stepId?: string } = {},
+): void {
   const before = useViewStore.getState()
   guardViewChange(
     () => {
       if (shownTaskId(useViewStore.getState()) === taskId) openAgainListener?.({ taskId })
       useViewStore.setState((s) => ({
-        main: flow ? { kind: 'task', taskId, flow: true } : { kind: 'task', taskId },
+        main: {
+          kind: 'task',
+          taskId,
+          ...(flow ? { flow: true as const } : {}),
+          ...(stepId ? { stepId } : {}),
+        },
         settings: { ...s.settings, open: false },
       }))
     },
@@ -4823,6 +4865,7 @@ export function artifactPageShown(panel: string, seq: number): void {
 
 /** The session, with the artifact beside its thread. */
 export function openSessionWithArtifact(sessionId: string, projectPath: string, id: string): void {
+  if (showOwnWindow(sessionId, { artifactId: id })) return
   guardViewChange(() => {
     openSession(sessionId, projectPath)
     openArtifactTab(sessionId, id)
@@ -5545,6 +5588,24 @@ export function restoreLayout(layout: Layout): void {
     floatingBoardAutoHidden: clearAllFloatingBoardAutoHidden(s.floatingBoardAutoHidden),
     settings: { ...s.settings, open: false },
   }))
+}
+
+/** Shows a page or New session as it is given, over what the main area showed. */
+export function showMainView(view: Exclude<HistoryView, { kind: 'launch' | 'session' }>): void {
+  useViewStore.setState((s) => {
+    const settings = { ...s.settings, open: false }
+    if (view.kind === 'new' && 'agentId' in view) {
+      return { ...withLayout(s, showViewInLayout(s.layout, view as PaneView), true), settings }
+    }
+    return {
+      main: view as Page,
+      settings,
+      ...(view.kind === 'marketplace'
+        ? { lastMarketplaceView: view, marketplaceVisited: true }
+        : {}),
+      ...(view.kind === 'routines' || view.kind === 'routine' ? { lastRoutinesView: view } : {}),
+    }
+  })
 }
 
 const HISTORY_LIMIT = 50

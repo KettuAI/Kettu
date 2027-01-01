@@ -9,7 +9,6 @@ import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import { resolveBotSessionTargetId } from '@shared/bot-nav'
 import { countSwarmActivity } from '@shared/swarm'
-import type { SessionView } from '@shared/thread'
 import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
@@ -35,6 +34,7 @@ import { GoalChip } from './goal-chip'
 import { PlanChip } from './plan-chip'
 import { SessionFamilyMenu } from './session-family-menu'
 import { summarizeFamilyTrigger } from './session-family-model'
+import type { SessionHead } from './session-head'
 import {
   useBranchNavigatorState,
   useSessionFamily,
@@ -59,7 +59,7 @@ import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { BAR_TITLE } from '@renderer/features/shell/top-bar-layout'
 import { RemoteHostPill } from '@renderer/features/sidebar/host-pill'
 import type { RemoteHostPillData } from '@renderer/features/sidebar/host-pill-model'
-import { SessionTitleField } from '@renderer/features/sidebar/session-menu'
+import { SessionTitleField } from '@renderer/features/sidebar/session-title-field'
 import { useRenaming } from '@renderer/features/sidebar/use-renaming'
 import { agentName } from '@renderer/stores/agents'
 import { useGitStore } from '@renderer/stores/git'
@@ -73,6 +73,7 @@ import {
 import { isSessionInArchivedProject, useProjectsStore } from '@renderer/stores/projects'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { taskFrom, useTasksStore } from '@renderer/stores/tasks'
+import type { SteadySummary } from '@renderer/stores/session-nodes'
 import {
   hostOfSession,
   sessionArchived,
@@ -131,7 +132,7 @@ export function ParentLink({ parent }: { parent: SessionSummary }) {
 }
 
 /** A Bot's work session starts its top bar with the Bot, which goes back to the Bot's page. */
-function BotCrumb({ summary }: { summary: SessionSummary }) {
+function BotCrumb({ summary }: { summary: SteadySummary }) {
   const { t } = useTranslation('bots')
   const ref = summary.bot!
   const sessionHostId = hostOfSession(summary)
@@ -187,8 +188,8 @@ export const SessionHeader = memo(function SessionHeader({
   summary,
   session,
 }: {
-  summary: SessionSummary
-  session: SessionView | undefined
+  summary: SteadySummary
+  session: SessionHead | undefined
 }) {
   const { t: ts } = useTranslation('session')
   const { t: tt } = useTranslation('tasks')
@@ -570,7 +571,6 @@ export const SessionHeader = memo(function SessionHeader({
         {summary.task && <StepRoundBadge summary={summary} />}
         <SessionMoreMenu
           summary={summary}
-          session={session}
           trigger="title"
           scripts={scripts}
           onRename={() => {
@@ -683,12 +683,7 @@ export const SessionHeader = memo(function SessionHeader({
           anchor={titleButtonRef}
         />
       )}
-      <HeaderTools
-        projectPath={summary.projectPath}
-        panel={summary.id}
-        summary={summary}
-        session={session}
-      />
+      <HeaderTools projectPath={summary.projectPath} panel={summary.id} summary={summary} />
       {stepTask && (
         <CancelTaskDialog
           task={stepTask}

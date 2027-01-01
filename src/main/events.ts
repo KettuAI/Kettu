@@ -1,11 +1,14 @@
 import { BrowserWindow, type WebContents } from 'electron'
 import type { AppCommand, IpcEventChannel, IpcEventContract } from '@shared/ipc'
+import { rawSessionId, sessionKey } from '@shared/session-keys'
 import { liveContents } from './live-contents'
 import { createLogger } from './log'
 import {
+  bringForward,
   isDevToolsWindow,
   isHiddenBrowserHostWindow,
   isOverlayWindow,
+  sessionWindowOf,
   showMainWindow,
 } from './window'
 
@@ -124,9 +127,24 @@ function queueCommand(webContents: WebContents, command: AppCommand): void {
   webContents.on('destroyed', onDestroyed)
 }
 
-/** Brings a window forward and sends it a command once its current page load succeeds. */
+/** The window of its own that shows the session a command opens, or null when none does. */
+function windowOfCommand(command: AppCommand): BrowserWindow | null {
+  if (command.kind !== 'open-session') return null
+  const { hostId, sessionId } = command
+  // This computer may name itself, which its own sessions' keys do not.
+  return (
+    (hostId ? sessionWindowOf(sessionKey(hostId, sessionId)) : null) ??
+    sessionWindowOf(rawSessionId(sessionId))
+  )
+}
+
+/**
+ * Brings a window forward and sends it a command once its current page load succeeds: the main
+ * window, or for a session with a window of its own that one.
+ */
 export function sendCommand(command: AppCommand): void {
-  const webContents = liveContents(showMainWindow())
+  const own = windowOfCommand(command)
+  const webContents = liveContents(own ? bringForward(own) : showMainWindow())
   if (!webContents) return
   if (webContents.isLoadingMainFrame()) {
     queueCommand(webContents, command)

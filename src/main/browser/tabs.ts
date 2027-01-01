@@ -155,18 +155,20 @@ export interface LiveTab {
   lastShown: number
   /** On screen, the agent's in a turn that uses it, or the one being made: never released. */
   keep: boolean
+  /** When its load last showed a sign of life, in ms since the epoch; null when none runs. */
+  loadAliveAt: number | null
 }
 
 /**
  * The tabs to release so that one more page fits under `max`: the least recently shown live ones
- * that nothing keeps, oldest first. Fewer when the kept ones alone fill the limit.
+ * that nothing keeps, a load included, oldest first. Fewer when the kept ones alone fill the limit.
  */
 export function tabsToRelease(tabs: Iterable<LiveTab>, max = MAX_LIVE_TABS): string[] {
   const live = [...tabs].filter((tab) => tab.live)
   const over = live.length - (max - 1)
   if (over <= 0) return []
   return live
-    .filter((tab) => !tab.keep)
+    .filter((tab) => !tab.keep && tab.loadAliveAt === null)
     .sort((a, b) => a.lastShown - b.lastShown)
     .slice(0, over)
     .map((tab) => tab.id)
@@ -188,7 +190,9 @@ export function idleTabsToRelease(
   let nextCheckIn: number | null = null
   for (const tab of tabs) {
     if (!tab.live || tab.keep) continue
-    const elapsed = Math.max(0, now - tab.lastShown)
+    // A page that hangs while it loads never ends its load, so a load keeps its tab only as long as
+    // it gets on.
+    const elapsed = Math.max(0, now - Math.max(tab.lastShown, tab.loadAliveAt ?? 0))
     if (elapsed >= idleMs) {
       release.push(tab.id)
     } else {

@@ -22,6 +22,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { useAvatarPacksStore } from '@renderer/stores/avatar-packs'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { useMarketPicture } from '@renderer/stores/market-pictures'
 import { busyKey } from '@renderer/stores/marketplace'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { useHostAway } from '@renderer/stores/window-host'
@@ -77,6 +78,7 @@ import {
 import { MarketTips } from './tip-coin'
 import { NativePluginSessionGuardDialog } from './update-dialogs'
 import { useListingText } from './use-item-text'
+import { useNear } from './use-near'
 import {
   setWorkflowEnabled,
   reviewWorkflowVersion,
@@ -766,10 +768,12 @@ function ThemeCard({ item, view }: { item: CommunityItem; view: EntryView }) {
   // A theme follows the account to every computer; what it is put on is the device in front.
   const theme = useMarketplaceThemeAction(item.id, listed.name)
   const label = useActionLabel(listed.name)
+  const { ref: frame, near } = useNear(!view.mixed && !item.themeImage)
+  const cover = useMarketPicture(item.themeImage ? null : item.theme?.image, near)
   const images = useThemePreviewImages(
     theme.installed?.id ?? null,
     theme.installed?.theme,
-    item.themeImage,
+    item.themeImage ?? cover,
   )
   const colors = (mode: 'light' | 'dark') =>
     item.theme?.preview[mode] ??
@@ -790,7 +794,12 @@ function ThemeCard({ item, view }: { item: CommunityItem; view: EntryView }) {
         used={theme.inUse}
         picture={
           view.mixed ? undefined : (
-            <ThemePicture light={colors('light')} dark={colors('dark')} image={images[0] ?? null} />
+            <ThemePicture
+              light={colors('light')}
+              dark={colors('dark')}
+              image={images[0] ?? null}
+              frame={frame}
+            />
           )
         }
         pictureLine={listed.description}

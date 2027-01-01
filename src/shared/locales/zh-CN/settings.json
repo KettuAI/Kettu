@@ -1320,7 +1320,7 @@
       "disconnect": "断开连接",
       "recheck": "重新检测",
       "connectedSummary": "已连接 {{browser}}（{{version}}）· 端口 {{port}}",
-      "readySummary": "已检测到 DevToolsActivePort（端口 {{port}}）· 点击“测试连接”完成授权",
+      "readySummary": "已检测到远程调试端口 {{port}} · 点击“测试连接”完成授权",
       "notReadySummary": "尚未检测到 DevToolsActivePort。请打开 Chrome 144+ 并按上方步骤启用远程调试。",
       "errors": {
         "notConnected": "未连接到桌面 Chrome。请打开 Chrome 144+，前往 chrome://inspect/#remote-debugging 开启远程调试后重试。",
@@ -1435,6 +1435,13 @@
       "empty": "尚未记住任何站点。",
       "remove": "移除",
       "removed": "已移除 {{site}}"
+    },
+    "imageSites": {
+      "group": "回复里的图片",
+      "name": "自动加载图片的网站",
+      "description": "回复里来自这些网站的图片，滚到时自动加载。",
+      "keywords": "图片 外部图片 网站 自动 加载 始终 移除 image picture external site always load remove",
+      "empty": "还没有。在图片的「加载」菜单里可以添加。"
     },
     "allowedSites": {
       "name": "始终允许的站点",
@@ -6935,7 +6942,7 @@
       "none": "暂无",
       "sites": {
         "name": "网站",
-        "description": "智能体无需询问即可打开的网站，以及已记住的链接打开方式。"
+        "description": "智能体无需询问即可打开的网站、已记住的链接打开方式，以及自动加载图片的网站。"
       },
       "devices": {
         "name": "模拟器与设备",

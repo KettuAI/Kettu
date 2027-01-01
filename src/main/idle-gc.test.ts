@@ -1,14 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AGENT_HOST_EXEC_ARGV, enableMainExposeGcSwitch, scheduleMainStartupGc } from './idle-gc'
+import { enableMainExposeGcSwitch, scheduleMainStartupGc } from './idle-gc'
 
 afterEach(() => {
   vi.useRealTimers()
 })
 
 describe('main idle GC helpers', () => {
-  it('exposes --expose-gc for agent-host and appends js-flags without duplicating', () => {
-    expect(AGENT_HOST_EXEC_ARGV).toEqual(['--expose-gc'])
-
+  it('appends js-flags without duplicating', () => {
     const calls: [string, string | undefined][] = []
     let current = ''
     const cli = {

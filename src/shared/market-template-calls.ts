@@ -7,6 +7,7 @@ import type {
   RoleTemplatePreview,
   RoleTemplateProblem,
 } from './role-templates'
+import type { TemplateLocales } from './template-view'
 import type { CommandOrigin } from './thread'
 
 /** Role surfaced to New session and tools. */
@@ -14,6 +15,8 @@ export interface KettuRole {
   ref: string
   title: string
   description: string
+  /** Its title and description by language, for a role from the Marketplace. */
+  locales?: TemplateLocales
   suggests: MarketRoleSuggests
   origin: CommandOrigin
 }
@@ -30,6 +33,7 @@ export interface EditableKettuRole {
   slug: string
   title: string
   description: string
+  locales?: TemplateLocales
   suggests: MarketRoleSuggests
   needs: RoleNeeds
   body: string

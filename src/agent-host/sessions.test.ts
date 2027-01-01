@@ -1685,7 +1685,9 @@ describe('storing a thread again', () => {
   type Internals = {
     revive(sessionId: string): Promise<Live>
     emit(live: Live, patches: unknown[]): boolean
-    checkpoint(live: Live, options?: { final?: boolean }): void
+    checkpoints: {
+      checkpoint(live: Live, options?: { final?: boolean }): void
+    }
   }
 
   /** A stored session of two turns over a real thread database, whose writes `fail` may refuse. */
@@ -1964,9 +1966,9 @@ describe('storing a thread again', () => {
     db.close()
 
     const raw = new DatabaseSync(dbPath)
-    expect(raw.prepare('SELECT COUNT(*) AS n FROM blobs WHERE session_id = ?').get('s1')).toEqual({
-      n: 1,
-    })
+    expect(
+      raw.prepare('SELECT COUNT(*) AS n FROM blob_refs WHERE session_id = ?').get('s1'),
+    ).toEqual({ n: 1 })
     raw.close()
   })
 
@@ -1983,9 +1985,9 @@ describe('storing a thread again', () => {
     })
     const live = await internals.revive('s1')
     internals.emit(live, [{ op: 'entry.add', entry: user('e:5') }])
-    internals.checkpoint(live)
+    internals.checkpoints.checkpoint(live)
     internals.emit(live, [{ op: 'entry.add', entry: reply('e:6') }])
-    internals.checkpoint(live, { final: true })
+    internals.checkpoints.checkpoint(live, { final: true })
     await vi.waitFor(() => expect(storedIds(db)).toEqual(['e:1', 'e:2', 'e:3', 'e:4', 'e:6']))
     release()
     await vi.waitFor(() => expect(storedIds(db)).toHaveLength(6))
@@ -2100,9 +2102,11 @@ describe('a long thread, of which memory holds the recent turns', () => {
   type Internals = {
     revive(sessionId: string): Promise<Live>
     emit(live: Live, patches: unknown[]): boolean
-    checkpoint(live: Live, options?: { final?: boolean }): void
+    checkpoints: {
+      checkpoint(live: Live, options?: { final?: boolean }): void
+      flushed(live: Live): Promise<void>
+    }
     ensureWhole(live: Live): Promise<void>
-    flushed(live: Live): Promise<void>
   }
 
   /** A session of `count` turns, 4 entries each, over a real thread database written after #156. */
@@ -2186,7 +2190,7 @@ describe('a long thread, of which memory holds the recent turns', () => {
       expect(live.thread.byId['e:4']).toMatchObject({ markdown: 'answer 0 and more' }),
     )
     expect(live.thread.order.slice(0, 3)).toEqual(['e:1', 'e:4', 'e:5'])
-    internals.checkpoint(live, { final: true })
+    internals.checkpoints.checkpoint(live, { final: true })
     await vi.waitFor(() =>
       expect(db.entry('s1', 'e:4')?.entry).toMatchObject({ markdown: 'answer 0 and more' }),
     )
@@ -2243,7 +2247,7 @@ describe('a long thread, of which memory holds the recent turns', () => {
         entryId: 'e:55',
       },
     ]
-    await internals.flushed(live)
+    await internals.checkpoints.flushed(live)
     // 840 entries: the window opens at the turn 500 back, and the 252 heavy ones before go.
     expect(live.windowFrom).toBe(340)
     expect(live.positions.size).toBe(840)
@@ -2267,7 +2271,7 @@ describe('a long thread, of which memory holds the recent turns', () => {
         .slice(600)
         .map(({ entry }) => ({ op: 'entry.add', entry })),
     )
-    await internals.flushed(live)
+    await internals.checkpoints.flushed(live)
     expect(live.windowFrom).toBe(0)
     expect(live.thread.order).toHaveLength(840)
     db.close()
@@ -4982,30 +4986,30 @@ describe('agent-given session titles', () => {
     await noFallbackSessions.flush()
   })
 
-  it('auto-titles eligible bot_main personal chats after the first turn with constraints and syncs back (#4736)', async () => {
-    const constraint = '始终使用简体中文，12 字以内，保留英文技术词'
-    const makeBot = (id: string, agentId: AgentId = 'codex') => ({
-      id,
-      name: 'Dev Bot',
-      handle: 'devbot',
-      description: '',
-      avatar: { kind: 'preset' as const, preset: 'fox' as const, palette: 'fox' as const },
-      agentId,
-      model: null,
-      effort: null,
-      grants: [],
-      limits: {
-        maxConcurrent: 3,
-        maxDaily: 50,
-        timeLimitMinutes: 60 as const,
-        maxUnattendedRounds: 10,
-      },
-      paused: false,
-      mainSessionId: null,
-      createdAt: 1,
-      updatedAt: 1,
-    })
+  const botTitleConstraint = '始终使用简体中文，12 字以内，保留英文技术词'
+  const makeTitleBot = (id: string, agentId: AgentId = 'codex') => ({
+    id,
+    name: 'Dev Bot',
+    handle: 'devbot',
+    description: '',
+    avatar: { kind: 'preset' as const, preset: 'fox' as const, palette: 'fox' as const },
+    agentId,
+    model: null,
+    effort: null,
+    grants: [],
+    limits: {
+      maxConcurrent: 3,
+      maxDaily: 50,
+      timeLimitMinutes: 60 as const,
+      maxUnattendedRounds: 10,
+    },
+    paused: false,
+    mainSessionId: null,
+    createdAt: 1,
+    updatedAt: 1,
+  })
 
+  it('auto-titles eligible bot_main personal chats after the first turn with constraints and syncs back (#4736)', async () => {
     // 1. ownTitles: null 智能体（如 Codex）在首轮运行中不提前写标题，首轮结束后按命名约束生成短标题并同步回 Bot 对话。
     let finishFirstTurn!: () => void
     const writtenAgent = titleAgent({
@@ -5025,7 +5029,7 @@ describe('agent-given session titles', () => {
         settings: {
           ...titleSettings,
           locale: 'zh-CN',
-          sessionTitleConstraints: constraint,
+          sessionTitleConstraints: botTitleConstraint,
         },
         botChatAutoTitleEligible: () => true,
         onBotChatTitleChanged: (sessionId, title, source) => {
@@ -5036,7 +5040,7 @@ describe('agent-given session titles', () => {
     await writtenSessions.load()
     const ws = path.join(dir, 'bot-ws-auto-title')
     const { sessionId: botMainId } = await writtenSessions.createBotMainSession({
-      bot: makeBot('bot-1', 'codex'),
+      bot: makeTitleBot('bot-1', 'codex'),
       workspaceDir: ws,
       workspaceScoped: false,
       title: '请帮我详细分析一下当前项目里 WebSocket 断线重连后为什么会出现消息重复消费的问题',
@@ -5063,7 +5067,7 @@ describe('agent-given session titles', () => {
       expect(writtenSessions.summary(botMainId).title).toBe('排查 WebSocket 重连重复消费'),
     )
     expect(writtenAgent.collect).toHaveBeenCalledTimes(1)
-    expect(writtenAgent.collect.mock.calls[0]?.[1]).toContain(JSON.stringify(constraint))
+    expect(writtenAgent.collect.mock.calls[0]?.[1]).toContain(JSON.stringify(botTitleConstraint))
     expect(synced).toEqual([
       { sessionId: botMainId, title: '排查 WebSocket 重连重复消费', source: 'auto' },
     ])
@@ -5089,7 +5093,7 @@ describe('agent-given session titles', () => {
           ...titleSettings,
           localizeUpstreamTitles: true,
           locale: 'zh-CN',
-          sessionTitleConstraints: constraint,
+          sessionTitleConstraints: botTitleConstraint,
         },
         botChatAutoTitleEligible: () => true,
         onBotChatTitleChanged: (sessionId, title, source) => {
@@ -5099,7 +5103,7 @@ describe('agent-given session titles', () => {
     )
     await sentSessions.load()
     const { sessionId: sentBotMainId } = await sentSessions.createBotMainSession({
-      bot: makeBot('bot-2', 'claude-code'),
+      bot: makeTitleBot('bot-2', 'claude-code'),
       workspaceDir: ws,
       workspaceScoped: true,
       title: '帮我查一下线上登录接口频繁超时的原因',
@@ -5114,14 +5118,15 @@ describe('agent-given session titles', () => {
       expect(sentSessions.summary(sentBotMainId).title).toBe('排查接口超时问题'),
     )
     expect(sentAgent.collect).toHaveBeenCalledTimes(1)
-    expect(sentAgent.collect.mock.calls[0]?.[1]).toContain(JSON.stringify(constraint))
+    expect(sentAgent.collect.mock.calls[0]?.[1]).toContain(JSON.stringify(botTitleConstraint))
     expect(sentSynced).toEqual([
       { sessionId: sentBotMainId, title: 'Debug API Timeout Issue', source: 'auto' },
       { sessionId: sentBotMainId, title: '排查接口超时问题', source: 'auto' },
     ])
     await sentSessions.flush()
+  })
 
-    // 3. ownTitles: 'listed' 智能体在首轮结束后读取列表标题、同步并本地化。
+  it.each([undefined, 'zh-CN'] as const)('listed bot title language: %s', async (language) => {
     const listedAgent = titleAgent({
       ownTitles: 'listed',
       listedTitle: 'Investigate Cache Stampede',
@@ -5135,8 +5140,8 @@ describe('agent-given session titles', () => {
         settings: {
           ...titleSettings,
           localizeUpstreamTitles: true,
-          locale: 'zh-CN',
-          sessionTitleConstraints: constraint,
+          locale: language ? 'en' : 'zh-CN',
+          sessionTitleConstraints: language ? '' : botTitleConstraint,
         },
         botChatAutoTitleEligible: () => true,
         onBotChatTitleChanged: (sessionId, title, source) => {
@@ -5146,19 +5151,27 @@ describe('agent-given session titles', () => {
     )
     await listedSessions.load()
     const { sessionId: listedBotMainId } = await listedSessions.createBotMainSession({
-      bot: makeBot('bot-3', 'opencode'),
-      workspaceDir: ws,
+      bot: makeTitleBot('bot-3', 'opencode'),
+      workspaceDir: path.join(dir, 'bot-ws-auto-title'),
       workspaceScoped: false,
       title: '帮我看下缓存击穿怎么解决',
       mode: 'default',
       autoTitle: true,
     })
-    await listedSessions.queue(listedBotMainId, [
-      { type: 'text', text: '帮我看下缓存击穿怎么解决' },
-    ])
+    await listedSessions.queue(
+      listedBotMainId,
+      [{ type: 'text', text: '帮我看下缓存击穿怎么解决' }],
+      undefined,
+      undefined,
+      undefined,
+      language ? { language } : undefined,
+    )
     await vi.waitFor(() =>
       expect(listedSessions.summary(listedBotMainId).title).toBe('排查缓存击穿问题'),
     )
+    if (!language) {
+      expect(listedAgent.collect.mock.calls[0]?.[1]).toContain(JSON.stringify(botTitleConstraint))
+    }
     expect(listedSynced).toEqual([
       { sessionId: listedBotMainId, title: 'Investigate Cache Stampede', source: 'auto' },
       { sessionId: listedBotMainId, title: '排查缓存击穿问题', source: 'auto' },

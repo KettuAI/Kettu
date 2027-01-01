@@ -590,8 +590,8 @@ describe('Mermaid cache keying and theme-change invalidation', () => {
     const darkEmptyKey = mermaidThemeKey({ darkMode: true, fontFamily: 'sans-serif' })
     expect(lightEmptyKey).not.toBe(darkEmptyKey)
     expect(mermaidCacheKey(code, lightEmptyKey)).not.toBe(mermaidCacheKey(code, darkEmptyKey))
-    expect(mermaidCacheKey(code, lightEmptyKey, 512)).not.toBe(
-      mermaidCacheKey(code, lightEmptyKey, 1024),
+    expect(mermaidCacheKey(code, lightEmptyKey, { room: 512 })).not.toBe(
+      mermaidCacheKey(code, lightEmptyKey, { room: 1024 }),
     )
 
     stubDocumentTheme({ dataTheme: 'dark', tokens: DARK_TOKENS, fontFamily: 'Inter, sans-serif' })

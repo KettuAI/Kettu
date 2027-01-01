@@ -164,6 +164,7 @@ import { registerCaretIpc } from './caret-ipc'
 import { registerUnreadFilesIpc } from './unread-files-ipc'
 import { notifyTest, previewNotificationSound } from './notifications'
 import { locateOutsideItem, openLocalFile, showLocalItem } from './open-file'
+import { withOwnFolder } from './own-folders'
 import { registerQuitConfirmationIpc, type QuitFlow } from './quit'
 import type { HostMedia } from './host-media'
 import type { HostSessions } from './host-sessions'
@@ -173,7 +174,8 @@ import {
   validateSettingsPatch,
 } from './settings-schema'
 import { registerPageClipboardIpc } from './remote-desktop/clipboard'
-import { registerScreenWindowIpc, type ScreenWindows } from './remote-desktop/screen-windows'
+import type { ScreenWindows } from './remote-desktop/screen-windows'
+import { registerWindowIpc } from './window-ipc'
 import type { HostPairingListener, RemoteHost } from './remote-host'
 import { listenChoices } from '../remote-host/addresses'
 import type { RemoteOffers } from './remote-offer'
@@ -1564,11 +1566,11 @@ export function registerIpcHandlers({
   }
 
   // Revealing selects the item in the file manager and never runs it, unlike shell.openPath.
-  handle('shell:show-item', 2, (_, target, withinRoot) => {
+  handle('shell:show-item', 2, async (_, target, withinRoot) => {
     if (withinRoot !== undefined) {
       return showLocalItem(target, { withinRoot, allowedWslDistros: allowedWslDistros() })
     }
-    shell.showItemInFolder(absolutePath(target))
+    shell.showItemInFolder(await withOwnFolder(absolutePath(target), app.getPath('userData')))
   })
   handle('shell:locate-item', 1, (_, target) => locateOutsideItem(target))
   // Opens an existing local regular file in its default app after validating it is not a folder or executable.
@@ -2604,7 +2606,7 @@ export function registerIpcHandlers({
     )
   })
   registerPageClipboardIpc(handle, clipboard)
-  registerScreenWindowIpc(handle, on, screenWindows)
+  registerWindowIpc(handle, on, screenWindows)
   on('host-sessions:connect', (event) => {
     hostSessions.connect(event.sender)
     remoteHost.connectWindowEvents(event.sender)
