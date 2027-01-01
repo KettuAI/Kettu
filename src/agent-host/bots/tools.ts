@@ -712,8 +712,8 @@ export const BOT_TOOLS: Tool[] = [
       'or a paired online host (by botId or @handle, with optional host to disambiguate matching ' +
       'handles). The Bot works in a separate session with its own role, memory and space. Only ' +
       "this job's answer and files come back in a report that wakes this session. A calling Bot " +
-      'cannot poll read_bot_work with the returned requestId or the target botId. While the job ' +
-      'runs, use send_message with botSessionId as id. After delivery, use handoff_to_bot for new work. ' +
+      'cannot poll read_bot_work with the requestId or target botId. Use send_message with ' +
+      'botSessionId as id only while the job runs. After delivery, use handoff_to_bot for new work. ' +
       'Work the user started (in person or in their own Routine) may be passed on ' +
       'again, but never back to a Bot already on its chain. Work from outside (group chats, ' +
       'comments, email, webhooks) may be passed on too: when it may only read, the user first ' +
@@ -2973,11 +2973,14 @@ export class BotTools {
       ? `It works on this job in a session of its own (${res.botSessionId}).`
       : 'The job waits in its queue and starts in a session of its own.'
     const handed = `Handed off to Bot "${target.name}" (@${target.handle}). ${where}`
-    if (!caller.external && res.botSessionId && this.deps.botIdOfSession(caller.sessionId)) {
+    if (!caller.external && this.deps.botIdOfSession(caller.sessionId)) {
+      const followUp = res.botSessionId
+        ? 'While the job runs, use send_message with botSessionId as id for follow-ups.'
+        : 'The job is queued and has no session for follow-ups yet.'
       const guidance =
         'The requestId belongs to the receiving Bot. Do not poll read_bot_work with it or the ' +
-        'target botId. Wait for the automatic report here. While the job runs, use send_message ' +
-        'with botSessionId as id for follow-ups. After delivery, use handoff_to_bot for new work.'
+        `target botId. Wait for the automatic report here. ${followUp} ` +
+        'After delivery, use handoff_to_bot for new work.'
       return okResult(`${handed} ${guidance}`, { ...res, guidance })
     }
     const answer = caller.external

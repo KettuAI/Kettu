@@ -837,7 +837,7 @@ describe('Bot peer handoff and on-request Bot creation (#3905)', () => {
       guidance: expect.stringContaining(READ_BOT_WORK),
     })
     const guidance = receipt.structuredContent?.guidance
-    expect(guidance).toContain('send_message')
+    expect(guidance).toContain('send_message with botSessionId as id')
     expect(guidance).toContain(HANDOFF_TO_BOT)
     expect(resultText(receipt)).toContain(guidance)
 
@@ -853,7 +853,31 @@ describe('Bot peer handoff and on-request Bot creation (#3905)', () => {
     expect(deps.workOf).toHaveBeenCalledExactlyOnceWith('bot-alpha', requestId)
   })
 
-  it('keeps external and queued handoff receipts unchanged (#14989)', async () => {
+  it('guides a Bot waiting for a queued handoff without a follow-up session (#14989)', async () => {
+    const { tools, deps, caller } = createHarness()
+    const queued = {
+      botSessionId: null,
+      entryId: 'entry-1',
+      requestId: 'req-beta',
+      status: 'queued' as const,
+    }
+    deps.botIdOfSession = () => 'bot-alpha'
+    deps.handoff = async () => queued
+    const receipt = await tools.call(caller, HANDOFF_TO_BOT, { bot: '@dev', text: 'Review' })
+    expect(receipt.structuredContent).toMatchObject({
+      ...queued,
+      guidance: expect.stringContaining(READ_BOT_WORK),
+    })
+    const guidance = receipt.structuredContent?.guidance
+    expect(guidance).toContain('receiving Bot')
+    expect(guidance).toContain('automatic report')
+    expect(guidance).toContain('no session')
+    expect(guidance).toContain(HANDOFF_TO_BOT)
+    expect(resultText(receipt)).toContain(guidance)
+    expect(resultText(receipt)).not.toContain('send_message')
+  })
+
+  it('preserves receipts for external callers and external accounts (#14989)', async () => {
     const { tools, deps, caller } = createHarness()
     const job = { bot: '@dev', text: 'Check the sample' }
     const started = { botSessionId: 'work-beta', entryId: 'entry-1', requestId: 'req-beta' }
@@ -863,11 +887,13 @@ describe('Bot peer handoff and on-request Bot creation (#3905)', () => {
     expect(sent.structuredContent).toEqual(started)
     expect(resultText(sent)).toContain(READ_BOT_WORK)
 
-    const queued = { ...started, botSessionId: null, status: 'queued' as const }
-    deps.botIdOfSession = () => 'bot-alpha'
-    deps.handoff = async () => queued
-    const waiting = await tools.call(caller, HANDOFF_TO_BOT, job)
-    expect(waiting.structuredContent).toEqual(queued)
+    const account = createHarness(makeBotView({ external: { provider: 'muse' } }))
+    account.deps.botIdOfSession = () => 'bot-alpha'
+    account.deps.handoff = async () => started
+    const forwarded = await account.tools.call(caller, HANDOFF_TO_BOT, job)
+    expect(forwarded.isError).toBeFalsy()
+    expect(forwarded.structuredContent).toBeUndefined()
+    expect(resultText(forwarded)).not.toContain(READ_BOT_WORK)
   })
 
   it('forwards optional mode in handoff_to_bot and rejects malformed mode inputs (#6722)', async () => {
