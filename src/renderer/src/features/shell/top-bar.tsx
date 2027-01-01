@@ -32,7 +32,7 @@ import { toggleSidebar, useViewStore } from '@renderer/stores/view'
 import { pageIcon } from '@renderer/features/sidebar/sidebar-pages'
 import { useCaptioned, useCornered } from './corner'
 import { useNarrowWindow, usePhoneWindow } from './narrow'
-import { SHEET_HEAD } from './sheet'
+import { SHEET_HEAD, sheetHeadRef } from './sheet'
 import { createShellResizeDeferrer } from './shell-resize'
 import { leaveToggle, pointAtToggle } from './sidebar-peek'
 
@@ -60,6 +60,7 @@ export function TopBar({
   const captioned = useCaptioned()
   return (
     <header
+      ref={sheetHeadRef}
       data-kettu-region="topbar"
       data-corner-head={(given ?? true) ? '' : undefined}
       className={cn(

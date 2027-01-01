@@ -91,8 +91,8 @@ import {
   assistantContextUsedPatch,
   assistantLastRequestPatch,
   contextTokens,
-  effectiveAutoCompact,
   isStreamingPlaceholderUsage,
+  streamingWindow,
   type StreamingUsageMeta,
 } from './streaming-usage'
 import { ThinkingTokens } from './thinking-tokens'
@@ -240,6 +240,8 @@ const AGENT_ID = /agentId:\s*([\w-]+)/
 const ENDED_TASKS_KEPT = 20
 const ACTIVE_HOOKS_LIMIT = 200
 const FAILED_HOOKS_LIMIT = 100
+/** The events whose exit code 2 the thread already shows, on the blocked call or as a warning. */
+const EXIT_2_SHOWN: ReadonlySet<string> = new Set(['PreToolUse', 'UserPromptSubmit'])
 const TASK_TITLE_LIMIT = 300
 const TASK_SUMMARY_LIMIT = 1000
 const TASK_COMMAND_LIMIT = 2000
@@ -619,24 +621,24 @@ export class ClaudeMapper {
     const out = output()
     if (ctx.replaying) return out
     const previous = ctx.thread.session.usage
-    const size = window?.size ?? previous?.size ?? 0
+    const { size, autoCompactWindow, cap } = streamingWindow(window, previous)
     const placeholder =
       usage !== undefined &&
-      isStreamingPlaceholderUsage(usage, { size, previousUsed: previous?.used ?? 0 })
+      isStreamingPlaceholderUsage(usage, { size: cap, previousUsed: previous?.used ?? 0 })
     // A provider that counts no request tokens sends zeros; that is no count, not an empty context.
-    const counted = usage && !placeholder ? contextTokens(usage) : null
+    const counted = usage ? contextTokens(usage) : null
     // Preserve pending post-compaction usage until real non-zero request tokens arrive.
     if (previous?.pending && (counted === null || counted === 0)) return out
-    const used = counted === 0 && (previous?.used ?? 0) > 0 ? null : counted
+    const used = placeholder || (counted === 0 && (previous?.used ?? 0) > 0) ? null : counted
     const counts = !ctx.cancelling
     if (used === null && !counts) return out
-    const autoCompactWindow = effectiveAutoCompact(window, previous, size)
     out.patches.push({
       op: 'session.update',
       changes: {
         usage: {
           used: used ?? previous?.used ?? 0,
           size,
+          ...(previous?.pending && placeholder ? { pending: true } : {}),
           ...(autoCompactWindow !== undefined ? { autoCompactWindow } : {}),
           cost: previous?.cost ?? null,
           tokens: previous?.tokens ?? null,
@@ -837,8 +839,7 @@ export class ClaudeMapper {
           const out = output()
           const usage = ctx.thread.session.usage
           if (!usage) return out
-          const size = resolved.size ?? usage.size
-          const autoCompactWindow = effectiveAutoCompact(resolved, usage, size)
+          const { size, autoCompactWindow } = streamingWindow(resolved, usage)
           if (usage.size !== size || usage.autoCompactWindow !== autoCompactWindow) {
             const nextUsage = { ...usage, size }
             if (autoCompactWindow !== undefined) nextUsage.autoCompactWindow = autoCompactWindow
@@ -1729,6 +1730,10 @@ export class ClaudeMapper {
       command: hookString(message.command) ?? tracked?.command,
     })
     const { hookEvent, command } = hook
+    const tool = hookEvent === 'PreToolUse' ? hook.hookMatcher : ''
+    const rowless = tool === null || PLAN_TOOLS.has(tool) || isClaudeRowlessCall(tool)
+    const shown = !rowless || isClaudeRowWhenFailed(tool ?? '')
+    if (exitCode === 2 && shown && EXIT_2_SHOWN.has(hookEvent ?? '')) return []
     const source = hookString(message.source) ?? tracked?.source ?? null
     const stderr = hookString(message.stderr) ?? (tracked?.stderr.trim() ? tracked.stderr : null)
     const stdout = hookString(message.stdout) ?? (tracked?.stdout.trim() ? tracked.stdout : null)

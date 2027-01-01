@@ -190,10 +190,13 @@ function localTimeOf(timeZone: string, at: number): LocalTime {
   }
 }
 
+function wallOfLocal(local: LocalTime): number {
+  return Date.UTC(local.year, local.month - 1, local.day, local.hour, local.minute, local.second)
+}
+
 /** The wall clock at an instant, as a UTC timestamp of the same fields. */
 function wallOf(timeZone: string, at: number): number {
-  const local = localTimeOf(timeZone, at)
-  return Date.UTC(local.year, local.month - 1, local.day, local.hour, local.minute, local.second)
+  return wallOfLocal(localTimeOf(timeZone, at))
 }
 
 function offsetAt(timeZone: string, at: number): number {
@@ -493,6 +496,28 @@ function nextWeekly(
   return runs
 }
 
+/** Minimum daily slots before a day-level constant-offset lookup pays off over per-slot checks. */
+const DENSE_CRON_SLOTS = 5
+
+function cronSlotAt(cron: Cron, base: number, index: number): number {
+  const minuteCount = cron.minutes.length
+  const hour = cron.hours[Math.floor(index / minuteCount)]!
+  const minute = cron.minutes[index % minuteCount]!
+  return base + (hour * 60 + minute) * MINUTE
+}
+
+/** First slot index on a constant-offset day strictly after `instant`. */
+function cronSlotUpperBound(cron: Cron, base: number, instant: number): number {
+  let low = 0
+  let high = cron.hours.length * cron.minutes.length
+  while (low < high) {
+    const mid = (low + high) >>> 1
+    if (cronSlotAt(cron, base, mid) <= instant) low = mid + 1
+    else high = mid
+  }
+  return low
+}
+
 function nextCron(
   expression: string,
   after: number,
@@ -502,14 +527,41 @@ function nextCron(
 ): ScheduledRun[] {
   const cron = parseCron(expression)
   if ('reason' in cron) return []
-  const start = dayNumberOf(localTimeOf(timeZone, after))
+  const afterLocal = localTimeOf(timeZone, after)
+  const start = dayNumberOf(afterLocal)
   const end = dayNumberOf(localTimeOf(timeZone, Math.min(until, after + HORIZON)))
-  const afterWall = wallOf(timeZone, after)
+  const afterWall = wallOfLocal(afterLocal)
+  const perDay = cron.hours.length * cron.minutes.length
+  const lastHour = cron.hours[cron.hours.length - 1]!
+  const lastMinute = cron.minutes[cron.minutes.length - 1]!
   const runs: ScheduledRun[] = []
   let lastAt = Number.NEGATIVE_INFINITY
   for (let day = start; day <= end && runs.length < count; day++) {
     const civil = civilOfDay(day)
     if (!dayMatches(cron, civil, day)) continue
+    if (
+      day === start &&
+      Date.UTC(civil.year, civil.month - 1, civil.day, lastHour, lastMinute) <
+        afterWall - 3 * 60 * MINUTE
+    ) {
+      continue
+    }
+    const fixedOffset = perDay < DENSE_CRON_SLOTS ? null : constantDayOffset(timeZone, day)
+    if (fixedOffset !== null) {
+      const base = day * DAY - fixedOffset
+      for (
+        let index = cronSlotUpperBound(cron, base, Math.max(after, lastAt));
+        index < perDay;
+        index++
+      ) {
+        const at = cronSlotAt(cron, base, index)
+        if (at > until) return runs
+        runs.push({ at, shift: null })
+        lastAt = at
+        if (runs.length >= count) return runs
+      }
+      continue
+    }
     for (const hour of cron.hours) {
       for (const minute of cron.minutes) {
         const nominal = Date.UTC(civil.year, civil.month - 1, civil.day, hour, minute)
@@ -576,6 +628,34 @@ function weeklyOccurrences(
   return first && last ? { first, last, count } : null
 }
 
+/**
+ * Computes occurrences directly when a dense cron is queried within a single stable local day.
+ * Returns `undefined` when the caller should fall back to the general day loop.
+ */
+function singleDayCronOccurrences(
+  cron: Cron,
+  floor: number,
+  until: number,
+  start: number,
+  end: number,
+  timeZone: string,
+): Occurrences | null | undefined {
+  if (start !== end) return undefined
+  if (cron.hours.length * cron.minutes.length < DENSE_CRON_SLOTS) return undefined
+  if (!dayMatches(cron, civilOfDay(start), start)) return null
+  const offset = constantDayOffset(timeZone, start)
+  if (offset === null) return undefined
+  const base = start * DAY - offset
+  const firstIndex = cronSlotUpperBound(cron, base, floor)
+  const endIndex = cronSlotUpperBound(cron, base, until)
+  if (firstIndex >= endIndex) return null
+  return {
+    first: { at: cronSlotAt(cron, base, firstIndex), shift: null },
+    last: { at: cronSlotAt(cron, base, endIndex - 1), shift: null },
+    count: endIndex - firstIndex,
+  }
+}
+
 function cronOccurrences(
   expression: string,
   after: number,
@@ -587,6 +667,8 @@ function cronOccurrences(
   const floor = Math.max(after, until - HORIZON)
   const start = dayNumberOf(localTimeOf(timeZone, floor))
   const end = dayNumberOf(localTimeOf(timeZone, until))
+  const singleDay = singleDayCronOccurrences(cron, floor, until, start, end, timeZone)
+  if (singleDay !== undefined) return singleDay
   const perDay = cron.hours.length * cron.minutes.length
   const firstHour = cron.hours[0]!
   const firstMinute = cron.minutes[0]!

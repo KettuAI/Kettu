@@ -7,6 +7,17 @@ import type { ClockRequest, ScanProgress } from '@shared/usage'
 import type { BucketQuery, DbSummaryFilter, SourceMap, UsageDbStatus } from './db'
 import type { UsageRow } from './model'
 
+/**
+ * What the watcher noticed in an agent's log folders since the scan before, which the next scan
+ * asks the disk about instead of walking them.
+ */
+export interface LogChanges {
+  /** The files and folders it named. */
+  paths: readonly string[]
+  /** It follows every folder, so whatever was added, moved or removed is among them. */
+  followed: boolean
+}
+
 export interface ScanRequest {
   agents: AgentId[]
   // Each agent's own environment, which carries the configuration folder picked for it.
@@ -21,6 +32,8 @@ export interface ScanRequest {
   peerFolders?: { pi: readonly string[]; omp: readonly string[] }
   /** Agents whose saved file cursors should be ignored on this scan (e.g. after ownership transfer). */
   ignoreCursors?: readonly AgentId[]
+  /** The agents whose log folders need no walk. */
+  changed?: Partial<Record<AgentId, LogChanges>>
   home: string
   platform: Platform
 }

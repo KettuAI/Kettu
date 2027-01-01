@@ -17,7 +17,6 @@ import {
 } from '@shared/virtual-rows'
 import { rowGlide, virtualGaps } from '@renderer/lib/row-glide'
 import { useUiScale } from '@renderer/lib/ui-scale'
-import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { cn } from '@renderer/lib/utils'
 
 /**
@@ -149,16 +148,11 @@ export function VirtualRows({
       lastObservedScrollTop.current = top
       updateView(top, height)
     }
-    const resizeDefer = createShellResizeDeferrer(el, sync)
     const observer = new ResizeObserver(() => {
-      if (resizeDefer.defer()) return
       sync()
     })
     observer.observe(el)
-    return () => {
-      resizeDefer.dispose()
-      observer.disconnect()
-    }
+    return () => observer.disconnect()
   }, [])
 
   const hasHeight = view.height > 0

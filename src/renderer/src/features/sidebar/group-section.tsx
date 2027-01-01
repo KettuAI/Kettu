@@ -42,7 +42,7 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
-import { placeCaret } from '@renderer/lib/rename-caret'
+import { selectRenameText } from '@renderer/lib/rename-selection'
 import { cn } from '@renderer/lib/utils'
 import {
   useGroupDragHandle,
@@ -187,7 +187,7 @@ export function GroupSection<T extends GroupItem>({
       const input = renameInputRef.current
       if (!input) return
       input.focus()
-      placeCaret(input)
+      selectRenameText(input)
     })
     return () => cancelAnimationFrame(frame)
   }, [rename.renaming])

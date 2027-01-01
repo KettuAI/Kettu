@@ -34,6 +34,7 @@ import {
   EMPTY_TASK_STEP_DRAFT,
   getTaskStepDraft,
   getTaskStepDraftVersion,
+  resolveDefaultTaskStepId,
   resolveFocusNeedDocumentId,
   resolveTaskComposerStepId,
   resolveTaskStepSendMode,
@@ -46,6 +47,7 @@ import {
 } from '@shared/task-workbench'
 import {
   MAX_STEP_INPUT_ATTACHMENTS,
+  normalizeHeldByUser,
   stepPrefixOf,
   type TaskSummary,
   type TaskView,
@@ -148,25 +150,23 @@ function writeInspectorOpen(open: boolean): void {
   }
 }
 
-function defaultStepOf(view: TaskView): string {
-  const active =
-    view.needs[0]?.stepId ??
-    view.steps.find((s) => s.state === 'running' || s.state === 'needs_you' || s.state === 'error')
-      ?.id ??
-    [...view.steps].reverse().find((s) => s.state === 'done')?.id ??
-    view.workflow.steps[0]?.id ??
-    ''
-  return active
-}
-
 /**
  * Plan A native dual-sheet Task workbench:
  * - Left independent SHEET: top bar (TaskRing, title, workflow chip, Flowchart | Timeline
  *   switch, inspector toggle), top-down vertical flowchart or timeline, and bottom NotesComposer.
  * - Right independent SHEET: TaskInspector with Step / Needs / Deliverables / Host & Pin.
  */
-export default function TaskPage({ taskId, flow }: { taskId: string; flow: boolean }) {
-  const { t } = useTranslation('tasks')
+export default function TaskPage({
+  taskId,
+  flow,
+  opened = null,
+}: {
+  taskId: string
+  flow: boolean
+  /** The view it is shown by: each one that names a step brings the page to that step. */
+  opened?: { stepId?: string } | null
+}) {
+  const { t, i18n } = useTranslation('tasks')
   const task = useTasksStore((s) => s.summaries[taskId])
   const away = isAway(useOtherHost(task ? hostOfPath(task.projectPath) : null)?.connection ?? null)
   const { view, error, retry } = useTaskView(taskId, !!task && !away)
@@ -184,14 +184,29 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null)
   const [userTab, setUserTab] = useState<TaskInspectorTab | null>(null)
   const [focusNeed, setFocusNeed] = useState<{ key: string; nonce: number } | null>(null)
+  const [restartingStep, setRestartingStep] = useState(false)
 
-  const hasNeeds = !!view && view.status === 'running' && view.needs.length > 0
-  const inspectorOpen = inspectorPref ?? (hasNeeds ? true : readInspectorOpen())
+  // Opened for a step: what waits for the user there is at the top of the step's details.
+  const [openedBefore, setOpenedBefore] = useState<typeof opened>(null)
+  if (view && opened?.stepId && opened !== openedBefore) {
+    const need = view.needs.find((one) => one.stepId === opened.stepId)
+    setOpenedBefore(opened)
+    setSelectedStepId(opened.stepId)
+    setInspectorPref(true)
+    setUserTab('step')
+    if (need) setFocusNeed({ key: needKey(need), nonce: (focusNeed?.nonce ?? 0) + 1 })
+  }
+
+  const hasNeeds = view
+    ? view.status === 'running' && view.needs.length > 0
+    : task?.status === 'running' && task.needsYou
+  const inspectorOpen = inspectorPref ?? (narrow ? false : hasNeeds ? true : readInspectorOpen())
   const inspectorTab: TaskInspectorTab = userTab ?? 'step'
   const workbenchLayout = resolveTaskWorkbenchLayout({
     hasView: !!view,
     inspectorOpen,
     narrow,
+    reserveInspector: !view && !error && !away,
   })
 
   const { defaultLayout, onLayoutChanged } = useDefaultLayout({
@@ -206,8 +221,9 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
     if (selectedStepId && view.workflow.steps.some((s) => s.id === selectedStepId)) {
       return selectedStepId
     }
-    return defaultStepOf(view)
-  }, [view, selectedStepId])
+    const source = task && task.updatedAt > view.updatedAt ? task : view
+    return resolveDefaultTaskStepId(source) ?? view.workflow.steps[0]?.id ?? ''
+  }, [task, view, selectedStepId])
 
   const toggleInspector = () => {
     const next = !inspectorOpen
@@ -302,6 +318,38 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
     body = <ThreadSkeleton />
   }
 
+  const restartStep = async (stepId: string) => {
+    if (!task || !view || !stepId || away || restartingStep) return
+    const targetHostId =
+      taskHost(task.id) ??
+      useTasksStore.getState().hosts[task.id] ??
+      hostOfPath(task.projectPath) ??
+      null
+    const stepLabel = stepPrefixOf(view.workflow, stepId, i18n.language)
+    setRestartingStep(true)
+    try {
+      await sendOnce({
+        place: 'task-retrigger',
+        hostId: targetHostId,
+        scope: task.id,
+        sent: [stepId, '', []],
+        send: (requestId) =>
+          useTasksStore.getState().request(targetHostId, () =>
+            hostAt(targetHostId, 'tasks.retriggerStep', {
+              taskId: task.id,
+              stepId,
+              requestId,
+            }),
+          ),
+      })
+      toast(t('workbench.retriggerSuccess', { step: stepLabel }), undefined, { tone: 'success' })
+    } catch (reason) {
+      toast(sendErrorMessage(reason), undefined, { tone: 'warning' })
+    } finally {
+      setRestartingStep(false)
+    }
+  }
+
   const leftSheet = (
     <div className={cn(SHEET, 'ks-session flex h-full min-h-0 flex-1 flex-col')}>
       <TaskBar
@@ -310,6 +358,12 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
         flow={flow}
         inspectorOpen={inspectorOpen}
         onToggleInspector={toggleInspector}
+        onRestartStep={
+          view && effectiveStepId && task.status === 'cancelled'
+            ? () => void restartStep(effectiveStepId)
+            : undefined
+        }
+        restartStepDisabled={away || restartingStep}
       />
       {/* Single pinned top guidance bar whenever any step needs attention (zero duplicate NeedCards) */}
       {view && hasNeeds && <PinnedNeedsBar view={view} onFocusNeed={handleFocusNeed} />}
@@ -340,13 +394,15 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
           className="mx-auto flex w-full max-w-(--thread-column) flex-col gap-2"
         >
           {task.status !== 'running' && <EndedLine task={task} view={view} />}
-          <StepActionComposer
-            key={task.id}
-            task={task}
-            view={view}
-            selectedStepId={effectiveStepId}
-            disabled={away}
-          />
+          {task.status !== 'cancelled' && view?.status !== 'cancelled' && (
+            <StepActionComposer
+              key={task.id}
+              task={task}
+              view={view}
+              selectedStepId={effectiveStepId}
+              disabled={away}
+            />
+          )}
         </div>
       </div>
     </div>
@@ -362,11 +418,27 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
           tab={inspectorTab}
           onTabChange={setUserTab}
           focusNeed={focusNeed}
+          onRestartStep={view.status === 'cancelled' ? (id) => void restartStep(id) : undefined}
+          restartStepDisabled={away || restartingStep}
           onClose={() => {
             setInspectorPref(false)
             writeInspectorOpen(false)
           }}
         />
+      </div>
+    ) : workbenchLayout.showWideInspector ? (
+      <div
+        data-task-inspector-loading=""
+        className={cn(SHEET, 'flex h-full min-h-0 min-w-0 flex-1 flex-col')}
+      >
+        <TopBar cornered={false}>
+          <Skeleton className="h-4 w-28" />
+        </TopBar>
+        <div className="flex flex-1 flex-col gap-3 px-4 pt-4">
+          <Skeleton className="h-4 w-3/4" />
+          <Skeleton className="h-16 w-full" />
+          <Skeleton className="h-4 w-1/2" />
+        </div>
       </div>
     ) : null
 
@@ -395,7 +467,10 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
         {workbenchLayout.showWideInspector && rightSheet && (
           <>
             {/* Keep app-region-no-drag so the task workbench divider stays draggable across the title bar (#4110). */}
-            <ResizableHandle className="app-region-no-drag w-2 bg-transparent after:hidden" />
+            <ResizableHandle
+              withHandle
+              className="app-region-no-drag w-(--sheet-gap) after:hidden"
+            />
             <ResizablePanel
               id={TASK_INSPECTOR_PANEL_ID}
               defaultSize={TASK_INSPECTOR_DEFAULT_SIZE}
@@ -494,12 +569,16 @@ function TaskBar({
   flow,
   inspectorOpen,
   onToggleInspector,
+  onRestartStep,
+  restartStepDisabled = false,
 }: {
   task: TaskSummary
   view: TaskView | undefined
   flow: boolean
   inspectorOpen: boolean
   onToggleInspector: () => void
+  onRestartStep?: () => void
+  restartStepDisabled?: boolean
 }) {
   const { t } = useTranslation('tasks')
   const titleRef = useRef<HTMLButtonElement>(null)
@@ -519,7 +598,6 @@ function TaskBar({
         {rename.renaming ? (
           <TaskTitleField
             task={task}
-            caretAt={rename.caretAt}
             onDone={rename.finish}
             style={{ minWidth: width }}
             className={TITLE_FIELD}
@@ -530,9 +608,9 @@ function TaskBar({
             variant="ghost"
             title={task.title}
             className={cn(TITLE_NAME, 'min-w-16')}
-            onClick={(event) => {
+            onClick={() => {
               measure()
-              rename.start(event)
+              rename.start()
             }}
           >
             <span className="truncate">{task.title}</span>
@@ -564,6 +642,8 @@ function TaskBar({
                 measure()
                 rename.menu.onRename()
               }}
+              onRestartStep={onRestartStep}
+              restartStepDisabled={restartStepDisabled}
               onCancel={() => setCancelling(true)}
               onDelete={() => setDeleting(true)}
             />
@@ -908,6 +988,23 @@ function StepActionComposer({
     round,
   })
   const isSelectedRunningLocal = sendMode === 'queue'
+  const viewStep = step ? view?.steps.find((s) => s.id === step.id) : undefined
+  const summaryStep = step ? task.steps.find((s) => s.id === step.id) : undefined
+  const heldByUser =
+    view && view.updatedAt >= task.updatedAt
+      ? (normalizeHeldByUser(round?.heldByUser) ?? normalizeHeldByUser(viewStep?.heldByUser))
+      : normalizeHeldByUser(summaryStep?.heldByUser)
+  const isSelectedHeld = isSelectedRunningLocal && heldByUser !== null
+  const composerPlaceholder = isSelectedHeld
+    ? t('workbench.sendToHeldStepPlaceholder', { step: stepLabel })
+    : isSelectedRunningLocal
+      ? t('workbench.sendToStepPlaceholder', { step: stepLabel })
+      : t('workbench.retriggerPlaceholder', { step: stepLabel })
+  const composerHint = isSelectedHeld
+    ? t('workbench.sendToHeldStepHint', { step: stepLabel })
+    : isSelectedRunningLocal
+      ? t('workbench.sendToStepHint', { step: stepLabel })
+      : t('workbench.retriggerHint', { step: stepLabel })
   const draftKey = activeStepId ? taskStepDraftKey(task.id, activeStepId) : null
   const draft = useTasksStore((s) =>
     activeStepId ? getTaskStepDraft(s.stepDrafts, task.id, activeStepId) : EMPTY_TASK_STEP_DRAFT,
@@ -1178,16 +1275,8 @@ function StepActionComposer({
               value={text}
               disabled={off}
               rows={2}
-              aria-label={
-                isSelectedRunningLocal
-                  ? t('workbench.sendToStepPlaceholder', { step: stepLabel })
-                  : t('workbench.retriggerPlaceholder', { step: stepLabel })
-              }
-              placeholder={
-                isSelectedRunningLocal
-                  ? t('workbench.sendToStepPlaceholder', { step: stepLabel })
-                  : t('workbench.retriggerPlaceholder', { step: stepLabel })
-              }
+              aria-label={composerPlaceholder}
+              placeholder={composerPlaceholder}
               onChange={(event) => {
                 if (!activeStepId) return
                 useTasksStore.getState().setStepDraftText(task.id, activeStepId, event.target.value)
@@ -1253,9 +1342,7 @@ function StepActionComposer({
               </span>
               <span className="kettu-tray__group ml-auto">
                 <span className="truncate px-1.5 text-hint text-(--shell-faint)">
-                  {isSelectedRunningLocal
-                    ? t('workbench.sendToStepHint', { step: stepLabel })
-                    : t('workbench.retriggerHint', { step: stepLabel })}
+                  {composerHint}
                 </span>
               </span>
             </div>

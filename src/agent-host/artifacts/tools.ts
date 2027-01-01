@@ -103,6 +103,7 @@ export class ToolError extends Error {
 
 /** 外部 MCP 客户端的上下文元数据（无对应的 Kettu 内部会话）。 */
 export interface ExternalCallerInfo {
+  parentSessionId?: string
   /** 跨连接稳定的归属标识，写入外部创建会话的 `startedBy` 并用于严格归属校验。 */
   starterId: string
   /** 客户端展示名（如 `claude-code`、`cursor` 或 `External MCP`）。 */

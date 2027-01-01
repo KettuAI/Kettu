@@ -1571,10 +1571,10 @@ describe('a saved key and the addresses it was entered for (#9003, #9080)', () =
   })
 })
 
-describe('bundled 51-provider catalog, single-address detection, and protocol error kinds', () => {
-  it('loads the bundled 51-entry catalog across all five groups including partner and local loopback presets', () => {
+describe('bundled 53-provider catalog, single-address detection, and protocol error kinds', () => {
+  it('loads the bundled 53-entry catalog across all five groups including partner and local loopback presets', () => {
     const manifest = loadBundledProviderManifest()
-    expect(manifest.presets.length).toBe(51)
+    expect(manifest.presets.length).toBe(53)
     expect(manifest.presets.filter((p) => p.category === 'partner').map((p) => p.id)).toEqual([
       'packycode',
       'modelgo',
@@ -1584,6 +1584,8 @@ describe('bundled 51-provider catalog, single-address detection, and protocol er
       'apophiscode',
       'codecat',
       'nexa-api',
+      'hualong-ai',
+      'qunaapi',
     ])
     const packycode = manifest.presets.find((p) => p.id === 'packycode')
     expect(packycode?.category).toBe('partner')
@@ -1691,6 +1693,10 @@ describe('bundled 51-provider catalog, single-address detection, and protocol er
       { id: 'hk', chat: 'https://hk.apophiscode.com/v1' },
     ])
     const codecat = manifest.presets.find((p) => p.id === 'codecat')
+    expect(codecat?.name).toBe('Anwenmao API')
+    expect(codecat?.zhName).toBe('安稳猫 API')
+    expect(codecat?.consoleName).toBe('Anwenmao API')
+    expect(codecat?.zhConsoleName).toBe('安稳猫 API')
     expect(codecat?.category).toBe('partner')
     expect(codecat?.badge).toBe('Up to ¥6 Free')
     expect(codecat?.zhBadge).toBe('最高送 ¥6')
@@ -1699,10 +1705,10 @@ describe('bundled 51-provider catalog, single-address detection, and protocol er
     expect(codecat?.keyUrl).toBe('https://www.kettu.sh/go/codecat/app-provider')
     expect(codecat?.dashboardUrl).toBe('https://www.kettu.sh/go/codecat/app-provider')
     expect(codecat?.endpoints).toEqual({
-      anthropic: 'https://api.codecat.fun',
-      chat: 'https://api.codecat.fun/v1',
-      responses: 'https://api.codecat.fun/v1',
-      gemini: 'https://api.codecat.fun/v1beta',
+      anthropic: 'https://ai.anwenapi.com',
+      chat: 'https://ai.anwenapi.com/v1',
+      responses: 'https://ai.anwenapi.com/v1',
+      gemini: 'https://ai.anwenapi.com/v1beta',
     })
     expect(codecat?.endpointHint).toBeUndefined()
     expect(codecat?.zhEndpointHint).toBeUndefined()
@@ -1733,6 +1739,52 @@ describe('bundled 51-provider catalog, single-address detection, and protocol er
       'claude-sonnet-5-6',
       'gemini-4-carbon',
       'deepseek-v4-pro',
+    ])
+    const hualong = manifest.presets.find((p) => p.id === 'hualong-ai')
+    expect(hualong?.category).toBe('partner')
+    expect(hualong?.iconSvg).toBeTruthy()
+    expect(hualong?.badge).toBe('$2 Free · Invoice')
+    expect(hualong?.zhBadge).toBe('领$2 · 可开票')
+    expect(hualong?.currency).toBe('USD')
+    expect(hualong?.balance).toEqual({ reader: 'sub2api' })
+    expect(hualong?.keyUrl).toBe('https://www.kettu.sh/go/hualong-ai/app-provider')
+    expect(hualong?.dashboardUrl).toBe('https://www.kettu.sh/go/hualong-ai/app-provider')
+    expect(hualong?.endpoints).toEqual({
+      anthropic: 'https://api.hualong-ai.com',
+      chat: 'https://api.hualong-ai.com/v1',
+      responses: 'https://api.hualong-ai.com/v1',
+      gemini: 'https://api.hualong-ai.com/v1beta',
+    })
+    expect(hualong?.models.map((m) => m.id)).toEqual([
+      'gpt-6.3-astra',
+      'gemini-4',
+      'deepseek-flash',
+    ])
+    const qunaapi = manifest.presets.find((p) => p.id === 'qunaapi')
+    expect(qunaapi?.category).toBe('partner')
+    expect(qunaapi?.iconSvg).toBeTruthy()
+    expect(qunaapi?.badge).toBe('Invoices')
+    expect(qunaapi?.zhBadge).toBe('可开票')
+    expect(qunaapi?.currency).toBe('CNY')
+    expect(qunaapi?.balance).toEqual({ reader: 'new-api' })
+    expect(qunaapi?.keyUrl).toBe('https://www.kettu.sh/go/qunaapi/app-provider')
+    expect(qunaapi?.dashboardUrl).toBe('https://www.kettu.sh/go/qunaapi/app-provider')
+    expect(qunaapi?.endpoints).toEqual({
+      anthropic: 'https://qunaapi.com',
+      chat: 'https://qunaapi.com/v1',
+      responses: 'https://qunaapi.com/v1',
+      gemini: 'https://qunaapi.com/v1beta',
+    })
+    expect(qunaapi?.routes?.map((r) => ({ id: r.id, chat: r.endpoints.chat }))).toEqual([
+      { id: 'optimized', chat: 'https://qunaapi.com/v1' },
+      { id: 'direct', chat: 'https://api.qunaapi.com/v1' },
+    ])
+    expect(qunaapi?.models.map((m) => m.id)).toEqual([
+      'gpt-6.3-astra',
+      'claude-opus-5.5',
+      'claude-sonnet-5.5',
+      'gemini-4-neon',
+      'deepseek-flash',
     ])
     const locals = manifest.presets.filter((p) => p.category === 'local')
     expect(locals.map((p) => p.id)).toEqual(['magpie', 'cliproxy', 'ollama', 'lmstudio', 'vllm'])

@@ -70,7 +70,7 @@ function sync(moving = true): void {
 
 function onStart(event: AnimationEvent): void {
   if (lookDue || !(event.target instanceof Element)) return
-  // Most run once, such as each new word of a reply, which their style tells at little cost.
+  // Most run once, such as each new row of a list, which their style tells at little cost.
   const style = getComputedStyle(event.target, event.pseudoElement || null)
   if (!style.animationIterationCount.includes('infinite')) return
   lookDue = true

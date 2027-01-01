@@ -49,6 +49,8 @@ export interface BuiltSessionConfig {
   configuredReasoningSummary?: boolean
   /** Effective `features.default_mode_request_user_input` applied when opening/resuming the thread. */
   defaultModeRequestUserInput?: boolean
+  /** Configured `model_auto_compact_token_limit` for this thread, or null when unset. */
+  autoCompactLimit?: number | null
   window?: ThreadWindow
   skills?: SkillPlan
 }

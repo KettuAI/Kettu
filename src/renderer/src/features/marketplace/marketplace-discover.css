@@ -1,11 +1,25 @@
-/* What Marketplace lists share beside their cards: paging, marked search words and the offline
-   notes. */
+/* What Marketplace lists share beside their cards: infinite scroll status, marked search words and
+   the offline notes. */
 
-.mx-pager-wrap {
+.mx-infinite-wrap {
   display: flex;
   flex-direction: column;
   gap: 10px;
   margin-top: 20px;
+}
+.mx-infinite-sentinel {
+  width: 100%;
+  height: 1px;
+  pointer-events: none;
+}
+.mx-infinite-status,
+.mx-infinite-end {
+  margin: 0;
+  text-align: center;
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
 }
 .mx-pager-error {
   display: flex;
@@ -18,81 +32,6 @@
   color: var(--text-secondary);
   font-size: calc(12.5px * var(--ui-scale));
   line-height: calc(18px * var(--ui-scale));
-}
-.mx-pager {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px 16px;
-  padding-top: 14px;
-  border-top: 1px solid var(--border-subtle);
-}
-.mx-pager__meta {
-  font-size: calc(12.5px * var(--ui-scale));
-  line-height: calc(18px * var(--ui-scale));
-  font-variant-numeric: tabular-nums;
-  color: var(--thread-muted);
-}
-.mx-pager__controls {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-.mx-pager__btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 28px;
-  height: calc(28px * var(--ui-scale));
-  padding: 0 8px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--text-primary);
-  font: 450 calc(12.5px * var(--ui-scale))/1 var(--font);
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-  transition:
-    background-color var(--duration-xs) ease,
-    color var(--duration-xs) ease;
-}
-.mx-pager__btn--nav {
-  padding: 0;
-  box-shadow: inset 0 0 0 1px var(--border-default);
-}
-.mx-pager__btn:hover:not(:disabled):not([aria-current='page']) {
-  background: var(--bg-hover);
-}
-.mx-pager__btn:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-}
-.mx-pager__btn[aria-current='page'] {
-  background: var(--primary-from);
-  color: var(--primary-foreground);
-  font-weight: 500;
-  cursor: default;
-}
-.mx-pager__btn:disabled {
-  opacity: 0.38;
-  cursor: default;
-}
-.mx-pager__dots {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 22px;
-  height: 28px;
-  color: var(--thread-faint);
-  font-size: calc(12.5px * var(--ui-scale));
-  user-select: none;
-}
-@container ui-as-main (max-width: 560px) {
-  .mx-pager {
-    flex-direction: column;
-    align-items: center;
-  }
 }
 
 .mx-mark {

@@ -133,6 +133,50 @@ button.ks-row:focus-visible {
   height: calc(22px * var(--ui-scale));
 }
 
+/* Workflow step tray row: wraps text and controls cleanly on narrow panes and mobile web. */
+.ks-tray__section[data-section='workflow'] .ks-workflow-row {
+  height: auto;
+  min-height: calc(32px * var(--ui-scale));
+  flex-wrap: wrap;
+  row-gap: var(--space-1);
+  padding: 3px 3px 3px 10px;
+}
+.ks-tray__section[data-section='workflow'] .ks-workflow-row__lead {
+  display: flex;
+  flex: 1 1 200px;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-width: min(100%, 200px);
+}
+.ks-tray__section[data-workflow-tray='skipped'] .ks-workflow-row__lead {
+  flex-basis: 260px;
+}
+.ks-tray__section[data-section='workflow'] .ks-workflow-row__lead > .ks-row__mark {
+  margin-top: 1px;
+}
+.ks-tray__section[data-section='workflow'] .ks-workflow-row .ks-row__text {
+  min-width: 0;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+}
+.ks-tray__section[data-section='workflow'] .ks-workflow-row .ks-row__end {
+  margin-left: auto;
+  gap: calc(6px * var(--spacing-scale));
+}
+.ks-tray__section[data-section='workflow'] .ks-workflow-row .ks-tray-btn {
+  height: calc(26px * var(--ui-scale));
+  padding: 0 11px;
+}
+.ks-tray__section[data-section='workflow'] .ks-workflow-row .ks-tray-btn--quiet {
+  background: var(--bg-surface);
+}
+.ks-tray__section[data-section='workflow']
+  .ks-workflow-row
+  .ks-tray-btn--quiet:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
 /* Operator tones (same palette as side panel tabs), state notices, and whole-computer control. */
 .ks-row[data-tone='agent'] {
   --ks-row-color: var(--pane-agent);

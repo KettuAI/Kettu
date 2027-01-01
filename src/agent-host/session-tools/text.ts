@@ -9,6 +9,7 @@ import type {
   HostTargetProject,
   RemoteSessionSummary,
 } from '@shared/host-dispatch'
+import { effectiveContextWindow } from '@shared/context'
 import { WORKTREE_DEFAULT_REPO_LIMIT } from '@shared/git'
 import { hostStateText } from '@shared/host-reach'
 import { isReadOnlyModeValue } from '@shared/permission-modes'
@@ -30,7 +31,7 @@ import { WORKING, toolStatus } from './status'
 export function contextUsageOf(usage: SessionUsage | null | undefined): SessionContextUsage | null {
   if (!usage || usage.pending || !Number.isFinite(usage.used)) return null
   const used = Math.max(0, Math.round(usage.used))
-  const size = Number.isFinite(usage.size) ? Math.max(0, Math.round(usage.size)) : 0
+  const size = Math.round(effectiveContextWindow(usage))
   if (size > 0) return { used, size, percent: Math.min(100, Math.round((used / size) * 100)) }
   if (used > 0) return { used, size: null, percent: null }
   return null

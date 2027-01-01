@@ -24,6 +24,7 @@ import {
 } from './bots'
 import type { RoutineRun, RoutineView } from './routines'
 import { userWaitingCount } from './session-groups'
+import { keptSteps } from './task-steps'
 import type { TaskStatus, TaskSummary } from './workflow'
 
 export type HomeTab = 'open' | 'done'
@@ -674,12 +675,12 @@ export function buildRunningNowTasks(input: RunningNowProjectionInput): RunningN
   // 1. Running workflow tasks (step sessions belong to the task, so don't duplicate them below).
   for (const task of Object.values(tasks)) {
     if (task.archivedAt !== null || task.status !== 'running') continue
-    const done = task.steps.filter((s) => s.state === 'done').length
-    const total = task.steps.length
+    const steps = keptSteps(task)
+    const done = steps.filter((s) => s.state === 'done').length
+    const total = steps.length
     const front =
-      task.steps.find(
-        (s) => s.state === 'needs_you' || s.state === 'running' || s.state === 'error',
-      ) ?? task.steps.find((s) => s.state !== 'done')
+      steps.find((s) => s.state === 'needs_you' || s.state === 'running' || s.state === 'error') ??
+      steps.find((s) => s.state !== 'done')
     const state: RunningNowState = task.error ? 'paused' : task.needsYou ? 'needs-you' : 'running'
     const step =
       state === 'needs-you'

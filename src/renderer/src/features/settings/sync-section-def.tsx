@@ -10,9 +10,13 @@ import {
   shouldShowSyncRelayPushRow,
   useConfigSyncStore,
 } from '@renderer/stores/config-sync'
+import { lazyPart } from '@renderer/components/lazy-part'
 import { Pill, SettingSwitch } from './controls'
 import type { GroupDef, RowDef, SectionDef } from './model'
-import { SyncDialogsHost } from './sync-dialogs'
+
+const SyncDialogsHost = lazyPart(() =>
+  import('./sync-dialogs').then((m) => ({ default: m.SyncDialogsHost })),
+)
 import {
   SyncActionError,
   SyncAutoTrustHandoffRow,

@@ -471,12 +471,26 @@ export class ConfigWatch {
 
   /**
    * Triggers non-blocking option refreshes for slots with changed external configs or stale cached
-   * model lists. Agents that have to start for it take turns, a few at a time.
+   * model lists. Agents that have to start for it take turns, a few at a time. While the app
+   * launches it waits: then the agent new sessions start with is read first, the others after it.
    */
   async refreshStaleConfigOptions(): Promise<void> {
+    const { launchWork } = this.host.deps
+    if (!launchWork?.holds('options')) return this.readStaleOptions()
+    const first = this.host.deps.settings().defaultAgent
+    if (first) {
+      launchWork.later('options', async () => {
+        await this.readStaleOptions(first)
+        await this.host.slots.get(first)?.optionsRun
+      })
+    }
+    launchWork.later('options', () => this.readStaleOptions(), true)
+  }
+
+  private async readStaleOptions(only?: AgentId): Promise<void> {
     if (this.host.stopped()) return
     for (const slot of this.host.slots.values()) {
-      if (!this.host.has(slot.id)) continue
+      if (!this.host.has(slot.id) || (only !== undefined && slot.id !== only)) continue
       if (slot.optionsRun || slot.firstOptionsRun || this.staleSlots.has(slot)) continue
       const freshness = optionsFreshnessOf(slot.def)
       if (freshness.skipBackgroundWhenBusy) {
@@ -623,7 +637,7 @@ export class ConfigWatch {
         continue
       }
       if (slot.def.id === 'droid') {
-        const targets = droidConfigWatchTargets(this.host.usageLimits.droidConfigOptions(slot))
+        const targets = droidConfigWatchTargets(this.host.usageLimits.droid.configOptions(slot))
         if (targets.length > 0) {
           const unwatch = watchSettings(
             targets,
@@ -906,7 +920,7 @@ export class ConfigWatch {
       .catch(() => {})
       .then(async () => {
         if (this.host.stopped() || !this.host.has(slot.id) || this.host.isDisabled(slot.id)) return
-        await this.host.usageLimits.syncDroidLocalConfig(slot, { stopIdleOnChange: true })
+        await this.host.usageLimits.droid.syncLocalConfig(slot, { stopIdleOnChange: true })
         if (this.host.stopped() || !this.host.has(slot.id) || this.host.isDisabled(slot.id)) return
         if ((slot.signIn as string) === 'required') return
         if (!slot.runtime && !this.host.hooks().optionsKnown(slot.id)) return
@@ -1298,7 +1312,7 @@ export class ConfigWatch {
       clearTimeout(slot.idleTimer)
       slot.idleTimer = null
     }
-    slot.proxyIdleFlush = (async () => {
+    slot.proxyIdleFlush = Promise.resolve().then(async () => {
       try {
         if (this.host.stopped() || !slot.proxyRestartPending) return
         if (busySessionCount(slot, this.host.hooks()) > 0) return
@@ -1314,7 +1328,7 @@ export class ConfigWatch {
       } finally {
         slot.proxyIdleFlush = null
       }
-    })()
+    })
   }
 
   async reconcileCodexRuntime(
@@ -1371,7 +1385,7 @@ export class ConfigWatch {
       clearTimeout(slot.idleTimer)
       slot.idleTimer = null
     }
-    slot.codexIdleFlush = (async () => {
+    slot.codexIdleFlush = Promise.resolve().then(async () => {
       try {
         if (this.host.stopped() || !slot.codexRestartPending) return
         if (busySessionCount(slot, this.host.hooks()) > 0) return
@@ -1420,7 +1434,7 @@ export class ConfigWatch {
       } finally {
         slot.codexIdleFlush = null
       }
-    })()
+    })
   }
 
   /** 检查 Claude Code（含附加配置账号）的用户级与可选项目级 settings*.json 指纹是否失效。 */

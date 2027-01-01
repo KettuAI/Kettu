@@ -46,6 +46,8 @@ const REFERENCE_SEARCH_FAILURE_CACHE_MS = 10_000
 const REFERENCE_SEARCH_CACHE_SIZE = 100
 const AVATAR_URL_CACHE_SIZE = 200
 const UNREADABLE_RETRY_MS = 10 * 60_000
+/** How often the rows have an open pull request read again while nobody sees them. */
+const UNSEEN_REFRESH_MS = 15 * 60_000
 
 function sameJson(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b)
@@ -69,6 +71,9 @@ export interface ReferenceStoreDeps {
   exec: Exec
   now: () => number
   isDisposed: () => boolean
+  isResting: (subscriberId: string) => boolean
+  /** Whether every window and device rests, so nobody sees the rows of the sessions. */
+  isUnseen: () => boolean
   track: <T>(promise: Promise<T>) => Promise<T>
   getTools: (fresh?: boolean) => Promise<GitTools>
   currentTools: () => GitTools | null
@@ -103,6 +108,7 @@ export interface ReferenceStore {
   ) => void
   referenceWatchers: (url: string) => string[]
   release: (subscriberId: string) => void
+  resume: (subscriberId: string) => void
   refreshLive: (urls?: readonly string[]) => void
   clearGhUnavailableCaches: () => void
   stop: () => void
@@ -167,6 +173,7 @@ export function createReferenceStore(deps: ReferenceStoreDeps): ReferenceStore {
         : GITHUB_STACK_URL.test(url)
           ? stack(url, fresh)
           : issue(url, fresh),
+    isResting: deps.isResting,
   })
 
   function recordPullRequest(nextPr: PullRequest, options?: { syncWatched?: boolean }): void {
@@ -438,7 +445,7 @@ export function createReferenceStore(deps: ReferenceStoreDeps): ReferenceStore {
     const stale =
       newest !== null &&
       (newest.known.state === 'open' || newest.known.state === 'draft') &&
-      now() - newest.at >= REFERENCE_REFRESH_MS
+      now() - newest.at >= (deps.isUnseen() ? UNSEEN_REFRESH_MS : REFERENCE_REFRESH_MS)
     if (newest !== null && !stale) return newest.known
     const missed = unreadablePullRequests.get(url)
     const tools = deps.currentTools()
@@ -520,6 +527,7 @@ export function createReferenceStore(deps: ReferenceStoreDeps): ReferenceStore {
     },
     referenceWatchers: references.watchers,
     release: references.release,
+    resume: references.resume,
     refreshLive: references.refreshLive,
     clearGhUnavailableCaches() {
       for (const [url, entry] of stackCache) {

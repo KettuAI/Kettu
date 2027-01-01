@@ -5,7 +5,9 @@
 import type { SessionSummary } from './agent-host'
 import {
   formatStepTitle,
+  normalizeHeldByUser,
   stepModeOf,
+  stepName,
   stepPrefixOf,
   workflowShortName,
   type FormattedStepTitle,
@@ -24,9 +26,20 @@ export interface ResolveStepTitleInput {
   summary?: Pick<SessionSummary, 'title' | 'task'> | null
   step?: Pick<
     TaskStepSummary,
-    'id' | 'name' | 'prefix' | 'mode' | 'state' | 'generatedTitle'
+    | 'id'
+    | 'name'
+    | 'displayName'
+    | 'prefix'
+    | 'mode'
+    | 'state'
+    | 'generatedTitle'
+    | 'heldByUser'
+    | 'skipped'
   > | null
-  round?: Pick<RoundView, 'stepId' | 'n' | 'state' | 'generatedTitle' | 'titleLocked'> | null
+  round?: Pick<
+    RoundView,
+    'stepId' | 'n' | 'state' | 'generatedTitle' | 'titleLocked' | 'heldByUser'
+  > | null
   task?: Pick<TaskSummary, 'title' | 'workflowName' | 'workflowShortName' | 'steps'> | null
   view?: Pick<TaskView, 'workflow' | 'title' | 'workflowName' | 'workflowShortName'> | null
   roundNumber?: number | null
@@ -200,14 +213,27 @@ export function resolveStepTitleParts(input: ResolveStepTitleInput): ResolvedSte
   // from the prefix) or an empty suffix so completed steps never claim "Working...".
   const wfStep = view?.workflow?.steps.find((candidate) => candidate.id === stepId)
   const mode: StepMode = ref?.stepMode ?? step?.mode ?? (wfStep ? stepModeOf(wfStep) : 'auto')
+  const isHeld =
+    normalizeHeldByUser(step?.heldByUser) !== null ||
+    normalizeHeldByUser(round?.heldByUser) !== null
   const isTerminal = step?.state === 'done' || round?.state === 'done' || round?.state === 'stopped'
-  const isInactive = step?.state === 'not_reached' || (step?.state === 'waiting' && !round)
+  const isInactive =
+    step?.state === 'not_reached' ||
+    (step?.state === 'waiting' && !round) ||
+    isHeld ||
+    step?.skipped === true
   const isWaitingInput =
     !isTerminal &&
+    !isHeld &&
+    !step?.skipped &&
     (round?.state === 'person' ||
       (mode === 'input' &&
         (step?.state === 'needs_you' || step?.state === 'running' || step?.state === undefined)))
-  const displayStepName = step?.name?.trim() || ref?.stepName?.trim() || ''
+  const localizedStepName =
+    step?.displayName?.trim() ||
+    (view?.workflow && stepId ? stepName(view.workflow, stepId, locale).trim() : '') ||
+    ''
+  const displayStepName = localizedStepName || step?.name?.trim() || ref?.stepName?.trim() || ''
   const distinctStepName =
     displayStepName && !prefix.endsWith(displayStepName) ? displayStepName : ''
   const fallbackStatus = isWaitingInput

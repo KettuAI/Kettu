@@ -196,6 +196,8 @@ export interface BotSessionBridge {
   }>
   /** Work was asked for in `sessionId`, whose desktop app its session opens pages in. */
   workAsked?(requestId: string, sessionId: string): void
+  /** Notes that `sessionId`'s active turn handed reporting work out. */
+  noteWorkDelegated?(sessionId: string): void
   /** A Bot's own skills and servers, or its switch, changed: its open sessions take the new set. */
   botToolsChanged?(): void
   /** Sends user or Kettu system content to a local session. */
@@ -206,6 +208,7 @@ export interface BotSessionBridge {
       kettu?: true
       from?: FromSession
       channel?: FromChannel
+      language?: string
       portId?: string
       device?: FromDevice
     },

@@ -138,8 +138,14 @@ export interface DroidConnectionOptions {
   droidConfigOptions?: () => DroidConfigLocateOptions
   /** Latest parsed `.factory/settings.json` snapshot cached on the slot for synchronous filtering. */
   droidSettings?: () => ParsedDroidSettings | null
+  /** Monotonic settings generation on the slot so superseded opening reads are rejected. */
+  droidSettingsGeneration?: () => number
   /** Updates the slot's cached `.factory/settings.json` snapshot after a fresh session-open read. */
-  noteDroidSettings?: (settings: ParsedDroidSettings, fingerprint?: string) => void
+  noteDroidSettings?: (
+    settings: ParsedDroidSettings,
+    fingerprint?: string,
+    options?: { error?: boolean; expectedGeneration?: number },
+  ) => void
   /** Subscribes a live connection to `.factory/settings.json` or plan-state changes on the slot. */
   registerDroidReconciler?: (reconcile: () => Promise<void>) => () => void
 }
@@ -1735,17 +1741,29 @@ export class DroidSessionConfig {
     if (tracked) this.liveSessions.set(sessionId, tracked)
 
     const hooks = this.getHooks()
+    const settingsGen = hooks.droidSettingsGeneration?.()
     const locate = hooks.droidConfigOptions?.() ?? {
       env: hooks.env,
       home: hooks.home,
       platform: hooks.platform,
     }
     const read = await readDroidSettings(locate)
-    const settings = read.error ? (this.activeSettings() ?? read.settings) : read.settings
-    if (!read.error) {
-      this.cachedSettings = read.settings
+    const superseded =
+      this.reconcileGeneration !== openGen ||
+      (settingsGen !== undefined && hooks.droidSettingsGeneration?.() !== settingsGen)
+    let settings: ParsedDroidSettings
+    if (superseded) {
+      settings = hooks.droidSettings?.() ?? this.activeSettings() ?? read.settings
+    } else {
+      settings = read.error ? (this.activeSettings() ?? read.settings) : read.settings
+      if (!read.error) {
+        this.cachedSettings = read.settings
+      }
+      hooks.noteDroidSettings?.(settings, read.fingerprint, {
+        ...(read.error ? { error: true } : {}),
+        ...(settingsGen !== undefined ? { expectedGeneration: settingsGen } : {}),
+      })
     }
-    hooks.noteDroidSettings?.(settings, read.fingerprint)
     this.rememberKnownCustomModels(settings)
 
     const markIfChangedDuringOpen = (res: ConfigOption[]): ConfigOption[] => {

@@ -7,9 +7,11 @@
 @import './session/reply-cards-more.css';
 @import './session/reply-cards-ask.css';
 @import './session/tool-calls.css';
+@import './session/ask-card.css';
 @import './session/requests.css';
 @import './session/answered.css';
 @import './session/step-needs.css';
+@import './session/workflow-card.css';
 @import './session/header.css';
 @import './session/goal.css';
 @import './session/branches.css';

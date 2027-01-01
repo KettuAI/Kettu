@@ -61,7 +61,6 @@ import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { registerSidebarSortGroup } from '@renderer/features/split/sidebar-reorder'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import { cn } from '@renderer/lib/utils'
 import { useBotGroupsStore } from '@renderer/stores/bot-groups'
 import {
   canReorderPinnedProjects,
@@ -90,6 +89,7 @@ import { BotRow } from './bot-group'
 import { dissolveBotGroup, renameBotGroup, setBotGroupCollapsed } from './bot-group-actions'
 import { BotsFoldState } from './bot-head'
 import { NO_SECTION_DRAG } from './group-drag'
+import { GroupRow } from './group-row'
 import { GroupSection } from './group-section'
 import { HostHoverContext } from './host-hover-context'
 import { NewBotHostPickerButton } from './new-bot-button'
@@ -100,13 +100,11 @@ import { RenameScope } from './rename-scope'
 import { RowHostName } from './row-host-name'
 import type { RowStatus } from './row-status'
 import { RowEnd, SessionIndicator } from './session-indicator'
-import { SessionRow } from './session-row'
 import { SidebarFold } from './sidebar-fold'
 import { toggleGroup } from './sidebar-group-actions'
 import { MenuWhat } from './sidebar-menu-parts'
 import { SortableGroup, SortableList } from './sortable-list'
 import { useIsGroupTabStop } from './tab-stop-store'
-import { TaskRow } from './task-row'
 import {
   usePinnedSectionModel,
   type PinnedProjectGroupRow,
@@ -382,56 +380,95 @@ export const PinnedSectionBody = memo(function PinnedSectionBody({
     () => (parentHover ? { ...parentHover, inPins: true } : null),
     [parentHover],
   )
-  const hasBotsBlock = model.botGroups.length > 0 || model.bots.length > 0
-  const hasProjectsBlock = model.projectGroups.length > 0 || model.folders.length > 0
   const hasSessionsBlock = model.rows.length > 0
 
   const body = (
     <div className="kettu-host-body kettu-pins-body">
-      {hasBotsBlock && (
+      {model.bots.length > 0 && (
         <div className="kettu-bot-list">
-          <div className="kettu-bot-rows kettu-pg-list flex shrink-0 flex-col">
-            {model.botGroups.map((row) => (
-              <PinnedBotGroupRow
-                key={row.id}
-                row={row}
-                entries={model.botGroupMembers.get(row.id) ?? []}
-                away={row.parts.every((part) => part.hostId !== null && awaySet.has(part.hostId))}
-              />
+          <SortableList
+            className="kettu-bot-rows"
+            onMove={handleBotMove}
+            onPress={(id) => openBot(id)}
+          >
+            {model.bots.map((entry, index) => (
+              <SortableGroup
+                key={entry.bot.id}
+                id={entry.bot.id}
+                index={index}
+                disabled={model.bots.length < 2}
+                host={hostGroup(entry.hostId)}
+              >
+                {(handleRef) => (
+                  <BotRow
+                    bot={entry.bot}
+                    hostId={entry.hostId}
+                    away={entry.away}
+                    handleRef={handleRef}
+                  />
+                )}
+              </SortableGroup>
             ))}
-            {model.bots.length > 0 && (
-              <div className={cn(model.botGroups.length > 0 && 'kettu-pg-ungrouped')}>
-                <SortableList
-                  className="kettu-bot-rows"
-                  onMove={handleBotMove}
-                  onPress={(id) => openBot(id)}
-                >
-                  {model.bots.map((entry, index) => (
-                    <SortableGroup
-                      key={entry.bot.id}
-                      id={entry.bot.id}
-                      index={index}
-                      disabled={model.bots.length < 2}
-                      host={hostGroup(entry.hostId)}
-                    >
-                      {(handleRef) => (
-                        <BotRow
-                          bot={entry.bot}
-                          hostId={entry.hostId}
-                          away={entry.away}
-                          handleRef={handleRef}
-                        />
-                      )}
-                    </SortableGroup>
-                  ))}
-                </SortableList>
-              </div>
-            )}
-          </div>
+          </SortableList>
         </div>
       )}
-      {hasProjectsBlock && (
+      {model.folders.length > 0 && (
         <div className="kettu-pins-block">
+          <SortableList onMove={handleFolderMove} onPress={toggleGroup}>
+            {model.folders.map(({ project, hostId: folderHost }, index) => {
+              const folderKey = project?.path ?? noProjectGroup(folderHost)
+              const folderAway = folderHost !== null && awaySet.has(folderHost)
+              return (
+                <SortableGroup
+                  key={folderKey}
+                  id={folderKey}
+                  index={index}
+                  disabled={!canReorderFolders}
+                  host={hostGroup(folderHost)}
+                >
+                  {(handleRef) => renderProject(project, folderHost, folderAway, handleRef)}
+                </SortableGroup>
+              )
+            })}
+          </SortableList>
+        </div>
+      )}
+      {hasSessionsBlock && (
+        <ul ref={listRef} data-pinned-rows="" className="kettu-pins-block">
+          <RenameScope value={PINNED_GROUP}>
+            <AnimatePresence initial={false}>
+              {model.rows.map((row) => (
+                <GroupRow
+                  key={row.id}
+                  row={row}
+                  live={model.live}
+                  sortGroupKey={
+                    canSortSess && !hasStatusFilters && model.rows.length > 1
+                      ? PINNED_GROUP
+                      : undefined
+                  }
+                />
+              ))}
+            </AnimatePresence>
+          </RenameScope>
+          <GroupRenameHints scope={PINNED_GROUP} />
+        </ul>
+      )}
+      {/* The groups come last, so each row under a group's heading is one of its own. */}
+      {model.botGroups.length > 0 && (
+        <div className="kettu-bot-list kettu-pg-list">
+          {model.botGroups.map((row) => (
+            <PinnedBotGroupRow
+              key={row.id}
+              row={row}
+              entries={model.botGroupMembers.get(row.id) ?? []}
+              away={row.parts.every((part) => part.hostId !== null && awaySet.has(part.hostId))}
+            />
+          ))}
+        </div>
+      )}
+      {model.projectGroups.length > 0 && (
+        <div className="kettu-pg-list">
           {model.projectGroups.map((pg) => (
             <PinnedProjectGroupSection
               key={pg.key}
@@ -440,59 +477,7 @@ export const PinnedSectionBody = memo(function PinnedSectionBody({
               renderProject={renderProject}
             />
           ))}
-          {model.folders.length > 0 && (
-            <SortableList onMove={handleFolderMove} onPress={toggleGroup}>
-              {model.folders.map(({ project, hostId: folderHost }, index) => {
-                const folderKey = project?.path ?? noProjectGroup(folderHost)
-                const folderAway = folderHost !== null && awaySet.has(folderHost)
-                return (
-                  <SortableGroup
-                    key={folderKey}
-                    id={folderKey}
-                    index={index}
-                    disabled={!canReorderFolders}
-                    host={hostGroup(folderHost)}
-                  >
-                    {(handleRef) => renderProject(project, folderHost, folderAway, handleRef)}
-                  </SortableGroup>
-                )
-              })}
-            </SortableList>
-          )}
         </div>
-      )}
-      {hasSessionsBlock && (
-        <ul ref={listRef} data-pinned-rows="" className="kettu-pins-block">
-          <RenameScope value={PINNED_GROUP}>
-            <AnimatePresence initial={false}>
-              {model.rows.map((row) =>
-                row.kind === 'session' ? (
-                  <SessionRow
-                    key={row.id}
-                    node={row.node}
-                    sortGroupKey={
-                      canSortSess && !hasStatusFilters && model.rows.length > 1
-                        ? PINNED_GROUP
-                        : undefined
-                    }
-                  />
-                ) : row.kind === 'task' ? (
-                  <TaskRow
-                    key={row.id}
-                    task={row.task}
-                    origin={row.origin}
-                    sortGroupKey={
-                      canSortSess && !hasStatusFilters && model.rows.length > 1
-                        ? PINNED_GROUP
-                        : undefined
-                    }
-                  />
-                ) : null,
-              )}
-            </AnimatePresence>
-          </RenameScope>
-          <GroupRenameHints scope={PINNED_GROUP} />
-        </ul>
       )}
     </div>
   )

@@ -10,8 +10,8 @@ import { MenuGlyph } from '@renderer/features/shell/glyph'
 import {
   isRemoteDesktopSessionAlive,
   remoteDesktopSessionKey,
-  useRemoteDesktopSessionsStore,
-} from '@renderer/stores/remote-desktop-sessions'
+} from '@renderer/stores/remote-desktop-session-model'
+import { useRemoteDesktopSessionsStore } from '@renderer/stores/remote-desktop-session-store'
 import { closeRemoteDesktop, openRemoteDesktop, useViewStore } from '@renderer/stores/view'
 import { useRemoteDesktopHostStatus } from './remote-desktop-client'
 import { unavailableReasonKey } from './unavailable-reason'

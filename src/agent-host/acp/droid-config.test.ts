@@ -9,6 +9,7 @@ import type { ConfigOption } from '@shared/thread'
 import { configLocations } from '../agent-details'
 import type { AgentSessionHooks } from '../agent-manager/deps'
 import {
+  droidConnectionHooks,
   droidPlanFlag,
   droidPlanState,
   formatDroidCustomFingerprint,
@@ -1406,6 +1407,138 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
     expect(obsSyncSlot.droidObservedSettingsFp).toBe(fpObsB)
     await recordObservedDroidOptions(host, obsSyncSlot)
     expect((await inspectDroidConfig(host, obsSyncSlot)).stale).toBe(false)
+
+    // Case J (CodeRabbit 5115607737 part 1): A slow session-opening read superseded by a newer
+    // `syncDroidLocalConfig` must NOT overwrite `slot.droidParsedSettings` or live choices with A.
+    const settingsAJson = JSON.stringify({
+      customModels: [
+        { id: 'custom:snap-a', model: 'snap-a', baseUrl: 'https://relay.example.com/v1' },
+      ],
+    })
+    const settingsBJson = JSON.stringify({
+      customModels: [
+        { id: 'custom:snap-b-new', model: 'snap-b-new', baseUrl: 'https://relay.example.com/v1' },
+      ],
+    })
+    await writeFile(settingsFile, settingsAJson, 'utf8')
+    const supersededSlot = makeSlot(true)
+    supersededSlot.account = { kind: 'account', label: 'Factory Pro', email: 'pro@example.com' }
+    await syncDroidLocalConfig(host, supersededSlot)
+
+    let resolveDelayedRead!: (val: string) => void
+    const delayedReadGate = new Promise<string>((resolve) => {
+      resolveDelayedRead = resolve
+    })
+    let slowReadInvoked!: () => void
+    const slowReadInvokedP = new Promise<void>((resolve) => {
+      slowReadInvoked = resolve
+    })
+    const slotConnHooks = droidConnectionHooks(host, supersededSlot)
+    const supersededSessionCfg = new DroidSessionConfig(() => ({
+      ...slotConnHooks,
+      home: root,
+      env: { [HOST_HOME_VAR]: root },
+      platform: HOST_PLATFORM,
+      droidConfigOptions: () => ({
+        home: root,
+        env: { [HOST_HOME_VAR]: root },
+        platform: HOST_PLATFORM,
+        fs: {
+          readFile: (async () => {
+            slowReadInvoked()
+            return await delayedReadGate
+          }) as unknown as NonNullable<
+            import('./droid-config').DroidConfigLocateOptions['fs']
+          >['readFile'],
+        },
+      }),
+      log: () => {},
+    }))
+    const openPromise = supersededSessionCfg.onSessionOpened(
+      's-superseded',
+      [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: 'claude-opus-4-6',
+          choices: [{ value: 'claude-opus-4-6', name: 'Claude Opus 4.6' }],
+        },
+      ],
+      {},
+      async (_opt, _val, cur) => cur ?? [],
+    )
+    await slowReadInvokedP
+    // While the opening read is in flight, settings B is synced onto the slot.
+    await writeFile(settingsFile, settingsBJson, 'utf8')
+    await syncDroidLocalConfig(host, supersededSlot)
+    expect(supersededSlot.droidParsedSettings?.customModels.map((m) => m.id)).toEqual([
+      'custom:snap-b-new',
+    ])
+    // Now release the superseded opening read with A.
+    resolveDelayedRead(settingsAJson)
+    const openedSuperseded = await openPromise
+    expect(supersededSlot.droidParsedSettings?.customModels.map((m) => m.id)).toEqual([
+      'custom:snap-b-new',
+    ])
+    expect(
+      openedSuperseded.find((o) => o.category === 'model')?.choices?.map((c) => c.value),
+    ).toEqual(['claude-opus-4-6', 'custom:snap-b-new'])
+    supersededSessionCfg.clear()
+
+    // Case K (CodeRabbit 5115607737 part 2): A transient `EIO` read failure on settings B keeps
+    // fallback settings A without marking B as successfully applied: once `readFile` recovers on B
+    // (with the exact same stat mtimeMs/size), `inspectDroidConfig` reports `stale: true`.
+    const eioSlot = makeSlot(true)
+    eioSlot.account = { kind: 'account', label: 'Factory Pro', email: 'pro@example.com' }
+    await writeFile(settingsFile, settingsAJson, 'utf8')
+    await syncDroidLocalConfig(host, eioSlot)
+    await writeFile(settingsFile, settingsBJson, 'utf8')
+    const statB = await droidSettingsState({
+      env: { [HOST_HOME_VAR]: root },
+      home: root,
+      platform: HOST_PLATFORM,
+    })
+    const eioHooks = droidConnectionHooks(host, eioSlot)
+    const eioErr = Object.assign(new Error('EIO: transient i/o error'), { code: 'EIO' })
+    const eioSessionCfg = new DroidSessionConfig(() => ({
+      ...eioHooks,
+      home: root,
+      env: { [HOST_HOME_VAR]: root },
+      platform: HOST_PLATFORM,
+      droidConfigOptions: () => ({
+        home: root,
+        env: { [HOST_HOME_VAR]: root },
+        platform: HOST_PLATFORM,
+        fs: {
+          readFile: (async () => {
+            throw eioErr
+          }) as unknown as NonNullable<
+            import('./droid-config').DroidConfigLocateOptions['fs']
+          >['readFile'],
+        },
+      }),
+      log: () => {},
+    }))
+    await eioSessionCfg.onSessionOpened(
+      's-eio',
+      cachedConfig,
+      {},
+      async (_opt, _val, cur) => cur ?? [],
+    )
+    expect(eioSlot.droidParsedSettings?.customModels.map((m) => m.id)).toEqual(['custom:snap-a'])
+    expect(eioSlot.droidObservedSettingsFp).toBe(`droid:read-error:${statB.fingerprint}`)
+    await recordObservedDroidOptions(host, eioSlot)
+    // Now disk recovers (real `readFile` succeeds on settings B with unchanged statB fingerprint):
+    // `inspectDroidConfig` must see `stale: true` so B replaces fallback A.
+    expect((await inspectDroidConfig(host, eioSlot)).stale).toBe(true)
+    await syncDroidLocalConfig(host, eioSlot)
+    expect(eioSlot.droidParsedSettings?.customModels.map((m) => m.id)).toEqual([
+      'custom:snap-b-new',
+    ])
+    expect((await inspectDroidConfig(host, eioSlot)).stale).toBe(false)
+    eioSessionCfg.clear()
 
     // Case F (Suggestion): Signed-out slot with no custom models reports `stale: false`.
     await writeFile(settingsFile, JSON.stringify({ customModels: [] }), 'utf8')

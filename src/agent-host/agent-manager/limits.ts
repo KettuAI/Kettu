@@ -125,6 +125,7 @@ import {
   readStandaloneCliLimits,
   usesStandaloneCliLimitsProbe,
 } from './auth-refresh'
+import { askLive, canAskLive } from './antigravity-live'
 import type { ClaudeConfiguredSyncOptions, ClaudeConfiguredSyncResult } from './claude-auth-sync'
 import { prepareCodexLimitsRead } from './codex-auth-sync'
 import {
@@ -156,6 +157,8 @@ import {
 } from './timings'
 import { agentError, limitsErrorActionOf } from './errors'
 import { OWN_EXTRA_USAGE } from './observed-limits'
+import { endQuotaOnly } from './quota-only'
+import { ReadTurns, type ReadTurn } from './read-turns'
 
 /** What it needs of the agent manager. */
 export interface UsageLimitsHost {
@@ -171,7 +174,8 @@ export interface UsageLimitsHost {
   isDisabled(agentId: AgentId): boolean
   slot(agentId: AgentId): Slot
   detectAll(): Promise<void>
-  ensureReady(agentId: AgentId): Promise<AgentRuntime>
+  /** `quotaOnly` leaves a process it starts marked as one nothing but the quota needs. */
+  ensureReady(agentId: AgentId, quotaOnly: boolean): Promise<AgentRuntime>
   programVersion(h: Harness, spec?: LaunchSpec | null): string | null
   startEnv(slot: Slot): Env
   driver(slot: Slot): AgentDriver
@@ -231,6 +235,8 @@ export interface UsageLimitsHost {
 
 /** Reading each agent's plan limits: when, from where and what to do when it fails. */
 export class UsageLimits {
+  private readonly turns = new ReadTurns()
+
   constructor(private readonly host: UsageLimitsHost) {}
 
   /** Applies what a read of Cursor's usage tells of on-demand spending to the windows just read. */
@@ -262,10 +268,16 @@ export class UsageLimits {
    * Reads the current use of every plan limit from the agent's report (`/usage`, `/status`), at
    * most once a minute, starting the agent if needed; the windows arrive in its status. Rate-limit
    * events report a window only when it changes, so without this most windows would stay unknown.
+   * A `background` read, which nobody waits for, lets the others go first.
    */
   async refreshLimits(
     agentId: AgentId,
-    options?: { force?: boolean; probePlan?: boolean; skipCooldown?: boolean },
+    options?: {
+      force?: boolean
+      probePlan?: boolean
+      skipCooldown?: boolean
+      background?: boolean
+    },
   ): Promise<void> {
     if (!this.host.has(agentId) || this.host.isDisabled(agentId)) return
     if (this.host.isOfficialDisabled(agentId)) return
@@ -273,10 +285,12 @@ export class UsageLimits {
     if (slot.def.id === 'opencode') return this.host.refreshProviders(slot, options?.force === true)
     if (slot.def.id === 'deepseek') return this.host.refreshBalance(slot, options?.force === true)
     if (!this.hasLimits(agentId)) return
-    await this.host.detectAll()
     const force = options?.force === true
     const skipCooldown = options?.skipCooldown === true
     const probePlan = options?.probePlan ?? force
+    const readFor = options?.background ? 'background' : force || skipCooldown ? 'asked' : 'shown'
+    const turn = this.turns.ask(agentId, readFor)
+    await this.host.detectAll()
     if (force) {
       this.resetLimitsBackoff(slot)
       if (slot.def.id === 'cursor') forgetKeychainRefusal()
@@ -297,6 +311,7 @@ export class UsageLimits {
       return
     }
     if (slot.limitsRun) {
+      this.turns.hurry(turn)
       // A read cancelled by an account switch brings nothing, so it is waited out, not shared.
       const cancelled = slot.agyUsageRead?.abort.signal.aborted === true
       if (
@@ -366,11 +381,7 @@ export class UsageLimits {
     slot.limitsRunProbesPlan = probesPlan
     slot.limitsRun = this.host
       .afterOpenings(slot)
-      .then(() => {
-        const read = (): Promise<void> => this.readLimits(slot, force, probesPlan)
-        const ended = (): boolean => this.host.stopped() || this.host.isDisabled(agentId)
-        return this.limitedRead(slot, readForCurrentAccount(slot, read, ended))
-      })
+      .then(() => this.askOrRead(slot, force, probesPlan, turn))
       .then(
         () => {
           if (this.host.isOfficialDisabled(slot.id)) return
@@ -378,6 +389,8 @@ export class UsageLimits {
             this.resetLimitsBackoff(slot)
             this.limitsReadEnded(slot, null)
           }
+          const answered = slot.limitsReadAt >= now
+          if (answered && slot.limits.size + slot.balances.length > 0) endQuotaOnly(slot, this.host)
         },
         (error: unknown) => {
           if (this.host.isOfficialDisabled(slot.id)) return
@@ -389,12 +402,54 @@ export class UsageLimits {
       )
       .finally(() => {
         slot.limitsRun = null
+        slot.limitsQueued = false
         slot.limitsRunProbesPlan = false
         if (slot.limitsDeferred && !this.antigravityUsageBusy(slot)) {
           this.scheduleDeferredLimitsFlush(slot)
         }
       })
     return slot.limitsRun
+  }
+
+  /** Asks the connection of a running agent that can tell its limits, else reads them in turn. */
+  private async askOrRead(
+    slot: Slot,
+    force: boolean,
+    probesPlan: boolean,
+    turn: ReadTurn,
+  ): Promise<void> {
+    // While its home is busy, the read itself asks the connection or puts the question off.
+    if (!force && !this.antigravityUsageBusy(slot) && (await askLive(this, slot)) === 'read') return
+    const ended = (): boolean => this.host.stopped() || this.host.isDisabled(slot.id)
+    const read = (): Promise<void> =>
+      this.limitedRead(
+        slot,
+        readForCurrentAccount(slot, () => this.readLimits(slot, force, probesPlan), ended),
+      )
+    if (!this.startsProgram(slot, force)) return read()
+    slot.limitsQueued = true
+    await this.turns.run(turn, async () => {
+      slot.limitsQueued = false
+      if (!ended() && !slot.removing) await read()
+    })
+  }
+
+  /** A place in line for a read of `slot`, which needs none while its program runs. */
+  turnFor(slot: Slot, force: boolean): (read: () => Promise<void>) => Promise<void> {
+    const turn = this.turns.ask(slot.id, force ? 'asked' : 'shown')
+    return (read) => (slot.runtime ? read() : this.turns.run(turn, read))
+  }
+
+  /** Whether reading the limits now starts a program of the agent's. */
+  private startsProgram(slot: Slot, force: boolean): boolean {
+    const { id } = slot.def
+    if (id === 'cursor' || usesStandaloneCliLimitsProbe(id)) return true
+    if (storedSignInReader(id)) return false
+    if (id === 'antigravity') return force || !this.antigravityUsageBusy(slot)
+    if (id === 'claude-code') {
+      return runsOnOldAccount(slot) || this.host.hooks().liveSessions(slot.id) === 0
+    }
+    return !slot.runtime || (force && id === 'grok')
   }
 
   resetLimitsBackoff(slot: Slot): void {
@@ -601,7 +656,7 @@ export class UsageLimits {
         runProgram: this.host.deps.runProgram,
         agentEnv: (id) => this.host.deps.env.agentEnv(id),
         display: (s) => this.host.display(s),
-        ensureReady: (id) => this.host.ensureReady(id),
+        ensureReady: (id) => this.host.ensureReady(id, true),
         logWarn: (message) => this.host.deps.diagnostics.log('warn', message),
         clearLimitsError: (s) => this.clearLimitsError(s),
         signedOut: (s, opts) => this.signedOut(s, opts),
@@ -611,6 +666,7 @@ export class UsageLimits {
       })
       return
     }
+    const quotaOnly = !slot.runtime || slot.quotaOnly
     if (slot.def.id === 'grok' && force) {
       slot.grokIdentityCache = null
       if (slot.runtime && liveSessionCount(slot, this.host.hooks()) === 0) {
@@ -618,7 +674,7 @@ export class UsageLimits {
       }
     }
     const wasRunning = Boolean(slot.runtime && !slot.runtime.connection.isClosed)
-    const runtime = await this.host.ensureReady(slot.id)
+    const runtime = await this.host.ensureReady(slot.id, quotaOnly)
     const { connection } = runtime
     if (slot.def.id === 'grok') return this.readGrokLimits(slot, runtime, force, wasRunning)
     if (connection.request && slot.def.id === 'mistral-vibe') {
@@ -928,25 +984,14 @@ export class UsageLimits {
       return
     const now = Date.now()
     const epoch = slot.accountEpoch
-    const isDroid = slot.def.id === 'droid'
-    const droidRead = droidSync.captureDroidLimitsRead(this.host, slot)
-    const agentEnv = isDroid ? this.host.openCodeEnv(slot) : this.host.deps.env.agentEnv(slot.id)
+    const ctx = droidSync.droidStoredSignInContext(this.host, slot)
     let usage: VendorUsage
     try {
       usage = await reader.read({
-        env: agentEnv,
+        ...ctx.place,
         fetch: this.host.network().fetchFor(slot.id),
-        home: isDroid ? this.host.openCodeHome(agentEnv) : (this.host.deps.homeDir ?? os.homedir()),
         platform: this.host.deps.platform,
         now,
-        ...(isDroid
-          ? {
-              hasKnownPlan:
-                droidSync.hasDroidPlan(slot) ||
-                droidSync.hasCachedOfficialDroidModels(this.host, slot),
-              chosenConfigDir: this.host.chosenFolder(slot),
-            }
-          : {}),
         ...(slot.def.id === 'cursor'
           ? {
               renew: async () => {
@@ -956,8 +1001,7 @@ export class UsageLimits {
           : {}),
       })
     } catch (error) {
-      if (readForOther(slot, epoch) || droidSync.droidKeyChangedSince(this.host, slot, droidRead))
-        return
+      if (readForOther(slot, epoch) || ctx.keyChanged()) return
       if (awaitsRun(slot, error, now)) return this.host.emit(slot)
       if (error instanceof KeychainRefused) {
         throw new HostError('agent_error', t('agent.keychainRefused', { agent: slot.name }))
@@ -970,9 +1014,8 @@ export class UsageLimits {
       }
       throw this.limitsError(slot, error)
     }
-    if (readForOther(slot, epoch) || droidSync.droidKeyChangedSince(this.host, slot, droidRead))
-      return
-    this.applyVendorUsage(slot, usage, now, droidRead ? { droidRead } : undefined)
+    if (readForOther(slot, epoch) || ctx.keyChanged()) return
+    this.applyVendorUsage(slot, usage, now, ctx.applyOptions)
   }
 
   /**
@@ -1128,60 +1171,11 @@ export class UsageLimits {
     return config
   }
 
-  private droidSyncHost = (compute?: droidSync.DroidConfigSyncHost['computeRuntimeFingerprint']) =>
-    droidSync.createDroidSyncHost(this.host, (s, opts) => this.signedOut(s, opts), compute)
-
-  hasDroidPlan = (slot: Slot): boolean => droidSync.hasDroidPlan(slot)
-  hasDroidFactoryKey = (slot: Slot): boolean => droidSync.hasDroidFactoryEnvKey(this.host, slot)
-  isDroidRuntimeKeyStale = (slot: Slot): boolean =>
-    droidSync.isDroidRuntimeKeyStale(this.host, slot)
-  noteDroidRuntimeStarted = (slot: Slot, env: Env) =>
-    droidSync.noteDroidRuntimeStarted(this.host, slot, env)
-  resetDroidCredentials = (slot: Slot, options?: { logout?: boolean }) =>
-    droidSync.resetDroidCredentials(this.host, slot, options)
-  onDroidLogout = (slot: Slot) => this.syncDroidLocalConfig(slot)
-  recordObservedDroidOptions = (
-    slot: Slot,
-    compute?: droidSync.DroidConfigSyncHost['computeRuntimeFingerprint'],
-  ) => droidSync.recordObservedDroidOptions(this.droidSyncHost(compute), slot)
-  droidPlanFlag = (slot: Slot): boolean | null => droidSync.droidPlanFlag(this.host, slot)
-  droidConfigOptions = (slot: Slot) => droidSync.droidConfigOptions(this.host, slot)
-  droidHooks = (slot: Slot) => droidSync.droidConnectionHooks(this.host, slot)
-  onDroidEnvChanged = async (slot: Slot): Promise<void> => {
-    await this.syncDroidLocalConfig(slot)
-    if (this.hasDroidFactoryKey(slot))
-      void this.refreshLimits(slot.id, { force: true }).catch(() => {})
-  }
-  noteDroidAuthState = (
-    slot: Slot,
-    state: Parameters<typeof droidSync.noteDroidRuntimeAuthState>[2],
-  ) => droidSync.noteDroidRuntimeAuthState(this.droidSyncHost(), slot, state)
-  inspectDroidConfig = (
-    slot: Slot,
-    compute?: droidSync.DroidConfigSyncHost['computeRuntimeFingerprint'],
-  ) => droidSync.inspectDroidConfig(this.droidSyncHost(compute), slot)
-  importDroidCustomModels = (slot: Slot, log: (message: string) => void) =>
-    droidSync.importDroidCustomModels(this.droidSyncHost(), slot, log)
-  syncDroidLocalConfig = (
-    slot: Slot,
-    options?: { stopIdleOnChange?: boolean; resetConfigDir?: boolean },
-  ) => droidSync.syncDroidLocalConfig(this.droidSyncHost(), slot, options)
-  probeDroidOptions = (
-    slot: Slot,
-    runtime: AgentRuntime,
-    log: (message: string) => void,
-    externalChanged: boolean,
-    compute?: droidSync.DroidConfigSyncHost['computeRuntimeFingerprint'],
-    options?: { strict?: boolean },
-  ) =>
-    droidSync.probeDroidRuntimeOptions(
-      this.droidSyncHost(compute),
-      slot,
-      runtime,
-      log,
-      externalChanged,
-      options,
-    )
+  readonly droid = droidSync.createDroidLimitsFacade(() => this.host, {
+    signedOut: (s, opts) => this.signedOut(s, opts),
+    refreshLimits: (id, opts) => this.refreshLimits(id, opts),
+    resetLimitsBackoff: (s) => this.resetLimitsBackoff(s),
+  })
 
   zcodeConfigContext(slot: Slot): { env: Env; home: string; platform: Platform } {
     const rawEnv = this.host.startEnv(slot)
@@ -1542,7 +1536,7 @@ export class UsageLimits {
    * plan when signed in, and refuses the session when signed out.
    */
   private async askAntigravitySignIn(slot: Slot): Promise<string | null> {
-    const runtime = await this.host.ensureReady(slot.id)
+    const runtime = await this.host.ensureReady(slot.id, true)
     if (!runtime.connection.unpromptedSessions) return slot.signInMethod
     const log = (message: string): void =>
       this.host.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
@@ -1733,7 +1727,7 @@ export class UsageLimits {
    * Whether `slot` can read refreshed plan limits in-process via `agy acp` 1.5.31+'s `/usage`
    * slash command on an already-running session child without spawning a second `agy` process.
    */
-  private canReadAntigravityOverAcp(slot: Slot): boolean {
+  canReadAntigravityOverAcp(slot: Slot): boolean {
     if (slot.def.id !== 'antigravity') return false
     const runtime = slot.runtime
     if (!runtime || runtime.connection.isClosed || !runtime.connection.readLiveLimits) return false
@@ -1799,7 +1793,9 @@ export class UsageLimits {
   deferAntigravityLimits(slot: Slot, afterAcp = false): void {
     slot.agyWasBusy = true
     const now = Date.now()
-    if (afterAcp) slot.limitsDeferredAfterAcpUntil = now + AGY_ACP_DEFER_COOLDOWN_MS
+    if (afterAcp) {
+      slot.limitsDeferredAfterAcpUntil = slot.agyLiveHeldUntil = now + AGY_ACP_DEFER_COOLDOWN_MS
+    }
     if (!slot.limitsDeferred) {
       slot.limitsDeferred = true
       slot.limitsDeferredLoggedAt = now
@@ -1869,8 +1865,10 @@ export class UsageLimits {
           continue
         }
         const shortDebounceMs = Math.min(this.host.timings.limitsMs, EXPIRED_LIMITS_DEBOUNCE_MS)
+        const busy = this.antigravityUsageBusy(peer)
+        const flushes = peer.limitsDeferred && !busy
         const skipCooldown =
-          (peer.limitsDeferred && !this.antigravityUsageBusy(peer)) ||
+          flushes ||
           (pending.becameIdle &&
             this.canReadAntigravityInBackground(peer) &&
             now - peer.limitsReadAt >= shortDebounceMs)
@@ -1880,17 +1878,28 @@ export class UsageLimits {
           ((expired && now - peer.limitsReadAt >= shortDebounceMs) ||
             now - peer.limitsReadAt >= this.host.timings.limitsMs)
         if (!skipCooldown && !freshDue) continue
-        this.refreshLimits(peer.id, skipCooldown ? { skipCooldown: true } : undefined).catch(
-          (error: unknown) => {
-            const message = (error as Error).message
-            this.host.deps.diagnostics.log(
-              'warn',
-              `${peer.name}: the deferred plan limits read failed: ${message}`,
-            )
-          },
-        )
+        // Any other read starts a program, so in between only a running connection is asked.
+        const lastTry = Math.max(peer.limitsFailedAt, expired ? 0 : peer.limitsReadAt)
+        const between = !busy && !flushes && now - lastTry < this.host.timings.limitsBackgroundMs
+        if (between && !canAskLive(this, peer, now)) continue
+        const run = between
+          ? this.askBetweenReads(peer)
+          : this.refreshLimits(peer.id, { skipCooldown, background: !flushes })
+        run.catch((error: unknown) => {
+          const message = (error as Error).message
+          this.host.deps.diagnostics.log(
+            'warn',
+            `${peer.name}: the deferred plan limits read failed: ${message}`,
+          )
+        })
       }
     })
+  }
+
+  private async askBetweenReads(slot: Slot): Promise<void> {
+    await this.host.afterOpenings(slot)
+    if ((await askLive(this, slot)) !== 'moved') return
+    await this.refreshLimits(slot.id, { background: true })
   }
 
   async captureAgyIdentityKey(slot: Slot): Promise<string | null> {
@@ -1975,6 +1984,7 @@ export class UsageLimits {
     }
     if (slot.runtime && !slot.runtime.connection.unpromptedSessions) return false
     const wasRunning = Boolean(slot.runtime)
+    const quotaOnly = !wasRunning || slot.quotaOnly
     if (options?.restartIdle && slot.runtime && liveSessionCount(slot, this.host.hooks()) === 0) {
       // A long-lived idle `agy acp` process keeps pre-upgrade tier metadata cached; restart it
       // only when no live sessions are attached so existing sessions are never interrupted.
@@ -1992,7 +2002,7 @@ export class UsageLimits {
     const prevDetail = slot.detail
     const prevFailures = [...slot.failures]
     try {
-      const runtime = await this.host.ensureReady(slot.id)
+      const runtime = await this.host.ensureReady(slot.id, quotaOnly)
       if (!runtime.connection.unpromptedSessions) return false
       const read = await this.host.readInHiddenSession(slot, runtime, log, undefined, {
         allowAgyShrink: options?.allowShrink === true,
@@ -2450,7 +2460,10 @@ export class UsageLimits {
         platform: this.host.deps.platform,
         now: Date.now(),
       })
-      if (id) account.id = id
+      if (id) {
+        account.id = id
+        account.nicknameLabel = true
+      }
       // `_codebuddy.ai/getUserInfo` reads cached local session metadata without validating the
       // cloud token; while 401 credential expiry is active, never flip back to `'signed-in'`.
       if (slot.credentialExpired) return
@@ -2697,11 +2710,7 @@ export class UsageLimits {
     slot: Slot,
     usage: VendorUsage,
     now: number,
-    options?: {
-      skipOptionsRefresh?: boolean
-      dropLimits?: boolean
-      droidRead?: droidSync.DroidLimitsReadGuard
-    },
+    options?: droidSync.ApplyVendorUsageOptions,
   ): void {
     if (this.host.isOfficialDisabled(slot.id)) return
     const wasRequired = slot.signIn === 'required'
@@ -2726,6 +2735,10 @@ export class UsageLimits {
         slot.account && slot.account.kind !== 'none'
           ? { ...slot.account, label: usage.tier, email: slot.account.email ?? slot.agyEmail }
           : { kind: 'account', label: usage.tier, email: slot.agyEmail }
+      if (slot.def.id === 'codebuddy') {
+        delete slot.account.nicknameLabel
+        if (beforeAccount?.label !== usage.tier) delete slot.account.tier
+      }
     } else if (slot.account?.kind === 'none') {
       slot.account = null
     }
@@ -2769,17 +2782,7 @@ export class UsageLimits {
         : mergeReadLimits([...slot.limits.values()], usage.limits, now)
     slot.limits = new Map(nextLimits.map((item) => [item.window, item]))
     if (slot.def.id === 'cursor') this.syncCursorExtraUsage(slot, usage, now)
-    if (slot.def.id === 'droid') {
-      const hasUsage = nextLimits.length > 0 || slot.balances.length > 0
-      void droidSync.noteDroidUsageApplied(
-        this.droidSyncHost(),
-        slot,
-        usage,
-        hasUsage,
-        options?.droidRead,
-        prevDroidFlag,
-      )
-    }
+    this.droid.afterVendorUsage(slot, usage, prevDroidFlag, options?.droidRead)
     this.host.emit(slot)
     if (wasRequired) this.host.hooks().signedIn(slot.id)
     if (!options?.skipOptionsRefresh) {

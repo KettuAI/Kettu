@@ -12,6 +12,7 @@ import { useThumbnail } from '@renderer/features/artifacts/thumbnails'
 import { ChangeBadge } from '@renderer/features/files/change-badge'
 import { useFileChanges } from '@renderer/features/files/changes'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
+import { useShownFileLists } from '@renderer/features/files/use-shown-file-lists'
 import { useChanges } from '@renderer/features/git/use-git-data'
 import { host } from '@renderer/lib/host'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
@@ -206,6 +207,7 @@ function DevicesPicture() {
 }
 
 function FilesPicture({ projectPath }: { projectPath: string }) {
+  useShownFileLists([projectPath])
   const paths = useFilesStore((s) => s.byProject[projectPath]?.paths)
   const { byPath } = useFileChanges(projectPath)
   const lines = useMemo<FileLine[]>(

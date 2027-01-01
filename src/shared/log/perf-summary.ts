@@ -60,6 +60,23 @@ export interface LoafGroupRollup {
   totalMs: number
   totalBlockMs: number
   totalLayoutMs: number
+  /** Style and layout the scripts asked for while they ran. */
+  totalForcedMs: number
+}
+
+/** What a window held at one time, and the agent host with it. */
+export interface MemoryPoint {
+  time: string
+  window: number | null
+  reason: string
+  /** Minutes since the page loaded. */
+  upMin: number
+  heapMb: number | null
+  processMb: number | null
+  hostHeapMb: number | null
+  nodes: number
+  entries: number
+  keptSessions: number
 }
 
 export interface PerfIncident {
@@ -184,9 +201,18 @@ export interface PerfSummary {
       maxBatchBytes: number
     }
   }
+  /** When each step of the last start was over, in ms after the launch. */
   startup: Record<string, number>
+  /** How long each measured step of the last start took, by process. */
+  startupTook: Record<string, Record<string, number>>
+  memory: MemoryPoint[]
+  /** The processes the host started, by kind and by what they were started for. */
+  started: { minutes: number; byKind: Record<string, Record<string, number>> }
   incidents: PerfIncident[]
 }
+
+/** A day of half-hourly points. */
+const MAX_MEMORY_POINTS = 48
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -202,6 +228,16 @@ function str(value: unknown): string | null {
 
 function round1(value: number): number {
   return Math.round(value * 10) / 10
+}
+
+/** The numbers of a record's field, by name. */
+function numbers(value: unknown): Record<string, number> {
+  const found: Record<string, number> = {}
+  for (const [key, raw] of Object.entries(isObject(value) ? value : {})) {
+    const count = num(raw)
+    if (count !== null) found[key] = Math.round(count)
+  }
+  return found
 }
 
 function percentile(values: readonly number[], ratio: number): number {
@@ -359,7 +395,10 @@ export function summarizePerfLogs(
   const ipcMap = new Map<string, KeyAcc>()
   const dbMap = new Map<string, KeyAcc>()
   const gitMap = new Map<string, KeyAcc>()
-  const startup: Record<string, number> = {}
+  let startup: Record<string, number> = {}
+  const startupTook: PerfSummary['startupTook'] = {}
+  const memory: MemoryPoint[] = []
+  const started: PerfSummary['started'] = { minutes: 0, byKind: {} }
   const incidents: PerfIncident[] = []
 
   let totalFrames = 0
@@ -456,11 +495,39 @@ export function summarizePerfLogs(
         break
       }
       case 'startup': {
-        const stages = rec['stages']
-        if (isObject(stages)) {
-          for (const [k, v] of Object.entries(stages)) {
-            const ms = num(v)
-            if (ms !== null) startup[k] = Math.round(ms)
+        // The last one counts: a second record of the same start has all of the first.
+        if (isObject(rec['stages'])) startup = numbers(rec['stages'])
+        if (isObject(rec['took'])) startupTook[procName] = numbers(rec['took'])
+        break
+      }
+      case 'memory': {
+        const point: MemoryPoint = {
+          time: timeStr ?? '',
+          window: num(rec['window']),
+          reason: str(rec['reason']) ?? 'unknown',
+          upMin: num(rec['upMin']) ?? 0,
+          heapMb: num(rec['heapMb']),
+          processMb: num(rec['processMb']),
+          hostHeapMb: num(rec['hostHeapMb']),
+          nodes: num(rec['nodes']) ?? 0,
+          entries: num(rec['entries']) ?? 0,
+          keptSessions: num(rec['keptSessions']) ?? 0,
+        }
+        memory.push(point)
+        if (memory.length > MAX_MEMORY_POINTS) memory.shift()
+        peakNodes = Math.max(peakNodes, point.nodes)
+        peakHeapUsedMb = Math.max(peakHeapUsedMb, point.heapMb ?? 0)
+        peakEntries = Math.max(peakEntries, point.entries)
+        peakSessions = Math.max(peakSessions, num(rec['sessions']) ?? 0)
+        break
+      }
+      case 'spawns': {
+        started.minutes += num(rec['minutes']) ?? 0
+        for (const [kind, causes] of Object.entries(rec)) {
+          if (!isObject(causes)) continue
+          const total = (started.byKind[kind] ??= {})
+          for (const [cause, count] of Object.entries(numbers(causes))) {
+            total[cause] = (total[cause] ?? 0) + count
           }
         }
         break
@@ -508,6 +575,7 @@ export function summarizePerfLogs(
         const ms = num(rec['ms']) ?? 0
         const blockMs = num(rec['blockMs']) ?? Math.max(0, ms - 50)
         const layoutMs = num(rec['layoutMs']) ?? 0
+        const forcedMs = num(rec['forcedMs']) ?? 0
         const view = str(rec['view']) ?? 'unknown'
         const script = str(rec['script']) ?? 'unknown'
         loafCount++
@@ -525,6 +593,7 @@ export function summarizePerfLogs(
             totalMs: 0,
             totalBlockMs: 0,
             totalLayoutMs: 0,
+            totalForcedMs: 0,
           }
           loafGroups.set(gKey, group)
         }
@@ -533,6 +602,7 @@ export function summarizePerfLogs(
         group.totalMs += ms
         group.totalBlockMs += blockMs
         group.totalLayoutMs += layoutMs
+        group.totalForcedMs += forcedMs
         break
       }
       case 'interaction': {
@@ -775,6 +845,7 @@ export function summarizePerfLogs(
       totalMs: Math.round(g.totalMs),
       totalBlockMs: Math.round(g.totalBlockMs),
       totalLayoutMs: Math.round(g.totalLayoutMs),
+      totalForcedMs: Math.round(g.totalForcedMs),
     }))
   topInteractions.sort((a, b) => b.ms - a.ms)
   topInteractions.length = Math.min(topInteractions.length, 10)
@@ -1110,6 +1181,9 @@ export function summarizePerfLogs(
       },
     },
     startup,
+    startupTook,
+    memory,
+    started,
     incidents,
   }
 }
@@ -1190,7 +1264,7 @@ export function formatPerfSummaryText(summary: PerfSummary): string {
       )
       for (const g of loaf.topGroups.slice(0, 5)) {
         lines.push(
-          `    - ${g.view} / ${g.script}: ${g.count}x, max=${g.maxMs}ms, total=${g.totalMs}ms, layout=${g.totalLayoutMs}ms`,
+          `    - ${g.view} / ${g.script}: ${g.count}x, max=${g.maxMs}ms, total=${g.totalMs}ms, layout=${g.totalLayoutMs}ms, forced=${g.totalForcedMs}ms`,
         )
       }
     }
@@ -1251,13 +1325,33 @@ export function formatPerfSummaryText(summary: PerfSummary): string {
     printHot('Git Commands', summary.hotPaths.git.topCommands)
   }
 
+  const listed = (counts: Record<string, number>): string =>
+    Object.entries(counts)
+      .map(([k, v]) => `${k}=${v}`)
+      .join(', ')
   if (Object.keys(summary.startup).length > 0) {
-    lines.push(
-      '',
-      `Startup Stages (ms): ${Object.entries(summary.startup)
-        .map(([k, v]) => `${k}=${v}`)
-        .join(', ')}`,
-    )
+    lines.push('', `Startup Stages (ms): ${listed(summary.startup)}`)
+  }
+  for (const [name, took] of Object.entries(summary.startupTook)) {
+    const slowest = Object.entries(took)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 10)
+    lines.push(`Slowest Startup Steps of ${name} (ms): ${listed(Object.fromEntries(slowest))}`)
+  }
+
+  if (summary.memory.length > 0) {
+    lines.push('', 'Memory:')
+    for (const m of summary.memory) {
+      lines.push(
+        `  ${m.time} (window ${m.window ?? '?'}, ${m.reason}, up ${m.upMin} min): heap=${m.heapMb ?? '?'}MB, process=${m.processMb ?? '?'}MB, host heap=${m.hostHeapMb ?? '?'}MB, nodes=${m.nodes}, entries=${m.entries}, kept=${m.keptSessions}`,
+      )
+    }
+  }
+  if (Object.keys(summary.started.byKind).length > 0) {
+    lines.push('', `Processes Started (${summary.started.minutes} min):`)
+    for (const [kind, causes] of Object.entries(summary.started.byKind)) {
+      lines.push(`  ${kind}: ${listed(causes)}`)
+    }
   }
 
   if (summary.incidents.length > 0) {

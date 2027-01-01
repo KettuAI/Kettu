@@ -76,6 +76,7 @@ const TAKES: Record<string, string> = {
   'thread.autoExpandDepth': 'groups details full',
   'thread.autoExpandTools': 'none failed all',
   'thread.openLinksIn': 'browser session ask',
+  'thread.questionLayout': 'steps all',
   'thread.thoughtExpand': 'collapsed expanded',
   'updates.automatic': 'download restart notify off',
   'updates.source': 'auto github',

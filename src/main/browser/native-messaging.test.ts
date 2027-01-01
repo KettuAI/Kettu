@@ -10,10 +10,11 @@ import {
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   type NativeHostEnv,
   nativeMessagingTargets,
+  REGISTER_AGAIN_MS,
   registerNativeMessagingHosts,
   stableNativeHostBinaryPath,
   stableNativeHostDir,
@@ -356,5 +357,55 @@ describe('syncNativeHostBinary and registerNativeMessagingHosts (#7550)', () => 
     expect(copyCount).toBe(1)
     expect(await readFile(destPath, 'utf8')).toBe('kettu-browser-host-v2')
     expect((await readdir(destDir)).some((name) => name.includes('.tmp-'))).toBe(false)
+  })
+
+  it('leaves the registry keys of an earlier start alone, and writes them again a while later', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
+    cleanups.push(async () => void vi.useRealTimers())
+    const { env, srcV1 } = await createWinFixture()
+    const [chrome, edge, brave] = nativeMessagingTargets(env)
+    const refused = new Set<string>()
+    let written: string[] = []
+    const again = vi.fn()
+    const register = async (atStart: boolean): Promise<[browsers: string[], keys: string[]]> => {
+      written = []
+      const { registeredBrowsers } = await registerNativeMessagingHosts({
+        sourceBinaryPath: srcV1,
+        env,
+        again: atStart ? again : undefined,
+        deps: {
+          execFile: async (_file, args) => {
+            if (refused.has(args[1]!)) throw new Error('refused')
+            written.push(args[1]!)
+          },
+        },
+      })
+      return [registeredBrowsers, written]
+    }
+    const both = ['Google Chrome', 'Microsoft Edge']
+
+    // Nothing is known at the first start, nor of a key the system refused.
+    refused.add(edge!.registryKey!)
+    expect(await register(true)).toEqual([['Google Chrome'], [chrome!.registryKey]])
+    refused.clear()
+    expect(await register(true)).toEqual([both, [edge!.registryKey]])
+
+    vi.clearAllTimers()
+    expect(await register(true)).toEqual([both, []])
+    vi.advanceTimersByTime(REGISTER_AGAIN_MS - 1)
+    expect(again).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(again).toHaveBeenCalledTimes(1)
+    expect(await register(false)).toEqual([both, [chrome!.registryKey, edge!.registryKey]])
+
+    // A browser that is new is registered at once.
+    await mkdir(brave!.probeDir, { recursive: true })
+    expect(await register(true)).toEqual([[...both, 'Brave'], [brave!.registryKey]])
+
+    // The record says nothing once the manifest is gone, or when it cannot be read.
+    await rm(chrome!.manifestPath)
+    expect((await register(true))[1]).toHaveLength(3)
+    await writeFile(join(stableNativeHostDir(env), 'registry-keys.json'), '{"keys":', 'utf8')
+    expect((await register(true))[1]).toHaveLength(3)
   })
 })

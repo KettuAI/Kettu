@@ -410,7 +410,7 @@ function SplitDiffImpl({
   controllerRef: RefObject<SplitDiffHandle | null>
   scrollerRef: RefObject<HTMLDivElement | null>
   /** Overview distribution strip rendered beside the scroller. */
-  overview: ReactNode
+  overview: (layout: SplitDiffLayout, spacerHeight: number) => ReactNode
   /** Inline review discussions anchored beneath lines of either side. */
   notes?: readonly SplitDiffNoteSpec[]
   renderNote?: (key: string) => ReactNode
@@ -1907,7 +1907,7 @@ function SplitDiffImpl({
             </div>
           </div>
         </div>
-        {overview}
+        {overview(layout, spacerHeight)}
       </div>
 
       {maxScrollX > 0 && (

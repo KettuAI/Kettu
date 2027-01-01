@@ -222,6 +222,21 @@ export function workflowCardOf(entry: ToolEntry): WorkflowTool | null {
   return entry.status === 'completed' || entry.status === 'failed' ? tool : null
 }
 
+/** The card that a suggestion, and later the workflow it started, shows as. */
+export function isWorkflowRunCard(entry: ToolEntry): boolean {
+  const tool = workflowCardOf(entry)
+  return (tool === 'start' || tool === 'create') && cardIdOf(entry) !== null
+}
+
+/** Whether the call wrote a workflow for a suggestion to follow, which then stands for it. */
+export function isWorkflowDraft(entry: ToolEntry): boolean {
+  return (
+    entry.status === 'completed' &&
+    entry.structured?.draft === true &&
+    workflowToolOf(entry) === 'create'
+  )
+}
+
 /**
  * The card that waits for the user's answer: one waiting, or stopped on a failure for Retry, that
  * no message of theirs has come after, since a message moves the conversation on.

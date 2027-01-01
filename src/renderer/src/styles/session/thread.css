@@ -39,6 +39,11 @@
 .ks-thread .ks-thread__column {
   padding-left: max(2rem, 26px);
 }
+/* Widen paint containment only on items/chunks holding a picture with its controls beside it. */
+[data-slot='message-scroller-item'][data-picture-controls],
+.markdown > .markdown-chunk[data-chunk-contain][data-picture-controls] {
+  overflow-clip-margin: 100vw;
+}
 
 /* Non-floating baseline gutter alignment so thread width grips, composer, and jump button stay
    centered on the thread before the lazy Board stylesheet loads. */

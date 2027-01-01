@@ -14,6 +14,7 @@ import type { ConfigWatch, ConfigWatchHost } from './config-watch'
 import { agentError } from './errors'
 import { activeSessionCount, busySessionCount, liveSessionCount } from './hidden-activity'
 import type { ModelListCheck } from './model-lists'
+import { limitsUnderWay } from './read-turns'
 import type {
   ClaudeConfigCheck,
   CodexConfigCheck,
@@ -382,7 +383,7 @@ export const CURSOR_OPTIONS_FRESHNESS: OptionsFreshness = {
   async readFirst({ watch, host }, slot, { force, known, log }) {
     if (slot.h.detection === null) await host.detectAll()
     await host.afterOpenings(slot)
-    await slot.limitsRun?.catch(() => {})
+    await limitsUnderWay(slot)?.catch(() => {})
     await slot.optionsRun?.catch(() => {})
     if ((!force && !(await watch.cursor.due(slot))) || slot.signIn === 'required') return
     if (!slot.runtime && !(slot.h.detection?.state === 'available' && slot.h.detection.spec)) {
@@ -418,7 +419,7 @@ export const HERMES_OPTIONS_FRESHNESS: OptionsFreshness = {
   manualRefreshRead: ({ host }, slot) => host.hooks().optionsKnown(slot.id),
   async readFirst({ host }, slot, { log }) {
     await host.afterOpenings(slot)
-    await slot.limitsRun?.catch(() => {})
+    await limitsUnderWay(slot)?.catch(() => {})
     await slot.optionsRun?.catch(() => {})
     if (slot.signIn === 'required') return
     const stale = await host.usageLimits.hasStaleHermesConfig(slot)
@@ -450,23 +451,24 @@ export const HERMES_OPTIONS_FRESHNESS: OptionsFreshness = {
 }
 
 export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
+  keepDefaultFolderChoices: true,
   skipBackgroundWhenBusy: true,
   refreshAfterAccountCheck: true,
   manualRefreshRead: (_ctx, slot, askedAt) => slot.droidOptionsReadAt >= askedAt,
   async readFirst({ watch, host }, slot, { force, known, log }) {
     if (slot.h.detection === null) await host.detectAll()
     await host.afterOpenings(slot)
-    await slot.limitsRun?.catch(() => {})
+    await limitsUnderWay(slot)?.catch(() => {})
     await slot.optionsRun?.catch(() => {})
     const computeRuntime = (s: Slot) => watch.computeGenericOptionsFingerprint(s)
-    let check = await host.usageLimits.inspectDroidConfig(slot, computeRuntime)
+    let check = await host.usageLimits.droid.inspectConfig(slot, computeRuntime)
     if (!check.available) return
-    const hasFactoryKey = host.usageLimits.hasDroidFactoryKey(slot)
+    const hasFactoryKey = host.usageLimits.droid.hasFactoryKey(slot)
     if ((check.planState === 'unknown' || force) && hasFactoryKey) {
       await host.usageLimits
         .refreshLimits(slot.id, force ? { force: true } : undefined)
         .catch(() => {})
-      check = await host.usageLimits.inspectDroidConfig(slot, computeRuntime)
+      check = await host.usageLimits.droid.inspectConfig(slot, computeRuntime)
     }
     if (
       check.planState === 'no-plan' &&
@@ -474,7 +476,7 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
       (!force || (hasFactoryKey && slot.droidNoPlanConfirmed))
     ) {
       if (!known() || check.stale || force) {
-        await host.usageLimits.importDroidCustomModels(slot, log)
+        await host.usageLimits.droid.importCustomModels(slot, log)
       }
       return
     }
@@ -491,7 +493,7 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
         }
         throw error
       }))
-    const staleBeforeAuth = host.usageLimits.isDroidRuntimeKeyStale(slot)
+    const staleBeforeAuth = host.usageLimits.droid.isRuntimeKeyStale(slot)
     if (
       wasRunning &&
       force &&
@@ -505,9 +507,9 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
         `auth/status timed out after ${host.timings.accountReadMs}ms`,
       ).catch(() => {})
     }
-    const afterStart = await host.usageLimits.inspectDroidConfig(slot, computeRuntime)
-    const staleRuntimeKey = host.usageLimits.isDroidRuntimeKeyStale(slot)
-    const hasKeyNow = host.usageLimits.hasDroidFactoryKey(slot)
+    const afterStart = await host.usageLimits.droid.inspectConfig(slot, computeRuntime)
+    const staleRuntimeKey = host.usageLimits.droid.isRuntimeKeyStale(slot)
+    const hasKeyNow = host.usageLimits.droid.hasFactoryKey(slot)
     const keylessRequired = (slot.signIn as string) === 'required' && !hasKeyNow
     if (
       (slot.droidNoPlanConfirmed || keylessRequired || (staleRuntimeKey && !hasKeyNow)) &&
@@ -519,7 +521,7 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
         slot.droidConfirmedNoPlanKey = ''
       }
       if (force || !known() || afterStart.stale) {
-        await host.usageLimits.importDroidCustomModels(slot, log)
+        await host.usageLimits.droid.importCustomModels(slot, log)
       }
       watch.forgetOptionsFailures(slot)
       return
@@ -532,7 +534,7 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
     }
     let read: ConfigOption[] | null
     try {
-      read = await host.usageLimits.probeDroidOptions(
+      read = await host.usageLimits.droid.probeOptions(
         slot,
         runtime,
         log,
@@ -553,15 +555,15 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
   async readBackground({ watch, host }, slot, { start, log }) {
     if (slot.h.detection === null) await host.detectAll()
     const computeRuntime = (s: Slot) => watch.computeGenericOptionsFingerprint(s)
-    let check = await host.usageLimits.inspectDroidConfig(slot, computeRuntime)
+    let check = await host.usageLimits.droid.inspectConfig(slot, computeRuntime)
     if (!check.available) return null
-    if (check.planState === 'unknown' && host.usageLimits.hasDroidFactoryKey(slot)) {
+    if (check.planState === 'unknown' && host.usageLimits.droid.hasFactoryKey(slot)) {
       await host.usageLimits.refreshLimits(slot.id).catch(() => {})
-      check = await host.usageLimits.inspectDroidConfig(slot, computeRuntime)
+      check = await host.usageLimits.droid.inspectConfig(slot, computeRuntime)
     }
     if (check.planState === 'no-plan' && check.hasCustomModels) {
       if (!start && host.hooks().optionsKnown(slot.id) && !check.stale) return null
-      const imported = await host.usageLimits.importDroidCustomModels(slot, log)
+      const imported = await host.usageLimits.droid.importCustomModels(slot, log)
       if (imported) watch.forgetOptionsFailures(slot)
       return imported
     }
@@ -576,10 +578,10 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
     const putBack = watch.beforeOptionsStart(slot)
     try {
       const runtime = shouldStart ? await host.ensureReady(slot.id) : slot.runtime
-      const afterStart = await host.usageLimits.inspectDroidConfig(slot, computeRuntime)
-      const staleRuntimeKey = host.usageLimits.isDroidRuntimeKeyStale(slot)
+      const afterStart = await host.usageLimits.droid.inspectConfig(slot, computeRuntime)
+      const staleRuntimeKey = host.usageLimits.droid.isRuntimeKeyStale(slot)
       if (afterStart.planState === 'no-plan' && afterStart.hasCustomModels) {
-        const imported = await host.usageLimits.importDroidCustomModels(slot, log)
+        const imported = await host.usageLimits.droid.importCustomModels(slot, log)
         if (imported) watch.forgetOptionsFailures(slot)
         return imported
       }
@@ -588,7 +590,7 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
         slot.genericOptionsUnsupportedFingerprint = afterStart.fingerprint
         return await watch.readInitOrMarkUnread(slot, runtime, undefined, null, 'background')
       }
-      const config = await host.usageLimits.probeDroidOptions(
+      const config = await host.usageLimits.droid.probeOptions(
         slot,
         runtime,
         log,
@@ -618,18 +620,18 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
   },
   async isStale({ watch, host }, slot) {
     if (slot.h.detection === null) await host.detectAll()
-    const check = await host.usageLimits.inspectDroidConfig(slot, (s) =>
+    const check = await host.usageLimits.droid.inspectConfig(slot, (s) =>
       watch.computeGenericOptionsFingerprint(s),
     )
     return check.available && check.stale
   },
   async syncExternal({ watch, host }, slot) {
-    const check = await host.usageLimits.inspectDroidConfig(slot, (s) =>
+    const check = await host.usageLimits.droid.inspectConfig(slot, (s) =>
       watch.computeGenericOptionsFingerprint(s),
     )
     if (!check.available || !check.stale) return false
     if (check.planState === 'no-plan') {
-      await host.usageLimits.syncDroidLocalConfig(slot, { stopIdleOnChange: true })
+      await host.usageLimits.droid.syncLocalConfig(slot, { stopIdleOnChange: true })
       return true
     }
     if (slot.runtime && liveSessionCount(slot, host.hooks()) === 0) {
@@ -638,7 +640,7 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
     return true
   },
   async noteObserved({ watch, host }, slot) {
-    await host.usageLimits.recordObservedDroidOptions(slot, (s) =>
+    await host.usageLimits.droid.recordObservedOptions(slot, (s) =>
       watch.computeGenericOptionsFingerprint(s),
     )
   },
@@ -649,7 +651,7 @@ export const ZCODE_OPTIONS_FRESHNESS: OptionsFreshness = {
   async readFirst({ host }, slot) {
     if (slot.h.detection === null) await host.detectAll()
     await host.afterOpenings(slot)
-    await slot.limitsRun?.catch(() => {})
+    await limitsUnderWay(slot)?.catch(() => {})
     await slot.optionsRun?.catch(() => {})
     if (slot.signIn === 'required') return
     const check = await host.usageLimits.inspectZCodeConfig(slot)

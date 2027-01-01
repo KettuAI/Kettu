@@ -5,6 +5,7 @@ import { EditorView } from '@codemirror/view'
 import type { SessionSummary } from '@shared/agent-host'
 import { SESSION_MENTION_LIMIT } from '@shared/bot-session-mentions'
 import { focusedPane } from '@renderer/features/split/layout'
+import { isAtRest } from '@renderer/lib/covered'
 import { useViewStore } from '@renderer/stores/view'
 import { readDraft } from './drafts'
 import {
@@ -45,7 +46,7 @@ export function findMountedComposers(): MountedComposerTarget[] {
   const nodes = Array.from(document.querySelectorAll<HTMLElement>('[data-composer]'))
   const out: MountedComposerTarget[] = []
   for (const element of nodes) {
-    if (element.closest('[aria-hidden="true"]')) continue
+    if (isAtRest(element) || element.closest('[aria-hidden="true"]')) continue
     const rect = element.getBoundingClientRect()
     if (rect.width <= 0 || rect.height <= 0) continue
 

@@ -35,6 +35,7 @@ const terminalsMock = vi.fn()
 const terminalsAtMock = vi.fn()
 const notifyTerminalMock = vi.fn()
 const toastMock = vi.fn()
+const undoToastMock = vi.fn()
 const attachmentHosts = new Map<string, string>()
 const terminalHosts = new Map<string, string>()
 const sessionHosts = new Map<string, string>()
@@ -79,7 +80,8 @@ function mockBotHost(id: string): string | null {
 
 vi.mock('@renderer/components/ui/toast', () => ({
   toast: (...args: unknown[]) => toastMock(...args),
-  undoToast: vi.fn(),
+  undoToast: (...args: unknown[]) => undoToastMock(...args),
+  namedTitle: (say: (name: string) => string, name: string) => say(name),
   showToast: vi.fn(),
   dismissToast: vi.fn(),
   lastingToast: vi.fn(),
@@ -329,6 +331,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     terminalsAtMock.mockReset()
     notifyTerminalMock.mockReset()
     toastMock.mockReset()
+    undoToastMock.mockReset()
     attachmentHosts.clear()
     terminalHosts.clear()
     sessionHosts.clear()
@@ -2330,6 +2333,141 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(stop('older-step')).not.toEqual({ kind: 'session', id: 'older-step' })
         expect(stop('newer', 'unread')).toBeNull()
       }
+    })
+
+    it('treats stopped workflows as folded by default in both visibleOrder and sidebarTabStop', async () => {
+      const { sidebarTabStop, visibleOrder } = await import('./sessions')
+      const project: Project = {
+        path: '/proj',
+        name: 'Proj',
+        missing: false,
+        lastOpenedAt: 100,
+        pinnedAt: null,
+        archivedAt: null,
+      }
+      const byId: Record<string, SessionSummary> = {
+        origin: {
+          id: 'origin',
+          agentId: 'claude-code',
+          projectPath: '/proj',
+          scratch: false,
+          title: 'Origin chat',
+          status: 'ready',
+          attention: 'none',
+          permissionCount: 0,
+          createdAt: 100,
+          updatedAt: 100,
+          parentId: null,
+          origin: 'user',
+          routine: null,
+          description: null,
+          missing: false,
+          branch: null,
+          pr: null,
+          cache: null,
+          model: null,
+          pinnedAt: null,
+          archivedAt: null,
+          acpSessionId: null,
+        },
+        'step-1': {
+          id: 'step-1',
+          agentId: 'claude-code',
+          projectPath: '/proj',
+          scratch: false,
+          title: '01 Build',
+          status: 'ready',
+          attention: 'none',
+          permissionCount: 0,
+          createdAt: 200,
+          updatedAt: 200,
+          parentId: null,
+          origin: 'task',
+          routine: null,
+          description: null,
+          missing: false,
+          branch: null,
+          pr: null,
+          cache: null,
+          model: null,
+          pinnedAt: null,
+          archivedAt: null,
+          acpSessionId: null,
+          task: {
+            taskId: 'stopped-task',
+            taskTitle: 'Stopped WF',
+            stepId: 'build',
+            stepName: 'Build',
+            roundId: 'r-1',
+          },
+        },
+      }
+      const tasks: Record<string, TaskSummary> = {
+        'stopped-task': {
+          id: 'stopped-task',
+          workflowId: 'wf',
+          workflowName: 'WF',
+          projectPath: '/proj',
+          title: 'Stopped WF',
+          status: 'cancelled',
+          end: null,
+          running: false,
+          needsYou: false,
+          needKinds: [],
+          error: false,
+          at: null,
+          branch: null,
+          worktreePath: null,
+          agents: ['claude-code'],
+          pinnedAt: null,
+          archivedAt: null,
+          steps: [
+            {
+              id: 'build',
+              name: 'Build',
+              state: 'not_reached',
+              rounds: 1,
+              agentId: 'claude-code',
+              sessionId: 'step-1',
+              startedAt: 200,
+              endedAt: 250,
+            },
+          ],
+          unread: false,
+          createdAt: 200,
+          updatedAt: 250,
+          from: { sessionId: 'origin' },
+        },
+      }
+
+      const collapsedView = {
+        main: { kind: 'session' as const, sessionId: 'step-1' },
+        collapsedProjects: {},
+        expandedParents: {},
+        hosts: null,
+      }
+      expect(visibleOrder(collapsedView, byId, [project], tasks)).toEqual([
+        'origin',
+        'stopped-task',
+      ])
+      expect(sidebarTabStop(collapsedView, byId, [project], tasks)).toEqual({
+        kind: 'group',
+        key: '/proj',
+      })
+
+      const expandedView = {
+        ...collapsedView,
+        expandedParents: { 'stopped-task': true },
+      }
+      expect(visibleOrder(expandedView, byId, [project], tasks)).toEqual([
+        'origin',
+        'stopped-task',
+        'step-1',
+      ])
+      expect(sidebarTabStop(expandedView, byId, [project], tasks)).toEqual({
+        kind: 'session',
+        id: 'step-1',
+      })
     })
 
     it('keeps scratch and foreign sessions out of a single-folder project group (#8473)', async () => {
@@ -9233,21 +9371,24 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const firstErrSnapshot = filesMod.useFilesStore.getState().byProject[remoteProject]
       expect(firstErrSnapshot?.error).toBe('Host offline')
 
-      // Repeated identical errors reuse the same snapshot and ensureLinkChecked retries at most once.
+      // Links and a session that shows again wait for the pause after a failure, which doubles.
+      // Repeated identical errors reuse the same snapshot.
       vi.advanceTimersByTime(2_000)
       filesMod.ensureLinkChecked(remoteProject, 'batch2_skc_review.html')
-      await flushMicrotasks()
+      filesMod.ensureFreshFiles(remoteProject)
+      await vi.advanceTimersByTimeAsync(27_999)
+      expect(listCalls).toBe(1)
+      await vi.advanceTimersByTimeAsync(1)
       expect(listCalls).toBe(2)
       expect(filesMod.useFilesStore.getState().byProject[remoteProject]).toBe(firstErrSnapshot)
 
-      vi.advanceTimersByTime(2_000)
       filesMod.ensureLinkChecked(remoteProject, 'other.html')
-      await flushMicrotasks()
+      await vi.advanceTimersByTimeAsync(59_999)
       expect(listCalls).toBe(2)
 
-      // 2. Once the remote host comes back, keepFilesFresh / ensureFreshFiles recover automatically.
+      // 2. Once the remote host comes back, its projects are listed at once.
       mode = 'initial'
-      filesMod.ensureFreshFiles(remoteProject)
+      filesMod.rewatchFiles(REMOTE_HOST)
       await flushMicrotasks()
       expect(listCalls).toBe(3)
       expect(filesMod.useFilesStore.getState().byProject[remoteProject]?.error).toBeNull()
@@ -9916,6 +10057,193 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           [],
         ),
       ).toEqual([wtRepoA, wtRoot, wtRepoB])
+    })
+  })
+
+  describe('files and repositories read again in the background', () => {
+    it('lists what a view shows on focus, and the rest when needed or while the user rests', async () => {
+      const filesMod = await import('./files')
+      const listed: HostParams<'files.list'>[] = []
+      hostMock.mockImplementation((method: string, params: HostParams<'files.list'>) => {
+        if (method !== 'files.list') return Promise.resolve(undefined)
+        listed.push(params)
+        return Promise.resolve({ paths: ['a.ts'], truncated: false })
+      })
+      const lists = async (ms = 0) => {
+        await vi.advanceTimersByTimeAsync(ms)
+        return listed.splice(0)
+      }
+      for (const root of ['/shown', '/a', '/b']) filesMod.keepFilesFresh(root)
+      filesMod.showFileList('/shown')
+      expect(await lists()).toEqual(['/shown', '/a', '/b'].map((projectPath) => ({ projectPath })))
+
+      filesMod.refreshWatchedFiles()
+      expect(await lists()).toEqual([{ projectPath: '/shown', background: true }])
+      filesMod.ensureFreshFiles('/a')
+      expect(await lists()).toEqual([{ projectPath: '/a', background: true }])
+      filesMod.ensureFreshFiles('/a')
+      expect(await lists(5 * 60_000 - 1)).toEqual([])
+      expect(await lists(1)).toEqual([{ projectPath: '/b', background: true }])
+
+      // Opening the list of a folder that was left waiting reads it at once.
+      filesMod.refreshWatchedFiles()
+      await lists()
+      filesMod.showFileList('/b')
+      expect(await lists()).toEqual([{ projectPath: '/b' }])
+      expect(await lists(60 * 60_000)).toEqual([{ projectPath: '/a', background: true }])
+
+      // An agent at work holds back the lists of its own computer, and of no other.
+      const { useSessionsStore } = await import('./sessions')
+      const worksIn = (projectPath: string) =>
+        useSessionsStore.setState({
+          byId: { s1: { id: 's1', projectPath, status: 'running' } as SessionSummary },
+        })
+      worksIn('/a')
+      filesMod.refreshWatchedFiles()
+      await lists()
+      expect(await lists(60 * 60_000)).toEqual([])
+      worksIn(`kettu-host:${'b'.repeat(32)}:/a`)
+      expect(await lists(4_999)).toEqual([])
+      expect(await lists(1)).toEqual([{ projectPath: '/a', background: true }])
+    })
+
+    it('lists the folders a turn worked in at its end, and the rest when needed', async () => {
+      const filesMod = await import('./files')
+      const { foldersOfTurn } = await import('./turn-repositories')
+      const { useThreadsStore } = await import('./threads')
+      const roots = new Set(['/work/api', '/work/web', '/work/docs', '/work/site'])
+      const listed: string[] = []
+      hostMock.mockImplementation((method: string, params: HostParams<'files.list'>) => {
+        if (method !== 'files.list') return Promise.resolve(undefined)
+        listed.push(params.projectPath)
+        return Promise.resolve({ paths: ['a.ts'], truncated: false })
+      })
+      const lists = async (ms = 0) => {
+        await vi.advanceTimersByTimeAsync(ms)
+        return listed.splice(0).sort()
+      }
+      const endTurn = (...entries: object[]) => {
+        const all = [
+          { kind: 'user', id: 'prompt' },
+          ...entries.map((e, i) => ({ id: `e${i}`, ...e })),
+        ]
+        const state = {
+          order: all.map(({ id }) => id),
+          byId: Object.fromEntries(all.map((e) => [e.id, e])),
+        }
+        useThreadsStore.setState({ replicas: { s1: { state } } } as never)
+        const summary = { id: 's1', projectPath: '/work/api' } as SessionSummary
+        filesMod.sessionTurnEnded('s1', roots, true, foldersOfTurn(summary, roots))
+      }
+      const tool = { kind: 'tool', title: '', content: [], locations: [] }
+      for (const root of roots) filesMod.keepFilesFresh(root)
+      expect(await lists()).toEqual([...roots].sort())
+
+      endTurn({ ...tool, toolKind: 'edit', locations: [{ path: '/work/api/a.ts' }] })
+      expect(await lists(1_000)).toEqual(['/work/api'])
+      // What a command names and the reply speaks of counts as well.
+      endTurn(
+        { ...tool, toolKind: 'execute', rawInput: 'make -C ../docs' },
+        { kind: 'agent', markdown: 'Wrote `/work/web/new.ts`' },
+      )
+      expect(await lists(1_000)).toEqual(['/work/api', '/work/docs', '/work/web'])
+
+      // Opening the list of a folder that was left out reads it, and its end follows it from then on.
+      const hide = filesMod.showFileList('/work/site')
+      expect(await lists()).toEqual(['/work/site'])
+      endTurn()
+      expect(await lists(1_000)).toEqual(['/work/api', '/work/site'])
+      hide()
+      // A subagent's calls are not in this thread, so its turn may have worked anywhere.
+      endTurn({ kind: 'subagent', sessionId: 's2' })
+      expect(await lists(1_000)).toEqual([...roots].sort())
+    })
+
+    it('reads the repositories a turn worked in, the others and a hidden project later', async () => {
+      const { loadProjectRepositories, showProjects, useGitStore } = await import('./git')
+      const { projectTurnEnded } = await import('./turn-repositories')
+      const { useProjectsStore } = await import('./projects')
+      const { useThreadsStore } = await import('./threads')
+      const roots = ['/work/api', '/work/web', '/work/docs', '/work/site']
+      const asked: HostParams<'git.repositories'>[] = []
+      let changed = 0
+      hostMock.mockImplementation((method: string, params: HostParams<'git.repositories'>) => {
+        if (method !== 'git.repositories') return new Promise(() => {})
+        asked.push(params)
+        const read = params.repositories ?? roots
+        return Promise.resolve(read.map((root) => ({ root, name: root, changed })))
+      })
+      const asks = async (ms = 0) => {
+        await vi.advanceTimersByTimeAsync(ms)
+        return asked.splice(0)
+      }
+      const counts = () => useGitStore.getState().repositories['/work']?.map((repo) => repo.changed)
+      useProjectsStore.setState({
+        projects: [
+          {
+            path: '/work',
+            name: 'work',
+            repositories: roots.map((path) => ({
+              path,
+              name: path,
+              source: 'discovered',
+              git: true,
+            })),
+          } as Project,
+        ],
+      })
+      const tool = (id: string, entry: Partial<ToolEntry>) => ({
+        kind: 'tool',
+        id,
+        title: '',
+        content: [],
+        locations: [],
+        ...entry,
+      })
+      const endTurn = (...tools: (Partial<ToolEntry> & { rawInputDigest?: object })[]) => {
+        const entries = [
+          { kind: 'user', id: 'before' },
+          tool('t0', { toolKind: 'edit', locations: [{ path: '/work/site/old.ts' }] }),
+          { kind: 'user', id: 'prompt' },
+          ...tools.map((entry, i) => tool(`t${i + 1}`, entry)),
+        ]
+        const state = {
+          order: entries.map(({ id }) => id),
+          byId: Object.fromEntries(entries.map((entry) => [entry.id, entry])),
+        }
+        useThreadsStore.setState({ replicas: { s1: { state } } } as never)
+        projectTurnEnded('/work', { id: 's1', projectPath: '/work/api' } as SessionSummary)
+      }
+
+      showProjects(['/work/api'])
+      void loadProjectRepositories('/work')
+      expect(await asks()).toEqual([{ projectPath: '/work' }])
+
+      changed = 1
+      endTurn(
+        { toolKind: 'read', locations: [{ path: '/work/web/read.ts' }] },
+        { toolKind: 'execute', rawInput: 'cd ../docs && git commit -am x' },
+      )
+      expect(await asks(1_499)).toEqual([])
+      expect(await asks(1)).toEqual([
+        { projectPath: '/work', repositories: ['/work/api', '/work/docs'] },
+      ])
+      expect(counts()).toEqual([1, 0, 1, 0])
+      expect(await asks(2 * 60_000)).toEqual([{ projectPath: '/work' }])
+      expect(counts()).toEqual([1, 1, 1, 1])
+
+      // A long command whose text the window was not sent may have worked anywhere.
+      endTurn({ toolKind: 'execute', title: 'make', rawInputDigest: { size: 4_000, lines: 90 } })
+      expect(await asks(1_500)).toEqual([{ projectPath: '/work' }])
+      expect(await asks(10 * 60_000)).toEqual([])
+
+      // Out of view it waits, until a pane or another view shows it.
+      showProjects([])
+      endTurn({ toolKind: 'edit', locations: [{ path: '/work/web/a.ts' }] })
+      expect(await asks(10 * 60_000)).toEqual([])
+      showProjects(['/work/web'])
+      expect(await asks()).toEqual([{ projectPath: '/work' }])
+      expect(await asks(10 * 60_000)).toEqual([])
     })
   })
 
@@ -13709,7 +14037,10 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         await vi.advanceTimersByTimeAsync(0)
         await flushMicrotasks()
         expect(archivedCalls).toEqual(['s-local-retry'])
-        expect(toastMock.mock.calls[0]![0]).toBe('project.archivedFinished:{"count":1}')
+        expect(toastMock).not.toHaveBeenCalled()
+        expect(undoToastMock.mock.calls[0]![0]).toEqual({
+          title: { parts: ['project.archivedFinished:{"count":', '1', '}'] },
+        })
 
         // A session missing from useSessionsStore.byId cannot have its terminals verified and
         // must fail closed instead of being archived as idle.
@@ -13947,6 +14278,41 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         archiveFinishedMod.resetArchiveFinishedState()
       }
     })
+  })
+
+  it('adds archives up in one toast, whose Undo brings every one of them back', async () => {
+    const { archivedToast } = await import('@renderer/features/sidebar/archive-toast')
+    const restored: string[] = []
+    const archive = (id: string) =>
+      archivedToast({
+        title: id,
+        sessions: [id],
+        restore: () => {
+          restored.push(id)
+          return Promise.resolve([])
+        },
+      })
+    const last = () =>
+      undoToastMock.mock.calls.at(-1) as [
+        unknown,
+        { onClick: () => void },
+        { id?: string; onDismiss: () => void },
+      ]
+    undoToastMock.mockReturnValue('toast-1')
+    archive('s-gone-with-its-toast')
+    last()[2].onDismiss()
+
+    archive('s-1')
+    expect(last()[2].id).toBeUndefined()
+    archive('s-2')
+    expect(last()[2].id).toBe('toast-1')
+
+    last()[1].onClick()
+    await flushMicrotasks()
+    expect(restored).toEqual(['s-1', 's-2'])
+    archive('s-3')
+    expect(last()[2].id).toBeUndefined()
+    last()[2].onDismiss()
   })
 
   describe('config sync master_key_exists auto-refresh and key replacement cache invalidation (#6405)', () => {
@@ -26943,6 +27309,101 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           sessBCard.unmount()
           sessAV2Card.unmount()
         }
+
+        // 5. Settled decision card expanded in thread passes onEnlarge to DecisionFullCard, and
+        //    enlarging it opens the read-only compare stage highlighting the picked option (#14631).
+        resetAll()
+        const settledEntry = makeDecisionEntry('dec-settled', {
+          recommendedA: true,
+          status: 'answered',
+          answer: { kind: 'pick', optionId: 'B', answeredAt: 1500 },
+        })
+        seedThreadEntry('sess-settled', settledEntry)
+
+        const settledThread = mountComponent(() =>
+          renderThreadCard({
+            sessionId: 'sess-settled',
+            entryId: 'dec-settled',
+            agentName: 'Claude',
+          }),
+        )
+        try {
+          const toggle = collectElements(
+            settledThread.current,
+            (el) => el.props.className === 'ks-dec-settled__toggle',
+          )[0]
+          expect(toggle).toBeDefined()
+          ;(toggle!.props.onClick as () => void)()
+
+          const fullCard = collectElements(
+            settledThread.current,
+            (el) => el.type === DecisionFullCard,
+          )[0]
+          expect(fullCard).toBeDefined()
+          expect(typeof fullCard!.props.onEnlarge).toBe('function')
+          ;(fullCard!.props.onEnlarge as () => void)()
+          expect(inboxUiMod.useInboxUiStore.getState().enlargedDecision).toEqual({
+            sessionId: 'sess-settled',
+            entryId: 'dec-settled',
+          })
+        } finally {
+          settledThread.unmount()
+        }
+
+        const inlineSettled = mountComponent(() =>
+          DecisionFullCard({
+            sessionId: 'sess-settled',
+            entry: settledEntry,
+            agentName: 'Claude',
+            onEnlarge: () => inboxUiMod.openInboxRequest('sess-settled', 'dec-settled', true),
+          }),
+        )
+        try {
+          const enlargeBtn = collectElements(
+            inlineSettled.current,
+            (el) => el.type === 'button' && el.props.className === 'ks-dec__icon-btn',
+          )[0]
+          expect(enlargeBtn).toBeDefined()
+        } finally {
+          inlineSettled.unmount()
+        }
+
+        const enlargedSettled = mountComponent(() =>
+          DecisionFullCard({
+            sessionId: 'sess-settled',
+            entry: settledEntry,
+            agentName: 'Claude',
+            enlarged: true,
+          }),
+        )
+        try {
+          const stage = findCompareStage(enlargedSettled.current)
+          expect(stage).toBeDefined()
+          expect(stage?.props.readOnly).toBe(true)
+          expect(stage?.props.selectedId).toBe('B')
+        } finally {
+          enlargedSettled.unmount()
+        }
+
+        const withdrawnEntry = makeDecisionEntry('dec-withdrawn', {
+          recommendedA: true,
+          status: 'withdrawn',
+        })
+        const enlargedWithdrawn = mountComponent(() =>
+          DecisionFullCard({
+            sessionId: 'sess-settled',
+            entry: withdrawnEntry,
+            agentName: 'Claude',
+            enlarged: true,
+          }),
+        )
+        try {
+          const stage = findCompareStage(enlargedWithdrawn.current)
+          expect(stage).toBeDefined()
+          expect(stage?.props.readOnly).toBe(true)
+        } finally {
+          enlargedWithdrawn.unmount()
+        }
       } finally {
         Object.assign(window, {
           addEventListener: origAddEventListener,
@@ -28523,6 +28984,168 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ])
       expect(page2Model.hasMorePages).toBe(false)
       expect(page2Model.readyCount).toBe(4)
+    })
+
+    it('tracks independent cursors for Themes, Bot avatars, and Cards under Appearance (#12929) and holds lower-ranked local skills on Most installed (#12928)', async () => {
+      const marketMod = await import('@renderer/stores/marketplace')
+      const kindMod = await import('@renderer/features/marketplace/kind-model')
+      type CommunityItem = import('@shared/market-community').CommunityItem
+      type CatalogSkill = import('@shared/marketplace').CatalogSkill
+
+      const makeItem = (id: string, kind: CommunityItem['kind'], installs: number): CommunityItem =>
+        ({
+          id,
+          slug: id,
+          name: id,
+          kind,
+          description: `${id} desc`,
+          handle: 'alice',
+          official: false,
+          version: '1.0.0',
+          installs,
+          updatedAt: '2026-12-20T00:00:00.000Z',
+          visibility: 'public',
+        }) as CommunityItem
+
+      const emptySrc = () => ({
+        catalog: null,
+        catalogPending: false,
+        skills: null as { catalog: CatalogSkill[]; own: []; error: null } | null,
+        skillsPending: false,
+        workflows: [],
+        workflowsPending: false,
+        nativePlugins: [],
+        search: null,
+        communityPages: {} as Record<string, import('@renderer/stores/marketplace').CommunityPages>,
+      })
+
+      const appearanceSrc = emptySrc()
+      appearanceSrc.communityPages = {
+        [marketMod.communityScopeKey({ kind: 'theme' })]: {
+          items: [makeItem('t1', 'theme', 30)],
+          yours: [],
+          authors: [],
+          next: null,
+          total: 1,
+          loading: false,
+          error: null,
+          moreError: null,
+          at: 1,
+          signedIn: false,
+        },
+        [marketMod.communityScopeKey({ kind: 'avatar-pack' })]: {
+          items: [makeItem('p1', 'avatar-pack', 20)],
+          yours: [],
+          authors: [],
+          next: 'pack-cursor-2',
+          total: 25,
+          loading: false,
+          error: null,
+          moreError: null,
+          at: 1,
+          signedIn: false,
+        },
+        [marketMod.communityScopeKey({ kind: 'card' })]: {
+          items: [makeItem('c1', 'card', 15)],
+          yours: [],
+          authors: [],
+          next: 'card-cursor-2',
+          total: 10,
+          loading: false,
+          error: null,
+          moreError: null,
+          at: 1,
+          signedIn: false,
+        },
+      }
+
+      const allAppearance = kindMod.buildKindModel(
+        'themes',
+        appearanceSrc,
+        { filter: null, maker: null, sort: 'popular' },
+        null,
+        'en',
+      )
+      expect(allAppearance.filters).toEqual(['theme', 'avatarPack', 'card'])
+      expect(allAppearance.entries.map((e) => e.title)).toEqual(['t1', 'p1', 'c1'])
+      expect(allAppearance.hasMorePages).toBe(true)
+      expect(allAppearance.nextCursor).toBe('pack-cursor-2')
+      expect(allAppearance.readyCount).toBe(2)
+      expect(allAppearance.totalCount).toBe(36)
+
+      const onlyPacks = kindMod.buildKindModel(
+        'themes',
+        appearanceSrc,
+        { filter: 'avatarPack', maker: null, sort: 'popular' },
+        null,
+        'en',
+      )
+      expect(onlyPacks.entries.map((e) => e.title)).toEqual(['p1'])
+      expect(onlyPacks.hasMorePages).toBe(true)
+      expect(onlyPacks.nextCursor).toBe('pack-cursor-2')
+      expect(onlyPacks.needsFullBuffer).toBe(false)
+
+      const skillsSrc = emptySrc()
+      skillsSrc.skills = {
+        catalog: [
+          {
+            id: 'org/repo:top-local',
+            name: 'top-local',
+            description: 'd',
+            publisher: 'org',
+            official: true,
+            trust: 'official',
+            repository: 'org/repo',
+            path: 'top-local',
+          } as CatalogSkill,
+          {
+            id: 'org/repo:low-local',
+            name: 'low-local',
+            description: 'd',
+            publisher: 'org',
+            official: true,
+            trust: 'official',
+            repository: 'org/repo',
+            path: 'low-local',
+          } as CatalogSkill,
+        ],
+        own: [],
+        error: null,
+      }
+      skillsSrc.communityPages = {
+        [marketMod.communityScopeKey({ kind: 'skill' })]: {
+          items: [makeItem('comm-high', 'skill', 20), makeItem('comm-mid', 'skill', 8)],
+          yours: [],
+          authors: [],
+          next: 'skill-cursor-2',
+          total: 40,
+          loading: false,
+          error: null,
+          moreError: null,
+          at: 1,
+          signedIn: false,
+        },
+      }
+      const popularModel = kindMod.buildKindModel(
+        'skills',
+        skillsSrc,
+        { filter: null, maker: null, sort: 'popular' },
+        {
+          skill: {
+            'org/repo:top-local': { installs: 50, connects: 0 },
+            'org/repo:low-local': { installs: 2, connects: 0 },
+          },
+        },
+        'en',
+      )
+      expect(popularModel.entries.map((e) => e.title)).toEqual([
+        'Top local',
+        'comm-high',
+        'comm-mid',
+        'Low local',
+      ])
+      expect(popularModel.readyCount).toBe(3)
+      expect(popularModel.hasMorePages).toBe(true)
     })
 
     it('keeps clicked online MCP search cards resolvable while the next query is pending and after it returns empty (#7158)', async () => {

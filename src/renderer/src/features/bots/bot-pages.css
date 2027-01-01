@@ -22,6 +22,10 @@
   padding: 28px 32px 56px;
 }
 .kbn__eyebrow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   margin-bottom: 20px;
   font-size: var(--ui-size);
   color: var(--muted);
@@ -792,6 +796,10 @@
 .kbs .kbs-toc__nav .ui-as-side__item:hover:not([aria-current='page']) {
   background: none;
 }
+/* The nav shares Settings' rows and scrolls horizontally in narrow views, so focus rings stay inside. */
+.kbs .kbs-toc__nav :is(button, [href], [tabindex]):focus-visible {
+  outline-offset: -2px;
+}
 .kbs-content {
   min-width: 0;
   display: flex;
@@ -1031,13 +1039,9 @@
   align-items: center;
   min-height: 0;
   overflow-y: auto;
-  padding: max(56px, calc(20vh - 12px)) clamp(16px, 4%, 32px) 48px;
+  padding-inline: clamp(16px, 4%, 32px);
 }
 .kbw-empty__inner {
-  display: flex;
-  flex-shrink: 0;
-  flex-direction: column;
-  align-items: center;
   width: 100%;
   max-width: var(--bot-empty-composer-w, 672px);
 }
@@ -1046,7 +1050,6 @@
   flex-direction: column;
   align-items: center;
   max-width: calc(480px * var(--ui-scale));
-  margin-bottom: 22px;
   text-align: center;
 }
 .kbw-hero__title {
@@ -3454,8 +3457,8 @@ button.kbs-crumb:hover {
   height: 100%;
   min-height: 0;
 }
-/* Invisible resize handle centered on the 1px divider between chat and Bot column; its line covers
-   the divider, which starts below the title row. */
+/* Invisible resize handle centered on the 1px divider between chat and Bot column. Its grip is the
+   one of every edge that can be dragged (styles/affect/shell.css). */
 .kbp-divider-handle {
   position: absolute;
   top: 0;
@@ -3467,22 +3470,6 @@ button.kbs-crumb:hover {
   touch-action: none;
   user-select: none;
   outline: none;
-}
-.kbp-divider-handle::before {
-  content: '';
-  position: absolute;
-  top: var(--sheet-body);
-  bottom: 0;
-  left: 3px;
-  width: 2px;
-  background: var(--border-strong);
-  opacity: 0;
-  transition: opacity var(--duration-fast) ease;
-}
-.kbp-divider-handle:hover::before,
-.kbp-divider-handle[data-separator='active']::before,
-.kbp-divider-handle:focus-visible::before {
-  opacity: 1;
 }
 
 /* The column itself: docked right of a 1px divider, or floating card in narrow windows. */
@@ -4599,6 +4586,10 @@ button.kbs-crumb:hover {
 }
 .kbp-browser__tabs::-webkit-scrollbar {
   display: none;
+}
+/* The tab strip clips at its scroll edges, so focus rings stay inside the tabs. */
+.kbp-browser__tabs :is(button, [href], [tabindex]):focus-visible {
+  outline-offset: -2px;
 }
 .kbp-browser__tab {
   display: inline-flex;

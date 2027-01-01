@@ -809,19 +809,22 @@ describe('generic options freshness path', () => {
         }
       >
       usageLimits: {
-        hasDroidPlan: (slot: unknown) => boolean
-        hasDroidFactoryKey: (slot: unknown) => boolean
-        noteDroidAuthState: (
-          slot: unknown,
-          state: 'authenticated' | 'unauthenticated' | 'not_required' | 'unknown',
-        ) => boolean
         applyVendorUsage: (
           slot: unknown,
           usage: unknown,
           now: number,
           options?: { skipOptionsRefresh?: boolean },
         ) => void
-        syncDroidLocalConfig: (slot: unknown) => Promise<unknown>
+        droid: {
+          hasPlan: (slot: unknown) => boolean
+          hasFactoryKey: (slot: unknown) => boolean
+          planFlag: (slot: unknown) => boolean | null
+          noteAuthState: (
+            slot: unknown,
+            state: 'authenticated' | 'unauthenticated' | 'not_required' | 'unknown',
+          ) => boolean | 'stale'
+          syncLocalConfig: (slot: unknown) => Promise<unknown>
+        }
       }
     }
     const slot = internal.slots.get('droid')!
@@ -840,9 +843,9 @@ describe('generic options freshness path', () => {
     }
     slot.droidReconcilers.add(reconciler)
 
-    expect(internal.usageLimits.hasDroidFactoryKey(slot)).toBe(false)
+    expect(internal.usageLimits.droid.hasFactoryKey(slot)).toBe(false)
     h.extraEnv.FACTORY_API_KEY = 'fk-subscribed-test-key'
-    expect(internal.usageLimits.hasDroidFactoryKey(slot)).toBe(true)
+    expect(internal.usageLimits.droid.hasFactoryKey(slot)).toBe(true)
     internal.usageLimits.applyVendorUsage(
       slot,
       {
@@ -888,7 +891,7 @@ describe('generic options freshness path', () => {
         }),
         'utf8',
       )
-      await internal.usageLimits.syncDroidLocalConfig(slot)
+      await internal.usageLimits.droid.syncLocalConfig(slot)
       expect(h.models()).toEqual(['claude-opus-4-6', 'gpt-5.4', 'custom:fallback-only'])
 
       // 3. Must-Fix 1 & 4: WITHOUT manually clearing cached official models (`claude-opus-4-6`,
@@ -898,16 +901,16 @@ describe('generic options freshness path', () => {
       //    increments `slot.droidAuthEpoch`, and falls back to `customModels`, while preserving
       //    OAuth-sourced `authenticatedRun` markers recorded without a key.
       expect(slot.launched).not.toBeNull()
-      internal.usageLimits.noteDroidAuthState(slot, 'authenticated')
+      internal.usageLimits.droid.noteAuthState(slot, 'authenticated')
       expect(slot.authenticatedRun).toBe(slot.launched)
-      expect(internal.usageLimits.hasDroidFactoryKey(slot)).toBe(true)
+      expect(internal.usageLimits.droid.hasFactoryKey(slot)).toBe(true)
       expect(h.models()).toEqual(['claude-opus-4-6', 'gpt-5.4', 'custom:fallback-only'])
 
       expect(slot.balances).toHaveLength(1)
       const prevAuthEpoch = slot.droidAuthEpoch
       delete h.extraEnv.FACTORY_API_KEY
       await h.agents.agentEnvChanged('droid')
-      expect(internal.usageLimits.hasDroidFactoryKey(slot)).toBe(false)
+      expect(internal.usageLimits.droid.hasFactoryKey(slot)).toBe(false)
       expect(slot.authenticatedRun).toBeNull()
       expect(slot.balances).toEqual([])
       expect(slot.droidAuthEpoch).toBeGreaterThan(prevAuthEpoch)
@@ -915,11 +918,11 @@ describe('generic options freshness path', () => {
 
       // CodeRabbit 5107336517: A retained live runtime that launched WITH the removed `FACTORY_API_KEY`
       // cannot restore plan state via `authenticated`, nor via forced `refreshOptions('droid')`.
-      expect(internal.usageLimits.noteDroidAuthState(slot, 'authenticated')).toBe('stale')
+      expect(internal.usageLimits.droid.noteAuthState(slot, 'authenticated')).toBe('stale')
       expect(slot.authenticatedRun).toBeNull()
-      expect(internal.usageLimits.hasDroidPlan(slot)).toBe(false)
+      expect(internal.usageLimits.droid.hasPlan(slot)).toBe(false)
       expect(await h.agents.refreshOptions('droid')).toBe('read')
-      expect(internal.usageLimits.hasDroidPlan(slot)).toBe(false)
+      expect(internal.usageLimits.droid.hasPlan(slot)).toBe(false)
       expect(h.models()).toEqual(['custom:fallback-only'])
 
       // Once stopped and relaunched WITHOUT `FACTORY_API_KEY`, an OAuth-only `authenticated` marker
@@ -930,11 +933,11 @@ describe('generic options freshness path', () => {
       await h.agents.agentEnvChanged('droid')
       h.counts.liveSessions = 1
       await h.agents.refreshOptions('droid')
-      expect(internal.usageLimits.noteDroidAuthState(slot, 'authenticated')).toBe(false)
+      expect(internal.usageLimits.droid.noteAuthState(slot, 'authenticated')).toBe(false)
       expect(slot.authenticatedRun).toBe(slot.launched)
       await h.agents.agentEnvChanged('droid')
       expect(slot.authenticatedRun).toBe(slot.launched)
-      expect(internal.usageLimits.hasDroidPlan(slot)).toBe(true)
+      expect(internal.usageLimits.droid.hasPlan(slot)).toBe(true)
 
       await writeFile(
         path.join(h.dir, '.factory', 'settings.json'),
@@ -971,11 +974,7 @@ describe('generic options freshness path', () => {
       )
       await h.agents.logout('droid')
       expect(slot.droidNoPlanConfirmed).toBe(true)
-      expect(
-        (
-          internal.usageLimits as unknown as { droidPlanFlag: (s: unknown) => boolean | null }
-        ).droidPlanFlag(slot),
-      ).toBe(false)
+      expect(internal.usageLimits.droid.planFlag(slot)).toBe(false)
       expect(h.models()).toEqual(['custom:post-logout'])
 
       // Must-Fix 2: Forced refresh while `vendor.models` has built-in official models (`claude-opus-4-6`,
@@ -983,11 +982,7 @@ describe('generic options freshness path', () => {
       h.vendor.fail = null
       expect(await h.agents.refreshOptions('droid')).toBe('read')
       expect(slot.droidNoPlanConfirmed).toBe(true)
-      expect(
-        (
-          internal.usageLimits as unknown as { droidPlanFlag: (s: unknown) => boolean | null }
-        ).droidPlanFlag(slot),
-      ).toBe(false)
+      expect(internal.usageLimits.droid.planFlag(slot)).toBe(false)
       expect(h.models()).toEqual(['custom:post-logout'])
 
       // Signed-out keyless slot (`signIn === 'required'`, `droidNoPlanConfirmed === false`) whose
@@ -1014,6 +1009,8 @@ describe('generic options freshness path', () => {
   it('guards Droid readBackground, mid-auth key removal, stale account hooks, and keyless-to-key unauthenticated replies', async () => {
     const h = await setupHarness({
       def: DROID,
+      initialModels: ['claude-opus-4-6', 'gpt-5.4'],
+      rememberedModel: 'gpt-5.4',
       enableAuthStatus: true,
       beforeDetect: async (dir) => {
         await mkdir(path.join(dir, '.factory'), { recursive: true })
@@ -1041,6 +1038,7 @@ describe('generic options freshness path', () => {
         string,
         {
           signIn: string
+          runGeneration: number
           account: { kind: string; label?: string } | null
           runtime: {
             connection: { readAuthStatus?: (opts?: { force?: boolean }) => Promise<void> }
@@ -1051,8 +1049,16 @@ describe('generic options freshness path', () => {
         }
       >
       usageLimits: {
-        hasDroidPlan: (slot: unknown) => boolean
+        droid: {
+          hasPlan: (slot: unknown) => boolean
+          handleAuthState: (
+            slot: unknown,
+            generation: number,
+            state: 'authenticated' | 'unauthenticated' | 'not_required' | 'unknown',
+          ) => void
+        }
       }
+      guardAuthFlip: (slot: unknown, apply: () => void) => void
     }
     const slot = internal.slots.get('droid')!
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
@@ -1069,6 +1075,8 @@ describe('generic options freshness path', () => {
 
     try {
       // 1. Launch Droid WITH keyA while liveSessions keeps the runtime alive.
+      //    CodeRabbit 5115607740: Runtime-only hidden refreshes pass `keepChoices: true` so a
+      //    remembered model choice (`gpt-5.4`) is preserved when the CLI default changes.
       h.extraEnv.FACTORY_API_KEY = 'fk-key-a-live'
       h.counts.liveSessions = 1
       h.vendor.authStatus = () => ({
@@ -1077,6 +1085,12 @@ describe('generic options freshness path', () => {
       })
       expect(await h.agents.refreshOptions('droid')).toBe('read')
       expect(h.models()).toEqual(['claude-opus-4-6', 'gpt-5.4', 'custom:fallback-safe'])
+      h.vendor.models = ['claude-sonnet-4-6', 'gpt-5.4']
+      h.counts.seenOptions.length = 0
+      expect(await h.agents.refreshOptions('droid')).toBe('read')
+      expect(h.counts.seenOptions.some((o) => o.keepChoices === true)).toBe(true)
+      expect(h.store.rememberedOf('droid').model).toBe('gpt-5.4')
+      h.vendor.models = ['claude-opus-4-6', 'gpt-5.4']
 
       // 2. Rotate to keyB while runtime stays on keyA: readBackground must NOT probe keyA's runtime
       //    even when keyB has a plan, and an auth/status report carrying an account from the stale
@@ -1091,7 +1105,7 @@ describe('generic options freshness path', () => {
       slot.limits.clear()
       await slot.runtime?.connection.readAuthStatus?.({ force: true })
       expect(slot.account).toBeNull()
-      expect(internal.usageLimits.hasDroidPlan(slot)).toBe(false)
+      expect(internal.usageLimits.droid.hasPlan(slot)).toBe(false)
 
       // 3. CodeRabbit 5110279537: Remove FACTORY_API_KEY DURING the forced `readAuthStatus` wait.
       //    `readFirst` must recompute staleness after the wait, skip probing, and fall back to customModels.
@@ -1108,7 +1122,7 @@ describe('generic options freshness path', () => {
       expect(await h.agents.refreshOptions('droid')).toBe('read')
       expect(h.counts.opened).toBe(openedBeforeMidRemove)
       expect(slot.account?.label).toBe('Custom models')
-      expect(internal.usageLimits.hasDroidPlan(slot)).toBe(false)
+      expect(internal.usageLimits.droid.hasPlan(slot)).toBe(false)
       expect(h.models()).toEqual(['custom:fallback-safe'])
 
       // 4. CodeRabbit 5110279532: Stop and relaunch KEYLESS, then add a subscribed FACTORY_API_KEY
@@ -1126,7 +1140,7 @@ describe('generic options freshness path', () => {
       await h.agents.agentEnvChanged('droid')
       await h.agents.refreshOptions('droid')
       expect(slot.limits.size).toBe(1)
-      expect(internal.usageLimits.hasDroidPlan(slot)).toBe(true)
+      expect(internal.usageLimits.droid.hasPlan(slot)).toBe(true)
       expect(slot.droidNoPlanConfirmed).toBe(false)
       expect(slot.signIn).not.toBe('required')
 
@@ -1137,7 +1151,29 @@ describe('generic options freshness path', () => {
       })
       await slot.runtime?.connection.readAuthStatus?.({ force: true })
       expect(slot.account?.label).toBe('Factory OAuth')
-      expect(internal.usageLimits.hasDroidPlan(slot)).toBe(true)
+      expect(internal.usageLimits.droid.hasPlan(slot)).toBe(true)
+
+      // 5. CodeRabbit 5115607744: Deferred `guardAuthFlip` callback rechecks `slot.runGeneration`
+      //    before applying `unauthenticated`, discarding stale generation-1 events on generation 2.
+      delete h.extraEnv.FACTORY_API_KEY
+      let deferredFlip: (() => void) | null = null
+      const origGuard = internal.guardAuthFlip
+      internal.guardAuthFlip = (_s, apply) => {
+        deferredFlip = apply
+      }
+      try {
+        const oldGen = slot.runGeneration
+        internal.usageLimits.droid.handleAuthState(slot, oldGen, 'unauthenticated')
+        expect(deferredFlip).not.toBeNull()
+        slot.runGeneration = oldGen + 1
+        deferredFlip!()
+        expect(slot.account?.label).toBe('Factory OAuth')
+        expect(internal.usageLimits.droid.hasPlan(slot)).toBe(true)
+        expect(slot.droidNoPlanConfirmed).toBe(false)
+        expect(slot.signIn).not.toBe('required')
+      } finally {
+        internal.guardAuthFlip = origGuard
+      }
     } finally {
       h.counts.liveSessions = 0
       delete h.extraEnv.FACTORY_API_KEY

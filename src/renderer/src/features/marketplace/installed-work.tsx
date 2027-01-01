@@ -125,6 +125,10 @@ export function listingOfThing(thing: HereThing): string | null {
       return thing.pack.source.kind === 'marketplace' ? thing.pack.source.listingId : null
     case 'card':
       return thing.card.source.kind === 'marketplace' ? thing.card.source.listingId : null
+    case 'botTemplate':
+      return thing.template.source.kind === 'marketplace' ? thing.template.source.listingId : null
+    case 'role':
+      return thing.role.source.kind === 'marketplace' ? thing.role.source.listingId : null
     case 'native':
       return null
   }
@@ -586,6 +590,22 @@ export function useInstalledWork(things: readonly HereThing[]): InstalledWork {
           act: 'review',
           run: async () => void (await reviewWorkflowVersion(scope, entry, thing.name)),
           skip: () => skipVersion(key, thing.name, targetVer, to),
+        })
+      } else if (thing.is === 'botTemplate' || thing.is === 'role') {
+        const listingId = listingOfThing(thing)
+        if (!listingId) continue
+        const from = thing.is === 'botTemplate' ? thing.template.version : thing.role.version
+        const to = updateFor(standings?.[listingId], from)
+        if (!to || isSkippedUpdateVersion(skippedUpdates, key, to)) continue
+        found.set(key, {
+          key,
+          thing,
+          from,
+          to,
+          // Prompt-bearing templates always require diff review before updating.
+          act: 'review',
+          run: async () => thing.open(),
+          skip: () => skipVersion(key, thing.name, to, to),
         })
       } else if (
         thing.is === 'skill' &&

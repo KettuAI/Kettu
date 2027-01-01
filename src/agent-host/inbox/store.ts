@@ -542,6 +542,9 @@ export class AgentInboxStore {
   list(
     filter: { status?: AgentInboxListStatus; limit?: number; includeFinished?: boolean } = {},
   ): AgentInboxItem[] {
+    if (filter.limit !== undefined && (!Number.isSafeInteger(filter.limit) || filter.limit < 1)) {
+      throw invalidParams('limit must be a positive integer')
+    }
     const status = filter.status ?? 'all'
     const includeFinished = filter.includeFinished ?? true
     const open: AgentInboxItem[] = []
@@ -597,6 +600,8 @@ export class AgentInboxStore {
       input.turnId && (input.autoArchiveSummary === true || input.kind === 'report')
         ? [...this.items.values()].find(
             (existing) =>
+              existing.status === 'open' &&
+              existing.done === undefined &&
               existing.sessionId === input.sessionId &&
               existing.turnId === input.turnId &&
               (existing.autoArchiveSummary === true || existing.kind === 'report'),
@@ -711,6 +716,8 @@ export class AgentInboxStore {
       input.turnId !== undefined && input.turnId !== ''
         ? sessionItems.find(
             (existing) =>
+              existing.status === 'open' &&
+              existing.done === undefined &&
               existing.turnId === input.turnId &&
               (existing.autoArchiveSummary === true || existing.kind === 'report'),
           )
@@ -736,6 +743,7 @@ export class AgentInboxStore {
           )
         : undefined
     const reusable = sameTurn ?? unarchivedPriorSummary ?? openSessionItem
+    const laterAt = (reusable?.laterAt ?? 0) > at ? reusable?.laterAt : undefined
     const isSameTurn = sameTurn !== undefined && reusable === sameTurn
     const inheritOptional =
       isSameTurn || (openSessionItem !== undefined && openSessionItem.autoArchiveSummary !== true)
@@ -760,9 +768,10 @@ export class AgentInboxStore {
       title: input.title,
       ...(input.context !== undefined ? { context: input.context } : {}),
       taskTitle: input.taskTitle,
-      createdAt: isSameTurn && reusable ? reusable.createdAt : at,
+      createdAt: (isSameTurn || laterAt !== undefined) && reusable ? reusable.createdAt : at,
       updatedAt: at,
-      unread: !muted && (input.unread ?? true),
+      unread: !muted && laterAt === undefined && (input.unread ?? true),
+      ...(laterAt !== undefined ? { laterAt } : {}),
       status: 'open',
       ...(input.facts && input.facts.length > 0
         ? { facts: structuredClone(input.facts) }

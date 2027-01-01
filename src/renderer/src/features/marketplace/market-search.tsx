@@ -1,6 +1,7 @@
-// What a search finds: people first, then what is here already, then each kind, the best first.
+// What a search finds: people first, then what is here already, then each kind, the best first,
+// loading additional results continuously via infinite scroll.
 
-import { useMemo, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react'
 import { ArrowRight01Icon, Search01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { MarketAuthor } from '@shared/market-people'
@@ -10,6 +11,7 @@ import {
 } from '@shared/marketplace-computers'
 import {
   buildSearchKindChips,
+  communityPaginationMeta,
   shouldShowOtherCategoryFallback,
   type DiscoverSearchKind,
   type SortableMarketCategory,
@@ -18,6 +20,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { communityScopeKey, type CommunityScope } from '@renderer/stores/marketplace'
 import { openMarketplace } from '@renderer/stores/view'
 import { useComputerThings } from './computer-things'
 import {
@@ -27,6 +30,12 @@ import {
   type SearchBuckets,
 } from './discover-model'
 import { useHereKeys } from './here-keys'
+import { MarketInfiniteFooter } from './infinite-scroll'
+import {
+  DEFAULT_MARKET_BATCH_SIZE,
+  useMarketInfiniteScroll,
+  type ScopeFetchTarget,
+} from './infinite-scroll-model'
 import { CardBones, CardGrid } from './market-cards'
 import { EntryCard } from './market-entries'
 import { KIND_ORDER } from './market-kinds'
@@ -36,15 +45,10 @@ import { FilterBar, MarketButton, MarketEmpty, PageHeading, Shelf } from './mark
 import { useHereWord } from './market-numbers'
 import { opens } from './market-rows'
 import { useChosenComputerFacts, useMarketplaceScopeInfo } from './multi-host'
-import { MarketPagination } from './pagination'
-import { useMarketPagination } from './pagination-model'
 import { publisherItem } from './published-keys'
 import { SearchFailed } from './search-empty'
 import { SearchInstalledRows } from './search-installed'
 import type { InstalledSearchMatches } from './search-installed-hooks'
-
-const PAGE_SIZE = 24
-const NO_COMMUNITY = {}
 
 export function SearchPage({
   query,
@@ -66,6 +70,7 @@ export function SearchPage({
 }) {
   const { t } = useTranslation('marketplace')
   const { useMarketplaceStore } = useHostScope()
+  const communityPages = useMarketplaceStore((s) => s.communityPages)
   const catalogOff = useMarketplaceCatalogOffHere()
   const computer = useHereWord()
   const here = useHereKeys()
@@ -103,8 +108,30 @@ export function SearchPage({
     })
   // A kind that has nothing of it shows what the others have, so the search never ends in a wall.
   const shown = elsewhere ? null : kind
-  const scoped = shown !== null && buckets.scopedCommunityScope !== null
-  const scope = scoped ? buckets.scopedCommunityScope : buckets.communityScope
+  const scoped = shown !== null && buckets.scopedCommunityScopes.length > 0
+  const activeScopes = useMemo<CommunityScope[]>(
+    () =>
+      scoped
+        ? buckets.scopedCommunityScopes
+        : buckets.communityScope
+          ? [buckets.communityScope]
+          : [],
+    [scoped, buckets.scopedCommunityScopes, buckets.communityScope],
+  )
+  const scopeTargets = useMemo<ScopeFetchTarget[]>(
+    () =>
+      activeScopes.map((scope) => {
+        const meta = communityPaginationMeta(communityPages[communityScopeKey(scope)])
+        return {
+          scope,
+          hasMorePages: meta.hasMorePages,
+          nextCursor: meta.nextCursor,
+          loaded: meta.loaded,
+          moreError: meta.moreError,
+        }
+      }),
+    [activeScopes, communityPages],
+  )
   const more = scoped ? buckets.scopedHasMorePages : buckets.hasMorePages
   const moreError = scoped ? buckets.scopedMoreError : buckets.moreError
   const loadingMore = scoped ? buckets.scopedLoadingMore : buckets.loadingMore
@@ -194,6 +221,10 @@ export function SearchPage({
             total={counts[id]}
             open={open}
             whole={shown === id}
+            hasMorePages={shown === id ? more : false}
+            loadingMore={shown === id ? loadingMore : false}
+            moreError={shown === id ? moreError : null}
+            scopeTargets={shown === id ? scopeTargets : []}
             also={also}
             query={query}
             onAll={() => onSearchKindChange(id)}
@@ -204,16 +235,13 @@ export function SearchPage({
             <CardBones count={6} />
           </CardGrid>
         )}
-        {scope && (moreError || more) && (
-          <div className="mkt-end">
-            {moreError ? t('notes.communityMore', { error: moreError }) : t('market.search.more')}
-            <MarketButton
-              busy={loadingMore}
-              onClick={() => void useMarketplaceStore.getState().loadMoreCommunity(scope)}
-            >
-              {t(moreError ? 'market.failed.retry' : 'more.load')}
-            </MarketButton>
-          </div>
+        {shown === null && activeScopes.length > 0 && (moreError || more) && (
+          <UnifiedSearchMore
+            scopes={activeScopes}
+            hasMore={more}
+            loading={loadingMore}
+            error={moreError}
+          />
         )}
         {others}
         <div className="mkt-end">
@@ -225,6 +253,77 @@ export function SearchPage({
   )
 }
 
+/** Auto-loads further unified search pages as the user approaches the bottom of search results. */
+function UnifiedSearchMore({
+  scopes,
+  hasMore,
+  loading,
+  error,
+}: {
+  scopes: readonly CommunityScope[]
+  hasMore: boolean
+  loading: boolean
+  error: string | null
+}) {
+  const { t } = useTranslation('marketplace')
+  const { useMarketplaceStore } = useHostScope()
+  const sentinelRef = useRef<HTMLDivElement | null>(null)
+
+  const triggerMore = useCallback(() => {
+    if (loading || error || !hasMore) return
+    const store = useMarketplaceStore.getState()
+    for (const scope of scopes) {
+      void store.loadMoreCommunity(scope)
+    }
+  }, [loading, error, hasMore, scopes, useMarketplaceStore])
+
+  useEffect(() => {
+    const node = sentinelRef.current
+    if (!node || !hasMore || loading || error || typeof IntersectionObserver !== 'function') return
+    const root = node.closest('.k-mkt-scroll')
+    const observer = new IntersectionObserver(
+      (records) => {
+        if (records.some((record) => record.isIntersecting)) triggerMore()
+      },
+      { root: root instanceof Element ? root : null, rootMargin: '400px 0px' },
+    )
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [hasMore, loading, error, triggerMore])
+
+  return (
+    <div className="mx-infinite-wrap">
+      {hasMore && !error && (
+        <div ref={sentinelRef} className="mx-infinite-sentinel" aria-hidden="true" />
+      )}
+      {loading && (
+        <>
+          <CardGrid>
+            <CardBones count={3} />
+          </CardGrid>
+          <p className="mx-infinite-status" role="status" aria-live="polite">
+            {t('infinite.loadingMore')}
+          </p>
+        </>
+      )}
+      {error && (
+        <div className="mx-pager-error" role="status">
+          <span>{t('notes.communityMore', { error })}</span>
+          <MarketButton
+            busy={loading}
+            onClick={() => {
+              const store = useMarketplaceStore.getState()
+              for (const scope of scopes) void store.loadMoreCommunity(scope)
+            }}
+          >
+            {t('market.failed.retry')}
+          </MarketButton>
+        </div>
+      )}
+    </div>
+  )
+}
+
 /** The results of one kind: a few of them among the others, all of them on their own. */
 function Found({
   kind,
@@ -232,6 +331,10 @@ function Found({
   total,
   open,
   whole,
+  hasMorePages,
+  loadingMore,
+  moreError,
+  scopeTargets,
   also,
   query,
   onAll,
@@ -241,6 +344,10 @@ function Found({
   total: number
   open: boolean
   whole: boolean
+  hasMorePages: boolean
+  loadingMore: boolean
+  moreError: string | null
+  scopeTargets: readonly ScopeFetchTarget[]
   also: (entry: DiscoverEntry) => string | null
   query: string
   onAll: () => void
@@ -253,7 +360,16 @@ function Found({
   if (whole) {
     return (
       <Shelf title={t(`market.kinds.${kind}`)}>
-        <Pages entries={entries} scopeKey={`${kind}|${query}`} card={card} />
+        <ScopedResults
+          kind={kind}
+          entries={entries}
+          scopeKey={`${kind}|${query}`}
+          hasMorePages={hasMorePages}
+          loadingMore={loadingMore}
+          moreError={moreError}
+          scopeTargets={scopeTargets}
+          card={card}
+        />
       </Shelf>
     )
   }
@@ -275,39 +391,57 @@ function Found({
   )
 }
 
-function Pages({
+function ScopedResults({
+  kind,
   entries,
   scopeKey,
+  hasMorePages,
+  loadingMore,
+  moreError,
+  scopeTargets,
   card,
 }: {
+  kind: SortableMarketCategory
   entries: readonly DiscoverEntry[]
   scopeKey: string
+  hasMorePages: boolean
+  loadingMore: boolean
+  moreError: string | null
+  scopeTargets: readonly ScopeFetchTarget[]
   card: (entry: DiscoverEntry) => ReactNode
 }) {
-  const pager = useMarketPagination({
+  const loadedCommunityCount = scopeTargets.reduce((sum, target) => sum + target.loaded, 0)
+  const infinite = useMarketInfiniteScroll({
     list: 'search',
     scopeKey,
     entries,
     totalCount: entries.length,
-    totalIsOpen: false,
-    hasMorePages: false,
-    loadingMore: false,
-    moreError: null,
-    pageSize: PAGE_SIZE,
-    localCount: entries.length,
-    loadedCommunityCount: 0,
-    communityScope: NO_COMMUNITY,
-    sectionRef: { current: null },
+    totalIsOpen: hasMorePages,
+    hasMorePages,
+    loadingMore,
+    moreError,
+    batchSize: DEFAULT_MARKET_BATCH_SIZE,
+    localCount: Math.max(0, entries.length - loadedCommunityCount),
+    loadedCommunityCount,
+    scopeTargets,
   })
+  const pictures = kind === 'workflow' || kind === 'themes'
   return (
     <>
-      <CardGrid>{pager.shown.map(card)}</CardGrid>
-      <MarketPagination
-        {...pager}
-        loading={false}
-        error={null}
-        onPageChange={pager.goToPage}
-        onRetry={pager.retryLoad}
+      <CardGrid>
+        {infinite.shown.map(card)}
+        {infinite.skeletonCount > 0 && (
+          <CardBones count={infinite.skeletonCount} picture={pictures} />
+        )}
+      </CardGrid>
+      <MarketInfiniteFooter
+        shownCount={infinite.shown.length}
+        totalCount={infinite.totalCount}
+        hasMore={infinite.hasMore}
+        loading={infinite.loadingNext}
+        error={infinite.moreError}
+        sentinelRef={infinite.sentinelRef}
+        onRetry={infinite.retryLoad}
       />
     </>
   )

@@ -4,7 +4,7 @@ import type { PortConnectionState } from '@shared/port-rpc'
 import { PortClient, resetOf, type ClientPort, type PortTransport } from './port-client'
 
 function makeHarness() {
-  let portListener: ((port: ClientPort) => void) | null = null
+  let portListener: ((port: ClientPort, early?: boolean) => void) | null = null
   let resetListener: ((event: HostResetEvent) => void) | null = null
   const requestPort = vi.fn()
   const transport: PortTransport = {
@@ -28,14 +28,14 @@ function makeHarness() {
     client,
     states,
     requestPort,
-    attachPort: () => {
+    attachPort: (early = false) => {
       const port: ClientPort = {
         postMessage: vi.fn(),
         start: vi.fn(),
         close: vi.fn(),
         onmessage: null,
       }
-      portListener?.(port)
+      portListener?.(port, early)
       return port
     },
     emitReset: (event: HostResetEvent) => resetListener?.(event),
@@ -123,6 +123,68 @@ describe('PortClient disconnect', () => {
     const waiting = harness.client.request('sessions.list', {})
     harness.emitReset({ failed: true })
     await expect(waiting).rejects.not.toHaveProperty('data')
+  })
+})
+
+describe('PortClient requests', () => {
+  it('say what they were made for, also one that waited for the port', () => {
+    const harness = makeHarness()
+    void harness.client.request('sessions.list', {}, 'turn')
+    const port = harness.attachPort()
+    void harness.client.request('sessions.list', {}, 'focus')
+    expect(vi.mocked(port.postMessage).mock.calls).toEqual([
+      [{ type: 'request', id: 1, method: 'sessions.list', params: {}, cause: 'turn' }],
+      [{ type: 'request', id: 2, method: 'sessions.list', params: {}, cause: 'focus' }],
+    ])
+  })
+})
+
+describe('PortClient with a host that still starts', () => {
+  const asked = (port: ClientPort): unknown[] =>
+    vi
+      .mocked(port.postMessage)
+      .mock.calls.map(([message]) => (message as { method: string }).method)
+
+  it('asks for everything at once, and the page hears only of a host that is ready', async () => {
+    const harness = makeHarness()
+    void harness.client.request('terminals.detach', { terminalId: 'a' })
+    const port = harness.attachPort(true)
+    harness.client.notify('terminals.ack', { terminalId: 'a', seq: 1 })
+    const list = harness.client.request('sessions.list', {})
+    expect(asked(port)).toEqual(['terminals.detach', 'sessions.list'])
+    port.onmessage?.({ data: { type: 'response', id: 2, result: [] } })
+    await expect(list).resolves.toEqual([])
+    expect(harness.states).toEqual([])
+
+    port.onmessage?.({ data: { type: 'ready' } })
+    expect(asked(port).slice(2)).toEqual(['terminals.ack'])
+    expect(harness.states).toEqual(['connected'])
+  })
+
+  it('asks the next host what the one that did not get ready left open', async () => {
+    const harness = makeHarness()
+    harness.attachPort(true)
+    const list = harness.client.request('sessions.list', {})
+    void harness.client.request('terminals.detach', { terminalId: 'a' })
+
+    harness.emitReset({ failed: false })
+    expect(harness.states).toEqual(['reconnecting'])
+    const next = harness.attachPort()
+    expect(asked(next)).toEqual(['sessions.list', 'terminals.detach'])
+    next.onmessage?.({ data: { type: 'response', id: 1, result: [] } })
+    await expect(list).resolves.toEqual([])
+  })
+
+  it('says why when no host gets ready', async () => {
+    const harness = makeHarness()
+    harness.attachPort(true)
+    const list = harness.client.request('sessions.list', {})
+    harness.emitReset({ failed: true, reason: 'projects.json is locked' })
+    expect(harness.states).toEqual(['failed'])
+    await expect(list).rejects.toMatchObject({
+      code: 'host_restarted',
+      data: { reason: 'projects.json is locked' },
+    })
   })
 })
 

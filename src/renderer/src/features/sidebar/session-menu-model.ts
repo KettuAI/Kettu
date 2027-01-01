@@ -43,6 +43,11 @@ export type SessionMenuItem =
   | 'copyMenu'
   | 'referenceInConversation'
   | 'openInSplit'
+  | 'openInWindow'
+  | 'showWindow'
+  | 'putBack'
+  | 'pinWindow'
+  | 'closeWindow'
   | 'pullRequest'
   | 'openInEditor'
   | 'showInFolder'
@@ -85,6 +90,8 @@ export const ACCELERATORS: Partial<Record<SessionMenuItem, string>> = {
   exportConversation: 'E',
   archive: 'A',
   delete: 'Backspace',
+  openInWindow: 'W',
+  putBack: 'W',
 }
 
 /** Archive's second item, beside it for a session with sub-sessions: archive it alone. */
@@ -159,6 +166,8 @@ export interface SessionMenuContext {
   scripts?: boolean
   /** Its computer keeps reminders. */
   remind?: boolean
+  /** A window of its own: it can move to one, has one, or this is it. Left out where none is. */
+  ownWindow?: 'none' | 'open' | 'this'
 }
 
 /**
@@ -196,11 +205,20 @@ export function sessionMenuGroups(
     restart = false,
     scripts = false,
     remind = false,
+    ownWindow,
   }: SessionMenuContext,
 ): SessionMenuItem[][] {
   const running = isRunning(summary)
   const restartItem: SessionMenuItem[] = restart ? ['restart'] : []
   const remindItem: SessionMenuItem[] = remind ? ['remindMenu'] : []
+  const windowItems: SessionMenuItem[] =
+    ownWindow === 'none'
+      ? ['openInWindow']
+      : ownWindow === 'open'
+        ? ['showWindow', 'putBack']
+        : ownWindow === 'this'
+          ? ['putBack', 'pinWindow', 'closeWindow']
+          : []
   // Its parent archives and deletes a subagent, so its menu opens it, finds it, or stops it.
   // Keep destructive Stop out of the leading slot so touch long-press / More taps cannot hit it.
   if (summary.origin === 'subagent') {
@@ -242,6 +260,7 @@ export function sessionMenuGroups(
             [...remindItem, ...editItems, ...visibilityItem, ...restartItem],
             ['openInEditor', 'showInFolder'],
             ['copyMenu'],
+            windowItems,
             ending,
           ]
         : [
@@ -249,6 +268,7 @@ export function sessionMenuGroups(
             [
               ...(projectVisible && !current ? (['referenceInConversation'] as const) : []),
               ...(shown ? [] : (['openInSplit'] as const)),
+              ...windowItems,
               ...((summary.prs?.length ?? (summary.pr ? 1 : 0)) > 0
                 ? (['pullRequest'] as const)
                 : []),
@@ -311,6 +331,7 @@ export function sessionMenuGroups(
       [
         ...(summary.origin === 'user' && !current ? (['referenceInConversation'] as const) : []),
         ...(shown ? [] : (['openInSplit'] as const)),
+        ...windowItems,
         ...((summary.prs?.length ?? (summary.pr ? 1 : 0)) > 0 ? (['pullRequest'] as const) : []),
         'showInFolder',
       ],
@@ -353,6 +374,7 @@ export function sessionMenuGroups(
             'closeTerminals',
           ],
           ['copyMenu', ...restartItem],
+          windowItems,
           ending,
         ]
       : [

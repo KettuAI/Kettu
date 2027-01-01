@@ -57,7 +57,7 @@ import type { ChangeStatus } from '@shared/git'
 import { resolveMultiRootOpenFile } from '@shared/multi-root-tree'
 import type { ThreadState } from '@shared/thread'
 import { onAppEvent } from '@renderer/app/events'
-import { beginShellResize, createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
+import { beginShellResize } from '@renderer/features/shell/shell-resize'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import {
   DropdownMenu,
@@ -140,6 +140,7 @@ import { TruncatedListNotice } from './truncated-notice'
 import { TruncatedName } from './truncated-name'
 import { uploadInto, useUploadDrop, type Incoming } from './upload'
 import { ReplacePrompt } from './upload-prompt'
+import { useShownFileLists } from './use-shown-file-lists'
 import { VirtualRows } from './virtual-rows'
 
 const SEARCH_DELAY_MS = 250
@@ -321,16 +322,11 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
       syncWidth(width >= WIDE_WORKSPACE_PX)
     }
     check()
-    const resizeDefer = createShellResizeDeferrer(el, check)
     const observer = new ResizeObserver(() => {
-      if (resizeDefer.defer()) return
       check()
     })
     observer.observe(el)
-    return () => {
-      resizeDefer.dispose()
-      observer.disconnect()
-    }
+    return () => observer.disconnect()
   }, [])
 
   const toggleRail = () => {
@@ -894,6 +890,9 @@ function FilesRail({
 }: FilesRailProps) {
   const { t } = useTranslation(['files', 'common'])
   const multiRoot = roots.length > 1
+  // The tree of several folders tells itself which of them are open.
+  const listsAll = searchMode === 'file' && query.trim() !== ''
+  useShownFileLists(multiRoot ? (listsAll ? roots.map((root) => root.path) : []) : [projectPath])
   const hideIgnored = useFilesStore((s) => s.hideIgnored)
   const primaryBare = useFilesStore((s) => {
     const files = s.byProject[projectPath]

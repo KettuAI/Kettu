@@ -1,82 +1,51 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { flushSync } from 'react-dom'
 import { resolveSmoothStreamSync } from '@shared/stream-prefix'
+import { HALF_BEAT_MS, untilHalfBeat } from '@renderer/lib/beat'
+import { isPageHidden } from '@renderer/lib/page-visibility'
 import { usePrefersReducedMotion } from '@renderer/stores/settings'
-
-/** 同时活跃流式输出数达到该阈值时自动关闭逐词渐显 span 包装，避免多分屏并发叠加主线程开销。 */
-export const MULTI_STREAM_DEGRADE_THRESHOLD = 2
-
-const activeStreamTokens = new Set<symbol>()
-const concurrentStreamListeners = new Set<() => void>()
-
-function isConcurrentStreaming(): boolean {
-  return activeStreamTokens.size >= MULTI_STREAM_DEGRADE_THRESHOLD
-}
-
-function subscribeConcurrentStreaming(listener: () => void): () => void {
-  concurrentStreamListeners.add(listener)
-  return () => {
-    concurrentStreamListeners.delete(listener)
-  }
-}
-
-function notifyConcurrentStreaming(): void {
-  for (const listener of concurrentStreamListeners) listener()
-}
-
-/** 注册一个正在流式输出的实例，返回是否触发了多流式并发降级阈值。 */
-export function registerActiveStream(token: symbol): boolean {
-  const before = isConcurrentStreaming()
-  activeStreamTokens.add(token)
-  const after = isConcurrentStreaming()
-  if (before !== after) notifyConcurrentStreaming()
-  return after
-}
-
-/** 注销流式输出实例，在并发数回落到阈值以下时恢复单流式渐显动画。 */
-export function unregisterActiveStream(token: symbol): boolean {
-  const before = isConcurrentStreaming()
-  activeStreamTokens.delete(token)
-  const after = isConcurrentStreaming()
-  if (before !== after) notifyConcurrentStreaming()
-  return after
-}
+import { handOver, type Handover } from './reveal-marks'
 
 /**
- * 追踪当前并发活跃的流式 Markdown 实例数：
- * - 单流式时布尔值恒为 false，零额外重渲染；
- * - 达到 2 个及以上分屏同时输出时返回 true，通知上层自动关闭逐词 span 淡入动画。
+ * How long prose is left alone before more goes to the Markdown renderer, longest first. Each time
+ * the block being written is parsed, laid out and painted again, so text goes over in small batches
+ * and the reveal plays each one out until the next is there (`reveal-motion.ts`). Every step is a
+ * whole number of half beats, so that all that moves is drawn in the same frames.
  */
-export function useConcurrentStreaming(active: boolean): boolean {
-  const tokenRef = useRef<symbol | null>(null)
-  useEffect(() => {
-    if (!active) return
-    const token = (tokenRef.current ??= Symbol('stream'))
-    registerActiveStream(token)
-    return () => {
-      unregisterActiveStream(token)
-    }
-  }, [active])
-  return useSyncExternalStore(subscribeConcurrentStreaming, isConcurrentStreaming, () => false)
+const PROSE_STEPS_MS = [3 * HALF_BEAT_MS, 2 * HALF_BEAT_MS]
+/** The step for what grows without a reveal, such as code, and for a very fast reply. */
+const STREAM_STEP_MS = HALF_BEAT_MS
+/** At most about a line of text at once, or a fast reply would move the thread on in jerks. */
+const STEP_CHARS = 48
+/** A step may come this much early, as timers do not fire to the millisecond. */
+const EARLY_MS = 4
+/**
+ * The step while the user types. Each one parses, lays out and paints the end of the reply, which
+ * on a busy computer leaves too little of the main thread for the keys.
+ */
+const TYPING_STEP_MS = 4 * HALF_BEAT_MS
+/** How long after the last key the reply goes back to its usual step. */
+const TYPING_HOLD_MS = 400
+/**
+ * What takes long to draw, such as a long table on a slow computer, is drawn less often, so that it
+ * leaves the window at least three quarters of its time for everything else.
+ */
+const REST_PER_DRAW = 4
+const LONGEST_STEP_MS = 16 * HALF_BEAT_MS
+
+let lastInputAt = -Infinity
+if (typeof document !== 'undefined') {
+  // Fired for every key that changes text, in any field, an input method's pre-edit included.
+  document.addEventListener('beforeinput', () => (lastInputAt = performance.now()), {
+    capture: true,
+    passive: true,
+  })
 }
 
-/** 仅用于单测清理模块级活跃流式集合。 */
-export function _resetConcurrentStreamsForTests(): void {
-  const before = isConcurrentStreaming()
-  activeStreamTokens.clear()
-  if (before) notifyConcurrentStreaming()
-}
-
-export type StreamPace = 'normal' | 'fast'
-
-/** 向 React/Markdown 推进一次增量文本的最小节拍（约 31fps，高刷屏下大幅减少 Markdown 解析频次）。 */
-export const STREAM_STEP_MS = 32
 /** 流式进行时的目标追赶时间常数：突发大块在 ~115ms 内平滑展开，高 TPS 下最大视觉滞后锁死在 ~120ms 左右。 */
 const TARGET_LAG_MS = 115
 /** 输出刚刚结束时的快速收尾时间常数，确保 2–3 帧内柔和播完剩余尾巴不拖沓。 */
 const FINISH_LAG_MS = 55
-/** 单条回复内一旦持续超过该吞吐（字符/秒），单向升入 fast 档关闭逐字 span 包装以净降开销，直到本条回复结束。 */
-const FAST_PACE_ENTER_CPS = 240
-const EMA_ALPHA = 0.25
 
 const ASCII_WORD_CHAR = /^[A-Za-z0-9_]$/
 const MD_RUN_CHAR = /^[`*_~]$/
@@ -136,7 +105,7 @@ export function computeSmoothStep(
   const total = text.length
   if (displayedLen >= total) return total
   const backlog = total - displayedLen
-  const clampedDt = Math.min(80, Math.max(12, dtMs))
+  const clampedDt = Math.min(TARGET_LAG_MS, Math.max(12, dtMs))
 
   if (!streaming) {
     if (backlog <= 6) return total
@@ -151,23 +120,42 @@ export function computeSmoothStep(
   return alignStreamCut(text, displayedLen, Math.min(total, displayedLen + rawStep))
 }
 
-/** 根据滑动平均吐字速率判断档位：单条流式回复内一旦升入 fast 档即锁存，避免反复开关动画重建子树。 */
-export function nextStreamPace(
-  prevPace: StreamPace,
-  prevEmaCps: number,
-  addedChars: number,
-  dtMs: number,
-): { pace: StreamPace; emaCps: number } {
-  const instantCps = dtMs > 0 ? (addedChars * 1000) / dtMs : prevEmaCps
-  const emaCps =
-    prevEmaCps === 0 ? instantCps : prevEmaCps * (1 - EMA_ALPHA) + instantCps * EMA_ALPHA
-  const pace: StreamPace = prevPace === 'fast' || emaCps >= FAST_PACE_ENTER_CPS ? 'fast' : 'normal'
-  return { pace, emaCps }
+/** Where the text shown ends: the start of its last line, and the fence it is in, if any. */
+interface Tail {
+  line: number
+  fence: string | null
 }
 
-function isPageHidden(): boolean {
-  if (typeof document === 'undefined') return true
-  return document.hidden || document.documentElement.hasAttribute('data-page-hidden')
+const FENCE_MARK = /^\s*(?:(?:[>*+-]|\d+[.)])\s+)*(`{3,}|~{3,}|\$\$)(.*)$/
+
+/**
+ * Whether the reply is writing code or a formula, which grow without a reveal and so in small
+ * steps. A wrong guess only changes the pace.
+ */
+function inFence(tail: Tail, text: string, shown: number): boolean {
+  for (;;) {
+    const stop = text.indexOf('\n', tail.line)
+    if (stop === -1 || stop >= shown) return tail.fence !== null
+    const mark = FENCE_MARK.exec(text.slice(tail.line, stop))
+    if (tail.fence !== null) {
+      if (mark?.[1]!.startsWith(tail.fence)) tail.fence = null
+    } else if (mark && !mark[2]!.includes(mark[1]!)) {
+      tail.fence = mark[1]!
+    }
+    tail.line = stop + 1
+  }
+}
+
+/** How long the text shown last is left alone, given how much is waiting. */
+function stepMs(tail: Tail, text: string, shown: number, drawMs: number): number {
+  const least = Math.min(LONGEST_STEP_MS, drawMs * REST_PER_DRAW)
+  if (performance.now() - lastInputAt < TYPING_HOLD_MS) return Math.max(least, TYPING_STEP_MS)
+  if (inFence(tail, text, shown)) return Math.max(least, STREAM_STEP_MS)
+  const waiting = text.length - shown
+  for (const step of PROSE_STEPS_MS) {
+    if ((waiting * step) / TARGET_LAG_MS <= STEP_CHARS) return Math.max(least, step)
+  }
+  return Math.max(least, STREAM_STEP_MS)
 }
 
 export interface SmoothStreamOptions {
@@ -178,16 +166,23 @@ export interface SmoothStreamOptions {
 }
 
 /**
- * 自适应 TPS 流式文本平滑器：
+ * 流式文本平滑器：
  * - 历史消息或切换会话时已有的文本首帧直接完整显示，绝不重播打字机；
- * - 仅对流式过程中新到达的文本增量做比例平滑释放，消除高 TPS 突发大块导致的整段跳行与特效脱节；
+ * - 仅对流式过程中新到达的文本增量做比例平滑释放，消除突发大块导致的整段跳行与特效脱节；
  * - 窗口隐藏或启用“减少动态效果”时零缓冲直通，无后台 rAF 消耗。
+ *
+ * `handover` says when the text last released is played out, for the reveal.
  */
 export function useSmoothStream(
   markdown: string,
   streaming: boolean,
   options?: SmoothStreamOptions,
-): { text: string; draining: boolean; pace: StreamPace; appendEpoch: number } {
+): {
+  text: string
+  draining: boolean
+  appendEpoch: number
+  handover: RefObject<Handover>
+} {
   const subscribedReducedMotion = usePrefersReducedMotion()
   const reducedMotion = options?.reducedMotion ?? subscribedReducedMotion
   const textLineage = options?.textLineage
@@ -197,7 +192,6 @@ export function useSmoothStream(
   const [prevLineage, setPrevLineage] = useState(textLineage)
   const [displayedLen, setDisplayedLen] = useState(() => markdown.length)
   const [appendEpoch, setAppendEpoch] = useState(0)
-  const [pace, setPace] = useState<StreamPace>('normal')
 
   const bypassed = reducedMotion || isPageHidden()
   // 处于非流式且上次已追平、或非纯前缀追加（编辑/重放）、或隐藏/无动画模式时直接零延迟同步。
@@ -219,7 +213,7 @@ export function useSmoothStream(
     if (syncImmediately && displayedLen !== markdown.length) {
       setDisplayedLen(markdown.length)
     }
-  } else if (syncImmediately && displayedLen !== markdown.length) {
+  } else if (syncImmediately ? displayedLen !== markdown.length : displayedLen > markdown.length) {
     setDisplayedLen(markdown.length)
   }
 
@@ -227,95 +221,89 @@ export function useSmoothStream(
   const streamingRef = useRef(streaming)
   const reducedMotionRef = useRef(reducedMotion)
   const displayedRef = useRef(markdown.length)
-  const lastMeasuredLenRef = useRef(markdown.length)
-  const lastArriveAtRef = useRef(0)
-  const emaCpsRef = useRef(0)
-  const paceRef = useRef<StreamPace>('normal')
-  const rafRef = useRef(0)
-  const lastStepAtRef = useRef(0)
+  const handover = useRef<Handover>({ pass: 0, start: 0, over: 0, chars: 0, taken: 0 })
+  const tailRef = useRef<Tail & { epoch: number }>({ line: 0, fence: null, epoch: 0 })
+  const handedAtRef = useRef(-Infinity)
+  const drawRef = useRef({ since: 0, ms: 0 })
+  const leftRef = useRef(false)
+  const timerRef = useRef(0)
+
+  useLayoutEffect(() => {
+    // What was written while another session was open stands there at once.
+    if (leftRef.current) setDisplayedLen(Infinity)
+    return () => {
+      leftRef.current = true
+    }
+  }, [])
+
+  useLayoutEffect(() => {
+    const draw = drawRef.current
+    if (draw.since === 0) return
+    // One slow draw may be chance, such as a font loading: its weight is gone after a few steps.
+    draw.ms = Math.max(performance.now() - draw.since, draw.ms / 2)
+    draw.since = 0
+  }, [displayedLen])
 
   useEffect(() => {
-    const now = performance.now()
-    const deltaChars = markdown.length - lastMeasuredLenRef.current
-    if (streaming && deltaChars > 0 && lastArriveAtRef.current > 0) {
-      const dt = Math.max(16, now - lastArriveAtRef.current)
-      const next = nextStreamPace(paceRef.current, emaCpsRef.current, deltaChars, dt)
-      emaCpsRef.current = next.emaCps
-      if (next.pace !== paceRef.current) {
-        paceRef.current = next.pace
-        setPace(next.pace)
-      }
-    }
-    if (deltaChars !== 0) {
-      lastMeasuredLenRef.current = markdown.length
-      lastArriveAtRef.current = now
-    }
     targetRef.current = markdown
     streamingRef.current = streaming
     reducedMotionRef.current = reducedMotion
     displayedRef.current = effectiveLen
-
-    if (!streaming && displayedRef.current >= markdown.length) {
-      emaCpsRef.current = 0
-      if (paceRef.current !== 'normal') {
-        paceRef.current = 'normal'
-        setPace('normal')
-      }
-      return
+    if (tailRef.current.epoch !== nextEpoch) {
+      tailRef.current = { line: 0, fence: null, epoch: nextEpoch }
     }
+    if (reducedMotion || isPageHidden() || effectiveLen >= markdown.length) return
 
-    if (
-      reducedMotion ||
-      isPageHidden() ||
-      displayedRef.current >= markdown.length ||
-      rafRef.current !== 0
-    ) {
-      return
+    const plan = (): void => {
+      const step = stepMs(
+        tailRef.current,
+        targetRef.current,
+        displayedRef.current,
+        drawRef.current.ms,
+      )
+      const now = performance.now()
+      const due = Math.max(now, handedAtRef.current + step - EARLY_MS)
+      clearTimeout(timerRef.current)
+      timerRef.current = window.setTimeout(release, untilHalfBeat(now, due))
     }
-
-    lastStepAtRef.current = now
-    const tick = (frameNow: number): void => {
-      rafRef.current = 0
+    const release = (): void => {
+      timerRef.current = 0
+      const now = performance.now()
       const target = targetRef.current
+      const shown = displayedRef.current
       if (reducedMotionRef.current || isPageHidden()) {
         displayedRef.current = target.length
         setDisplayedLen(target.length)
         return
       }
-      const elapsed = frameNow - lastStepAtRef.current
-      if (elapsed < STREAM_STEP_MS && displayedRef.current < target.length) {
-        rafRef.current = requestAnimationFrame(tick)
+      if (shown >= target.length) return
+      const step = stepMs(tailRef.current, target, shown, drawRef.current.ms)
+      const elapsed = now - handedAtRef.current
+      // More has arrived than one step takes: it waits until the next one is due.
+      if (elapsed < step - EARLY_MS) {
+        plan()
         return
       }
-      lastStepAtRef.current = frameNow
-      const nextLen = computeSmoothStep(target, displayedRef.current, elapsed, streamingRef.current)
-      if (nextLen !== displayedRef.current) {
-        displayedRef.current = nextLen
-        setDisplayedLen(nextLen)
-      }
-      if (nextLen < target.length) {
-        rafRef.current = requestAnimationFrame(tick)
-      } else if (!streamingRef.current) {
-        emaCpsRef.current = 0
-        if (paceRef.current !== 'normal') {
-          paceRef.current = 'normal'
-          setPace('normal')
-        }
-      }
+      const next = computeSmoothStep(target, shown, Math.min(elapsed, step), streamingRef.current)
+      handedAtRef.current = now
+      displayedRef.current = next
+      drawRef.current.since = now
+      handOver(handover.current, now, step, next - shown)
+      // By itself React commits this in a later task, often a frame after what else moves.
+      flushSync(() => setDisplayedLen(next))
+      if (next < target.length) plan()
     }
-    rafRef.current = requestAnimationFrame(tick)
-  }, [markdown, streaming, effectiveLen, reducedMotion])
+    plan()
+  }, [markdown, streaming, effectiveLen, reducedMotion, nextEpoch])
 
   useEffect(() => {
     return () => {
-      if (rafRef.current !== 0) {
-        cancelAnimationFrame(rafRef.current)
-        rafRef.current = 0
-      }
+      clearTimeout(timerRef.current)
+      timerRef.current = 0
     }
   }, [])
 
   const draining = effectiveLen < markdown.length
   const text = draining ? markdown.slice(0, effectiveLen) : markdown
-  return { text, draining, pace, appendEpoch: nextEpoch }
+  return { text, draining, appendEpoch: nextEpoch, handover }
 }

@@ -224,6 +224,7 @@ function findAdoptingTask(
 ): TaskSummary | undefined {
   let latest: TaskSummary | undefined
   for (const task of tasks) {
+    if (task.status === 'cancelled') continue
     if (task.from?.sessionId !== rootSessionId) continue
     if (!latest || task.createdAt > latest.createdAt) latest = task
   }
@@ -552,12 +553,26 @@ function projectRevealRows(params: {
   const groupTasks = listedTasksForProject(tasks, project, allProjects)
   const origins = new Map<string, SessionSummary>()
   const taken = new Set<string>()
-  for (const task of [...groupTasks].sort((a, b) => b.createdAt - a.createdAt)) {
+  const stoppedByOrigin = new Map<string, TaskSummary[]>()
+  const nestedStopped = new Set<string>()
+  const orderedTasks = [...groupTasks].sort((a, b) => b.createdAt - a.createdAt)
+  for (const task of orderedTasks) {
+    if (task.status === 'cancelled') continue
     const originId = task.from?.sessionId
     const origin = originId ? roots.get(originId) : undefined
     if (!origin || taken.has(origin.id)) continue
     origins.set(task.id, origin)
     taken.add(origin.id)
+  }
+  for (const task of orderedTasks) {
+    if (task.status !== 'cancelled') continue
+    const originId = task.from?.sessionId
+    const origin = originId ? roots.get(originId) : undefined
+    if (!origin || taken.has(origin.id)) continue
+    let list = stoppedByOrigin.get(origin.id)
+    if (!list) stoppedByOrigin.set(origin.id, (list = []))
+    list.push(task)
+    nestedStopped.add(task.id)
   }
 
   const draftedRoots = collectDraftedRootIds(sessionsById, draftedIds)
@@ -569,16 +584,23 @@ function projectRevealRows(params: {
 
   const rows: SortableSidebarRow[] = []
   for (const summary of sessions) {
-    if (draftedRoots.has(summary.id)) draftedRowIds.add(summary.id)
+    const nested = stoppedByOrigin.get(summary.id)
+    const nestedUpdatedAt = nested ? Math.max(...nested.map((t) => t.updatedAt)) : 0
+    const nestedDrafted =
+      nested !== undefined &&
+      draftedIds !== undefined &&
+      draftedIds.size > 0 &&
+      nested.some((t) => allTaskStepSessionIds(t).some((id) => draftedIds.has(id)))
+    if (draftedRoots.has(summary.id) || nestedDrafted) draftedRowIds.add(summary.id)
     const botId = botWorkBotId(summary)
     const group = botId ? groups.get(botId) : undefined
     if (botId && group) {
       const id = botWorkGroupKey(botId, project.path)
       botWorkRowOf.set(summary.id, id)
-      if (draftedRoots.has(summary.id)) draftedRowIds.add(id)
+      if (draftedRoots.has(summary.id) || nestedDrafted) draftedRowIds.add(id)
       const row = groupRows.get(id)
       if (row) {
-        row.updatedAt = Math.max(row.updatedAt, latestAt(summary))
+        row.updatedAt = Math.max(row.updatedAt, latestAt(summary), nestedUpdatedAt)
         row.createdAt = Math.max(row.createdAt, summary.createdAt)
         continue
       }
@@ -586,7 +608,7 @@ function projectRevealRows(params: {
         id,
         projectPinned: false,
         pinnedAt: 0,
-        updatedAt: latestAt(summary),
+        updatedAt: Math.max(latestAt(summary), nestedUpdatedAt),
         createdAt: summary.createdAt,
         title: summary.bot?.botName?.trim() || botId,
       }
@@ -598,12 +620,13 @@ function projectRevealRows(params: {
       id: summary.id,
       projectPinned: isProjectPinned(summary),
       pinnedAt: summary.pinnedAt ?? 0,
-      updatedAt: latestAt(summary),
+      updatedAt: Math.max(latestAt(summary), nestedUpdatedAt),
       createdAt: summary.createdAt,
       title: summary.title?.trim() || fallbackTitle,
     })
   }
   for (const task of groupTasks) {
+    if (nestedStopped.has(task.id)) continue
     const origin = origins.get(task.id)
     if (
       (origin !== undefined && draftedRoots.has(origin.id)) ||
@@ -910,25 +933,33 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
         openPins(resolved.hostId, isSidebarPinned(resolved.task))
       } else if (resolved.project) {
         expandProjectFolder(resolved.project, resolved.hostId)
-        if (
-          !bypassLimit &&
-          isTopRowTruncatedInProject({
-            topRowId: resolved.task.id,
+        if (!bypassLimit) {
+          const revealRows = projectRevealRows({
             project: resolved.project,
-            revealRows: projectRevealRows({
-              project: resolved.project,
-              allProjects: input.projects,
-              sessionsById: input.sessionsById,
-              tasks,
-              draftedIds: input.draftedIds,
-              shownBotIds: input.shownBotIds,
-              fallbackTitle,
-            }),
-            rowsShown,
-            locale: input.locale,
+            allProjects: input.projects,
+            sessionsById: input.sessionsById,
+            tasks,
+            draftedIds: input.draftedIds,
+            shownBotIds: input.shownBotIds,
+            fallbackTitle,
           })
-        ) {
-          showAllRowsKey = resolved.project.path
+          const originId =
+            resolved.task.status === 'cancelled' ? resolved.task.from?.sessionId : undefined
+          const topRowId =
+            originId && revealRows.rows.some((row) => row.id === originId)
+              ? originId
+              : resolved.task.id
+          if (
+            isTopRowTruncatedInProject({
+              topRowId,
+              project: resolved.project,
+              revealRows,
+              rowsShown,
+              locale: input.locale,
+            })
+          ) {
+            showAllRowsKey = resolved.project.path
+          }
         }
       }
       break

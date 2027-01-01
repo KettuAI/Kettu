@@ -269,7 +269,12 @@ export function reviewed(
   step: WorkflowStep,
 ): { stepId: string; agentId: AgentId; model: string | null }[] {
   return step.reviewOf.flatMap((stepId) => {
-    const round = task.rounds.findLast((r) => r.stepId === stepId && r.by !== null)
+    const round = task.rounds.findLast(
+      (r) =>
+        r.stepId === stepId &&
+        r.by !== null &&
+        (r.state !== 'stopped' || r.startedAt !== null || r.outcome !== null),
+    )
     return round?.by ? [{ stepId, agentId: round.by.agentId, model: round.by.model }] : []
   })
 }

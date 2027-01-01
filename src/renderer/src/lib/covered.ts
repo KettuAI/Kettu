@@ -6,9 +6,26 @@ import { useLayoutEffect, type RefObject } from 'react'
 // screen readers, so a data-covered attribute, which no style reads, and a guard on the focus and
 // the selection do the rest.
 
-/** Whether an element is inert or covered by Settings, so that no key or click is meant for it. */
+/** Whether an element is inert, covered by Settings or at rest: no key or click is meant for it. */
 export function isOutOfReach(el: Element): boolean {
-  return el.closest('[inert], [data-covered]') !== null
+  return el.closest('[inert], [data-covered], [data-at-rest]') !== null
+}
+
+/** Whether an element is in a view that waits behind the one shown (`AtRest`). */
+export function isAtRest(el: Element): boolean {
+  return el.closest('[data-at-rest]') !== null
+}
+
+/**
+ * The first match that is not at rest. A view at rest keeps its size and its editor, so neither
+ * tells it from the one shown.
+ */
+export function queryShown<E extends HTMLElement = HTMLElement>(
+  selector: string,
+  root: ParentNode = document,
+): E | null {
+  for (const el of root.querySelectorAll<E>(selector)) if (!isAtRest(el)) return el
+  return null
 }
 
 const settingsDialog = (): HTMLElement | null =>

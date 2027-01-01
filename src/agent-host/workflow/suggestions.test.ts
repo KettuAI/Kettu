@@ -17,6 +17,7 @@ import {
   LIST_TASKS_TOOL,
   LIST_WORKFLOWS_TOOL,
   REVOKE_WORKFLOW_SUGGESTION_TOOL,
+  SUGGEST_WORKFLOW_TOOL,
   WorkflowTools,
 } from './tools'
 
@@ -219,12 +220,14 @@ describe('workflow suggestion card invalidation and revocation (#4410)', () => {
     const { done } = await ctx.suggestions.start(card2.id, {
       maxRounds: 15,
       maxDurationMinutes: 60,
+      skip: ['review'],
     })
     const started = await done
     expect(started.answer.kind).toBe('started')
     expect(ctx.startedCalls).toHaveLength(1)
     expect(ctx.startedCalls[0]!.maxRounds).toBe(15)
     expect(ctx.startedCalls[0]!.maxDurationMinutes).toBe(60)
+    expect(ctx.startedCalls[0]!.skip).toEqual(['review'])
     // Omitting permissionMode defaults to 'inherit' so mobile/older clients inherit the main session mode.
     expect(ctx.startedCalls[0]!.permissionMode).toBe('inherit')
 
@@ -1049,5 +1052,61 @@ steps:
     expect(await start(true, false)).toBe(true)
     expect(await start(false, true)).toBe(true)
     expect(await start(false, false)).toBe(false)
+  })
+
+  it('refuses very_large suggestions (and omitted legacy reason) in a session after Do it here, even for another workflow', async () => {
+    const ctx = await setupSuggestions()
+    const caller = { sessionId: 's-1', project: '/repo', subagent: false }
+    const d1 = await ctx.suggestions.draft('s-1', FLOW_V1)
+    const d2 = await ctx.suggestions.draft('s-1', FLOW_V2)
+    if (!('draftId' in d1) || !('draftId' in d2)) throw new Error('Drafts should parse')
+
+    const first = await ctx.suggestions.suggest('s-1', {
+      workflowId: d1.draftId,
+      task: 'Big rewrite',
+      title: 'Rewrite',
+      reason: 'very_large',
+    })
+    await ctx.suggestions.decline(first.id)
+
+    const refusedExplicit = await ctx.tools.call(caller, SUGGEST_WORKFLOW_TOOL, {
+      workflow_id: d2.draftId,
+      task: 'Another big task',
+      reason: 'very_large',
+    })
+    expect(refusedExplicit.isError).toBe(true)
+    expect(refusedExplicit.structuredContent).toMatchObject({ code: 'not_allowed' })
+
+    const refusedLegacy = await ctx.tools.call(caller, SUGGEST_WORKFLOW_TOOL, {
+      workflow_id: d2.draftId,
+      task: 'Legacy caller without reason',
+    })
+    expect(refusedLegacy.isError).toBe(true)
+    expect(refusedLegacy.structuredContent).toMatchObject({ code: 'not_allowed' })
+  })
+
+  it('allows user_asked workflow suggestions in a session even after Do it here', async () => {
+    const ctx = await setupSuggestions()
+    const caller = { sessionId: 's-1', project: '/repo', subagent: false }
+    const d1 = await ctx.suggestions.draft('s-1', FLOW_V1)
+    if (!('draftId' in d1)) throw new Error('Draft should parse')
+
+    const first = await ctx.suggestions.suggest('s-1', {
+      workflowId: d1.draftId,
+      task: 'Big rewrite',
+      title: 'Rewrite',
+      reason: 'very_large',
+    })
+    await ctx.suggestions.decline(first.id)
+
+    const allowed = await ctx.tools.call(caller, SUGGEST_WORKFLOW_TOOL, {
+      workflow_id: d1.draftId,
+      task: 'User explicitly asked for a workflow',
+      reason: 'user_asked',
+    })
+    expect(allowed.isError).toBeUndefined()
+    expect(allowed.structuredContent).toMatchObject({
+      suggestion: { workflow_id: d1.draftId },
+    })
   })
 })

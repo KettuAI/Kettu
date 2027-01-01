@@ -504,7 +504,7 @@ export class Projects {
    * Scans the records not scanned yet, waiting at most `waitMs`; a scan that ends later is sent
    * to the listeners then.
    */
-  private async scan(records: ProjectRecord[], waitMs = SCAN_WAIT_MS): Promise<void> {
+  async scan(records = this.records, waitMs = SCAN_WAIT_MS): Promise<void> {
     const pending = records.filter(
       (record) => !this.repositories.peek(record.path, this.scanRequest(record)),
     )
@@ -544,9 +544,9 @@ export class Projects {
       .map(({ path, name }) => ({ path, name }))
   }
 
-  /** The list with each project's repositories, scanning the projects not scanned yet. */
-  async listScanned(): Promise<Project[]> {
-    await this.scan(this.records)
+  /** The list with each project's repositories, scanning those not scanned yet as `scan` does. */
+  async listScanned(waitMs?: number): Promise<Project[]> {
+    await this.scan(this.records, waitMs)
     return this.list()
   }
 

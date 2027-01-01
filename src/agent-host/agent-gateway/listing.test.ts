@@ -76,6 +76,92 @@ describe('claudeModelsOn', () => {
     })
   })
 
+  it('keeps configured Claude names only on the matching gateway rows', () => {
+    const env: Record<string, string> = {
+      ANTHROPIC_DEFAULT_OPUS_MODEL_NAME: 'Team',
+      ANTHROPIC_CUSTOM_MODEL_OPTION: 'custom-id',
+      ANTHROPIC_CUSTOM_MODEL_OPTION_NAME: 'Extra',
+    }
+    const models = claudeModelsOn(
+      [
+        own('default', 'team-id[1m]'),
+        own('haiku', 'team-id[1m]'),
+        { ...own('opus', 'team-id[1m]'), displayName: 'Team' },
+        { ...own('sonnet', 'other-id'), displayName: 'Team' },
+        { ...own('custom-id'), displayName: 'Extra' },
+      ],
+      gateway([served('team-id'), served('other-id'), served('custom-id')]),
+      (name) => env[name] ?? null,
+    )
+    expect(rows(models).shown).toEqual([
+      ['haiku', 'Team'],
+      ['sonnet', 'other-id'],
+      ['custom-id', 'Extra'],
+    ])
+    expect(models.find((one) => one.value === 'custom-id')).toMatchObject({
+      supportsEffort: true,
+      description: 'Its own',
+    })
+  })
+
+  it.each([
+    ['', '', 'Gateway', 'Gateway (1M context)'],
+    ['Short', null, 'Short', 'Gateway (1M context)'],
+    [null, 'Long', 'Gateway', 'Long'],
+    ['Short', 'Long', 'Short', 'Long'],
+    ['Team', 'Team', 'Team', 'Team (1M context)'],
+  ] as const)('labels short %s and long %s', (short, long, shortName, longName) => {
+    const env: Record<string, string | null> = {
+      ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME: short,
+      ANTHROPIC_DEFAULT_SONNET_MODEL_NAME: long,
+    }
+    const models = claudeModelsOn(
+      [
+        { ...own('haiku', 'shared'), displayName: short ?? 'Haiku' },
+        { ...own('sonnet[1m]', 'shared[1m]'), displayName: long ?? 'Sonnet' },
+      ],
+      gateway([served('shared', { name: 'Gateway' })]),
+      (name) => env[name] ?? null,
+    )
+    expect(models.slice(0, 2).map((m) => [m.value, m.displayName, m.description])).toEqual([
+      ['haiku', shortName, short ? 'Its own' : ''],
+      ['sonnet[1m]', longName, long ? 'Its own' : ''],
+    ])
+  })
+
+  it('keeps the custom name and description of a gateway id ending in [1m]', () => {
+    const env: Record<string, string> = {
+      ANTHROPIC_CUSTOM_MODEL_OPTION: 'custom[1m]',
+      ANTHROPIC_CUSTOM_MODEL_OPTION_NAME: 'My Custom 1M',
+    }
+    const models = claudeModelsOn(
+      [{ ...own('custom[1m]'), displayName: 'My Custom 1M' }],
+      gateway([served('custom[1m]')]),
+      (name) => env[name] ?? null,
+    )
+    expect(models).toMatchObject([{ displayName: 'My Custom 1M', description: 'Its own' }])
+  })
+
+  it('prefers the picker, then the selected alias, over another configured name', () => {
+    const env: Record<string, string> = {
+      ANTHROPIC_CUSTOM_MODEL_OPTION: 'shared',
+      ANTHROPIC_CUSTOM_MODEL_OPTION_NAME: 'Extra',
+      ANTHROPIC_DEFAULT_OPUS_MODEL_NAME: 'Team',
+    }
+    const list = (menu: string[]) =>
+      claudeModelsOn(
+        [
+          { ...own('shared'), displayName: 'Extra' },
+          { ...own('opus', 'shared'), displayName: 'Team' },
+          { ...own('sonnet', 'shared'), displayName: 'Picker' },
+        ],
+        gateway([served('shared')], { menu }),
+        (name) => env[name] ?? null,
+      )
+    expect(list([])[0]).toMatchObject({ value: 'opus', displayName: 'Team' })
+    expect(list(['sonnet'])[0]).toMatchObject({ value: 'sonnet', displayName: 'Picker' })
+  })
+
   it('keeps both context sizes of a model that has them', () => {
     const { shown, as, choices } = rows(
       claudeModelsOn(

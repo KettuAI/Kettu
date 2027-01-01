@@ -375,7 +375,11 @@ async function resolveCommandInDir(
   return null
 }
 
-async function unwrapDelegatedCommand(cmdPath: string, fs: WindowsNvmProxyFs): Promise<string> {
+/** Follow Windows command shims without running them, stopping at an unrecognized wrapper. */
+export async function unwrapDelegatedCommand(
+  cmdPath: string,
+  fs: WindowsNvmProxyFs = DEFAULT_WINDOWS_NVM_PROXY_FS,
+): Promise<string> {
   let current = cmdPath
   const visited = new Set<string>()
   for (let depth = 0; depth < MAX_SHIM_DEPTH; depth++) {

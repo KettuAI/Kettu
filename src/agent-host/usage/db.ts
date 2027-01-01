@@ -935,7 +935,12 @@ function prepareAll(db: DatabaseSync) {
     moveRow: sql('UPDATE usage SET session_id = ? WHERE key = ?'),
     claudeRows: sql(`SELECT * FROM usage WHERE ${CLAUDE_KEYS} AND session_id = ?`),
     kettuRows: sql("SELECT * FROM usage WHERE source = 'kettu' AND session_id = ?"),
-    agentKettuRows: sql("SELECT * FROM usage WHERE source = 'kettu' AND agent_id = ?"),
+    // Those `isHiddenKey` holds for, each with whether it is shown among the logs already.
+    hiddenRequests: sql(`
+      SELECT key, session_id,
+        EXISTS (SELECT 1 FROM usage AS s WHERE s.key = '${HIDDEN_PREFIX}' || u.key) AS shown
+      FROM usage AS u WHERE source = 'kettu' AND agent_id = ?
+        AND (key GLOB 'ob:*:suggest-*' OR key GLOB 'ob:*:side-*' OR key GLOB 'ob:*:task-*')`),
     // A row an agent's log gave, not one worked out beside it.
     logRow: sql(`
       SELECT 1 FROM usage WHERE source = 'log' AND agent_id = ?
@@ -1265,6 +1270,7 @@ export class UsageDb {
             changed++
             continue
           }
+          if (row.insertOnly) continue
           const previous = fromRow(stored)
           this.placeCopy(sql, previous, row)
           const nextRow = { ...row, cost }
@@ -1730,10 +1736,7 @@ export class UsageDb {
   settleHidden(agentId: AgentId): number {
     return this.guard((sql, db) => {
       if (!sql.logRow.get(agentId)) return 0
-      const hidden = sql.agentKettuRows
-        .all(agentId)
-        .map(fromRow)
-        .filter((row) => isHiddenKey(row.key))
+      const hidden = sql.hiddenRequests.all(agentId).filter((row) => isHiddenKey(String(row.key)))
       if (hidden.length === 0) return 0
       const logged = new Set(
         leavesNoLog(agentId)
@@ -1743,12 +1746,13 @@ export class UsageDb {
       let changed = 0
       this.transaction(db, () => {
         for (const row of hidden) {
+          const shown = num(row.shown) === 1
+          const inLog = row.session_id !== null && logged.has(String(row.session_id))
+          if (inLog !== shown) continue
           const key = `${HIDDEN_PREFIX}${row.key}`
-          const shown = sql.row.get(key)
-          const inLog = row.sessionId !== null && logged.has(row.sessionId)
-          if (inLog === !shown) continue
-          if (shown) this.remove(sql, fromRow(shown))
-          else this.insert(sql, { ...row, key, source: 'log', turn: 0, modelTurn: 0 })
+          const stored = fromRow(sql.row.get(shown ? key : String(row.key))!)
+          if (shown) this.remove(sql, stored)
+          else this.insert(sql, { ...stored, key, source: 'log', turn: 0, modelTurn: 0 })
           changed++
         }
       })

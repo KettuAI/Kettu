@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { tempFolder } from '../testing/temp'
 import type { GitEventDraft } from './api'
 import { canToolProduceGitEvent, commandCanProduceGitEvent } from './events'
 import type { Exec, ExecResult } from './exec'
@@ -599,6 +602,30 @@ describe('GitService.status probe failure vs confirmed non-Git / unborn distinct
     await unbornService.dispose()
   })
 
+  it('asks Git about a folder without a repository again only once a .git is there', async () => {
+    const root = await tempFolder('kettu-no-repo-')
+    const folder = join(root, 'project', 'src')
+    await mkdir(folder, { recursive: true })
+    const gitDir = join(root, 'project', '.git')
+    let asked = 0
+    const exec: Exec = async (_file, args) => {
+      if (args[0] === 'status') return ok('# branch.oid (initial)\0# branch.head main\0')
+      if (args[0] !== 'rev-parse') return ok('')
+      asked++
+      return asked === 1
+        ? { ...ok(), code: 128, stderr: 'fatal: not a git repository: .git\n' }
+        : ok(`${join(root, 'project')}\n${gitDir}\n${gitDir}\n`)
+    }
+    const cache = createRepoCache()
+    const read = () => readStatus({ projectPath: folder, exec, cache, now: () => 1 })
+    expect((await read()).status.repo).toBeNull()
+    expect((await read()).status.repo).toBeNull()
+    expect(asked).toBe(1)
+    await mkdir(gitDir)
+    expect((await read()).status.repo?.root).toBe(join(root, 'project'))
+    expect(asked).toBe(2)
+  })
+
   it.each<{ label: string; failResult: ExecResult }>([
     {
       label: 'timeout',
@@ -745,6 +772,89 @@ describe('readStatus untracked folder expansion (#7096)', () => {
     })
     expect(nestedRepo.status.changes.untracked).toBe(3)
     expect(nestedRepo.status.changes.untrackedExact).toBe(false)
+  })
+
+  const overflow: ExecResult = {
+    code: null,
+    stdout: '',
+    stderr: '',
+    failure: 'max-buffer',
+    message: 'maxBuffer exceeded',
+  }
+
+  it('lists what overflowed again only after a while, or once it may fit', async () => {
+    const root = await tempFolder('kettu-git-overflow-')
+    await mkdir(join(root, 'big', 'inner'), { recursive: true })
+    let entries = ['a.txt', 'big/inner/', 'other/']
+    let listings = 0
+    let listing = overflow
+    let now = 1_700_000_000_000
+    const exec: Exec = async (_file, args) => {
+      if (args[0] === 'rev-parse') return ok(`${root}\n${root}/.git\n${root}/.git\n`)
+      if (args[0] === 'status') {
+        const untracked = entries.map((entry) => `? ${entry}\0`).join('')
+        return ok(`# branch.oid ${OID_1}\0# branch.head main\0${untracked}`)
+      }
+      if (args[0] === 'ls-files') {
+        listings += 1
+        return listing
+      }
+      if (args[0] === 'log') return ok(`${OID_1}\x00init\x001700000000\n`)
+      return ok('')
+    }
+    const cache = createRepoCache()
+    const read = () =>
+      readStatus({
+        projectPath: root,
+        exec,
+        cache,
+        now: () => now,
+        watcherAlive: true,
+        lstat: async () => ({ size: 10, mtimeMs: 1_000 }),
+      })
+
+    const tried = await read()
+    expect(tried.status.changes).toMatchObject({ untracked: 3, untrackedExact: false })
+    expect(await read()).toEqual(tried)
+    entries.push('more/', 'b.txt')
+    await read()
+    expect(listings).toBe(1)
+
+    now += 10 * 60_000
+    await read()
+    expect(listings).toBe(2)
+    for (const ignoreFile of ['.gitignore', 'big/.gitignore', 'big/inner/.gitignore']) {
+      const before = listings
+      await writeFile(join(root, ignoreFile), '*.log\n')
+      await read()
+      await read()
+      expect(listings, ignoreFile).toBe(before + 1)
+    }
+    entries = entries.filter((entry) => entry !== 'other/')
+    await read()
+    expect(listings).toBe(6)
+    entries = entries.filter((entry) => entry !== 'a.txt')
+    listing = ok('b.txt\0big/inner/c.txt\0more/d.txt\0')
+    expect((await read()).status.changes).toMatchObject({ untracked: 3, untrackedExact: true })
+    await read()
+    expect(listings).toBe(8)
+  })
+
+  it('lists what overflowed again when the user fetches', async () => {
+    const repo = createMockGitRepo()
+    let listings = 0
+    const exec: Exec = async (file, args, options) => {
+      if (args[0] === 'status') return ok(`# branch.oid ${OID_1}\0# branch.head main\0? new/\0`)
+      if (args[0] !== 'ls-files') return repo.exec(file, args, options)
+      listings += 1
+      return overflow
+    }
+    const service = createGitService({ env: {}, log: () => {} }, { exec, watch: createFakeWatch() })
+    await service.status(REPO)
+    expect(listings).toBe(1)
+    await service.fetch(REPO)
+    expect(listings).toBe(2)
+    await service.dispose()
   })
 
   it('keeps root-level untracked files exact without invoking ls-files', async () => {

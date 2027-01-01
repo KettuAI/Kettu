@@ -19,6 +19,7 @@ import {
 } from './host-admin'
 import { SettingsStore } from './settings'
 import type { ComputerUseStatus } from '@shared/computer-use'
+import type { ConfigSyncState } from '@shared/config-sync'
 import enMain from '@shared/locales/en/main.json'
 import zhMain from '@shared/locales/zh-CN/main.json'
 import type { DiscoveryRequestEvent } from '@shared/remote/discovery'
@@ -660,6 +661,36 @@ describe('host-admin-remote', () => {
       expect('result' in owner && (owner.result as RemoteStatus).sessions).toEqual(status.sessions)
       const stranger = await admin.answer('f'.repeat(32), 'remote.status', undefined)
       expect('result' in stranger && 'sessions' in (stranger.result as RemoteStatus)).toBe(false)
+    })
+
+    it('sends new round trips at once only to the devices that read them', async () => {
+      const { admin, events, status } = createAdmin(await SettingsStore.load(dir))
+      const phone = { device: OTHER_ID, via: 'direct', since: 1, bytesIn: 0, bytesOut: 0 } as const
+      const told = (rtt: number): (string | null)[] => {
+        admin.remoteChanged({ ...status, sessions: [{ ...phone, rtt }] })
+        return events.splice(0).map((entry) => entry.deviceId)
+      }
+      expect(told(1)).toEqual([null])
+      expect(told(2)).toEqual([])
+      await admin.answer(CALLER_ID, 'remote.status', undefined)
+      expect(events.splice(0)).toMatchObject([{ deviceId: CALLER_ID }])
+      expect(told(3)).toEqual([CALLER_ID])
+      await admin.answer(DESKTOP_ID, 'remote.measureRelays', undefined)
+      events.length = 0
+      expect(told(4)).toEqual([CALLER_ID, DESKTOP_ID])
+    })
+
+    it('repeats the cloud sync state only for devices that connected since', async () => {
+      const { admin, events, status } = createAdmin(await SettingsStore.load(dir))
+      const state = (lastSyncAt: number) => ({ enabled: true, lastSyncAt }) as ConfigSyncState
+      const told = (lastSyncAt: number): number => {
+        admin.syncChanged(state(lastSyncAt))
+        return events.splice(0).length
+      }
+      expect([told(1), told(1), told(2), told(2)]).toEqual([1, 0, 1, 0])
+      admin.remoteChanged({ ...status, online: [...status.online, ANDROID_ID] })
+      events.length = 0
+      expect([told(2), told(2)]).toEqual([1, 0])
     })
 
     it('forbids paired devices from invoking host-only device-lifecycle and relay RPCs', async () => {

@@ -414,6 +414,31 @@ describe('live external log watcher and turn-end log sync (#8436)', () => {
 })
 
 describe('Gemini CLI reader (#8436)', () => {
+  it('counts a lone $set once, even with an old subagent cursor (#12434)', async () => {
+    const home = tempDir()
+    const dir = path.join(home, '.gemini', 'tmp', 'proj', 'chats', 'parent')
+    mkdirSync(dir, { recursive: true })
+    const message = { id: 'm1', type: 'gemini', tokens: { input: 1000, output: 100 } }
+    const line = JSON.stringify({ $set: { sessionId: 'child', messages: [message] } })
+    const file = path.join(dir, 'snapshot.jsonl')
+    writeFileSync(file, `${line}\n`)
+    writeFileSync(path.join(dir, 'pending.jsonl'), JSON.stringify(message))
+
+    const expected = { key: 'gemini:child:m1', sessionId: 'parent', input: 1000, output: 100 }
+    const scan = createScanContext(home)
+    expect(await geminiReader.scan(scan.ctx)).toBe(true)
+    expect(scan.rows).toMatchObject([expected])
+
+    // The old reader saved the full cursor without the row.
+    const cursor = scan.cursors.get(file)!
+    expect(cursor.offset).toBe(Buffer.byteLength(line) + 1)
+    const recovery = createScanContext(home)
+    recovery.cursors.set(file, { ...cursor, state: null })
+    await geminiReader.scan(recovery.ctx)
+    await geminiReader.scan(recovery.ctx)
+    expect(recovery.rows).toMatchObject([{ ...expected, insertOnly: true }])
+  })
+
   it('replays JSONL ($set, $rewindTo, upsert), skips migrated .json, subtracts cached from input, and preserves thoughts', async () => {
     const home = tempDir()
     const projDir = path.join(home, '.gemini', 'tmp', 'proj-hash')
@@ -476,6 +501,7 @@ describe('Gemini CLI reader (#8436)', () => {
     writeFileSync(
       path.join(chatsDir, 'session-2026-12-19-old.json'),
       JSON.stringify({
+        id: 'legacy-document',
         sessionId: 'gem-old',
         messages: [
           {
@@ -1017,8 +1043,9 @@ describe('MiniMax Code SQLite reader (#8436)', () => {
       reasoning: 40,
       cacheRead: 200,
       cacheWrite: 30,
-      cost: null, // 0.0 from custom provider falls back to price table
     })
+    // 0.0 from a custom provider falls back to the price table.
+    expect(scan.rows[0]!.cost ?? null).toBeNull()
 
     // Insert a second row with reported positive cost and verify incremental cursor resumes.
     const db2 = new DatabaseSync(dbPath)
@@ -1046,6 +1073,38 @@ describe('MiniMax Code SQLite reader (#8436)', () => {
       reasoning: null,
       cost: 0.0125,
     })
+  })
+
+  it('reads a database made anew under the same path from its start (#14846)', async () => {
+    const home = tempDir()
+    const dbPath = path.join(home, '.minimax', 'v2', 'sqlite', 'runtime-state.sqlite')
+    mkdirSync(path.dirname(dbPath), { recursive: true })
+    const create = (session: string, inputs: readonly number[], writtenAt: number): void => {
+      rmSync(dbPath, { force: true })
+      const db = new DatabaseSync(dbPath)
+      try {
+        db.exec(`CREATE TABLE local_runtime_token_usage (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, input_tokens INTEGER)`)
+        const add = db.prepare(
+          'INSERT INTO local_runtime_token_usage (session_id, input_tokens) VALUES (?, ?)',
+        )
+        for (const input of inputs) add.run(session, input)
+      } finally {
+        db.close()
+      }
+      utimesSync(dbPath, writtenAt, writtenAt)
+    }
+
+    const scan = createScanContext(home)
+    create('mm-old', [100, 200, 300], 1797760800)
+    await minimaxReader.scan(scan.ctx)
+    create('mm-new', [400, 500], 1797760860)
+    await minimaxReader.scan(scan.ctx)
+    expect(scan.rows.slice(3).map((row) => row.key)).toEqual([
+      'minimax:mm-new:1',
+      'minimax:mm-new:2',
+    ])
+    expect(scan.cursors.get(dbPath)?.offset).toBe(2)
   })
 })
 

@@ -11,29 +11,23 @@ import { getProjectOwnershipIndex } from '@shared/project-ownership'
 import { formatCjkBoundaries } from '@shared/overview-flow'
 import { FAILED_RUN_STATUSES, isActiveRun, type RoutineView } from '@shared/routines'
 import type { AgentId } from '@shared/thread'
-import type { TaskSummary } from '@shared/workflow'
-import type { InboxRequestItem } from '@renderer/features/inbox/requests-model'
-import {
-  useInboxBadge,
-  useInboxSenders,
-  type InboxSenderRow,
-} from '@renderer/features/inbox/senders-model'
+import { keptSteps } from '@shared/task-steps'
+import { doneSteps, type TaskSummary } from '@shared/workflow'
+import { useInboxSenders, type InboxSenderRow } from '@renderer/features/inbox/senders-model'
 import {
   optimisticallyClearedSessions,
   useInboxRequestsStore,
 } from '@renderer/features/inbox/use-requests'
 import { useShownRoutines } from '@renderer/features/routines/window-routines'
+import { doingOf } from '@renderer/features/session/doing-text'
 import { projectNameHints } from '@renderer/features/session/project-names'
 import {
   type ActivityItem,
   type ActivitySession,
   type ActivityTask,
 } from '@renderer/features/sidebar/activity-sessions'
-import {
-  useActivityCounts,
-  useActivitySessions,
-} from '@renderer/features/sidebar/use-activity-sessions'
-import { routineHost, routineKey } from '@renderer/lib/host'
+import { useActivitySessions } from '@renderer/features/sidebar/use-activity-sessions'
+import { routineHost } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -50,8 +44,40 @@ import { useTasksStore } from '@renderer/stores/tasks'
 import { useViewStore } from '@renderer/stores/view'
 import type { OverviewFilterKind } from './overview-store'
 
-export type OverviewWorkKind = Exclude<OverviewFilterKind, 'all'>
-export type OverviewWorkState = 'wait' | 'cut' | 'run' | 'done' | 'idle'
+import {
+  buildTaskStepSessionMap,
+  canonicalWaitingKeyForRequest,
+  canonicalWaitingKeyForSender,
+  collectOverviewWaitingKeys,
+  collectOverviewWaitingTargets,
+  collectSubsessions,
+  indexSendersAndFailures,
+  isCancelledOrArchivedTaskSender,
+  rootSessionIdOf,
+  useOverviewNavBadge,
+  useOverviewWaitingTargets,
+  type OverviewSubsession,
+  type OverviewWaitingEntry,
+  type OverviewWaitingTarget,
+  type OverviewWorkKind,
+  type OverviewWorkState,
+} from './overview-nav-badge'
+
+export {
+  buildTaskStepSessionMap,
+  canonicalWaitingKeyForRequest,
+  canonicalWaitingKeyForSender,
+  collectOverviewWaitingKeys,
+  collectOverviewWaitingTargets,
+  rootSessionIdOf,
+  useOverviewNavBadge,
+  useOverviewWaitingTargets,
+  type OverviewSubsession,
+  type OverviewWaitingEntry,
+  type OverviewWaitingTarget,
+  type OverviewWorkKind,
+  type OverviewWorkState,
+}
 
 export const NO_PROJECT_GROUP_KEY = '__no_project__'
 
@@ -61,16 +87,6 @@ const STATE_RANK: Record<OverviewWorkState, number> = {
   run: 2,
   done: 3,
   idle: 4,
-}
-
-export interface OverviewSubsession {
-  id: string
-  title: string
-  agentId: AgentId
-  hostId: string | null
-  state: Exclude<OverviewWorkState, 'idle'>
-  updatedAt: number
-  summary: SessionSummary
 }
 
 export interface OverviewWorkItem {
@@ -146,16 +162,18 @@ export interface OverviewModel {
   filteredItems: OverviewWorkItem[]
   /** Project-grouped active items for the current kind filter. */
   groups: OverviewProjectGroup[]
-  /** Quiet (idle) top-level sessions shown folded under the Sessions filter. */
+  /** Quiet (idle) top-level sessions shown folded under the Sessions filter; empty under others. */
   idleSessions: OverviewWorkItem[]
+  /** How many there are, whichever filter is on. */
+  idleCount: number
   /** Number of visible unarchived projects with no active work items. */
   quietProjectsCount: number
   /** Counts per filter tab (over active non-idle items). */
   counts: Record<OverviewFilterKind, number>
   /** True when more than one host is visible so computer names appear on wide rows. */
   showHost: boolean
-  /** Lookup map of every active + idle item by `key`. */
-  byKey: Map<string, OverviewWorkItem>
+  /** Lookup of every active + idle item by `key`. */
+  byKey: Pick<ReadonlyMap<string, OverviewWorkItem>, 'get' | 'has'>
   /** Total active items waiting for user input/decision. */
   waitingItems: OverviewWorkItem[]
 }
@@ -166,37 +184,6 @@ function pathLeaf(path: string | null | undefined): string | null {
   if (!clean) return null
   const slash = Math.max(clean.lastIndexOf('/'), clean.lastIndexOf('\\'))
   return slash >= 0 ? clean.slice(slash + 1) || null : clean
-}
-
-function classifySubsessionState(summary: SessionSummary): Exclude<OverviewWorkState, 'idle'> {
-  if (
-    summary.status === 'awaiting_permission' ||
-    summary.attention === 'permission' ||
-    summary.permissionCount > 0 ||
-    summary.folderAsk
-  ) {
-    return 'wait'
-  }
-  if (summary.interrupted != null || showsFailure(summary)) return 'cut'
-  if (summary.status === 'running' || summary.status === 'starting') return 'run'
-  return 'done'
-}
-
-function collectSubsessions(node: SessionNode): OverviewSubsession[] {
-  const out: OverviewSubsession[] = []
-  for (const child of node.children) {
-    if (child.summary.archivedAt != null) continue
-    out.push({
-      id: child.summary.id,
-      title: sessionTitle(child.summary),
-      agentId: child.summary.agentId,
-      hostId: hostOfSession(child.summary),
-      state: classifySubsessionState(child.summary),
-      updatedAt: child.summary.updatedAt,
-      summary: child.summary,
-    })
-  }
-  return out
 }
 
 function mapTaskToWorkItem(
@@ -221,8 +208,7 @@ function mapTaskToWorkItem(
     state = 'done'
   }
 
-  const doneSteps = task.steps.filter((s) => s.state === 'done').length
-  const totalSteps = task.steps.length
+  const steps = keptSteps(task)
   const live = task.status === 'running'
 
   return {
@@ -242,7 +228,7 @@ function mapTaskToWorkItem(
     agentId: task.agents[0] ?? null,
     bot: null,
     botName: null,
-    stepProgress: totalSteps > 0 ? { done: doneSteps, total: totalSteps } : null,
+    stepProgress: steps.length > 0 ? { done: doneSteps(steps), total: steps.length } : null,
     subsessions: [],
     canStop: live,
     canArchive: !live && task.archivedAt === null,
@@ -293,7 +279,7 @@ function mapSessionToWorkItem(
   const isReadOnlyBotWork = summary.origin === 'bot_work'
 
   return {
-    key: `session:${summary.id}`,
+    key: sessionItemKey(summary.id),
     id: summary.id,
     kind: isBot ? 'bot' : 'chat',
     state,
@@ -326,6 +312,10 @@ function mapSessionToWorkItem(
   }
 }
 
+function sessionItemKey(sessionId: string): string {
+  return `session:${sessionId}`
+}
+
 function mapIdleSessionToWorkItem(
   node: SessionNode,
   hostId: string | null,
@@ -336,7 +326,7 @@ function mapIdleSessionToWorkItem(
   const subsessions = collectSubsessions(node)
   const plan = summary.plan
   return {
-    key: `session:${summary.id}`,
+    key: sessionItemKey(summary.id),
     id: summary.id,
     kind: 'chat',
     state: 'idle',
@@ -428,430 +418,6 @@ function mapRoutineToWorkItem(
   }
 }
 
-export function rootSessionIdOf(
-  sessionId: string,
-  sessionsById: Readonly<Record<string, SessionSummary>>,
-): string {
-  let cur = sessionId
-  const seen = new Set<string>()
-  while (cur && !seen.has(cur)) {
-    seen.add(cur)
-    const parentId = sessionsById[cur]?.parentId
-    if (!parentId || !sessionsById[parentId]) break
-    cur = parentId
-  }
-  return cur
-}
-
-export function buildTaskStepSessionMap(
-  tasksById: Readonly<Record<string, TaskSummary>>,
-): Map<string, string> {
-  const map = new Map<string, string>()
-  for (const task of Object.values(tasksById)) {
-    if (task.archivedAt !== null) continue
-    for (const step of task.steps) {
-      if (step.sessionId) map.set(step.sessionId, task.id)
-      for (const ref of step.roundSessions ?? []) {
-        map.set(ref.sessionId, task.id)
-      }
-    }
-  }
-  return map
-}
-
-/**
- * Resolves the canonical Overview/Inbox deduplication key for an `InboxSenderRow`
- * (`task:<id>`, `routine:<id>`, `session:<rootId>`, or `inbox:<senderKey>`).
- */
-export function canonicalWaitingKeyForSender(
-  sender: InboxSenderRow,
-  sessionsById: Readonly<Record<string, SessionSummary>>,
-  taskIdByStepSession: ReadonlyMap<string, string>,
-): string {
-  if (sender.sender.kind === 'task') {
-    return `task:${sender.task?.id ?? sender.sender.id}`
-  }
-  if (sender.sessionId) {
-    const owningTaskId = taskIdByStepSession.get(sender.sessionId)
-    if (owningTaskId) return `task:${owningTaskId}`
-  }
-  if (sender.sender.kind === 'routine') {
-    return `routine:${sender.routine?.id ?? routineKey(sender.hostId, sender.sender.id)}`
-  }
-  if (sender.sender.kind === 'bot') {
-    const mainSessionId = sender.bot?.mainSessionId ?? sender.sessionId
-    if (mainSessionId && sessionsById[mainSessionId]) {
-      return `session:${rootSessionIdOf(mainSessionId, sessionsById)}`
-    }
-    return `inbox:${sender.key}`
-  }
-  if (sender.sessionId && sessionsById[sender.sessionId]) {
-    return `session:${rootSessionIdOf(sender.sessionId, sessionsById)}`
-  }
-  return `inbox:${sender.key}`
-}
-
-/**
- * Resolves the canonical Overview/Inbox deduplication key for a blocking `InboxRequestItem`.
- */
-export function canonicalWaitingKeyForRequest(
-  req: InboxRequestItem,
-  sessionsById: Readonly<Record<string, SessionSummary>>,
-  taskIdByStepSession: ReadonlyMap<string, string>,
-): string {
-  if (req.source === 'task') return `task:${req.task.id}`
-  const owningTaskId = taskIdByStepSession.get(req.sessionId)
-  if (owningTaskId) return `task:${owningTaskId}`
-  const routineId = req.summary.routine?.routineId
-  if (routineId) return `routine:${routineKey(req.hostId, routineId)}`
-  return `session:${rootSessionIdOf(req.sessionId, sessionsById)}`
-}
-
-function indexSendersAndFailures(
-  inboxSenders: readonly InboxSenderRow[],
-  inboxById: Readonly<Record<string, AgentInboxItem>>,
-  sessionsById: Readonly<Record<string, SessionSummary>>,
-  taskIdByStepSession: ReadonlyMap<string, string>,
-) {
-  const senderBySession = new Map<string, InboxSenderRow>()
-  const senderByTask = new Map<string, InboxSenderRow>()
-  const senderByRoutine = new Map<string, InboxSenderRow>()
-  const senderByBot = new Map<string, InboxSenderRow>()
-  const putIfStronger = (map: Map<string, InboxSenderRow>, key: string, next: InboxSenderRow) => {
-    const prev = map.get(key)
-    if (!prev) {
-      map.set(key, next)
-      return
-    }
-    const prevWait = prev.hasHandOff && !prev.isMuted
-    const nextWait = next.hasHandOff && !next.isMuted
-    if (nextWait && !prevWait) {
-      map.set(key, next)
-    }
-  }
-  for (const sender of inboxSenders) {
-    if (sender.task) {
-      putIfStronger(senderByTask, sender.task.id, sender)
-      continue
-    }
-    if (sender.routine) {
-      putIfStronger(senderByRoutine, sender.routine.id, sender)
-      continue
-    }
-    if (sender.sessionId) {
-      const owningTaskId = taskIdByStepSession.get(sender.sessionId)
-      if (owningTaskId) {
-        putIfStronger(senderByTask, owningTaskId, sender)
-      } else {
-        const rootId = rootSessionIdOf(sender.sessionId, sessionsById)
-        putIfStronger(senderBySession, rootId, sender)
-      }
-    }
-    if (sender.sender.kind === 'bot' && sender.bot)
-      putIfStronger(senderByBot, sender.bot.id, sender)
-  }
-
-  const failedInboxByRoutine = new Map<string, AgentInboxItem>()
-  for (const msg of Object.values(inboxById)) {
-    if (msg.kind !== 'failed' || !msg.routineId || msg.status !== 'open') continue
-    const prev = failedInboxByRoutine.get(msg.routineId)
-    if (!prev || msg.createdAt > prev.createdAt) failedInboxByRoutine.set(msg.routineId, msg)
-  }
-
-  return { senderBySession, senderByTask, senderByRoutine, senderByBot, failedInboxByRoutine }
-}
-
-/**
- * Pure single-source-of-truth projection of Overview waiting item keys, deduplicated by canonical
- * target (`task:<id>`, `routine:<id>`, `session:<rootId>`). Shared between the sidebar Overview
- * badge, the "While you were away" card, and the Overview list so all three counts always match.
- */
-export interface OverviewWaitingTarget {
-  /** Canonical dedup key (`session:<rootId>`, `task:<id>`, `routine:<id>`, `inbox:<senderKey>`). */
-  key: string
-  title: string
-  kind: OverviewWorkKind
-  agentId: AgentId | null
-  hostId: string | null
-  botId: string | null
-  updatedAt: number
-  senderKey: string | null
-}
-
-/**
- * Pure helper computing the canonical deduplicated waiting list across active sessions,
- * workflows, routines, and unmuted Inbox hand-offs/failures. Shared by the sidebar badge,
- * the docked Request Bar, the Away card, Overview waiting rows, and the Inbox Waiting group.
- */
-export function collectOverviewWaitingTargets(input: {
-  activityList: readonly ActivityItem[]
-  routines: readonly RoutineView[]
-  inboxSenders: readonly InboxSenderRow[]
-  inboxById: Readonly<Record<string, AgentInboxItem>>
-  sessionsById: Readonly<Record<string, SessionSummary>>
-  tasksById: Readonly<Record<string, TaskSummary>>
-  projects: ReturnType<typeof useProjectsStore.getState>['projects']
-  hosts: readonly (string | null)[] | null
-  awayHosts: ReadonlySet<string>
-  clearedSessionIds?: ReadonlySet<string>
-}): OverviewWaitingTarget[] {
-  const {
-    activityList,
-    routines,
-    inboxSenders,
-    inboxById,
-    sessionsById,
-    tasksById,
-    projects,
-    hosts,
-    awayHosts,
-    clearedSessionIds,
-  } = input
-  const ownership = getProjectOwnershipIndex(projects)
-  const taskIdByStepSession = buildTaskStepSessionMap(tasksById)
-  const { senderBySession, senderByTask, senderByRoutine, senderByBot, failedInboxByRoutine } =
-    indexSendersAndFailures(inboxSenders, inboxById, sessionsById, taskIdByStepSession)
-
-  const byKey = new Map<string, OverviewWaitingTarget>()
-  const activeSessionIds = new Set<string>()
-  const put = (target: OverviewWaitingTarget) => {
-    if (!byKey.has(target.key)) byKey.set(target.key, target)
-  }
-
-  for (const entry of activityList) {
-    if (entry.kind === 'task') {
-      const sender = senderByTask.get(entry.task.id) ?? null
-      const taskWait =
-        entry.task.status !== 'cancelled' &&
-        (entry.bucket === 'waiting' || Boolean(sender?.hasHandOff && !sender.isMuted))
-      if (taskWait) {
-        put({
-          key: `task:${entry.task.id}`,
-          title: entry.task.title,
-          kind: 'flow',
-          agentId: entry.task.agents[0] ?? null,
-          hostId: entry.hostId,
-          botId: null,
-          updatedAt: entry.updatedAt,
-          senderKey: sender?.key ?? null,
-        })
-      }
-      continue
-    }
-    const { summary } = entry.node
-    activeSessionIds.add(summary.id)
-    const subs = collectSubsessions(entry.node)
-    const sender =
-      senderBySession.get(summary.id) ??
-      (summary.origin === 'bot_main' && entry.botId ? (senderByBot.get(entry.botId) ?? null) : null)
-    const ownWaiting = entry.bucket === 'waiting' && !clearedSessionIds?.has(summary.id)
-    const subWaiting = subs.some((sub) => sub.state === 'wait' && !clearedSessionIds?.has(sub.id))
-    if (ownWaiting || subWaiting || Boolean(sender?.hasHandOff && !sender.isMuted)) {
-      put({
-        key: `session:${summary.id}`,
-        title: sessionTitle(summary),
-        kind: entry.botRole !== null ? 'bot' : 'chat',
-        agentId: summary.agentId,
-        hostId: entry.hostId,
-        botId: summary.bot?.botId ?? sender?.bot?.id ?? null,
-        updatedAt: entry.updatedAt,
-        senderKey: sender?.key ?? null,
-      })
-    }
-  }
-
-  for (const routine of routines) {
-    const hostId = routineHost(routine.id)
-    if (hostId !== null && awayHosts.has(hostId)) continue
-    const owner = routine.projectPath ? ownership.ownerForPath(routine.projectPath) : undefined
-    if (owner && isProjectArchived(owner)) continue
-    const failedInbox = failedInboxByRoutine.get(routine.id) ?? null
-    const sender = senderByRoutine.get(routine.id) ?? null
-    const hasOpenFail = failedInbox !== null && failedInbox.status === 'open'
-    if (
-      routine.activeRun?.status === 'waiting' ||
-      hasOpenFail ||
-      Boolean(sender?.hasHandOff && !sender.isMuted)
-    ) {
-      put({
-        key: `routine:${routine.id}`,
-        title: routine.name,
-        kind: 'time',
-        agentId: routine.agentId ?? null,
-        hostId,
-        botId: routine.botId ?? sender?.bot?.id ?? null,
-        updatedAt: Math.max(
-          routine.activeRun?.startedAt ?? 0,
-          routine.lastRun?.endedAt ?? routine.lastRun?.startedAt ?? 0,
-          failedInbox?.updatedAt ?? 0,
-          routine.updatedAt,
-        ),
-        senderKey: sender?.key ?? null,
-      })
-    }
-  }
-
-  // Include non-archived sessions whose only waiting signal is an unmuted open Inbox hand-off.
-  for (const summary of Object.values(sessionsById)) {
-    if (summary.archivedAt != null || summary.prepared || summary.empty || summary.parentId) {
-      continue
-    }
-    if (summary.origin === 'subagent' || summary.origin === 'routine') continue
-    if (activeSessionIds.has(summary.id) || taskIdByStepSession.has(summary.id)) continue
-    const sender = senderBySession.get(summary.id)
-    if (!sender?.hasHandOff || sender.isMuted) continue
-    const hostId = hostOfSession(summary)
-    if (hosts ? !hosts.includes(hostId) : hostId !== null) continue
-    if (hostId !== null && awayHosts.has(hostId)) continue
-    if (!summary.scratch) {
-      const owner = ownership.ownerForSession(summary)
-      if (owner && isProjectArchived(owner)) continue
-    }
-    put({
-      key: `session:${summary.id}`,
-      title: sessionTitle(summary),
-      kind: summary.origin === 'bot_main' || summary.origin === 'bot_work' ? 'bot' : 'chat',
-      agentId: summary.agentId,
-      hostId,
-      botId: summary.bot?.botId ?? sender.bot?.id ?? null,
-      updatedAt: Math.max(summary.updatedAt, sender.latestAt),
-      senderKey: sender.key,
-    })
-  }
-
-  // Include any remaining unmuted open Inbox todo senders whose underlying routine/Bot/session
-  // is not currently listed above (e.g., idle Bot with pending delivery or unloaded routine).
-  for (const sender of inboxSenders) {
-    if (!sender.hasHandOff || sender.isMuted) continue
-    if (hosts ? !hosts.includes(sender.hostId) : sender.hostId !== null) continue
-    if (sender.hostId !== null && awayHosts.has(sender.hostId)) continue
-    if (sender.projectPath) {
-      const owner = ownership.ownerForPath(sender.projectPath)
-      if (owner && isProjectArchived(owner)) continue
-    }
-    if (sender.sender.kind === 'task') {
-      const task = sender.task ?? tasksById[sender.sender.id]
-      if (task?.status === 'cancelled' || task?.archivedAt != null) continue
-    }
-    const key = canonicalWaitingKeyForSender(sender, sessionsById, taskIdByStepSession)
-    put({
-      key,
-      title: sender.name,
-      kind:
-        sender.sender.kind === 'routine'
-          ? 'time'
-          : sender.sender.kind === 'bot'
-            ? 'bot'
-            : sender.sender.kind === 'task'
-              ? 'flow'
-              : 'chat',
-      agentId: sender.agentId,
-      hostId: sender.hostId,
-      botId: sender.bot?.id ?? null,
-      updatedAt: sender.latestAt,
-      senderKey: sender.key,
-    })
-  }
-
-  return [...byKey.values()].sort((a, b) => b.updatedAt - a.updatedAt || a.key.localeCompare(b.key))
-}
-
-/**
- * Pure helper computing the canonical deduplicated waiting keys across active sessions,
- * workflows, routines, and unmuted Inbox hand-offs/failures.
- */
-export function collectOverviewWaitingKeys(
-  input: Parameters<typeof collectOverviewWaitingTargets>[0],
-): Set<string> {
-  return new Set(collectOverviewWaitingTargets(input).map((item) => item.key))
-}
-
-/**
- * Shared deduplicated waiting targets list matching `useOverviewNavBadge().waiting` and
- * `useOverviewModel().waitingItems` 1:1.
- */
-export function useOverviewWaitingTargets(): OverviewWaitingTarget[] {
-  const { items: activityList } = useActivitySessions()
-  const routines = useShownRoutines()
-  const { senders: inboxSenders } = useInboxSenders()
-  const inboxById = useAgentInboxStore((s) => s.byId)
-  const sessionsById = useSessionsStore((s) => s.byId)
-  const tasksById = useTasksStore((s) => s.summaries)
-  const projects = useProjectsStore((s) => s.projects)
-  const answeredOptimistic = useInboxRequestsStore((s) => s.answeredOptimistic)
-  const requestBuckets = useInboxRequestsStore((s) => s.bySession)
-  const others = useOtherHosts()
-  const hostFilter = useViewStore((s) => s.hostFilter)
-  const hostOrder = useViewStore((s) => s.hostOrder)
-  const hostWorkspaces = useSettingsStore((s) => s.settings.hostWorkspaces)
-
-  const hosts = useMemo(
-    () => (others.length > 0 ? shownHosts(others, hostFilter, hostOrder, hostWorkspaces) : null),
-    [others, hostFilter, hostOrder, hostWorkspaces],
-  )
-  const awayHosts = useMemo(
-    () => new Set(others.filter((h) => isAway(h.connection)).map((h) => h.id)),
-    [others],
-  )
-  const clearedSessionIds = useMemo(
-    () => optimisticallyClearedSessions(answeredOptimistic, sessionsById, requestBuckets),
-    [answeredOptimistic, sessionsById, requestBuckets],
-  )
-
-  return useMemo(
-    () =>
-      collectOverviewWaitingTargets({
-        activityList,
-        routines,
-        inboxSenders,
-        inboxById,
-        sessionsById,
-        tasksById,
-        projects,
-        hosts,
-        awayHosts,
-        clearedSessionIds,
-      }),
-    [
-      activityList,
-      routines,
-      inboxSenders,
-      inboxById,
-      sessionsById,
-      tasksById,
-      projects,
-      hosts,
-      awayHosts,
-      clearedSessionIds,
-    ],
-  )
-}
-
-/**
- * Lightweight sidebar badge hook for the fixed Overview entry.
- * Deduplicates waiting items by canonical target (session / workflow / routine) so the sidebar
- * badge, the "While you were away" count, and the Overview list waiting rows always match.
- */
-export function useOverviewNavBadge(): {
-  waiting: number
-  unread: number
-  inboxWaiting: number
-  inboxUnread: number
-} {
-  const activity = useActivityCounts()
-  const inbox = useInboxBadge()
-  const waitingTargets = useOverviewWaitingTargets()
-  const waiting = waitingTargets.length
-  const unread = inbox.unread + activity.unreadCompleted
-  return {
-    waiting,
-    unread,
-    inboxWaiting: inbox.handOffs,
-    inboxUnread: inbox.unread,
-  }
-}
-
-/** Full Overview projection for the main Overview page. */
 export function useOverviewModel(
   filter: OverviewFilterKind,
   keptDoneKeys?: ReadonlySet<string>,
@@ -919,21 +485,9 @@ export function useOverviewModel(
 
     // Track all step session IDs owned by active tasks so idle sessions exclude them and
     // step-session inbox items resolve to the owning workflow task.
-    const claimedStepSessionIds = new Set<string>()
-    const taskIdByStepSession = new Map<string, string>()
-    for (const task of Object.values(tasksById)) {
-      if (task.archivedAt !== null) continue
-      for (const step of task.steps) {
-        if (step.sessionId) {
-          claimedStepSessionIds.add(step.sessionId)
-          taskIdByStepSession.set(step.sessionId, task.id)
-        }
-        for (const ref of step.roundSessions ?? []) {
-          claimedStepSessionIds.add(ref.sessionId)
-          taskIdByStepSession.set(ref.sessionId, task.id)
-        }
-      }
-    }
+    const taskIdByStepSession = buildTaskStepSessionMap(tasksById)
+    const allTaskIdByStepSession = buildTaskStepSessionMap(tasksById, { includeArchived: true })
+    const claimedStepSessionIds = new Set<string>(taskIdByStepSession.keys())
 
     const { senderBySession, senderByTask, senderByRoutine, senderByBot, failedInboxByRoutine } =
       indexSendersAndFailures(inboxSenders, inboxById, sessionsById, taskIdByStepSession)
@@ -945,12 +499,7 @@ export function useOverviewModel(
       if (entry.kind === 'task') {
         const proj = resolveProject(entry.task.projectPath, false)
         const sender = senderByTask.get(entry.task.id) ?? null
-        const mapped = mapTaskToWorkItem(entry, proj.key, proj.name, sender)
-        if (sender?.hasHandOff && !sender.isMuted && mapped.state !== 'wait') {
-          activeItems.push({ ...mapped, state: 'wait' })
-        } else {
-          activeItems.push(mapped)
-        }
+        activeItems.push(mapTaskToWorkItem(entry, proj.key, proj.name, sender))
         for (const s of entry.stepSessions) claimedStepSessionIds.add(s.id)
         return
       }
@@ -1026,7 +575,18 @@ export function useOverviewModel(
       }
     }
 
-    const idleSessions: OverviewWorkItem[] = []
+    const toIdleItem = (summary: SessionSummary): OverviewWorkItem => {
+      const proj =
+        summary.origin === 'bot_main'
+          ? { key: NO_PROJECT_GROUP_KEY, name: null }
+          : resolveProject(summary.projectPath, summary.scratch, summary.projectOwner)
+      const node = buildSimpleNode(summary)
+      return mapIdleSessionToWorkItem(node, hostOfSession(summary), proj.key, proj.name)
+    }
+
+    // By key. There can be thousands and only the Sessions filter lists them, so each one's item is
+    // made for that list, or when its key is asked for.
+    const idle = new Map<string, SessionSummary>()
     for (const summary of Object.values(sessionsById)) {
       if (summary.archivedAt != null || summary.prepared || summary.empty) continue
       if (summary.parentId) continue
@@ -1043,16 +603,11 @@ export function useOverviewModel(
       const hasInboxWait = Boolean(sender?.hasHandOff && !sender.isMuted)
       const isBotOrigin = summary.origin === 'bot_main' || summary.origin === 'bot_work'
       if (isBotOrigin && !hasInboxWait) continue
-      const proj =
-        summary.origin === 'bot_main'
-          ? { key: NO_PROJECT_GROUP_KEY, name: null }
-          : resolveProject(summary.projectPath, summary.scratch, summary.projectOwner)
-      const node = buildSimpleNode(summary)
-      const mapped = mapIdleSessionToWorkItem(node, hostId, proj.key, proj.name)
-      const bot = summary.bot?.botId ? (botsById[summary.bot.botId] ?? null) : null
+      const key = sessionItemKey(summary.id)
       if (hasInboxWait) {
+        const bot = summary.bot?.botId ? (botsById[summary.bot.botId] ?? null) : null
         activeItems.push({
-          ...mapped,
+          ...toIdleItem(summary),
           kind: isBotOrigin ? 'bot' : 'chat',
           state: 'wait',
           bot,
@@ -1060,15 +615,15 @@ export function useOverviewModel(
           canArchive: false,
           inboxSender: sender,
         })
-      } else if (keptDoneKeys?.has(mapped.key)) {
+      } else if (keptDoneKeys?.has(key)) {
         activeItems.push({
-          ...mapped,
+          ...toIdleItem(summary),
           state: 'done',
           unread: false,
           inboxSender: sender,
         })
       } else {
-        idleSessions.push(mapped)
+        idle.set(key, summary)
       }
     }
 
@@ -1083,9 +638,10 @@ export function useOverviewModel(
         const owner = ownership.ownerForPath(sender.projectPath)
         if (owner && isProjectArchived(owner)) continue
       }
-      if (sender.sender.kind === 'task') {
-        const task = sender.task ?? tasksById[sender.sender.id]
-        if (task?.status === 'cancelled' || task?.archivedAt != null) continue
+      if (
+        isCancelledOrArchivedTaskSender(sender, tasksById, sessionsById, allTaskIdByStepSession)
+      ) {
+        continue
       }
       const key = canonicalWaitingKeyForSender(sender, sessionsById, taskIdByStepSession)
       if (seenActiveKeys.has(key)) continue
@@ -1128,7 +684,6 @@ export function useOverviewModel(
         inboxSender: sender,
       })
     }
-    idleSessions.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
 
     // Counts per kind tab (strictly over active non-idle work items).
     const counts: Record<OverviewFilterKind, number> = {
@@ -1188,9 +743,24 @@ export function useOverviewModel(
     const activeProjectKeys = new Set(activeItems.map((i) => i.projectKey))
     const quietProjectsCount = visibleProjects.filter((p) => !activeProjectKeys.has(p.path)).length
 
-    const byKey = new Map<string, OverviewWorkItem>()
-    for (const item of activeItems) byKey.set(item.key, item)
-    for (const item of idleSessions) byKey.set(item.key, item)
+    const idleSessions =
+      filter === 'chat'
+        ? [...idle.values()]
+            .map(toIdleItem)
+            .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
+        : []
+
+    const made = new Map<string, OverviewWorkItem>()
+    for (const item of activeItems) if (!idle.has(item.key)) made.set(item.key, item)
+    for (const item of idleSessions) made.set(item.key, item)
+    const byKey: OverviewModel['byKey'] = {
+      has: (key) => made.has(key) || idle.has(key),
+      get: (key) => {
+        const summary = idle.get(key)
+        if (summary && !made.has(key)) made.set(key, toIdleItem(summary))
+        return made.get(key)
+      },
+    }
 
     const waitingItems = activeItems
       .filter((item) => item.state === 'wait')
@@ -1201,6 +771,7 @@ export function useOverviewModel(
       filteredItems,
       groups,
       idleSessions,
+      idleCount: idle.size,
       quietProjectsCount,
       counts,
       showHost,
@@ -1300,7 +871,7 @@ export function overviewRowStatusLine(
       return t('overview.status.workflowStopped')
     }
     if (task.status === 'done') {
-      return t('overview.status.workflowDone', { count: task.steps.length })
+      return t('overview.status.workflowDone', { count: doneSteps(task.steps) })
     }
     if (task.status === 'dropped') {
       return t('overview.status.workflowDropped')
@@ -1414,10 +985,7 @@ export function overviewRowStatusLine(
   }
 
   if (item.state === 'run') {
-    if (summary.plan?.current?.text) return summary.plan.current.text
-    if (summary.activity) return summary.activity.detail || summary.activity.title
-    if (summary.status === 'starting') return t('overview.status.starting')
-    return t('overview.status.running')
+    return doingOf(summary).text
   }
 
   if (item.state === 'done') {

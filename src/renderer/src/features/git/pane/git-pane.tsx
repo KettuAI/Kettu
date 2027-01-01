@@ -1,3 +1,4 @@
+import '@renderer/styles/git.css'
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import {
   Cancel01Icon,
@@ -66,6 +67,7 @@ import {
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { usePanelProjectOwner } from '@renderer/stores/panel-owner'
+import { showRepositories } from '@renderer/stores/turn-repositories'
 import { panelSession } from '@renderer/stores/view'
 import { handOffText } from '../hand-off'
 import { HistoryScopePicker, HistorySearchButton } from '../history/history-controls'
@@ -553,9 +555,7 @@ export default function GitPane({
   const shouldLoadSummaries =
     !!worktreeRoot || (!!ownerProject && needsRepositorySummaries(ownerProject))
   useEffect(() => {
-    if (summaryKey && shouldLoadSummaries) {
-      void loadProjectRepositories(summaryKey).catch(() => {})
-    }
+    if (summaryKey && shouldLoadSummaries) return showRepositories(summaryKey)
   }, [summaryKey, shouldLoadSummaries])
 
   // Opening the pane shows the active repository as it is now, not as the last watch event left it.

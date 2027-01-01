@@ -5,6 +5,7 @@
 import { hasOwnBlockingTaskNeed } from '@shared/home-inbox'
 import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
+import { useLaunchLists } from '@renderer/stores/launch-lists'
 import { useSessionsStore, waitingSessionSummaries } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useViewStore } from '@renderer/stores/view'
@@ -18,6 +19,7 @@ export function RequestBar({
   variant?: 'activity' | 'classic' | 'narrow'
 }) {
   const isOverviewPageOpen = useViewStore((s) => s.main.kind === 'overview' && !s.settings.open)
+  const reading = useLaunchLists((s) => s.reading)
   const hasWaitingSessions = useSessionsStore((s) => waitingSessionSummaries(s.byId).length > 0)
   const hasWaitingTasks = useTasksStore((s) => {
     for (const task of Object.values(s.summaries)) {
@@ -28,7 +30,8 @@ export function RequestBar({
   const open = useInboxUiStore((s) => s.requestCardOpen)
   const hasUndo = useInboxUiStore((s) => s.requestCardHasUndo)
 
-  if (isOverviewPageOpen && !open && !hasUndo) return null
+  // Its count comes at once, not list by list.
+  if ((isOverviewPageOpen || reading) && !open && !hasUndo) return null
   if (!hasWaitingSessions && !hasWaitingTasks && !open && !hasUndo) return null
 
   return (

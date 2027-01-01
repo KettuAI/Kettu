@@ -10,6 +10,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { useAvatarPacksStore } from '@renderer/stores/avatar-packs'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { loadCards } from '@renderer/stores/market-cards'
+import { loadBotTemplates, loadMarketRoles } from '@renderer/stores/market-templates'
 import {
   openMarketplace,
   setMarketplaceTab,
@@ -17,7 +18,6 @@ import {
 } from '@renderer/stores/view'
 import { BuiltInPage, BuiltInShelf } from './builtin'
 import { AwayShelf } from './installed-away'
-import { CardsBeside } from './installed-cards'
 import { FoundShelf } from './installed-found'
 import { useFoundElsewhere } from './installed-parts'
 import { LooksList } from './installed-looks'
@@ -59,6 +59,8 @@ function useInstalledReads(): void {
     void useMcpStore.getState().load()
     void useAvatarPacksStore.getState().refresh(hostId)
     void loadCards(hostId)
+    void loadBotTemplates(hostId)
+    void loadMarketRoles(hostId)
     const store = useMarketplaceStore.getState()
     store.visitAuxiliary({ installed: true })
     if (!store.skills && !store.skillsLoading) void store.loadSkills(false, true)
@@ -148,7 +150,6 @@ export function InstalledView({
               work={work}
               reading={kind === 'plugins' ? reading : kind === 'workflow' && !flowsRead}
             />
-            {kind === 'cards' && <CardsBeside things={things} />}
             {(kind === 'mcp' || kind === 'skills') && (
               <FoundShelf found={found} only={kind} onImportAll={() => onImport(hostId)} />
             )}

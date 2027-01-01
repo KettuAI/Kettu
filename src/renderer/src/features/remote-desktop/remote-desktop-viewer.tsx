@@ -60,7 +60,7 @@ import {
 import { ProtectedPortalContext } from '@renderer/components/ui/protected-surface'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { TurnDots } from '@renderer/features/session/turn-dots'
-import { SHEET_HEAD } from '@renderer/features/shell/sheet'
+import { SHEET_HEAD, sheetHeadRef } from '@renderer/features/shell/sheet'
 import { isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import {
@@ -1008,6 +1008,17 @@ export function RemoteDesktopViewer({
       hideDisconnect,
     ].join('|'),
   )
+  const headRef = useCallback(
+    (head: HTMLElement | null) => {
+      barRef.current = head
+      const unmark = sheetHeadRef(head)
+      return () => {
+        unmark?.()
+        barRef.current = null
+      }
+    },
+    [barRef],
+  )
   const hasMoreItems =
     folded.includes('quality') ||
     folded.includes('shortcuts') ||
@@ -1091,7 +1102,7 @@ export function RemoteDesktopViewer({
           </div>
         )}
         <header
-          ref={barRef}
+          ref={headRef}
           data-fold={folded.join(' ')}
           data-kettu-region="topbar"
           data-corner-head={fullscreen.active ? undefined : ''}
