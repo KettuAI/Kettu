@@ -2182,7 +2182,7 @@ describe('Inbox review fixes (items 2–13)', () => {
       const remoteReadMainId = sessionKey(REMOTE_HOST, 'quiet-main')
       const preMountRemote = makeItem({
         id: 'remote-pre-1',
-        sessionId: remoteMainId,
+        sessionId: 'ops-main',
         botId: undefined,
         sender: { kind: 'bot', id: twinId },
         kind: 'report',
@@ -2194,7 +2194,7 @@ describe('Inbox review fixes (items 2–13)', () => {
       })
       const preMountReadRemote = makeItem({
         id: 'remote-pre-read-1',
-        sessionId: remoteReadMainId,
+        sessionId: 'quiet-main',
         botId: undefined,
         sender: { kind: 'bot', id: 'quiet-bot' },
         kind: 'report',
@@ -2204,6 +2204,17 @@ describe('Inbox review fixes (items 2–13)', () => {
         createdAt: 900,
         updatedAt: 900,
       })
+      kettuTarget['hosts'] = {
+        request: vi.fn(async (h: string, method: string) => {
+          if (h === REMOTE_HOST && method === 'agentInbox.list') {
+            return { items: [preMountRemote, preMountReadRemote], muted: [], now: Date.now() }
+          }
+          if (method === 'agentInbox.markRead') {
+            return { item: { ...preMountRemote, sessionId: remoteMainId, unread: false } }
+          }
+          return {}
+        }),
+      }
       act(() => {
         // Flip local `twinId` unread in background right before `REMOTE_HOST` loads; remote Bot
         // sharing raw `twinId` must NOT acknowledge the local `twinId` Bot.
@@ -2243,20 +2254,9 @@ describe('Inbox review fixes (items 2–13)', () => {
           ],
           REMOTE_HOST,
         )
-        useAgentInboxStore.setState((s) => ({
-          ...s,
-          byId: {
-            ...s.byId,
-            [preMountRemote.id]: preMountRemote,
-            [preMountReadRemote.id]: preMountReadRemote,
-          },
-          hosts: {
-            ...s.hosts,
-            [preMountRemote.id]: REMOTE_HOST,
-            [preMountReadRemote.id]: REMOTE_HOST,
-          },
-          loadedHosts: { ...s.loadedHosts, [REMOTE_HOST]: true },
-        }))
+      })
+      await act(async () => {
+        await useAgentInboxStore.getState().load(REMOTE_HOST)
         useInboxUiStore
           .getState()
           .selectSender(inboxSenderHostKey(REMOTE_HOST, { kind: 'bot', id: twinId }))
@@ -2368,7 +2368,7 @@ describe('Inbox review fixes (items 2–13)', () => {
       const remote2LiveMainId = sessionKey(REMOTE_HOST_2, 'live-main')
       const preMountRemote2 = makeItem({
         id: 'remote2-pre-1',
-        sessionId: remote2MainId,
+        sessionId: 'late-main',
         botId: undefined,
         sender: { kind: 'bot', id: 'late-bot' },
         kind: 'report',
@@ -2380,7 +2380,7 @@ describe('Inbox review fixes (items 2–13)', () => {
       })
       const preMountRemote2Live = makeItem({
         id: 'remote2-live-1',
-        sessionId: remote2LiveMainId,
+        sessionId: 'live-main',
         botId: undefined,
         sender: { kind: 'bot', id: 'live-bot' },
         kind: 'report',
@@ -2402,6 +2402,25 @@ describe('Inbox review fixes (items 2–13)', () => {
         createdAt: 100,
         updatedAt: 100,
       })
+      kettuTarget['hosts'] = {
+        request: vi.fn(async (h: string, method: string) => {
+          if (h === REMOTE_HOST_2 && method === 'agentInbox.list') {
+            return {
+              items: [
+                preMountRemote2,
+                preMountRemote2Live,
+                { ...liveSkewedRemote2, sessionId: 'skew-main' },
+              ],
+              muted: [],
+              now: Date.now(),
+            }
+          }
+          if (method === 'agentInbox.markRead') {
+            return { item: { ...preMountRemote2, sessionId: remote2MainId, unread: false } }
+          }
+          return {}
+        }),
+      }
       act(() => {
         // Live event arriving before `REMOTE_HOST_2` Inbox load completes (even with a remote clock
         // timestamp behind the renderer) must NOT be treated as pre-mount state.
@@ -2425,25 +2444,12 @@ describe('Inbox review fixes (items 2–13)', () => {
           ],
           REMOTE_HOST_2,
         )
-        useAgentInboxStore.setState((s) => ({
-          ...s,
-          byId: {
-            ...s.byId,
-            [preMountRemote2.id]: preMountRemote2,
-            [preMountRemote2Live.id]: preMountRemote2Live,
-            [liveSkewedRemote2.id]: liveSkewedRemote2,
-          },
-          hosts: {
-            ...s.hosts,
-            [preMountRemote2.id]: REMOTE_HOST_2,
-            [preMountRemote2Live.id]: REMOTE_HOST_2,
-            [liveSkewedRemote2.id]: REMOTE_HOST_2,
-          },
-          loadedHosts: { ...s.loadedHosts, [REMOTE_HOST_2]: true },
-        }))
         useInboxUiStore
           .getState()
           .selectSender(inboxSenderHostKey(REMOTE_HOST_2, { kind: 'bot', id: 'skew-bot' }))
+      })
+      await act(async () => {
+        await useAgentInboxStore.getState().load(REMOTE_HOST_2)
       })
       await settle()
       expect(markReadSpy).not.toHaveBeenCalledWith('remote2-skew-live-1', false)
@@ -2945,6 +2951,81 @@ describe('Inbox review fixes (items 2–13)', () => {
       await settle()
       expect(markReadSpy).toHaveBeenCalledWith('mount-gap-rep-1', false)
       expect(useViewStore.getState().inboxBotId).toBe(mountGapBotId)
+
+      // Older remote host omitting `now` in `agentInbox.list` with a clock behind the renderer:
+      // unknown clock offset must NOT fall back to 0, so its unread report stays unacknowledged
+      // (even though `updatedAt < t0`) until the user actively interacts inside Inbox.
+      markReadSpy.mockClear()
+      const REMOTE_HOST_5 = 'f'.repeat(32)
+      const r5BotRaw = 'r5-behind-bot'
+      const r5BotId = botKey(REMOTE_HOST_5, r5BotRaw)
+      const r5MainId = sessionKey(REMOTE_HOST_5, 'r5-behind-main')
+      const clockBehindAt = Date.now() - 3_600_000
+      const r5NoNowReport = makeItem({
+        id: 'r5-no-now-behind-1',
+        sessionId: 'r5-behind-main',
+        botId: r5BotRaw,
+        sender: { kind: 'bot', id: r5BotRaw },
+        title: 'Post-mount report from older clock-behind remote host without now',
+        unread: true,
+        createdAt: clockBehindAt,
+        updatedAt: clockBehindAt,
+      })
+      kettuTarget['hosts'] = {
+        request: vi.fn(async (h: string, method: string) => {
+          if (h === REMOTE_HOST_5 && method === 'agentInbox.list') {
+            return { items: [r5NoNowReport], muted: [] }
+          }
+          if (method === 'agentInbox.markRead') {
+            return { item: { ...r5NoNowReport, sessionId: r5MainId, unread: false } }
+          }
+          return {}
+        }),
+      }
+      act(() => {
+        useViewStore.setState({ inboxBotId: null })
+        useSessionsStore.getState().setAll(
+          [
+            {
+              ...baseSession,
+              id: r5MainId,
+              bot: { botId: r5BotRaw, botName: 'R5 Behind Bot', role: 'main' },
+              attention: 'unread',
+            },
+          ],
+          REMOTE_HOST_5,
+        )
+        useBotsStore.setState((s) => ({
+          byId: {
+            ...s.byId,
+            [r5BotId]: {
+              ...bot,
+              id: r5BotId,
+              name: 'R5 Behind Bot',
+              mainSessionId: r5MainId,
+              unread: true,
+            },
+          },
+          loadedHosts: { ...s.loadedHosts, [REMOTE_HOST_5]: true },
+        }))
+      })
+      await act(async () => {
+        await useAgentInboxStore.getState().load(REMOTE_HOST_5)
+        useInboxUiStore
+          .getState()
+          .selectSender(inboxSenderHostKey(REMOTE_HOST_5, { kind: 'bot', id: r5BotRaw }))
+      })
+      await settle()
+      expect(markReadSpy).not.toHaveBeenCalledWith('r5-no-now-behind-1', false)
+      expect(useAgentInboxStore.getState().byId['r5-no-now-behind-1']?.unread).toBe(true)
+      expect(useSessionsStore.getState().byId[r5MainId]?.attention).toBe('unread')
+      expect(useViewStore.getState().inboxBotId).toBeNull()
+
+      fireEvent.keyDown(document.body, { key: 'r' })
+      await settle()
+      expect(markReadSpy).toHaveBeenCalledWith('r5-no-now-behind-1', false)
+      expect(useSessionsStore.getState().byId[r5MainId]?.attention).toBe('none')
+      expect(useViewStore.getState().inboxBotId).toBe(r5BotId)
     } finally {
       delete kettuTarget['hosts']
     }

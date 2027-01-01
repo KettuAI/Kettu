@@ -49,7 +49,7 @@ interface HostLoad {
 /** The load each host is in, which a later one of the host takes over from. */
 const loads = new Map<string | null, HostLoad>()
 const [sy, sq] = [new Map<string | null, [number, number]>(), { n: 0 }]
-export const inboxSync = (h?: string | null) => (h === void 0 ? [++sq.n, 0] : sy.get(h) || [0, 0])
+export const inboxSync = (h?: string | null) => (h === void 0 ? [++sq.n, 0] : sy.get(h) || [0, NaN])
 
 interface AgentInboxStore extends AgentInboxStoreState {
   /** Local host completed initial load (even if empty or unsupported). */
@@ -111,7 +111,7 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
             ...(cursor !== undefined ? { cursor } : {}),
           })
           if (taken()) return other()
-          if (!cursor) sy.set(hostId, [n, result.now ? result.now - Date.now() : 0])
+          if (!cursor) sy.set(hostId, [n, result.now !== void 0 ? result.now - Date.now() : NaN])
           cursor = result.nextCursor
           for (const item of result.items) learnAgentInboxHost(item.id, hostId)
           // The first page shows at once, and the rest fills in below it.
