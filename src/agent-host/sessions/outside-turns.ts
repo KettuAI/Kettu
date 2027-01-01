@@ -162,6 +162,8 @@ export class OutsideTurns {
    * one that only waits for helpers keeps theirs until they are done.
    */
   mayJoin(live: Live, prompt: LevelPrompt): boolean {
+    // Its mode may go further than its work, which only a turn of its own puts back first.
+    if (live.record.botWorkRaise) return false
     const level = this.levelFor(live, prompt)
     const waiting = live.thread.session.waitingBackground === true
     if (waiting && !this.host.hasHelpers(live)) return true

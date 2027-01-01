@@ -27,6 +27,7 @@ import type { StartedSessionLimits } from '@shared/started-sessions'
 import type { AgentId, FromSession, SessionStatus } from '@shared/thread'
 import type { HistoryPage } from '../carried-context'
 import type { SessionDispatcher } from '../session-dispatcher'
+import type { RaiseMode, WorkRaise } from '../bots/work-lifecycle'
 import type { ModeRank, StartedScope } from '../started-mode'
 import type { RemoteStopRefusal, RemoteStops } from '../sessions/remote-cascade'
 import type { SessionToolErrorCode } from './errors'
@@ -349,23 +350,38 @@ export interface SessionToolsDeps {
   /**
    * Whether `callerSessionId` is an owner-direct Bot chat holding an existing `full` grant for
    * the Bot work order at `(targetHostId, sessionId)`, allowing in-place permission elevation.
+   * With `raise`, whether the order may go as far as that mode now; fails while other work is
+   * changing files in its folder.
    */
   botCanElevateWork?(
     callerSessionId: string,
     targetHostId: string | null,
     sessionId: string,
-  ): boolean
+    raise?: RaiseMode,
+  ): Promise<boolean> | boolean
   /**
-   * Elevates an in-flight Bot work order's recorded permission ceiling in place after
-   * `switch_session_agent` switches its session mode under an existing `full` grant.
+   * How far the Bot's grants let a switch of its own work go, no further than that work was given;
+   * null for any other session.
    */
-  elevateBotWorkPermission?(params: {
-    callerSessionId: string
-    targetHostId: string | null
-    sessionId: string
-    agentId: AgentId
-    mode: string
-  }): Promise<boolean> | boolean
+  botWorkSwitchLevel?(
+    callerSessionId: string,
+    targetHostId: string | null,
+    sessionId: string,
+  ): Promise<BotGrantLevel | null>
+  /**
+   * Elevates a Bot work order's recorded permission ceiling in place after
+   * `switch_session_agent` switches its session mode under an existing `full` grant. False when
+   * the order may not go that far any more; it has not changed then.
+   */
+  elevateBotWorkPermission?(params: WorkRaise): Promise<boolean> | boolean
+  /**
+   * Readies a session to be switched for a raise (`start`), or puts one whose order was not raised
+   * back at its level (`undo`). False when it cannot be; after a `start` that failed, the session
+   * must not be switched.
+   */
+  keepBotWorkToOrder?(step: 'start' | 'undo', params: WorkRaise): Promise<boolean>
+  /** Has the turns of a session here wait while it is switched for a raise, until the answer is called. */
+  holdBotWorkTurns?(sessionId: string): () => void
   /**
    * The level a Bot's session reaches the user's own sessions in a project at, from the Bot's
    * grants and where the caller's work came from; null when no grant covers the project.
@@ -536,6 +552,8 @@ export interface ToolSwitchAgentParams {
   text?: string
   from?: FromSession
   botUserSession?: boolean
+  /** Runs once the switch is made and before any message goes, so its turn has the new permissions. */
+  beforeSend?: () => Promise<void>
 }
 
 /** Result of switching an existing session's agent or options in place via `switch_session_agent`. */

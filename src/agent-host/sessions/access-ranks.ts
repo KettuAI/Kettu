@@ -80,7 +80,7 @@ export class AccessRanks {
     return resolveCachedModeIdOf(agentId, this.host.deps.options)
   }
 
-  /** Reads the saved mode rank from `record.config` and reports whether a mode key was persisted. */
+  /** Reads the saved mode rank of a session and reports whether a mode key was persisted. */
   savedModeRankOfRecord(record: SessionRecord): {
     hasMode: boolean
     rank: ModeRank | null
@@ -92,7 +92,7 @@ export class AccessRanks {
     )
   }
 
-  /** Restores permission mode rank from a persisted session record's `config` field. */
+  /** Restores permission mode rank from a persisted session record. */
   starterRankFromRecord(record: SessionRecord): ModeRank | null {
     return this.savedModeRankOfRecord(record).rank
   }

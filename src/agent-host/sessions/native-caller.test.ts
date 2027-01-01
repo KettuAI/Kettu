@@ -12,6 +12,8 @@ import {
   buildBotWorkPermissionSnapshot,
   resolveBotWorkspaceAdditionalDirectories,
   resolveNativeCallerLevel,
+  savedModeRankOfRecord,
+  storedModeOfRecord,
   type NativeCallerLevelInput,
 } from './native-caller'
 
@@ -29,6 +31,39 @@ function makeSettings(overrides?: Partial<HostSettings>): HostSettings {
     ...overrides,
   } as unknown as HostSettings
 }
+
+describe('the mode of a session whose agent was switched and has not opened yet (#13887)', () => {
+  const pending = (
+    agentId: SessionRecord['agentId'],
+    carry: Partial<NonNullable<SessionRecord['carry']>>,
+  ) => ({ agentId, config: undefined, carry: { entryId: 'e1', fromTurn: 1, ...carry } })
+
+  it('is the one chosen with the switch', () => {
+    const record = pending('claude-code', { values: { mode: 'bypassPermissions' }, maxRank: 4 })
+    expect(storedModeOfRecord(record, null)).toBe('bypassPermissions')
+    expect(savedModeRankOfRecord(record, makeSettings(), null)).toEqual({ hasMode: true, rank: 4 })
+    // A remembered or configured mode comes before what the old agent had, so that says nothing.
+    const fallback = pending('claude-code', { fallbackValues: { mode: 'bypassPermissions' } })
+    expect(savedModeRankOfRecord(fallback, makeSettings(), null)).toEqual({
+      hasMode: false,
+      rank: 1,
+    })
+    const plan = pending('opencode', { values: { mode: 'plan' }, maxRank: 1 })
+    expect(savedModeRankOfRecord(plan, makeSettings(), 'mode')).toEqual({ hasMode: true, rank: 1 })
+  })
+
+  it('never goes past the limit of the switch, or by what another carry holds', () => {
+    const past = pending('claude-code', { values: { mode: 'bypassPermissions' }, maxRank: 3 })
+    expect(savedModeRankOfRecord(past, makeSettings(), null)).toEqual({ hasMode: false, rank: 1 })
+    const values = { mode: 'build' }
+    expect(storedModeOfRecord(pending('opencode', { values, maxRank: 1 }), 'mode')).toBeUndefined()
+    const recovered = pending('opencode', { values, entryId: '__recovered__' })
+    expect(storedModeOfRecord(recovered, 'mode')).toBeUndefined()
+    // Once the session has options of its own, they say.
+    const opened = { ...past, config: { mode: 'default' } }
+    expect(savedModeRankOfRecord(opened, makeSettings(), null).rank).toBe(1)
+  })
+})
 
 function makeNativeInput(
   recordOverrides: Partial<NonNullable<NativeCallerLevelInput['record']>> = {},

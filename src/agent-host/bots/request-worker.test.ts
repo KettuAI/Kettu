@@ -475,3 +475,33 @@ it('elevates a read-only work order permission ceiling in place without narrowin
   expect(workPermissionCeiling(req)).toBe('full')
   expect(effectiveBotRequestLevel(req)).toBe('full')
 })
+
+it('raises a read-only order for the mode an unranked agent works freely in (#13887)', () => {
+  const order = () => stored({ agentId: 'opencode', level: 'read', requestedMode: 'plan' })
+  const raised = order()
+  expect(elevateWorkPermission(raised, { agentId: 'opencode', mode: 'build' })).toBe(true)
+  expect(raised.level).toBe('full')
+  expect(raised.requestedMode).toBeUndefined()
+  // Matched to the offered mode in any case, so the order counts it alike.
+  expect(elevateWorkPermission(order(), { agentId: 'opencode', mode: 'Build' })).toBe(true)
+  // The same id is a narrower mode on ZCode.
+  expect(elevateWorkPermission(order(), { agentId: 'zcode', mode: 'build' })).toBe(false)
+  expect(elevateWorkPermission(order(), { agentId: 'opencode', mode: 'plan' })).toBe(false)
+})
+
+it('keeps the full level of work an unranked agent began in its widest mode (#13887)', () => {
+  const ceiling = (agentId: AgentId, requestedMode: string) =>
+    workPermissionCeiling(stored({ agentId, level: 'full', requestedMode }))
+  expect(ceiling('opencode', 'build')).toBe('full')
+  expect(ceiling('cline', 'act')).toBe('full')
+  expect(ceiling('zcode', 'build')).toBe('commands')
+  const levelAfter = (requestedMode: string) => {
+    const request = stored({ agentId: 'opencode', level: 'full', requestedMode })
+    expect(noteWorker(request, { agentId: 'claude-code', model: 'opus' })).toBe(true)
+    expect(request.requestedMode).toBeUndefined()
+    return request.level
+  }
+  expect(levelAfter('build')).toBe('full')
+  expect(levelAfter('plan')).toBe('read')
+  expect(levelAfter('docs')).toBe('commands')
+})

@@ -842,7 +842,7 @@ import { LibraryChanges } from './sessions/library-changes'
 import { botSessionAbove } from './sessions/session-tool-sets'
 import { SideQuestions } from './sessions/side-questions'
 import { SideSessions } from './sessions/side-sessions'
-import { BotLevels } from './sessions/bot-levels'
+import { BotLevels, type WorkRaiseStep } from './sessions/bot-levels'
 import { planBotTurn, type BotTurnPlan } from './sessions/bot-turn-plan'
 import { holdWithoutSession, pluginHold, routineHoldOfTurn } from './sessions/routine-holds'
 import { assertHeldToRead, assertReadHold, assertRunHold } from './sessions/read-hold'
@@ -1978,6 +1978,7 @@ export class SessionManager {
     })
     this.botLevels = new BotLevels({
       deps: this.deps,
+      timings: this.timings,
       live: this.live,
       recordOf: (sessionId) => this.recordOf(sessionId),
       revive: (sessionId) => this.revive(sessionId),
@@ -7136,6 +7137,8 @@ export class SessionManager {
         if (!isRanked(harness) && requestedMode !== null) {
           const modeOptId = Object.keys(extraOptions).find((k) => extraOptions[k] === requestedMode)
           if (modeOptId) live.startValues[modeOptId] = requestedMode
+          if (level === 'full')
+            this.startDefaults.startInWidestMode(live, params.agentId, requestedMode)
         }
       }
       if (level === 'read') live.startValues = readStartValues(params.agentId, live.startValues)
@@ -7635,9 +7638,15 @@ export class SessionManager {
     return this.botChats.capBotChat(sessionId)
   }
 
-  /** Lowers a Bot's work session before its work goes on; false when its agent cannot be. */
-  lowerBotWork(sessionId: string, level: BotGrantLevel): Promise<boolean> {
-    return this.botLevels.lowerWork(sessionId, level)
+  /** Lowers a Bot's work session, or takes it a step through a `raise`; false when it cannot be. */
+  lowerBotWork(id: string, level: BotGrantLevel, raise?: WorkRaiseStep): Promise<boolean> {
+    if (raise) return this.botLevels.stepRaise(id, level, raise)
+    return this.botLevels.lowerWork(id, level)
+  }
+
+  /** Has a Bot's work session run no turn while it is raised, until the answer is called. */
+  holdBotWorkTurns(sessionId: string): () => void {
+    return this.botLevels.holdForRaise(sessionId)
   }
 
   isNonEmptyBotMain(record: SessionRecord): boolean {
@@ -7857,6 +7866,7 @@ export class SessionManager {
     delete record.missingBotTools
     delete record.botDelivery
     delete record.botResumedAt
+    delete record.botWorkRaise
     delete record.startedBy
     delete record.remoteStartedBy
     this.indexRecordLinks(record)
@@ -7868,6 +7878,7 @@ export class SessionManager {
         delete live.record.bot
         delete live.record.botDelivery
         delete live.record.botResumedAt
+        delete live.record.botWorkRaise
         delete live.record.startedBy
         delete live.record.remoteStartedBy
       }
@@ -11900,6 +11911,9 @@ export class SessionManager {
         if (!isRanked(harness) && rawRequestedMode !== null && ownerBotTier !== null) {
           const modeOptId = Object.keys(options).find((k) => options[k] === rawRequestedMode)
           if (modeOptId) live.startValues[modeOptId] = rawRequestedMode
+          if (ownerBotTier === 'full-access') {
+            this.startDefaults.startInWidestMode(live, params.agentId, rawRequestedMode)
+          }
         }
       } else if (
         params.startedBy !== undefined ||
@@ -20079,7 +20093,12 @@ export class SessionManager {
     if (live.proactiveCompact) {
       await this.abortProactiveCompact(live)
     }
+    // Before it connects, as that may wait for the same agent to take the mode of the raise.
+    const held = this.botLevels.isHeldForRaise(live)
+      ? await this.botLevels.outwaitsRaise(live)
+      : null
     const cancelledEarly = cancelledBeforePrompt()
+    if (held && !cancelledEarly) return this.failTurn(live, turn, held)
     if (live.record.rewound) {
       if (cancelledEarly) {
         // The new prompt is already appended to the thread; if the session is still alive and idle
@@ -20253,8 +20272,9 @@ export class SessionManager {
         return
       }
       if (cancelledBeforePrompt()) return
-      if (live.outsideTurn || live.record.botTurnRestore) {
-        const unheld = await this.outsideTurns.apply(live)
+      if (this.botLevels.checksTurn(live) || live.outsideTurn || live.record.botTurnRestore) {
+        const unheld =
+          (await this.botLevels.refusesTurn(live)) ?? (await this.outsideTurns.apply(live))
         if (cancelledBeforePrompt()) return
         if (unheld) {
           this.failTurn(live, turn, unheld)
@@ -20925,6 +20945,7 @@ export class SessionManager {
       live.record.origin === 'subagent' ||
       isUncontinuedOneOff(live.record) ||
       live.record.rewound !== undefined ||
+      this.botLevels.checksTurn(live) ||
       live.replaying ||
       live.proactiveCompact !== null ||
       live.backgroundCompactInFlight > 0 ||
@@ -23278,6 +23299,7 @@ export class SessionManager {
       this.setConfigOptionInternal(sessionId, optionId, value, { remember, byOwner: true }),
     )
     this.noteModeChosen(sessionId, optionId)
+    this.botLevels.noteOwnerChose(sessionId, optionId)
   }
 
   /** Remembers that the user picked an unranked session's mode, which its start policy yields to. */
@@ -24537,10 +24559,10 @@ export class SessionManager {
     }
     const config = live?.thread.session.config ?? []
     const hasLiveConfig = live !== undefined && config.length > 0 && !isSyntheticOnlyConfig(config)
-    const savedMode = record.config ? this.accessRanks.savedModeRankOfRecord(record) : null
+    const savedMode = this.accessRanks.savedModeRankOfRecord(record)
     const liveRank = hasLiveConfig
       ? this.accessRanks.starterRankFromConfig(record.agentId, config)
-      : savedMode?.hasMode
+      : savedMode.hasMode
         ? savedMode.rank
         : record.origin === 'bot_main' && record.bot?.botId && !record.botModeChosen
           ? (() => {
@@ -25331,6 +25353,7 @@ export class SessionManager {
       canSend(status) &&
       !busyTransition &&
       !this.waitsForWorktree(live) &&
+      !this.botLevels.isHeldForRaise(live) &&
       live.pendingInterSession.length === 0 &&
       !this.outsideTurns.waitsForHelpers(live, { from: effectiveFrom })
     ) {
@@ -25570,6 +25593,7 @@ export class SessionManager {
     if (
       !ok ||
       !canSend(live.thread.session.status) ||
+      this.botLevels.isHeldForRaise(live) ||
       this.hasActiveTransition(live) ||
       this.isTeardownPending(live.id)
     ) {
@@ -25650,6 +25674,8 @@ export class SessionManager {
     const restore = live.record.botTurnRestore
     // Another Bot turn is being set up or runs: its own end puts the mode back.
     if (!restore || live.botTurn || live.outsideTurn || live.deliveringInterSession) return
+    // Nor during a raise, which settles the mode itself: a message would wait here without end.
+    if (this.botLevels.isHeldForRaise(live)) return
     const forget = () => {
       this.showNextMode(live, restore.optionId, null)
       if (live.record.botTurnRestore !== restore) return
@@ -25892,6 +25918,7 @@ export class SessionManager {
           undefined,
           effectiveMaxRank,
         )
+        await params.beforeSend?.()
         if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) {
           throw busyError(live.thread.session.status)
         }
@@ -25950,6 +25977,7 @@ export class SessionManager {
           switched = true
         }
       }
+      await params.beforeSend?.()
       if (params.text !== undefined) {
         if (params.botUserSession && params.from?.bot) {
           delivery = await this.sendFromBot(sessionId, params.text, params.from)

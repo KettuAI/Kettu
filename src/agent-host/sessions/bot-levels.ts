@@ -1,24 +1,31 @@
 // Lowers a Bot's session for good once it may not go as far as before: a group's chat whose channel
-// is on hold, and a work session whose work goes on at a lower level. What someone outside sends runs
+// is on hold, and a work session whose work goes on at a lower level. Raises a work session whose
+// work the owner lets go further. What someone outside sends runs
 // at its own level instead, turn by turn: see `outside-turns.ts`.
 
-import { isFullAccessMode, type AgentId } from '@shared/agents'
+import { harnessOf, type AgentId } from '@shared/agents'
 import { botModeAllowedByCeiling, type WorkflowPermissionMode } from '@shared/permission-modes'
-import { grantLevelOfScope, grantLevelRank } from '@shared/bot-grants'
+import { grantLevelOfScope, grantLevelRank, minGrantLevel } from '@shared/bot-grants'
 import { readHoldOf } from '@shared/bot-read-agents'
 import type { BotGrantLevel } from '@shared/bots'
 import type { PermissionScope } from '@shared/routines'
 import type { ConfigOption } from '@shared/thread'
+import { settledWithin } from '../agent-manager/timings'
 import { HostError } from '../errors'
 import { t } from '../i18n'
+import { levelForMode } from '../bots/request-worker'
+import { isRanked, safeUnrankedModeFrom } from '../started-mode'
 import type { SessionRecord } from '../storage'
-import type { SessionManagerDeps } from './deps'
+import type { SessionManagerDeps, SessionTimings } from './deps'
 import type { Live } from './live'
+import { isTakeoverCarry } from './fork'
+import { storedModeOfRecord } from './native-caller'
 import { isOutsideWork } from './read-hold'
 
 /** What it needs of the session manager. */
 export interface BotLevelsHost {
   readonly deps: SessionManagerDeps
+  readonly timings: Pick<SessionTimings, 'raiseWaitMs'>
   readonly live: Map<string, Live>
   recordOf(sessionId: string): SessionRecord
   revive(sessionId: string): Promise<Live>
@@ -32,7 +39,7 @@ export interface BotLevelsHost {
     sessionId: string,
     optionId: string,
     value: string,
-    opts: { remember: boolean; fromBotLevel?: boolean },
+    opts: { remember: boolean; fromBotLevel?: boolean; beforePrompt?: true },
   ): Promise<void>
   save(live: Live): void
   persist(live: Live): void
@@ -48,6 +55,12 @@ function modeOptionOf(live: Live): ConfigOption | undefined {
   )
 }
 
+/**
+ * Where a raise of a Bot's work stands: about to start, made, found to need no raise of its order,
+ * or not made after all.
+ */
+export type WorkRaiseStep = 'start' | 'done' | 'covered' | 'undo'
+
 /** The session's own mode, also while a turn at a lower level has another one set. */
 function ownModeOf(live: Live): string | null {
   const option = modeOptionOf(live)
@@ -56,11 +69,30 @@ function ownModeOf(live: Live): string | null {
   return typeof mode === 'string' ? mode : null
 }
 
+/** The same, also where the agent the session was switched to has not told its modes yet. */
+function knownModeOf(live: Live): string | null {
+  return ownModeOf(live) ?? storedModeOfRecord(live.record, null) ?? null
+}
+
+/** Whether an unranked agent goes further in `mode` than `level`, as far as Kettu can tell. */
+function isUnrankedModeAbove(mode: string | null, agentId: AgentId, level: BotGrantLevel): boolean {
+  if (mode === null || isRanked(harnessOf(agentId))) return false
+  const reached = levelForMode(agentId, mode)
+  return reached !== null && grantLevelRank(reached) > grantLevelRank(level)
+}
+
 function ownScopeOf(live: Live): PermissionScope | null {
   return live.outsideTurn ? live.outsideTurn.before : live.routineScope
 }
 
 export class BotLevels {
+  /** The last step of a raise under way, by session: the next one waits for it. */
+  private readonly steps = new Map<string, Promise<unknown>>()
+  /** The raises under way, by session, from before the switch to their end: turns wait for them. */
+  private readonly holds = new Map<string, Promise<unknown>>()
+  /** The sessions put back since they were last readied for a raise, which then may not go on. */
+  private readonly putBack = new Set<string>()
+
   constructor(private readonly host: BotLevelsHost) {}
 
   /** Whether a group's chat itself goes further than its channel lets it now, in mode or scope. */
@@ -137,11 +169,251 @@ export class BotLevels {
   }
 
   /**
+   * Takes a Bot's work session through a raise by `switch_session_agent`. `level` is what its work
+   * has now, and with `done` or `covered` what the session may go up to. False when the step could
+   * not be made.
+   */
+  stepRaise(sessionId: string, level: BotGrantLevel, step: WorkRaiseStep): Promise<boolean> {
+    return this.oneByOne(sessionId, () => this.takeStep(sessionId, level, step))
+  }
+
+  /** Has the session's turns wait until the answer is called, once its raise was made or undone. */
+  holdForRaise(sessionId: string): () => void {
+    let end!: () => void
+    const ended = new Promise<void>((resolve) => (end = resolve))
+    const all = Promise.all([this.holds.get(sessionId), ended]).then(() => {
+      if (this.holds.get(sessionId) === all) this.holds.delete(sessionId)
+    })
+    this.holds.set(sessionId, all)
+    void all.then(() => {
+      const live = this.host.live.get(sessionId)
+      if (live && !this.isHeldForRaise(live)) this.host.drainInterSessionSync(live)
+    })
+    return end
+  }
+
+  /**
+   * Whether the session is being raised. What other sessions sent it stays queued until then, as
+   * the mode it goes on in decides whether it has to be lowered for their turn.
+   */
+  isHeldForRaise({ id }: Live): boolean {
+    return this.holds.has(id)
+  }
+
+  /** Runs `step` once the session's earlier ones are done, as one may put back what another raises. */
+  private oneByOne<T>(sessionId: string, step: () => Promise<T>): Promise<T> {
+    const taken = (this.steps.get(sessionId) ?? Promise.resolve()).then(step)
+    const settled = taken
+      .catch(() => {})
+      .then(() => {
+        if (this.steps.get(sessionId) === settled) this.steps.delete(sessionId)
+      })
+    this.steps.set(sessionId, settled)
+    return taken
+  }
+
+  private async takeStep(
+    sessionId: string,
+    level: BotGrantLevel,
+    step: WorkRaiseStep,
+  ): Promise<boolean> {
+    if (step === 'start') return this.startRaise(sessionId, level)
+    if (step === 'undo') return this.undoRaise(sessionId, level)
+    if (step === 'done') return this.finishRaise(sessionId, level)
+    // Such as after a stop that cut an earlier raise short once its order was saved.
+    const { botWorkRaise, botWorkPermission: held } = this.host.recordOf(sessionId)
+    const behind = held && grantLevelRank(held.level) < grantLevelRank(level)
+    return botWorkRaise || behind ? this.raiseWork(sessionId, level) : true
+  }
+
+  /** Notes on disk, before the session changes, what it goes back to unless its work is raised. */
+  private async startRaise(sessionId: string, level: BotGrantLevel): Promise<boolean> {
+    if (this.host.recordOf(sessionId).origin !== 'bot_work') return false
+    const live = await this.host.revive(sessionId)
+    const { record } = live
+    // One that an earlier raise left too wide is not taken for what it was before that.
+    const before = record.botWorkRaise ?? { agentId: record.agentId, mode: knownModeOf(live) }
+    record.botWorkRaise = { ...before, level }
+    this.putBack.delete(sessionId)
+    return this.keep(live)
+  }
+
+  /** Raises the session with its order, unless another switch that failed has put it back. */
+  private finishRaise(sessionId: string, level: BotGrantLevel): Promise<boolean> {
+    if (this.putBack.has(sessionId)) return Promise.resolve(false)
+    return this.raiseWork(sessionId, level)
+  }
+
+  /**
+   * Puts a session whose work was not raised back at `level`. False when that is not certain: the
+   * note stays then, and with it the session runs no message (see `refusesTurn`).
+   */
+  private async undoRaise(
+    sessionId: string,
+    level: BotGrantLevel,
+    beforePrompt?: true,
+  ): Promise<boolean> {
+    if (this.host.recordOf(sessionId).origin !== 'bot_work') return false
+    try {
+      const live = await this.host.revive(sessionId)
+      const { agentId, botWorkRaise: before, botTurnRestore: restore } = live.record
+      // The switch has set another mode than the turn that was to put one back.
+      const option = modeOptionOf(live)
+      if (restore && option && option.value !== restore.applied) delete live.record.botTurnRestore
+      const mode = knownModeOf(live)
+      // Nothing changed, also where the agent has no modes; one just switched to may still tell them.
+      const known = mode !== null || beforePrompt || !isTakeoverCarry(live.record.carry)
+      const same = known && before?.agentId === agentId && before.mode === mode
+      const note = { ...(before ?? { agentId, mode: null }), level }
+      if (!same) {
+        this.putBack.add(sessionId)
+        live.record.botWorkRaise = note
+        if (!(await this.narrowTo(live, level, beforePrompt))) {
+          await this.keep(live)
+          return false
+        }
+      }
+      delete live.record.botWorkRaise
+      if ((await this.keep(live)) || same) return true
+      // The disk may still have it wider, so this is done again before anything runs.
+      live.record.botWorkRaise = note
+      return false
+    } catch (error) {
+      this.host.deps.diagnostics.log(
+        'warn',
+        `Could not put work session ${sessionId} back at its level: ${(error as Error).message}`,
+      )
+      return false
+    }
+  }
+
+  private async narrowTo(live: Live, level: BotGrantLevel, beforePrompt?: true): Promise<boolean> {
+    const { agentId } = live.record
+    // Kettu cannot name such an agent a mode for the level, so it asks, within the level.
+    const asks = isUnrankedModeAbove(ownModeOf(live), agentId, level)
+    const option = modeOptionOf(live)
+    // For one Kettu knows no asking mode of, such as Kimi, what it offers tells.
+    if (asks && option && this.host.botChatLevelPlan(agentId, 'read').mode === null) {
+      const asking = safeUnrankedModeFrom((option.choices ?? []).map(({ value }) => value))
+      if (asking === null) return false
+      await this.host.setConfigOptionInternal(live.id, option.id, asking, {
+        remember: false,
+        fromBotLevel: true,
+        ...(beforePrompt ? { beforePrompt } : {}),
+      })
+    }
+    if (!(await this.lowerWork(live.id, asks ? 'read' : level, beforePrompt))) return false
+    // The agent may have kept its mode all the same.
+    const mode = ownModeOf(live)
+    if (mode === null || isUnrankedModeAbove(mode, agentId, level)) return false
+    if (!botModeAllowedByCeiling(agentId, mode, level)) return false
+    return !asks || level === 'read' || this.raiseWork(live.id, level)
+  }
+
+  /** Whether a raise may still refuse the session a turn, so that any other starts without a wait. */
+  checksTurn({ id, record }: Live): boolean {
+    return record.botWorkRaise !== undefined || this.holds.has(id) || this.steps.has(id)
+  }
+
+  /**
+   * Why a turn must not run in a Bot's work session: it went further than its work for a raise that
+   * was not made, as when the host stopped meanwhile, and cannot be put back now that its agent is
+   * there. Also when its agent takes too long over the mode, such as one that hangs.
+   */
+  async refusesTurn(live: Live): Promise<HostError | null> {
+    let over = false
+    const refusal = await this.inTime(this.putBackForTurn(live, () => over))
+    over = true
+    return refusal
+  }
+
+  /** Why a turn must not wait any longer for the raise under way; null once that is through. */
+  outwaitsRaise(live: Live): Promise<HostError | null> {
+    return this.inTime(Promise.resolve(this.holds.get(live.id)).then(() => null))
+  }
+
+  /** The answer of `work`, or that it took too long. */
+  private async inTime(work: Promise<HostError | null>): Promise<HostError | null> {
+    let answer: HostError | null = new HostError('busy', t('session.workLevelPending'))
+    const answered = work.then((given) => void (answer = given))
+    await settledWithin(answered, this.host.timings.raiseWaitMs)
+    return answer
+  }
+
+  /** Waits out a raise and undoes one that was not made, unless the turn is `over` by then. */
+  private async putBackForTurn(live: Live, over: () => boolean): Promise<HostError | null> {
+    await this.holds.get(live.id)
+    return this.oneByOne(live.id, async () => {
+      const { botWorkRaise: raise, botWorkPermission: held } = live.record
+      if (!raise || over()) return null
+      // Its work may have been lowered further since.
+      const level = minGrantLevel(raise.level, held?.level)
+      if (await this.undoRaise(live.id, level, true)) return null
+      return new HostError('restricted', t('session.workLevelNotHeld'))
+    })
+  }
+
+  /** The owner picked a mode themselves, which stands whatever a raise left behind. */
+  noteOwnerChose(sessionId: string, optionId: string): void {
+    const live = this.host.live.get(sessionId)
+    if (!live?.record.botWorkRaise || modeOptionOf(live)?.id !== optionId) return
+    delete live.record.botWorkRaise
+    this.host.persist(live)
+  }
+
+  /** Saves the session's record and waits until it is on disk; false when it could not be. */
+  private async keep(live: Live): Promise<boolean> {
+    if (live.saved) this.host.save(live)
+    this.host.touch(live.id)
+    return this.host.deps.file.flushWritten()
+  }
+
+  /**
+   * Lets a Bot's work session go as far as `level` after `switch_session_agent` gave it a mode for
+   * it: what held it to its old level, also once it is read back from disk, goes. False when the
+   * session is no Bot's work, or could not be saved, and then it is as it was.
+   */
+  private async raiseWork(sessionId: string, level: BotGrantLevel): Promise<boolean> {
+    if (this.host.recordOf(sessionId).origin !== 'bot_work') return false
+    const live = await this.host.revive(sessionId)
+    const { record } = live
+    const { routineMode, startedMode, taskPermission } = live
+    const { botTurnRestore, permissionPolicy, botWorkPermission, botWorkRaise } = record
+    const heldTo = ownScopeOf(live)
+    // A ranked agent's own mode holds it to the level, as in work begun at it.
+    const scope = isRanked(harnessOf(record.agentId))
+      ? null
+      : this.host.botChatLevelPlan(record.agentId, level).scope
+    if (live.outsideTurn) live.outsideTurn.before = scope
+    else live.routineScope = scope
+    live.routineMode = null
+    live.startedMode = null
+    delete record.botTurnRestore
+    record.permissionPolicy = {
+      source: 'explicit',
+      level: this.host.workflowPermissionOfBotLevel(level),
+    }
+    if (live.taskPermission) live.taskPermission = { ...record.permissionPolicy }
+    // As in its order, whose full access names no mode.
+    const mode = level === 'full' ? null : knownModeOf(live)
+    record.botWorkPermission = { level, ...(mode === null ? {} : { requestedMode: mode }) }
+    delete record.botWorkRaise
+    // Not raised on disk yet, it would go back to its old level after a stop.
+    if (await this.keep(live).catch(() => false)) return true
+    if (live.outsideTurn) live.outsideTurn.before = heldTo
+    else live.routineScope = heldTo
+    Object.assign(live, { routineMode, startedMode, taskPermission })
+    Object.assign(record, { botTurnRestore, permissionPolicy, botWorkPermission, botWorkRaise })
+    this.host.persist(live)
+    return false
+  }
+
+  /**
    * Lowers a Bot's work session for good, before the work goes on in it at `level`. False when its
    * agent has no mode narrow enough. A narrower mode stays as it is, and one the user chose is not
    * given a scope to answer in: what it asks about still goes to the user. A narrower scope stays.
    */
-  async lowerWork(sessionId: string, level: BotGrantLevel): Promise<boolean> {
+  async lowerWork(sessionId: string, level: BotGrantLevel, beforePrompt?: true): Promise<boolean> {
     if (this.host.recordOf(sessionId).origin !== 'bot_work') return false
     const live = await this.host.revive(sessionId)
     const { record } = live
@@ -149,20 +421,6 @@ export class BotLevels {
     const option = modeOptionOf(live)
     const own = ownModeOf(live)
     if (typeof option?.value !== 'string' || own === null) return false
-    // Explicit full-access elevation after `switch_session_agent` already switched the live mode
-    // to full access: clear the stale read-only scope gate and persisted `requestedMode`.
-    if (level === 'full' && isFullAccessMode(option.value)) {
-      if (live.outsideTurn) live.outsideTurn.before = null
-      else live.routineScope = null
-      live.routineMode = null
-      live.startedMode = null
-      delete record.botTurnRestore
-      record.permissionPolicy = { source: 'explicit', level: 'full-access' }
-      record.botWorkPermission = { level: 'full' }
-      if (live.saved) this.host.save(live)
-      this.host.touch(sessionId)
-      return true
-    }
     const within = botModeAllowedByCeiling(record.agentId, own, level)
     if (!within && !botModeAllowedByCeiling(record.agentId, option.value, level)) {
       if (wanted === null || !option.choices?.some((choice) => choice.value === wanted)) {
@@ -171,6 +429,7 @@ export class BotLevels {
       await this.host.setConfigOptionInternal(sessionId, option.id, wanted, {
         remember: false,
         fromBotLevel: true,
+        ...(beforePrompt ? { beforePrompt } : {}),
       })
     }
     const held = ownScopeOf(live)

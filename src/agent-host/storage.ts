@@ -120,6 +120,7 @@ import type { AgentInit, ForkPoint, RewindPoint } from './connection'
 import type { StorageWriteOutcome } from './disk-full'
 import { LAST_TURN_REASONS } from './sessions/last-turn-reasons'
 import { movedChatFields, type MovedBotChat } from './sessions/moved-chat-record'
+import { workRaiseFields, type BotWorkRaiseRecord } from './sessions/work-raise-record'
 import { withoutCommands } from './sessions/prompt-sender'
 import { earlierOf, sideRecordOf, type EarlierAgent, type SideRecord } from './sessions/side-record'
 export type { EarlierAgent }
@@ -736,6 +737,8 @@ export interface SessionRecord {
   movedChat?: MovedBotChat // a chat whose Bot lives on another computer now
   /** Effective Bot work permission ceiling captured at dispatch time; cleared if user switches native mode. */
   botWorkPermission?: BotWorkPermissionRecord
+  /** Kept from before a raise of its work until the session was raised or put back. */
+  botWorkRaise?: BotWorkRaiseRecord
   /** A Bot work session from another computer: what its home told it about delivering. */
   botContext?: string
   /** The skills and servers of the Bot on another computer that sent the work. */
@@ -2220,6 +2223,7 @@ export function parseSessionsFile(
         : {}),
       ...botRefOf(item.bot),
       ...botWorkPermissionOf(item.botWorkPermission),
+      ...workRaiseFields(item.botWorkRaise),
       ...(isString(item.botContext) ? { botContext: item.botContext } : {}),
       ...(parseBotToolSet(item.botTools) ? { botTools: parseBotToolSet(item.botTools)! } : {}),
       ...(Array.isArray(item.missingBotTools)

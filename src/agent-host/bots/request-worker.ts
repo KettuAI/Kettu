@@ -11,6 +11,7 @@ import {
 } from '@shared/bot-grants'
 import { readBotWorker, type BotWorker } from '@shared/bot-worker'
 import type { BotGrantLevel, BotRequest, BotWorkSessionState } from '@shared/bots'
+import { isUnrankedWidestMode } from '../started-mode'
 
 /** A session's worker with when its last turn ended, null while one runs and before the first. */
 export type SeenWorker = BotWorker & { lastTurnEndedAt?: number | null }
@@ -23,14 +24,19 @@ const ASK_WAIT_MS = 3_000
 /** The level a request was given, held to the mode it asked for. */
 export function workPermissionCeiling(request: BotRequest): BotGrantLevel {
   const base: BotGrantLevel = request.level ?? grantLevelOfScope(request.scope.level)
-  const modeLevel = requestedModeGrantLevel(request.agentId, request.requestedMode)
-  if (modeLevel !== null) return minGrantLevel(base, modeLevel)
   const mode = request.requestedMode?.trim()
+  const modeLevel = mode ? levelForMode(request.agentId, mode) : null
+  if (modeLevel !== null) return minGrantLevel(base, modeLevel)
   return mode && !isFullAccessMode(mode) && base === 'full' ? 'commands' : base
 }
 
+/** The level work needs for `mode`; null when Kettu cannot tell how far the mode goes. */
+export function levelForMode(agentId: AgentId, mode: string): BotGrantLevel | null {
+  return isUnrankedWidestMode(mode, agentId) ? 'full' : requestedModeGrantLevel(agentId, mode)
+}
+
 /**
- * Elevates an in-flight read-only (or narrower) work request's recorded permission ceiling in
+ * Elevates a read-only (or narrower) work request's recorded permission ceiling in
  * place to match an explicitly switched target mode under an existing `full` Bot grant.
  * Never narrows an existing ceiling; returns true when any permission field changed.
  */
@@ -39,7 +45,7 @@ export function elevateWorkPermission(
   params: { agentId: AgentId; mode: string; maxLevel?: BotGrantLevel },
 ): boolean {
   const maxLevel: BotGrantLevel = params.maxLevel ?? 'full'
-  const askedLevel = requestedModeGrantLevel(params.agentId, params.mode)
+  const askedLevel = levelForMode(params.agentId, params.mode)
   if (askedLevel === null) return false
   const nextLevel = minGrantLevel(askedLevel, maxLevel)
   const currentCeiling = workPermissionCeiling(request)

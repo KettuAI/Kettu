@@ -3126,9 +3126,11 @@ export class AgentHost {
         },
         botFolderWork: (sessionId) => this.bots.isFolderWorkSession(sessionId),
         botFolderWorkLevel: (sessionId, botId) => this.bots.folderWorkLevel(sessionId, botId),
-        botCanElevateWork: (callerId, targetHostId, sessionId) =>
-          this.bots.canElevateWorkPermission(callerId, targetHostId, sessionId),
+        botCanElevateWork: (...args) => this.bots.canElevateWorkPermission(...args),
+        botWorkSwitchLevel: (...args) => this.bots.workSwitchLevel(...args),
         elevateBotWorkPermission: (params) => this.bots.elevateWorkPermission(params),
+        keepBotWorkToOrder: (...args) => this.bots.keepWorkToOrder(...args),
+        holdBotWorkTurns: (sessionId) => this.sessions.holdBotWorkTurns(sessionId),
         botUserSessionLevel: (callerId, target) => {
           const botId =
             this.bots.botIdOfMainSession(callerId) ?? this.sessions.botIdOfSession(callerId)
@@ -4490,7 +4492,7 @@ export class AgentHost {
         restoreBotChat: (sessionId) => this.sessions.restoreBotChat(sessionId),
         setBotChatLevel: (sessionId, level) => this.sessions.setBotChatLevel(sessionId, level),
         capBotChat: (sessionId) => this.sessions.capBotChat(sessionId),
-        lowerBotWork: (sessionId, level) => this.sessions.lowerBotWork(sessionId, level),
+        lowerBotWork: (...args) => this.sessions.lowerBotWork(...args),
         sessionTitle: (sessionId) =>
           this.sessions.has(sessionId) ? this.sessions.summary(sessionId).title : null,
         renameSession: (sessionId, title) => this.sessions.rename(sessionId, title),
@@ -4695,6 +4697,7 @@ export class AgentHost {
         isBotWorktreeMerged: (sessionId) => this.sessions.isBotWorktreeMerged(sessionId),
         recheckExternallyRemovedBotWorktree: (sessionId, options) =>
           this.sessions.recheckExternallyRemovedBotWorktree(sessionId, options),
+        hasRepository: (projectPath) => this.worktrees.hasRepository(projectPath),
         removeBotWorktree: (sessionId, why, options) =>
           this.sessions.removeBotWorktree(sessionId, why, options),
         addHandoffEntry: (sessionId, params) => this.sessions.addBotHandoffEntry(sessionId, params),

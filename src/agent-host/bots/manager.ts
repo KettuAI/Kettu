@@ -504,7 +504,12 @@ import {
   finalizeStoppedWork,
   settleClosedOrArchivedWaitingState,
   settleDetachedWork,
+  keepWorkToOrder,
+  workSwitchLevel,
   type WorkLifecycleHost,
+  type RaiseMode,
+  type SwitchTarget,
+  type WorkRaise,
 } from './work-lifecycle'
 import { WorkLevels } from './work-levels'
 import { OnceGrants } from './once-grants'
@@ -676,6 +681,7 @@ export class BotManager {
   private loaded = false
   /** Singleflight promise for concurrent `load()` callers so startup never runs twice or clears live state. */
   private loadPromise: Promise<void> | null = null
+  private readonly raises = new Map<string, Promise<unknown>>()
   /** Coalesces and serializes atomic writes to bots-requests.json and bots-handoffs.json. */
   private readonly requestsWriter = new CoalescedWriter(() => this.writeRequestsToStorage())
   private readonly handoffsWriter = new CoalescedWriter(() => this.writeHandoffsToStorage())
@@ -3333,6 +3339,10 @@ export class BotManager {
       deps: this.deps,
       bots: this.bots,
       requests: this.requests,
+      targets: this.targets,
+      userSessionLevel: (...args) => this.userSessionLevel(...args),
+      writerAhead: (work) => this.writerAhead(work),
+      raises: this.raises,
       pendingReports: this.pendingReports,
       reportTimers: this.reportTimers,
       readingWorkReply: this.readingWorkReply,
@@ -3353,12 +3363,6 @@ export class BotManager {
       isOutsideChat: (bot, sessionId) => this.outsideChatOf(bot, sessionId) !== null,
       isNarrowTurn: (sessionId) => this.narrowTurn(sessionId) !== null,
       isRequestFromOutside: (request) => this.isRequestFromOutside(request),
-      platformForTarget: (hostId, fallback) =>
-        hostId === null
-          ? this.deps.platform
-          : (this.targets.remoteTargetsCache.find((h) => h.hostId === hostId)?.platform ??
-            fallback ??
-            this.deps.platform),
       temporaryGrantsFor: (botId, sessionId) => this.getTemporaryGrants(botId, sessionId),
       chatSessionOfRequest: (bot, request) => this.chatSessionOfRequest(bot, request),
       releaseStopGuard: (stopId) => void this.releaseStopGuard(stopId),
@@ -3391,24 +3395,22 @@ export class BotManager {
     }
   }
 
-  /** Whether an owner-direct Bot chat may elevate an in-flight read-only work order under a `full` grant. */
-  canElevateWorkPermission(
-    callerSessionId: string,
-    targetHostId: string | null,
-    sessionId: string,
-  ): boolean {
-    return canElevateWorkOrder(this.workLifecycleHost(), callerSessionId, targetHostId, sessionId)
+  /** Whether an owner-direct Bot chat may elevate a read-only work order under a `full` grant. */
+  canElevateWorkPermission(callerId: string, hostId: string | null, id: string, to?: RaiseMode) {
+    return canElevateWorkOrder(this.workLifecycleHost(), callerId, hostId, id, to)
   }
 
-  /** Elevates an in-flight read-only work order's permission ceiling in place under an existing `full` grant. */
-  elevateWorkPermission(params: {
-    callerSessionId: string
-    targetHostId: string | null
-    sessionId: string
-    agentId: AgentId
-    mode: string
-  }): Promise<boolean> {
+  workSwitchLevel(callerId: string, hostId: string | null, sessionId: string) {
+    return workSwitchLevel(this.workLifecycleHost(), callerId, hostId, sessionId)
+  }
+
+  /** Elevates a read-only work order's permission ceiling in place under an existing `full` grant. */
+  elevateWorkPermission(params: WorkRaise): Promise<boolean> {
     return elevateWorkOrder(this.workLifecycleHost(), params)
+  }
+
+  keepWorkToOrder(step: 'start' | 'undo', params: WorkRaise): Promise<boolean> {
+    return keepWorkToOrder(this.workLifecycleHost(), step, params)
   }
 
   /**
@@ -9812,14 +9814,14 @@ export class BotManager {
     botId: string,
     sessionId: string,
     ref: BotSessionRef | null,
-    target: { hostId: string | null; projectPath: string; platform?: Platform },
+    target: SwitchTarget,
   ): BotGrantLevel | null {
     const bot = this.bots.get(botId)
     if (!bot) return null
     const grant = grantLevelForTarget(
       bot.grants,
       this.getTemporaryGrants(botId, sessionId),
-      { hostId: target.hostId, path: target.projectPath, source: 'project' },
+      { source: 'project', ...target, path: target.projectPath },
       target.platform ?? this.deps.platform,
     )
     if (grant === null) return null

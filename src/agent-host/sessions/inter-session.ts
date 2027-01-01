@@ -323,6 +323,7 @@ export class InterSession {
       this.host.hasActiveTransition(live) ||
       this.host.isTeardownPending(live.id) ||
       live.deliveringInterSession ||
+      this.host.botLevels.isHeldForRaise(live) ||
       live.pendingInterSession.length === 0 ||
       !this.host.deps.agents.has(live.record.agentId) ||
       this.host.deps.agents.isDisabled(live.record.agentId) ||

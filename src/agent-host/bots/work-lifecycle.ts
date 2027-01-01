@@ -1,22 +1,34 @@
 // Cohesive lifecycle helpers for Bot work requests: clearing stale approval/escalation state on
 // archive/close/detach, pausing resumable work on `stop_session(cascade: false)`, and elevating
-// in-flight read-only work orders under an existing `full` Bot grant.
+// read-only work orders under an existing `full` Bot grant.
 
-import { grantLevelForTarget } from '@shared/bot-grants'
+import {
+  effectiveBotRequestLevel,
+  grantLevelForTarget,
+  grantLevelRank,
+  minGrantLevel,
+  type BotGrantTarget,
+} from '@shared/bot-grants'
 import {
   BOT_TERMINAL_STATUSES,
   type Bot,
+  type BotGrantLevel,
   type BotRemoteAnswer,
   type BotRemoteCall,
   type BotRequest,
+  type BotSessionRef,
   type BotTemporaryGrant,
 } from '@shared/bots'
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
+import { HostError } from '../errors'
 import type { RemoteStops } from '../sessions/remote-cascade'
+import type { BotTargets } from './bot-targets'
 import type { BotManagerDeps } from './manager-deps'
 import { queuedBotIds } from './queue-drainer'
-import { elevateWorkPermission } from './request-worker'
+import type { RequestLedger } from './request-ledger'
+import { elevateWorkPermission, levelForMode, workPermissionCeiling } from './request-worker'
+import { inTurn, type WriterProbe } from './webhook-fields'
 
 /** Clears any lingering waiting/escalation pointers on a Bot work request; true if anything changed. */
 export function clearWorkEscalationState(request: BotRequest): boolean {
@@ -80,43 +92,43 @@ export function applyPausedSessionStop(request: BotRequest, now: number): void {
 }
 
 /**
- * Whether an owner-direct Bot chat may elevate an in-flight (or paused) Bot work request's
- * permission ceiling in place: requires an unarchived, non-terminal, non-outside, non-routine
- * work request belonging to `bot`, plus an existing `full` grant covering the request's target.
+ * Whether an owner-direct Bot chat may elevate a Bot work request's permission ceiling in place:
+ * requires an unarchived, non-outside, non-routine work request belonging to `bot` that is open, or
+ * delivered on this computer, plus an existing `full` grant covering the request's target.
  */
 export function canElevateBotWorkRequest(params: {
   bot: Bot
   request: BotRequest
-  temporaryGrants: readonly BotTemporaryGrant[]
-  platform: Platform
+  /** What the Bot's grants give the request's target now; null when none covers it. */
+  grant: BotGrantLevel | null
   isOwnerDirectChat: boolean
   isFromOutside: boolean
 }): boolean {
-  const { bot, request, temporaryGrants, platform, isOwnerDirectChat, isFromOutside } = params
+  const { bot, request, grant, isOwnerDirectChat, isFromOutside } = params
   if (!isOwnerDirectChat || isFromOutside) return false
   if (request.botId !== bot.id) return false
-  if (request.archivedAt !== null || BOT_TERMINAL_STATUSES.has(request.status)) return false
+  if (request.archivedAt !== null) return false
+  // Another computer keeps the read-only scope its session started with, so delivered work there
+  // cannot be elevated from here.
+  const delivered =
+    request.status === 'delivered' && request.targetHostId === null && !request.supersededBy
+  if (BOT_TERMINAL_STATUSES.has(request.status) && !delivered) return false
   if (request.source.kind === 'routine' || request.handoffOrigin === 'routine') return false
   if (request.handoffOrigin === 'outside') return false
   if (request.workspace) return false
-  const grant = grantLevelForTarget(
-    bot.grants,
-    temporaryGrants,
-    {
-      hostId: request.targetHostId,
-      path: request.projectPath,
-      source: request.extraFolder ? 'extra_folder' : 'project',
-    },
-    platform,
-  )
   return grant === 'full'
 }
+
+/** A project or folder whose sessions a Bot reaches; a project unless `source` says otherwise. */
+export type SwitchTarget = Partial<BotGrantTarget> &
+  Pick<BotGrantTarget, 'hostId'> & { projectPath: string; platform?: Platform }
 
 /** Narrow host contract for `BotWorkLifecycle`, keeping `manager.ts` cohesive and below cap. */
 export interface WorkLifecycleHost {
   readonly deps: BotManagerDeps
   readonly bots: ReadonlyMap<string, Bot>
-  readonly requests: ReadonlyMap<string, BotRequest>
+  readonly requests: RequestLedger
+  readonly targets: Pick<BotTargets, 'discoverAllTargets' | 'authorizeTarget'>
   readonly pendingReports: ReadonlyMap<string, BotRequest[]>
   readonly reportTimers: ReadonlyMap<string, ReturnType<typeof setTimeout>>
   readonly readingWorkReply: ReadonlySet<string>
@@ -130,6 +142,16 @@ export interface WorkLifecycleHost {
   disposed(): boolean
   now(): number
   load(): Promise<void>
+  userSessionLevel(
+    botId: string,
+    sessionId: string,
+    ref: BotSessionRef | null,
+    target: SwitchTarget,
+  ): BotGrantLevel | null
+  /** The work changing files in the same folder that `work` must wait for. */
+  writerAhead(work: WriterProbe): BotRequest | null
+  /** The last step of a raise under way, by session. */
+  readonly raises: Map<string, Promise<unknown>>
   findLatestRequestForSession(
     targetHostId: string | null,
     sessionId: string,
@@ -139,7 +161,6 @@ export interface WorkLifecycleHost {
   isOutsideChat(bot: Bot, sessionId: string): boolean
   isNarrowTurn(sessionId: string): boolean
   isRequestFromOutside(request: BotRequest): boolean
-  platformForTarget(targetHostId: string | null, fallback?: Platform | null): Platform
   temporaryGrantsFor(botId: string, sessionId: string): readonly BotTemporaryGrant[]
   chatSessionOfRequest(bot: Bot, request: BotRequest): string | null
   releaseStopGuard(stopId: string | undefined): void
@@ -173,66 +194,302 @@ export interface WorkLifecycleHost {
   scheduleDrainForBots(botIds: Iterable<string>): void
 }
 
-/** Checks whether an owner-direct Bot chat may elevate an in-flight read-only work order. */
-export function canElevateWorkOrder(
+/** The latest work order of a session with its Bot, also once it has left memory. */
+async function workOrderOf(
+  host: WorkLifecycleHost,
+  targetHostId: string | null,
+  sessionId: string,
+): Promise<{ bot: Bot; request: BotRequest } | null> {
+  await host.load()
+  if (!host.findLatestRequestForSession(targetHostId, sessionId)) {
+    await host.requests.recallSession(sessionId)
+  }
+  const request = host.findLatestRequestForSession(targetHostId, sessionId)
+  const bot = request ? host.bots.get(request.botId) : undefined
+  return request && bot ? { bot, request } : null
+}
+
+/**
+ * Where a work order runs, resolved as a dispatch does: through symlinks, and by the innermost
+ * project around it. Null when nothing grants it any more.
+ */
+async function workTargetNow(
+  host: WorkLifecycleHost,
+  bot: Bot,
+  request: BotRequest,
+  temporaryGrants: readonly BotTemporaryGrant[],
+): Promise<(BotGrantTarget & { platform: Platform }) | null> {
+  const { targetHostId: hostId, projectPath } = request
+  const targets = await host.targets.discoverAllTargets(
+    hostId === null ? { skipRemote: true } : { allowCached: true },
+  )
+  const verdict = await host.targets.authorizeTarget(
+    bot,
+    hostId,
+    projectPath,
+    targets,
+    temporaryGrants,
+  )
+  if (!verdict.ok) return null
+  const { project, source, inheritedProjectPath } = verdict
+  return {
+    hostId,
+    path: project.path,
+    source,
+    inheritedProjectPath,
+    platform: verdict.host.platform,
+  }
+}
+
+/**
+ * How far a switch of the Bot's own work may go: what covers its project or folder now, and no
+ * further than the work was given. Null for work in the Bot's own folder here and any other session.
+ */
+export async function workSwitchLevel(
   host: WorkLifecycleHost,
   callerSessionId: string,
   targetHostId: string | null,
   sessionId: string,
-): boolean {
-  const request = host.findLatestRequestForSession(targetHostId, sessionId)
-  const bot = request ? host.bots.get(request.botId) : undefined
-  if (!request || !bot) return false
-  const callerBotId = host.botIdOfChat(callerSessionId) ?? host.botIdOfMainSession(callerSessionId)
-  const isOwnerDirectChat =
-    callerBotId === bot.id &&
-    !host.isOutsideChat(bot, callerSessionId) &&
-    !host.isNarrowTurn(callerSessionId)
-  return canElevateBotWorkRequest({
-    bot,
-    request,
-    temporaryGrants: host.temporaryGrantsFor(bot.id, callerSessionId),
-    platform: host.platformForTarget(request.targetHostId, request.targetPlatform),
-    isOwnerDirectChat,
-    isFromOutside: host.isRequestFromOutside(request),
-  })
+): Promise<BotGrantLevel | null> {
+  const order = await workOrderOf(host, targetHostId, sessionId)
+  if (!order) return null
+  const { bot, request } = order
+  const ref = host.deps.sessions.botRefOf?.(callerSessionId) ?? null
+  const callerBotId =
+    host.botIdOfChat(callerSessionId) ?? host.botIdOfMainSession(callerSessionId) ?? ref?.botId
+  if (callerBotId !== bot.id) return null
+  // Work in the Bot's own folder is on another computer once the Bot has moved from there.
+  if (request.workspace) return targetHostId === null ? null : effectiveBotRequestLevel(request)
+  const temporaryGrants = host.temporaryGrantsFor(bot.id, callerSessionId)
+  const target = await workTargetNow(host, bot, request, temporaryGrants)
+  const level =
+    target &&
+    host.userSessionLevel(bot.id, callerSessionId, ref, { ...target, projectPath: target.path })
+  return minGrantLevel(level ?? 'commands', effectiveBotRequestLevel(request))
 }
 
-/** Elevates an in-flight read-only work order in place after `switch_session_agent` switches its mode. */
-export async function elevateWorkOrder(
+/** The mode a work order is to be raised for. */
+export interface WorkRaise {
+  callerSessionId: string
+  targetHostId: string | null
+  sessionId: string
+  agentId: AgentId
+  mode: string
+}
+
+/** The mode alone, with the agent it is a mode of. */
+export type RaiseMode = Pick<WorkRaise, 'agentId' | 'mode'>
+
+/** Whether the order's level covers `mode` already. A mode of unknown reach may run commands. */
+function coversMode(request: BotRequest, agentId: AgentId, mode: string): boolean {
+  const level = levelForMode(agentId, mode) ?? 'commands'
+  return grantLevelRank(level) <= grantLevelRank(workPermissionCeiling(request))
+}
+
+/**
+ * Fails where a dispatch would have given the raised work a worktree: in a project with a
+ * repository. Only a dispatch that asks for it may write on the current branch, even where the
+ * project lets Bots do so. Kettu cannot tell for a project on another computer.
+ */
+async function assertNeedsNoWorktree(
   host: WorkLifecycleHost,
-  params: {
-    callerSessionId: string
-    targetHostId: string | null
-    sessionId: string
-    agentId: AgentId
-    mode: string
-  },
-): Promise<boolean> {
-  await host.load()
-  if (!canElevateWorkOrder(host, params.callerSessionId, params.targetHostId, params.sessionId)) {
-    return false
-  }
-  const request = host.findLatestRequestForSession(params.targetHostId, params.sessionId)
-  const bot = request ? host.bots.get(request.botId) : undefined
-  if (!request || !bot) return false
-  if (
-    !elevateWorkPermission(request, {
-      agentId: params.agentId,
-      mode: params.mode,
-      maxLevel: 'full',
+  request: BotRequest,
+  target: Awaited<ReturnType<typeof workTargetNow>>,
+): Promise<void> {
+  if (target?.source !== 'project') return
+  const { hostId, path } = target
+  if (hostId === null && (await host.deps.sessions.hasRepository?.(path)) === false) return
+  throw new HostError(
+    'restricted',
+    `"${request.title}" was started read-only, so it has no worktree of its own in this project ` +
+      'and cannot be raised to change files. Start new work with start_session instead.',
+  )
+}
+
+/** A raise whose slow checks are done. */
+interface ReadyRaise {
+  request: BotRequest
+  /**
+   * Whether the order may be raised at this moment. Grants and other work change while anything is
+   * awaited, so it is asked right before the order changes. Fails while other work changes files in
+   * the folder that the raised work would.
+   */
+  allowed(): boolean
+}
+
+/**
+ * Looks up what a raise of a work order needs, for `raise` when given. Fails where the raised work
+ * would need a worktree it does not have. Null when there is no such order.
+ */
+async function readyRaise(
+  host: WorkLifecycleHost,
+  callerSessionId: string,
+  targetHostId: string | null,
+  sessionId: string,
+  raise?: RaiseMode,
+): Promise<ReadyRaise | null> {
+  const order = await workOrderOf(host, targetHostId, sessionId)
+  if (!order) return null
+  const { request } = order
+  const grantsNow = () => host.temporaryGrantsFor(request.botId, callerSessionId)
+  const target = await workTargetNow(host, order.bot, request, grantsNow())
+  const mayRaise = () => {
+    const bot = host.bots.get(request.botId)
+    if (!bot || !target) return false
+    if (host.findLatestRequestForSession(targetHostId, sessionId) !== request) return false
+    const callerBotId =
+      host.botIdOfChat(callerSessionId) ?? host.botIdOfMainSession(callerSessionId)
+    return canElevateBotWorkRequest({
+      bot,
+      request,
+      grant: grantLevelForTarget(bot.grants, grantsNow(), target, target.platform),
+      isOwnerDirectChat:
+        callerBotId === bot.id &&
+        !host.isOutsideChat(bot, callerSessionId) &&
+        !host.isNarrowTurn(callerSessionId),
+      isFromOutside: host.isRequestFromOutside(request),
     })
-  ) {
-    return false
   }
-  request.updatedAt = host.now()
-  if (request.targetHostId === null && request.sessionId && request.level === 'full') {
-    await host.deps.sessions.lowerBotWork?.(request.sessionId, 'full').catch(() => {})
+  if (!raise) return { request, allowed: mayRaise }
+  // Read-only work has no copy of its own, so once raised it changes the folder itself.
+  const needsFolder = () =>
+    !coversMode(request, raise.agentId, raise.mode) &&
+    !request.worktree &&
+    workPermissionCeiling(request) === 'read'
+  const level = levelForMode(raise.agentId, raise.mode)
+  if (mayRaise() && level !== null && needsFolder()) {
+    await assertNeedsNoWorktree(host, request, target)
   }
-  await host.persistRequests()
-  host.syncMainDispatchCard(bot, request)
+  const allowed = () => {
+    if (!mayRaise()) return false
+    if (coversMode(request, raise.agentId, raise.mode)) return true
+    if (level === null) return false
+    if (needsFolder()) assertFolderFree(host, request, level)
+    return true
+  }
+  return { request, allowed }
+}
+
+/** Fails while other work changes files in the folder that `request` would at `level`. */
+function assertFolderFree(
+  host: WorkLifecycleHost,
+  request: BotRequest,
+  level: BotGrantLevel,
+): void {
+  const ahead = host.writerAhead({ ...request, level, requestedMode: null, inPlace: true })
+  if (!ahead) return
+  throw new HostError(
+    'busy',
+    `"${ahead.title}" is changing files in the same folder. Raise this work once that has ended.`,
+  )
+}
+
+/**
+ * Whether an owner-direct Bot chat may elevate a read-only work order, for `raise` when given.
+ * Fails while other work changes files in the folder the raised work would, and where it would need
+ * a worktree it does not have.
+ */
+export async function canElevateWorkOrder(
+  host: WorkLifecycleHost,
+  callerSessionId: string,
+  targetHostId: string | null,
+  sessionId: string,
+  raise?: RaiseMode,
+): Promise<boolean> {
+  const ready = await readyRaise(host, callerSessionId, targetHostId, sessionId, raise)
+  return ready?.allowed() ?? false
+}
+
+/** One at a time for a session, as an order may go back to its old level until it is saved. */
+function raiseInTurn(
+  host: WorkLifecycleHost,
+  { targetHostId, sessionId }: WorkRaise,
+  step: () => Promise<boolean>,
+): Promise<boolean> {
+  return inTurn(host.raises, `${targetHostId ?? ''}\0${sessionId}`, step)
+}
+
+/**
+ * Keeps a session within its order around a raise. `start` has it note what it goes back to before
+ * it is switched, so that it runs nothing above its order whatever comes in between; false when it
+ * could not, and then the switch must not be made. `undo` puts one whose order was not raised for
+ * `mode` back at the order's level; false when it cannot be, and a session here then runs nothing
+ * until it is.
+ */
+export function keepWorkToOrder(
+  host: WorkLifecycleHost,
+  step: 'start' | 'undo',
+  params: WorkRaise,
+): Promise<boolean> {
+  return raiseInTurn(host, params, () => keepToOrderNow(host, step, params))
+}
+
+async function keepToOrderNow(
+  host: WorkLifecycleHost,
+  step: 'start' | 'undo',
+  { targetHostId, sessionId, agentId, mode }: WorkRaise,
+): Promise<boolean> {
+  const request = host.findLatestRequestForSession(targetHostId, sessionId)
+  if (!request || coversMode(request, agentId, mode)) return true
+  // A session on another computer cannot be put back from here.
+  if (targetHostId !== null) return step === 'start'
+  const level = workPermissionCeiling(request)
+  return (await host.deps.sessions.lowerBotWork?.(sessionId, level, step)) === true
+}
+
+/**
+ * Elevates a read-only work order in place, and its session with it, after `switch_session_agent`
+ * switches the mode. False when the order may not go that far: neither has changed then.
+ */
+export function elevateWorkOrder(host: WorkLifecycleHost, params: WorkRaise): Promise<boolean> {
+  return raiseInTurn(host, params, () => elevateNow(host, params))
+}
+
+async function elevateNow(host: WorkLifecycleHost, params: WorkRaise): Promise<boolean> {
+  const { callerSessionId, targetHostId, sessionId, agentId, mode } = params
+  const ready = await readyRaise(host, callerSessionId, targetHostId, sessionId, params)
+  // Nothing is awaited from here until the order has changed.
+  if (!ready?.allowed()) return false
+  const { request } = ready
+  const { sessions } = host.deps
+  const asked = levelForMode(agentId, mode)
+  if (coversMode(request, agentId, mode)) {
+    if (targetHostId !== null || asked === null) return true
+    return (await sessions.lowerBotWork?.(sessionId, asked, 'covered')) !== false
+  }
+  const { level, scope, requestedMode, inPlace, updatedAt } = request
+  const before = { level, scope, requestedMode, inPlace }
+  elevateWorkPermission(request, { agentId, mode, maxLevel: 'full' })
+  if (!request.worktree) request.inPlace = true
+  // A follow-up may just have put the order back to work; undoing that goes by the time it set.
+  if (request.status !== 'running') request.updatedAt = host.now()
+  const raisedAt = request.updatedAt
+  const restore = () => {
+    Object.assign(request, before)
+    // A follow-up may have put it back to work since.
+    if (request.status !== 'running' && request.updatedAt === raisedAt) {
+      request.updatedAt = updatedAt
+    }
+  }
+  // The order first: cut short in between, the session has less than its order, never more.
+  try {
+    await host.persistRequests()
+  } catch (error) {
+    restore()
+    throw error
+  }
+  if (targetHostId === null) {
+    const follows = sessions.lowerBotWork?.(sessionId, asked!, 'done')
+    if (!(await Promise.resolve(follows).catch(() => false))) {
+      restore()
+      await host.persistRequests()
+      return false
+    }
+  }
+  const bot = host.bots.get(request.botId)
+  if (bot) host.syncMainDispatchCard(bot, request)
   host.emitRequest(request)
-  await host.emitBotChanged(bot)
+  if (bot) await host.emitBotChanged(bot)
   return true
 }
 

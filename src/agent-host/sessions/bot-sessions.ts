@@ -20,6 +20,7 @@ export function clearCopiedBotWorkKeys(
     'bot',
     'botDelivery',
     'botResumedAt',
+    'botWorkRaise',
     'startedBy',
     'remoteStartedBy',
     'turnOrigin',

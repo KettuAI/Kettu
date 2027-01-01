@@ -32,7 +32,10 @@ import {
   STARTED_MAX,
   type ModeRank,
   startedCeiling,
+  isUnrankedWidestMode,
+  matchUnrankedMode,
 } from '../started-mode'
+import { unrankedModesOf } from '../started-options'
 import { askingModeForScope } from '../routines/scope'
 import type { SessionRecord, PendingCarry } from '../storage'
 import { SYNTHETIC_MODE_ID } from '../session-updates'
@@ -250,6 +253,14 @@ export class StartDefaults {
       return this.host.deps.agents.offersFullAccess(agentId)
     }
     return harnessOf(agentId) === 'claude-code' ? allowsClaudeBypass() : true
+  }
+
+  /** Has a session on an unranked agent open in its widest mode when `mode` names that. */
+  startInWidestMode(live: Live, agentId: AgentId, mode: string): void {
+    const offer = unrankedModesOf(this.host.deps.options?.get(agentId) ?? null)
+    const named = offer && matchUnrankedMode(agentId, offer.modes, mode)
+    if (named && isUnrankedWidestMode(named.id, agentId))
+      live.startValues[offer.optionId] = named.id
   }
 
   /** Strips any permission mode option so scoped sessions never start in a broader mode. */

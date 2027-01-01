@@ -35,6 +35,7 @@ const NOT_FORKED = [
   'bot',
   'botDelivery',
   'botResumedAt',
+  'botWorkRaise',
   'startedBy',
   'remoteStartedBy',
   'turnOrigin',

@@ -1,3 +1,4 @@
+import type { AgentId } from '@shared/thread'
 import { describe, expect, it } from 'vitest'
 import { isFullAccessMode } from '@shared/agents'
 import {
@@ -7,6 +8,7 @@ import {
   inheritedMode,
   isSafeUnrankedMode,
   isUnrankedFullAccessMode,
+  matchUnrankedMode,
   modeLabel,
   modeRank,
   normalizeModeAlias,
@@ -452,6 +454,23 @@ describe('the mode of a started session', () => {
     expect(unrankedModeAllowed('auto', 3, 'kimi')).toBe(false)
     expect(unrankedModeAllowed('yolo', 3, 'kimi')).toBe(false)
     expect(unrankedModeAllowed('default', 1, 'kimi')).toBe(true)
+  })
+
+  it('finds the mode a Full access alias names on an unranked harness (#13887)', () => {
+    const offer = (...ids: string[]) => ids.map((id) => ({ id, name: id }))
+    const named = (agent: AgentId, value: string, ...ids: string[]) =>
+      matchUnrankedMode(agent, offer(...ids), value)?.id ?? null
+    expect(named('opencode', 'full-access', 'build', 'plan')).toBe('build')
+    expect(named('opencode', ' Full_Access ', 'build', 'plan')).toBe('build')
+    expect(named('cline', 'full-access', 'plan', 'act')).toBe('act')
+    // A Full access mode of its own comes first, and so does the mode that has the very name.
+    expect(named('zcode', 'full-access', 'build', 'edit', 'yolo')).toBe('yolo')
+    expect(named('kimi', 'full-access', 'default', 'yolo', 'auto')).toBe('auto')
+    expect(named('opencode', 'plan', 'build', 'plan')).toBe('plan')
+    // `build` is a narrower mode on ZCode, and an agent without a known one gets none.
+    expect(named('zcode', 'full-access', 'build', 'plan')).toBeNull()
+    expect(named('gemini', 'full-access', 'default', 'autoEdit')).toBeNull()
+    expect(named('opencode', 'auto', 'build', 'plan')).toBeNull()
   })
 
   it('ranks Factory Droid autonomy_level modes without offering spec as startable or Full access (#12895)', () => {

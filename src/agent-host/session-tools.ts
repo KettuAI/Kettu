@@ -67,6 +67,7 @@ import {
   inheritedMode,
   isRanked,
   isSafeUnrankedMode,
+  matchUnrankedMode,
   modeLabel,
   modeRank,
   normalizeModeAlias,
@@ -181,10 +182,14 @@ import {
   range,
 } from './session-tools/text'
 import { agentListText } from './session-tools/agent-list'
+import { readFreshOptions } from './session-tools/fresh-options'
 import {
+  BotWorkElevation,
   formatSwitchAgentToolResult,
-  maybeElevateBotWorkPermission,
+  keptWidestMode,
   resolveBotSwitchElevation,
+  sessionModeRank,
+  unrankedModeLowered,
 } from './session-tools/bot-elevation'
 import {
   callingPlugin,
@@ -1375,7 +1380,8 @@ export class SessionTools {
   /**
    * Validates and normalizes the target mode. Ranked harnesses accept native mode IDs and cross-
    * harness aliases such as `"full-access"`; unranked harnesses with a native select mode option
-   * (such as OpenCode `build`/`plan` or Cline `act`/`plan`) accept those native mode values too.
+   * (such as OpenCode `build`/`plan` or Cline `act`/`plan`) accept those native mode values and
+   * `"full-access"` for the widest of them.
    */
   private async resolveWantedMode(
     agentId: AgentId,
@@ -1389,14 +1395,7 @@ export class SessionTools {
     const agentStatus = this.deps.agents().find((status) => status.id === agentId)
     const name = agentStatus?.name ?? agentId
     if (!this.isRankedTarget(harness)) {
-      const skipOfficialProbe =
-        agentStatus?.officialDisabled === true || agentStatus?.signIn === 'required'
-      const hasCached = this.deps.hasRawOptions
-        ? this.deps.hasRawOptions(agentId)
-        : this.deps.agentOptions(agentId) !== null
-      if (!skipOfficialProbe && (!hasCached || (await this.deps.optionsStale?.(agentId)))) {
-        await this.deps.readOptions(agentId).catch(() => {})
-      }
+      await readFreshOptions(this.deps, agentId)
       const unranked = unrankedModesOf(this.deps.agentOptions(agentId))
       if (!unranked) {
         throw new SessionToolError(
@@ -1404,11 +1403,7 @@ export class SessionTools {
           `The mode of ${name} cannot be chosen here. Leave mode out.`,
         )
       }
-      const trimmed = value.trim()
-      const lower = trimmed.toLowerCase()
-      const matched =
-        unranked.modes.find((m) => m.id === trimmed) ??
-        unranked.modes.find((m) => m.id.toLowerCase() === lower || m.name.toLowerCase() === lower)
+      const matched = matchUnrankedMode(agentId, unranked.modes, value)
       if (!matched) {
         throw new SessionToolError(
           'not_allowed',
@@ -3735,11 +3730,7 @@ export class SessionTools {
             `The mode of ${chosenAgent.name} on "${remoteHost.name}" cannot be chosen here. Leave mode out.`,
           )
         }
-        const trimmed = params.rawWantedMode.trim()
-        const lower = trimmed.toLowerCase()
-        const matched =
-          unrankedModes.find((m) => m.id === trimmed) ??
-          unrankedModes.find((m) => m.id.toLowerCase() === lower || m.name.toLowerCase() === lower)
+        const matched = matchUnrankedMode(chosenAgent.id, unrankedModes, params.rawWantedMode)
         if (!matched) {
           throw new SessionToolError(
             'not_allowed',
@@ -3896,15 +3887,7 @@ export class SessionTools {
     const set: string[] = []
     const left: string[] = []
     if (suggests.model === undefined && suggests.effort === undefined) return { pick, set, left }
-    const agentStatus = this.deps.agents().find((status) => status.id === agentId)
-    const skipOfficialProbe =
-      agentStatus?.officialDisabled === true || agentStatus?.signIn === 'required'
-    const hasCached = this.deps.hasRawOptions
-      ? this.deps.hasRawOptions(agentId)
-      : this.deps.agentOptions(agentId) !== null
-    if (!skipOfficialProbe && (!hasCached || (await this.deps.optionsStale?.(agentId)))) {
-      await this.deps.readOptions(agentId).catch(() => {})
-    }
+    await readFreshOptions(this.deps, agentId)
     const offer = offered(this.deps.agentOptions(agentId))
     let chosen: OfferedModel | undefined
     if (pick.model === undefined && suggests.model !== undefined) {
@@ -4450,12 +4433,12 @@ export class SessionTools {
       const wantedLevel = callerLevelOfRank(targetRank)
       botUserLevel = await this.guardBot(caller, botId, session, null, 'manage', wantedLevel)
       // The Bot's own folder needs no grant, so its work keeps the level it was given.
-      const folderLevel =
-        session.origin === 'bot_work' && session.botId === botId
-          ? (this.deps.botFolderWorkLevel?.(session.id, botId) ?? null)
-          : null
       effectiveBotGrant =
-        botUserLevel ?? folderLevel ?? this.botLevelFor(caller, session, null) ?? 'commands'
+        botUserLevel ??
+        (await this.deps.botWorkSwitchLevel?.(caller.sessionId, null, session.id)) ??
+        this.deps.botFolderWorkLevel?.(session.id, botId) ??
+        this.botLevelFor(caller, session, null) ??
+        'commands'
     }
 
     if (session.archived) {
@@ -4499,7 +4482,11 @@ export class SessionTools {
             'cross-scope',
           )
       : unrankedCeiling(callerStarter, rawScope)
-    const elevation = resolveBotSwitchElevation({
+    const currentMode = await this.deps.mode(session.id)
+    const heldRank = this.deps.starterRank(session.id)
+    const ownModes = unrankedModesOf(this.deps.agentOptions(session.agentId))?.modes
+    const targetCurrentRank = sessionModeRank(session.agentId, currentMode, heldRank, ownModes)
+    const elevation = await resolveBotSwitchElevation({
       deps: this.deps,
       callerSessionId: caller.sessionId,
       isOwnerDirect: this.isOwnerDirectBot(caller),
@@ -4509,6 +4496,8 @@ export class SessionTools {
       effectiveBotGrant,
       baseCeiling,
       scope: rawScope,
+      modeGiven: rawWantedMode !== undefined,
+      currentRank: targetCurrentRank,
     })
     effectiveBotGrant = elevation.effectiveBotGrant
     const {
@@ -4575,12 +4564,7 @@ export class SessionTools {
       }
     }
 
-    const currentMode = await this.deps.mode(session.id)
     const currentChoices = await this.deps.choices(session.id)
-    const currentHarness = harnessOf(session.agentId)
-    const targetCurrentRank: ModeRank | null =
-      this.deps.starterRank(session.id) ??
-      (currentMode && isRanked(currentHarness) ? modeRank(currentHarness, currentMode.id) : null)
 
     let options: Record<string, string | boolean> = {}
     const hasPick =
@@ -4607,6 +4591,13 @@ export class SessionTools {
     }
 
     const crossAgent = targetAgentId !== session.agentId
+    const before = { mode: currentMode, rank: targetCurrentRank }
+    if (crossAgent && !targetRanked) {
+      await readFreshOptions(this.deps, targetAgentId)
+      const offer = unrankedModesOf(this.deps.agentOptions(targetAgentId))
+      const kept = keptWidestMode(effectiveCeiling, before, targetAgentId, offer?.modes)
+      if (offer && kept && rawWantedMode === undefined) options[offer.optionId] = kept
+    }
     let modeLowered = false
     if (crossAgent && resolvedRankedMode === undefined && targetRanked) {
       const desiredRank: ModeRank =
@@ -4620,6 +4611,15 @@ export class SessionTools {
       const clampedRank = modeRank(targetHarness, clampedMode) ?? 1
       modeLowered = targetCurrentRank !== null && clampedRank < targetCurrentRank
     }
+
+    const raise = new BotWorkElevation(this.deps, canElevateBotWork, {
+      callerSessionId: caller.sessionId,
+      targetHostId: null,
+      sessionId: session.id,
+      agentId: targetAgentId,
+      mode: rawWantedMode && (resolvedRankedMode ?? unrankedModeEntry?.value),
+    })
+    await raise.check()
 
     let bot: FromBot | undefined
     let ownWorkBot: FromBot | undefined
@@ -4658,6 +4658,7 @@ export class SessionTools {
 
     let outcome: ToolSwitchAgentResult
     try {
+      await raise.start()
       outcome = await this.deps.switchAgent(session.id, {
         agentId: targetAgentId,
         ...(Object.keys(options).length > 0 ? { options } : {}),
@@ -4665,29 +4666,25 @@ export class SessionTools {
         maxRank: effectiveCeiling,
         ...(summarize ? { summarize: true } : {}),
         ...(followUpText !== undefined ? { text: followUpText } : {}),
+        ...(raise.wanted ? { beforeSend: () => raise.apply() } : {}),
         ...(from !== undefined ? { from } : {}),
         ...(botUserSession ? { botUserSession: true } : {}),
       })
+      await raise.apply()
       if (followUpText !== undefined && reported && from?.report === false) {
         this.deps.noteWorkDelegated?.(ownerId)
       }
     } catch (error) {
       await rearmed?.rollback().catch(() => {})
+      await raise.undo()
       mapHostError(error, {
         sessionError: session.error ?? null,
       })
     }
 
-    await maybeElevateBotWorkPermission({
-      deps: this.deps,
-      canElevate: canElevateBotWork,
-      rawWantedMode,
-      explicitMode: resolvedRankedMode ?? unrankedModeEntry?.value,
-      callerSessionId: caller.sessionId,
-      targetHostId: null,
-      sessionId: session.id,
-      agentId: targetAgentId,
-    })
+    if (crossAgent && !targetRanked && rawWantedMode === undefined) {
+      modeLowered = unrankedModeLowered(before, outcome.mode)
+    }
 
     const updated =
       this.deps.info(session.id) ??
@@ -4758,11 +4755,7 @@ export class SessionTools {
       throw notAllowed('You cannot switch another Bot’s private work session.')
     }
 
-    const currentHarness = harnessOf(remoteSession.agentId)
-    const targetCurrentRank: ModeRank | null =
-      inspected.mode && isRanked(currentHarness)
-        ? modeRank(currentHarness, inspected.mode.id)
-        : null
+    const targetCurrentRank = sessionModeRank(remoteSession.agentId, inspected.mode)
 
     let botUserLevel: BotGrantLevel | null = null
     let effectiveBotGrant: BotGrantLevel | null = null
@@ -4777,7 +4770,10 @@ export class SessionTools {
         wantedLevel,
       )
       effectiveBotGrant =
-        botUserLevel ?? this.botLevelFor(caller, remoteSession, remoteHost) ?? 'commands'
+        botUserLevel ??
+        (await this.deps.botWorkSwitchLevel?.(caller.sessionId, remoteHost.hostId, targetId)) ??
+        this.botLevelFor(caller, remoteSession, remoteHost) ??
+        'commands'
     }
 
     if (remoteSession.archived) {
@@ -4855,7 +4851,7 @@ export class SessionTools {
           ? startedCeiling(callerStarter, targetHarness, chosenAgent.startMode, 'cross-scope')
           : (Math.min(callerStarter ?? STARTED_MAX, STARTED_MAX) as ModeRank)
       : unrankedCeiling(callerStarter, rawScope)
-    const elevation = resolveBotSwitchElevation({
+    const elevation = await resolveBotSwitchElevation({
       deps: this.deps,
       callerSessionId: caller.sessionId,
       isOwnerDirect: this.isOwnerDirectBot(caller),
@@ -4865,6 +4861,8 @@ export class SessionTools {
       effectiveBotGrant,
       baseCeiling,
       scope: rawScope,
+      modeGiven: params.rawWantedMode !== undefined,
+      currentRank: targetCurrentRank,
     })
     effectiveBotGrant = elevation.effectiveBotGrant
     const {
@@ -4888,11 +4886,7 @@ export class SessionTools {
             `The mode of ${chosenAgent.name} on "${remoteHost.name}" cannot be chosen here. Leave mode out.`,
           )
         }
-        const trimmed = params.rawWantedMode.trim()
-        const lower = trimmed.toLowerCase()
-        const matched =
-          unrankedModes.find((m) => m.id === trimmed) ??
-          unrankedModes.find((m) => m.id.toLowerCase() === lower || m.name.toLowerCase() === lower)
+        const matched = matchUnrankedMode(chosenAgent.id, unrankedModes, params.rawWantedMode)
         if (!matched) {
           throw notAllowed(
             `${chosenAgent.name} on "${remoteHost.name}" has no mode ${params.rawWantedMode}.`,
@@ -4936,6 +4930,11 @@ export class SessionTools {
     }
 
     const crossAgent = targetAgentId !== remoteSession.agentId
+    const before = { mode: inspected.mode, rank: targetCurrentRank }
+    if (crossAgent && !targetRanked && params.rawWantedMode === undefined) {
+      const kept = keptWidestMode(effectiveCeiling, before, chosenAgent.id, chosenAgent.modes)
+      if (kept) options.mode = resolvedMode = kept
+    }
     let modeLowered = false
     if (crossAgent && resolvedMode === undefined && targetRanked) {
       const desiredRank: ModeRank =
@@ -4949,6 +4948,15 @@ export class SessionTools {
       const clampedRank = modeRank(targetHarness, clampedMode) ?? 1
       modeLowered = targetCurrentRank !== null && clampedRank < targetCurrentRank
     }
+
+    const raise = new BotWorkElevation(this.deps, canElevateBotWork, {
+      callerSessionId: caller.sessionId,
+      targetHostId: remoteHost.hostId,
+      sessionId: targetId,
+      agentId: chosenAgent.id,
+      mode: params.rawWantedMode && resolvedMode,
+    })
+    await raise.check()
 
     let bot: FromBot | undefined
     let ownWorkBot: FromBot | undefined
@@ -4975,44 +4983,42 @@ export class SessionTools {
         : false
     const attributedBot = bot ?? ownWorkBot
 
-    let outcome: ToolSwitchAgentResult
+    // Once sent, it cannot be called back, so it goes after the work was raised.
+    const sendLater = raise.wanted ? params.followUpText : undefined
+    const sendNow = raise.wanted ? undefined : params.followUpText
+    const to = { originSessionId: ownerId, targetHost: remoteHost, targetSessionId: targetId }
+    let outcome: ToolSwitchAgentResult | undefined
     try {
       outcome = await dispatcher.switchRemoteSessionAgentFromTool({
-        originSessionId: ownerId,
-        targetHost: remoteHost,
-        targetSessionId: targetId,
+        ...to,
         agentId: chosenAgent.id,
         agentName: chosenAgent.name,
         ...(Object.keys(options).length > 0 ? { options } : {}),
         ...(resolvedMode !== undefined ? { mode: resolvedMode } : {}),
         maxRank: effectiveCeiling,
         ...(params.summarize ? { summarize: true } : {}),
-        ...(params.followUpText !== undefined ? { text: params.followUpText } : {}),
+        ...(sendNow !== undefined ? { text: sendNow } : {}),
         report: reportFlag,
         ...(attributedBot ? { bot: attributedBot } : {}),
         ...(botUserSession ? { botUserSession: true } : {}),
       })
+      await raise.apply()
+      if (sendLater !== undefined) {
+        const sent = { ...to, text: sendLater, now: false, report: reportFlag, bot: attributedBot }
+        const delivery = await dispatcher.sendRemoteFromTool({ ...sent, ownBotWork: !bot })
+        outcome = { ...outcome, delivery }
+      }
       if (params.followUpText !== undefined && params.reported && !reportFlag) {
         this.deps.noteWorkDelegated?.(ownerId)
       }
     } catch (error) {
       await rearmed?.rollback().catch(() => {})
-      mapHostError(error, {
-        host: remoteHost,
-        sessionError: remoteSession.error ?? null,
-      })
+      if (outcome) await raise.undo()
+      mapHostError(error, { host: remoteHost, sessionError: remoteSession.error ?? null })
     }
-
-    await maybeElevateBotWorkPermission({
-      deps: this.deps,
-      canElevate: canElevateBotWork,
-      rawWantedMode: params.rawWantedMode,
-      explicitMode: resolvedMode,
-      callerSessionId: caller.sessionId,
-      targetHostId: remoteHost.hostId,
-      sessionId: targetId,
-      agentId: chosenAgent.id,
-    })
+    if (crossAgent && !targetRanked && params.rawWantedMode === undefined) {
+      modeLowered = unrankedModeLowered(before, outcome.mode)
+    }
 
     const updated = summaryToToolSession(
       outcome.summary,
