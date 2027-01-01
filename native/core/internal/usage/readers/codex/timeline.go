@@ -176,8 +176,9 @@ func (s *scan) parentMarks(parent string, cutoff int64) ([]string, error) {
 	untimed, settled := false, true
 	for _, file := range files {
 		// A parent last written before the fork holds all it ever will up to it, as when a finished
-		// thread is forked.
-		settled = settled && file.stamp.MtimeNs < cutoff
+		// thread is forked. A compressed `.jsonl.zst` parent is already archived, and compression
+		// updates its mtime past the fork cutoff even though its last recorded event predates it.
+		settled = settled && (file.compressed || file.stamp.MtimeNs < cutoff)
 		line, err := s.timeline(file)
 		if err != nil {
 			return nil, unreadable("its parent "+file.path, err, parent)
