@@ -10,7 +10,7 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import { isActivelyRunning, type SessionSummary } from '@shared/agent-host'
+import { isActivelyRunning } from '@shared/agent-host'
 import { isWorktreeUnreadable } from '@shared/git'
 import { explicitHostOfProjectPath, hostOfSessionKey } from '@shared/session-keys'
 import type { AgentId } from '@shared/thread'
@@ -62,6 +62,7 @@ import {
   useProjectsStore,
 } from '@renderer/stores/projects'
 import { hydrateSessionSummaryResult } from '@renderer/stores/archived-sessions'
+import type { SteadySummary } from '@renderer/stores/session-nodes'
 import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useSidesStore, useSideWindow } from '@renderer/stores/sides'
 import { useHostSshState } from '@renderer/stores/ssh-vault'
@@ -88,6 +89,7 @@ import { ExtensionStatusBar, ExtensionWidgets } from './extension-ui'
 import { InterruptedRow } from './interrupted-row'
 import { preloadRenderers, useRenderersReady } from './markdown/preload'
 import { LinkSessionContext } from './open-link'
+import { useSessionHead, useSteadySummary } from './session-head'
 import { SessionHeader } from './session-header'
 import {
   AccountMovedRow,
@@ -117,7 +119,6 @@ import { ThreadWidthGrips } from './thread-width-grips'
 import { isPlainEscapeEvent } from '@shared/shortcuts'
 import { handleStopSessionKey, resetStopSessionArm } from './stop-session-shortcut'
 import { awaitsAnswer } from './turn-phase'
-import { useSessionView } from './use-thread'
 import { useWaitingPause } from './use-waiting-pause'
 import { firstWaiting, pressWaitingCard } from './waiting-card'
 import { sessionFolder } from '@renderer/lib/session-folder'
@@ -155,7 +156,7 @@ export function SessionView({
 }) {
   const { t } = useTranslation('session')
   const pane = usePane()
-  const summary = useSessionsStore((s) => s.byId[sessionId])
+  const summary = useSteadySummary(sessionId)
   const embeddedHostId = hostOfSessionKey(sessionId)
   const paneHostId =
     embeddedHostId !== null
@@ -291,7 +292,7 @@ function SessionBody({
   embedded,
   blank,
 }: {
-  summary: SessionSummary
+  summary: SteadySummary
   header?: ReactNode
   archivedBar?: ReactNode
   awayBar?: ReactNode
@@ -305,7 +306,7 @@ function SessionBody({
   const replicaStatus = useThreadsStore((s) => s.replicas[sessionId]?.status ?? 'loading')
   const replicaError = useThreadsStore((s) => s.replicas[sessionId]?.error ?? null)
   const empty = useThreadsStore((s) => (s.replicas[sessionId]?.state?.order.length ?? 0) === 0)
-  const session = useSessionView(sessionId)
+  const session = useSessionHead(sessionId)
   const renderersReady = useRenderersReady()
   // The composer and the thread in one go would hold the window up when a conversation has loaded.
   const showsThread = useFollows(!!session && renderersReady, THREAD_LIMIT_MS)
@@ -407,10 +408,9 @@ function SessionBody({
       ? resolveSwarmWorkerBarMode({ swarmMember, archived, away: Boolean(away) })
       : null
   const swarmDirect = swarmWorkerMode === 'direct'
-  const hasOwnSwarm = !isSubagent && Boolean(session?.swarm || summary.swarm)
-  const swarmActive = session?.swarm
-    ? session.swarm.status === 'active'
-    : (summary.swarm?.activeCount ?? 0) > 0
+  const swarmStatus = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.swarm?.status)
+  const hasOwnSwarm = !isSubagent && Boolean(swarmStatus || summary.swarm)
+  const swarmActive = swarmStatus ? swarmStatus === 'active' : (summary.swarm?.activeCount ?? 0) > 0
   const botId = summary.bot?.botId ?? null
   const phone = usePhoneWindow()
   // Reveal Swarm on first activation. For Bot chats, only auto-open while Swarm is active so
@@ -889,7 +889,7 @@ function SideChats({ sessionId, connected }: { sessionId: string; connected: boo
 }
 
 /** An aria-live region for permission requests, questions and turn ends, which happen out of view. */
-function Announcer({ summary, name }: { summary: SessionSummary; name: string }) {
+function Announcer({ summary, name }: { summary: SteadySummary; name: string }) {
   const { t } = useTranslation('session')
   const [event, setEvent] = useState<'approval' | 'question' | 'finished' | null>(null)
   const asked = useThreadsStore((s) => awaitsAnswer(s.replicas[summary.id]?.state))

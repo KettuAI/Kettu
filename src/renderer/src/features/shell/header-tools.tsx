@@ -1,4 +1,11 @@
-import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+  type RefObject,
+} from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
 import {
   ArrowDown01Icon,
@@ -9,9 +16,7 @@ import {
   SidebarRightIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { SessionSummary } from '@shared/agent-host'
 import { countSwarmActivity } from '@shared/swarm'
-import type { SessionView } from '@shared/thread'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -34,6 +39,7 @@ import {
 } from '@renderer/features/side-window/side-header-menu'
 import { useSideTool } from '@renderer/features/side-window/use-sides'
 import { TurnDots } from '@renderer/features/session/turn-dots'
+import { useSessionView } from '@renderer/features/session/use-thread'
 import { usePane } from '@renderer/features/split/pane-context'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import {
@@ -51,6 +57,7 @@ import { useDevicesStore } from '@renderer/stores/devices'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
+import type { SteadySummary } from '@renderer/stores/session-nodes'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import {
   botOfPanel,
@@ -109,7 +116,6 @@ export function HeaderTools({
   projectPath,
   panel,
   summary,
-  session,
   onRename,
   onNewSubSession,
   menu,
@@ -118,8 +124,7 @@ export function HeaderTools({
   /** 当前会话对应的侧边面板标识，或新建会话时的面板标识。 */
   panel: string
   /** 所属会话摘要；传入 `onRename` 时额外渲染会话更多菜单。 */
-  summary?: SessionSummary
-  session?: SessionView
+  summary?: SteadySummary
   onRename?: () => void
   onNewSubSession?: () => void
   /** 关闭会话菜单后的焦点移交配置。 */
@@ -160,7 +165,6 @@ export function HeaderTools({
       {summary && onRename && onNewSubSession && (
         <SessionMoreMenu
           summary={summary}
-          session={session}
           onRename={onRename}
           onNewSubSession={onNewSubSession}
           menu={menu}
@@ -507,15 +511,13 @@ export function SidePanelButton({
  */
 export function SessionMoreMenu({
   summary,
-  session,
   onRename,
   onNewSubSession,
   menu,
   trigger = 'tool',
   scripts,
 }: {
-  summary: SessionSummary
-  session: SessionView | undefined
+  summary: SteadySummary
   onRename: () => void
   onNewSubSession: () => void
   menu?: { finalFocus: () => boolean; onOpenChangeComplete: (open: boolean) => void }
@@ -564,10 +566,8 @@ export function SessionMoreMenu({
           onKeyDown={(event) => runSessionMenuAccelerator(event, isMac)}
         >
           <PartBoundary>
-            <SessionMenuHeader summary={summary} session={session} />
-            <SessionMenuItems
-              summary={summary}
-              place="more"
+            <MoreMenuContent
+              sessionId={summary.id}
               onRename={onRename}
               onNewSubSession={onNewSubSession}
               onDelete={() => setDeleting(true)}
@@ -587,6 +587,22 @@ export function SessionMoreMenu({
           />
         </PartBoundary>
       )}
+    </>
+  )
+}
+
+/** What the open More menu holds. It follows the session, which the button for it does not. */
+function MoreMenuContent({
+  sessionId,
+  ...items
+}: { sessionId: string } & Omit<ComponentProps<typeof SessionMenuItems>, 'summary' | 'place'>) {
+  const summary = useSessionsStore((s) => s.byId[sessionId])
+  const session = useSessionView(sessionId)
+  if (!summary) return null
+  return (
+    <>
+      <SessionMenuHeader summary={summary} session={session} />
+      <SessionMenuItems summary={summary} place="more" {...items} />
     </>
   )
 }

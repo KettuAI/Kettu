@@ -2,8 +2,6 @@ import { memo } from 'react'
 import { Cancel01Icon, RefreshIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import type { SessionSummary } from '@shared/agent-host'
-import type { SessionView } from '@shared/thread'
 import { RingSpinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import {
@@ -12,6 +10,9 @@ import {
   useRestartOption,
 } from '@renderer/features/sidebar/restart-model'
 import { errorMessage, host } from '@renderer/lib/host'
+import type { SteadySummary } from '@renderer/stores/session-nodes'
+import { useSessionsStore } from '@renderer/stores/sessions'
+import type { SessionHead } from './session-head'
 
 /**
  * One line over the thread: a restart that waits or is under way, or that the extensions changed
@@ -21,8 +22,8 @@ export const RestartBanner = memo(function RestartBanner({
   summary,
   session,
 }: {
-  summary: SessionSummary
-  session: SessionView | undefined
+  summary: SteadySummary
+  session: SessionHead | undefined
 }) {
   const { t } = useTranslation('sidebar')
   const option = useRestartOption(summary)
@@ -33,6 +34,10 @@ export const RestartBanner = memo(function RestartBanner({
     void host('sessions.dismissRestartHint', { sessionId: id }).catch((error: unknown) =>
       toast(errorMessage(error)),
     )
+  const ask = (): void => {
+    const current = useSessionsStore.getState().byId[id]
+    if (current) void askRestart(current)
+  }
   const message = t(state ? `restart.${state}` : 'restart.hint')
   return (
     <div className="ks-project-config-banner px-8 pt-2.5">
@@ -58,7 +63,7 @@ export const RestartBanner = memo(function RestartBanner({
           <button
             type="button"
             className="ks-project-config-banner__action"
-            onClick={() => (state ? cancelRestart(id) : void askRestart(summary))}
+            onClick={() => (state ? cancelRestart(id) : ask())}
           >
             {t(state ? 'restart.cancel' : 'restart.action')}
           </button>

@@ -10,6 +10,7 @@ import { isQuotaLimitLastTurn } from '@shared/at-limit'
 import type { AgentId } from '@shared/thread'
 import type { BotOpenWork } from '@shared/bot-open-work'
 import type { KnownExpiry } from '@shared/prompt-cache'
+import { useClock } from '@renderer/lib/use-now'
 import { hostOfSession, type SessionNode } from '@renderer/stores/sessions'
 
 /** What runs on after a turn: background commands, monitors, workflows, schedules, sub-agents, or unnamed tasks. */
@@ -56,6 +57,20 @@ export interface RowStatus {
   sideOrigin?: SideStatusOrigin
 }
 
+/** When the quota is back whose end stopped the session; null when none did, or none tells. */
+function quotaBackAt({ lastTurn }: SessionSummary): number | null {
+  if (!isQuotaLimitLastTurn(lastTurn)) return null
+  return lastTurn.limit?.resetsAt ?? lastTurn.retryAt ?? null
+}
+
+/** Draws a row again once a quota that its status tells of is back, which only the time says. */
+export function useQuotaBack(node: SessionNode | undefined): void {
+  useClock((now) => {
+    const nodes = node ? [node, ...node.children] : []
+    return nodes.filter(({ summary }) => (quotaBackAt(summary) ?? Infinity) <= now).length
+  })
+}
+
 function limitWaitOf(summary: SessionSummary): NonNullable<RowStatus['limitWait']> | null {
   if (summary.status !== 'ready' && summary.status !== 'closed') return null
   const turn = summary.lastTurn
@@ -66,8 +81,7 @@ function limitWaitOf(summary: SessionSummary): NonNullable<RowStatus['limitWait'
       ? turn.continuesAt
       : null
   // A session that stays stopped is told apart only while its quota is still used up.
-  const resetsAt = turn.limit?.resetsAt ?? turn.retryAt ?? null
-  if (continuesAt === null && resetsAt !== null && resetsAt <= Date.now()) return null
+  if (continuesAt === null && (quotaBackAt(summary) ?? Infinity) <= Date.now()) return null
   return {
     continuesAt,
     ...(turn.continuesBy ? { continuesBy: turn.continuesBy } : {}),
