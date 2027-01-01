@@ -2735,6 +2735,7 @@ export class SessionManager {
 
   /** Rechecks pending Bot work folder questions, or only the given sessions, after their state changed. */
   recheckFolderQuestions(sessionIds?: readonly string[]): readonly string[] {
+    if (this.stopped) return []
     return this.folderQuestions.pruneStale(sessionIds)
   }
   // Lookups.
@@ -44486,8 +44487,7 @@ export class SessionManager {
       if (!isExternalWorktreeRecord(record)) {
         await this.deps.worktrees?.prune(record.projectPath, worktree).catch(() => {})
       }
-      const users = this.worktrees.worktreeUsers(worktree.path)
-      for (const user of users) this.touch(user.id)
+      for (const user of this.worktrees.worktreeUsers(worktree.path)) this.touch(user.id)
     }
   }
 

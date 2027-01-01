@@ -333,8 +333,10 @@ describe('a card about a folder that waits for an answer', () => {
 
     state = 'terminal'
     const terminalReload = makeQuestions()
+    touched.length = 0
     await terminalReload.load(() => false)
     expect(terminalReload.asks('bot-work')).toBeUndefined()
+    expect(touched).toEqual([])
     expect(terminalReload.asks('ordinary')).toBe('here')
     await terminalReload.flush()
 
@@ -416,6 +418,28 @@ describe('a card about a folder that waits for an answer', () => {
     const restarted = await launch({ botWorkRequestState: () => 'unknown' })
     expect(restarted.asks(sessionId)).toEqual([false])
     expect(restarted.sessions.pendingBotWorkFolderQuestionIds()).toEqual([])
+  })
+
+  it('does not recheck or notify after shutdown', async () => {
+    let state: BotWorkRequestState = 'active'
+    const app = await launch({ botWorkRequestState: () => state })
+    const { sessionId } = await app.sessions.createBotWorkSession({
+      projectPath: repo,
+      agentId: 'codex',
+      model: null,
+      prompt: 'Go',
+      title: 'Bot work',
+      level: 'read',
+      bot: { botId: 'bot-shutdown', role: 'work', botName: 'Bot' },
+    })
+    await expect.poll(() => app.sessions.summary(sessionId).status).toBe('ready')
+    state = 'terminal'
+    app.told.length = 0
+
+    app.sessions.shutdown()
+
+    expect(app.sessions.recheckFolderQuestions()).toEqual([])
+    expect(app.told).toEqual([])
   })
 
   it('keeps a fresh card while a finished Bot work session is continued', async () => {

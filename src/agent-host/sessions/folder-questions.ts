@@ -116,22 +116,14 @@ export class FolderQuestions {
   /** Takes up what still waits; `answered` tells one the folder has an answer for by now. */
   async load(answered: (question: FolderQuestion) => boolean): Promise<void> {
     const { sessions } = await this.file.load()
-    const stale: [string, FolderQuestion][] = []
     for (const [id, question] of Object.entries(sessions)) {
       const record = this.host.records.get(id)
       if (!record || record.archivedAt !== undefined) continue
-      if (this.staleBotWork(id, record)) {
-        stale.push([id, question])
-        continue
-      }
       if (workDir(record) !== question.cwd || answered(question)) continue
+      if (this.staleBotWork(id, record)) continue
       this.open.set(id, question)
     }
     if (this.open.size !== Object.keys(sessions).length) this.save()
-    for (const [id, question] of stale) {
-      this.host.settleStaleCard?.(id, question.entryId, { deferTouch: true })
-      this.host.touch(id)
-    }
   }
 
   /** The pending questions of Bot work sessions, to verify against the Bots ledger once loaded. */
@@ -157,11 +149,7 @@ export class FolderQuestions {
   }
 
   ofFolder(folder: string): [string, FolderQuestion][] {
-    const questions: [string, FolderQuestion][] = []
-    for (const [id, question] of this.open) {
-      if (question.folder === folder) questions.push([id, question])
-    }
-    return questions
+    return [...this.open].filter(([, question]) => question.folder === folder)
   }
 
   set(sessionId: string, question: FolderQuestion): void {

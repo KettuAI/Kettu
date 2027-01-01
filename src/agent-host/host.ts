@@ -5439,7 +5439,7 @@ export class AgentHost {
       (level, message) => writeLog(level, 'host', message),
     )
     await startup.measure('external-bots', () => host.externalBots.accounts.load())
-    const step = await startBots(startup, host, host.housekeeping, () => host.stopping !== null)
+    const botsStep = await startBots(startup, host, host.housekeeping, () => host.stopping !== null)
     await startup.measure('dispatcher', () => host.dispatcher.load())
     const reconcileInbox = (): void =>
       reconcileOpenAgentInbox(host.agentInbox, {
@@ -5519,7 +5519,7 @@ export class AgentHost {
     host.syncCliAgents()
     await startup.run('external-mcp', () => host.syncExternalMcp(), { quick: true })
     host.sendServicePorts()
-    const catalogsReady = !step.timedOut && !tasksStep.timedOut
+    const catalogsReady = !botsStep.timedOut && !tasksStep.timedOut
     if (catalogsReady) host.startupLoading = false
     const providerRunsGate = createProviderRunsGate(
       pre.leftoverRuns.length > 0,
@@ -5532,7 +5532,7 @@ export class AgentHost {
     void host.writeConnect()
     host.reminders.start()
     host.externalBots.accounts.listen()
-    if (!step.timedOut) void host.bots.syncChannels()
+    if (!botsStep.timedOut) void host.bots.syncChannels()
     if (!tasksStep.timedOut) {
       host.tasks.startRemote()
       void host.workflowSuggestions.sweep().catch(() => {})
@@ -5541,7 +5541,7 @@ export class AgentHost {
       host.scheduleActivity()
       host.housekeeping.checkIdle()
     } else
-      void Promise.allSettled([step.settled, tasksStep.settled]).then(() => {
+      void Promise.allSettled([botsStep.settled, tasksStep.settled]).then(() => {
         host.startupLoading = false
         host.scheduleActivity()
         host.housekeeping.checkIdle()

@@ -426,7 +426,6 @@ export class ProjectGate {
     const live = this.host.live.get(sessionId)
     if (live && entryId in live.thread.byId) {
       this.settleCard(live, entryId, { decision: 'timeout' }, options)
-      return
     }
   }
 
@@ -450,10 +449,8 @@ export class ProjectGate {
   ): Promise<void> {
     try {
       const record = this.host.recordOf(sessionId)
-      if (!this.host.live.has(sessionId)) {
-        const stored = await this.host.readThread(record, true)
-        if (!stored) return
-      }
+      // With nothing stored a revive would start the agent, only to mark a card nobody sees.
+      if (!this.host.live.has(sessionId) && !(await this.host.readThread(record, true))) return
       const live = await this.host.revive(sessionId)
       if (!(entryId in live.thread.byId)) await this.host.ensureWhole(live)
       this.settleCard(live, entryId, changes)
