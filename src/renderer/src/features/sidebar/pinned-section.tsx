@@ -89,6 +89,7 @@ import { BotRow } from './bot-group'
 import { dissolveBotGroup, renameBotGroup, setBotGroupCollapsed } from './bot-group-actions'
 import { BotsFoldState } from './bot-head'
 import { NO_SECTION_DRAG } from './group-drag'
+import { GroupRow } from './group-row'
 import { GroupSection } from './group-section'
 import { HostHoverContext } from './host-hover-context'
 import { NewBotHostPickerButton } from './new-bot-button'
@@ -99,13 +100,11 @@ import { RenameScope } from './rename-scope'
 import { RowHostName } from './row-host-name'
 import type { RowStatus } from './row-status'
 import { RowEnd, SessionIndicator } from './session-indicator'
-import { SessionRow } from './session-row'
 import { SidebarFold } from './sidebar-fold'
 import { toggleGroup } from './sidebar-group-actions'
 import { MenuWhat } from './sidebar-menu-parts'
 import { SortableGroup, SortableList } from './sortable-list'
 import { useIsGroupTabStop } from './tab-stop-store'
-import { TaskRow } from './task-row'
 import {
   usePinnedSectionModel,
   type PinnedProjectGroupRow,
@@ -438,31 +437,18 @@ export const PinnedSectionBody = memo(function PinnedSectionBody({
         <ul ref={listRef} data-pinned-rows="" className="kettu-pins-block">
           <RenameScope value={PINNED_GROUP}>
             <AnimatePresence initial={false}>
-              {model.rows.map((row) =>
-                row.kind === 'session' ? (
-                  <SessionRow
-                    key={row.id}
-                    node={row.node}
-                    stoppedTasks={row.stoppedTasks}
-                    sortGroupKey={
-                      canSortSess && !hasStatusFilters && model.rows.length > 1
-                        ? PINNED_GROUP
-                        : undefined
-                    }
-                  />
-                ) : row.kind === 'task' ? (
-                  <TaskRow
-                    key={row.id}
-                    task={row.task}
-                    origin={row.origin}
-                    sortGroupKey={
-                      canSortSess && !hasStatusFilters && model.rows.length > 1
-                        ? PINNED_GROUP
-                        : undefined
-                    }
-                  />
-                ) : null,
-              )}
+              {model.rows.map((row) => (
+                <GroupRow
+                  key={row.id}
+                  row={row}
+                  live={model.live}
+                  sortGroupKey={
+                    canSortSess && !hasStatusFilters && model.rows.length > 1
+                      ? PINNED_GROUP
+                      : undefined
+                  }
+                />
+              ))}
             </AnimatePresence>
           </RenameScope>
           <GroupRenameHints scope={PINNED_GROUP} />

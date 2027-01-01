@@ -82,7 +82,7 @@
   "src/renderer/src/features/session/new-session/worktree-menu.tsx": 2150,
   "src/renderer/src/features/session/thread.tsx": 2400,
   "src/renderer/src/features/settings/remote-relay-choice.tsx": 2100,
-  "src/renderer/src/features/sidebar/app-sidebar.tsx": 2650,
+  "src/renderer/src/features/sidebar/app-sidebar.tsx": 2600,
   "src/renderer/src/features/usage/usage.css": 2950,
   "src/renderer/src/stores/bots.ts": 2300,
   "src/renderer/src/stores/files.ts": 3000,

@@ -63,7 +63,13 @@ import { useStepTitleParts } from '@renderer/features/tasks/use-step-title'
 import { TaskCard } from '@renderer/features/tasks/task-card'
 import { badgeInUse } from './row-badges'
 import { RowToolTooltip } from './row-tool-tooltip'
-import { hasSessionIndicator, joinBackground, rowStatus, type RowStatus } from './row-status'
+import {
+  hasSessionIndicator,
+  joinBackground,
+  rowStatus,
+  useQuotaBack,
+  type RowStatus,
+} from './row-status'
 import { opens } from '@renderer/features/theme-components/active'
 import { drawnKey, useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { MenuPress, ThemedControl } from '@renderer/features/theme-components/themed-control'
@@ -258,6 +264,7 @@ export const TaskRow = memo(function TaskRow({
     taskRowStatus(task, sessions, !expanded, view),
     origin && !flat && !expanded ? rowStatus(origin, true) : null,
   )
+  useQuotaBack(origin)
   const { prs, sessionByUrl } = useMemo(() => pullRequestsOf(sessions), [sessions])
   const hasBadges = prs.length > 0
   const activeBadgeOpen = hasBadges && badgeOpen
