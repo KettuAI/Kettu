@@ -137,6 +137,18 @@
       "cannotSelfApprove": "这个请求需要用户本人审批，Bot 不能自行放行。请调用 escalate_work_request 把它转给用户处理。"
     },
     "notFound": "这个会话已经不存在了",
+    "move": {
+      "changed": "这个会话刚刚已被移动，请重试。",
+      "heldOutside": "另一个程序正打开着这个会话，请先在那里关闭再移动。",
+      "notUser": "只有你自己开始的会话才能移到其他项目。",
+      "sideChat": "旁聊跟随它所在的会话，不能单独移动。",
+      "subSession": "子会话留在父会话所在的项目里。",
+      "hasSubSessions": "有子会话的会话需留在原项目里。",
+      "archived": "请先恢复这个会话再移动。",
+      "worktree": "在工作树里的会话留在其仓库所在的项目里。",
+      "pending": "这个会话还有待发送的消息，请先发送或移除再移动。",
+      "noProject": "这个项目不可用。"
+    },
     "subSessionProject": "子会话要和它的父会话在同一个项目里",
     "subSessionNested": "只有顶层会话可以创建子会话",
     "subSessionNotUser": "只有普通用户会话可以创建子会话",

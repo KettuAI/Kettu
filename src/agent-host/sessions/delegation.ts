@@ -29,6 +29,7 @@ import { startedPatch, agentEntryBefore } from '../artifacts/entries'
 import { startModeIn } from '../agent-options'
 import { notFound, HostError, invalidParams } from '../errors'
 import { t } from '../i18n'
+import { busyError } from './notices'
 import { toolAgentStatus } from '../session-tools/status'
 import {
   type StartedScope,
@@ -57,6 +58,8 @@ export interface DelegationHost {
   recordOf(sessionId: string): SessionRecord
   isArchived(record: SessionRecord): boolean
   isTeardownPending(sessionId: string): boolean
+  /** Whether the session is moving to another project, so it cannot take a child now. */
+  isMoving(sessionId: string): boolean
   isProjectArchived(
     record: Pick<SessionRecord, 'projectPath' | 'projectOwner' | 'scratch'>,
   ): boolean
@@ -168,6 +171,7 @@ export class Delegation {
   ): SessionRecord {
     const parent = this.host.recordOf(parentId)
     if (this.host.live.get(parentId)?.prepared) throw notFound(t('session.notFound'))
+    if (this.host.isMoving(parentId)) throw busyError('closed')
     if (parent.parentId !== null || parent.origin === 'subagent') {
       throw new HostError('restricted', t('session.subSessionNested'))
     }

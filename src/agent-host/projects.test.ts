@@ -6,6 +6,7 @@ import {
   realpath,
   rename,
   rm,
+  symlink,
   writeFile,
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -362,6 +363,170 @@ describe('one project for one folder', () => {
       const restoredPin = projects.pinGroup(restoredGroup.id, true, pinnedGroup.pinnedAt)
       expect(restoredPin.pinnedAt).toBe(pinnedGroup.pinnedAt)
     })
+  })
+})
+
+// macOS reaches /tmp through a link, as a user may reach a folder of theirs: one folder, two paths.
+describe.skipIf(process.platform === 'win32')('a folder stored under a link (#2884)', () => {
+  const platform = process.platform === 'darwin' ? 'darwin' : 'linux'
+  let dir: string
+  let state: string
+  let real: string
+  let link: string
+
+  beforeEach(async () => {
+    dir = await realpath(await mkdtemp(path.join(tmpdir(), 'kettu-project-link-')))
+    state = path.join(dir, 'state')
+    real = path.join(dir, 'real')
+    link = path.join(dir, 'link')
+    await mkdir(state)
+    await mkdir(real)
+    await symlink(real, link, 'dir')
+  })
+
+  afterEach(() => rm(dir, { recursive: true, force: true }))
+
+  const record = (folder: string, name: string, more: Partial<ProjectRecord> = {}) =>
+    ({ path: folder, name, addedAt: 1, lastOpenedAt: 1, ...more }) as ProjectRecord
+  const write = (list: ProjectRecord[]) =>
+    writeFile(
+      path.join(state, 'projects.json'),
+      JSON.stringify({ version: 1, projects: list }, null, 4),
+    )
+  const stored = async (): Promise<ProjectRecord[]> =>
+    (JSON.parse(await readFile(path.join(state, 'projects.json'), 'utf8')) as ProjectsFile).projects
+  const open = async (file = projectsFile(dir, () => {})) => {
+    const projects = new Projects({ file, platform, missingCheckTimeoutMs: 200 })
+    await projects.load()
+    return projects
+  }
+
+  it('opens the project stored under the link when its real folder is added, the first time', async () => {
+    await write([record(link, 'Linked')])
+    const projects = await open()
+    const added = await Promise.all([projects.add(real), projects.add(real), projects.add(link)])
+    expect(added.map((project) => project.path)).toEqual([link, link, link])
+    expect(projects.known()).toHaveLength(1)
+    expect(projects.find(real)?.path).toBe(link)
+    expect(projects.spellingOf(real)).toBe(link)
+    expect(projects.list()[0]?.aliases).toEqual([real])
+  })
+
+  it('makes the two records of one folder one, in either order, and keeps what the user named', async () => {
+    await write([record(real, 'Real'), record(link, 'Link')])
+    let projects = await open()
+    await projects.flush()
+    expect(await stored()).toEqual([record(real, 'Real')])
+    expect(projects.mergedSpellings()).toEqual(new Map([[link, real]]))
+    expect(projects.list()[0]?.aliases).toEqual([link])
+
+    await write([record(link, 'Link'), record(real, 'Mine', { customName: true, pinnedAt: 4 })])
+    projects = await open()
+    await projects.flush()
+    expect(await stored()).toEqual([
+      record(link, 'Mine', { customName: true, pinnedAt: 4, lastOpenedAt: 1 }),
+    ])
+    expect(projects.mergedSpellings()).toEqual(new Map([[real, link]]))
+    // Reopened, nothing is left to merge and no second project appears.
+    projects = await open()
+    await projects.add(real)
+    expect(projects.known()).toHaveLength(1)
+  })
+
+  it('stays as it is, yet finds one project, when no copy could be kept; a later start merges', async () => {
+    const both = [record(real, 'Real'), record(link, 'Link')]
+    await write(both)
+    const file = projectsFile(dir, () => {})
+    file.keepCopy = async () => false
+    const projects = await open(file)
+    await projects.flush()
+    expect(await stored()).toEqual(both)
+    expect(projects.mergedSpellings().size).toBe(0)
+    expect(projects.find(link)?.path).toBe(real)
+    expect((await projects.add(link)).path).toBe(real)
+
+    const again = await open()
+    await again.flush()
+    expect(again.known()).toHaveLength(1)
+    expect(again.mergedSpellings()).toEqual(new Map([[link, real]]))
+  })
+
+  it('follows where the link points now, and takes no other folder for it', async () => {
+    const other = path.join(dir, 'other')
+    await mkdir(other)
+    await write([record(link, 'Linked')])
+    await rm(link)
+    await symlink(other, link, 'dir')
+    const projects = await open()
+    expect(projects.find(real)).toBeUndefined()
+    expect(projects.spellingOf(real)).toBeUndefined()
+    expect((await projects.add(other)).path).toBe(link)
+    expect((await projects.add(real)).path).toBe(real)
+    expect(projects.known()).toHaveLength(2)
+  })
+
+  it('takes a link pointed elsewhere while open for the folder it names now', async () => {
+    const other = path.join(dir, 'other')
+    await mkdir(other)
+    await write([record(link, 'Linked')])
+    const projects = await open()
+    await rm(link)
+    await symlink(other, link, 'dir')
+    expect((await projects.add(real)).path).toBe(real)
+    expect((await projects.add(other)).path).toBe(link)
+    expect(projects.known()).toHaveLength(2)
+  })
+
+  it('keeps the spellings merged at load in the file until the sessions follow them', async () => {
+    const file = async (): Promise<ProjectsFile> =>
+      JSON.parse(await readFile(path.join(state, 'projects.json'), 'utf8')) as ProjectsFile
+    await write([record(real, 'Real'), record(link, 'Link')])
+    await (await open()).flush()
+    expect((await file()).mergedSpellings).toEqual({ [link]: real })
+    // A start cut short before the sessions were written has them follow again.
+    const again = await open()
+    expect(again.mergedSpellings()).toEqual(new Map([[link, real]]))
+    again.spellingsFollowed()
+    await again.flush()
+    expect((await file()).mergedSpellings).toBeUndefined()
+    expect((await open()).mergedSpellings().size).toBe(0)
+  })
+
+  it('edits the folders of a project stored under a link, by either spelling', async () => {
+    const extra = path.join(dir, 'extra')
+    await mkdir(extra)
+    await write([record(link, 'Linked')])
+    const projects = await open()
+    await projects.update(projects.findPrimary(link)!, { folders: [link, extra] })
+    expect(projects.known()).toEqual([{ path: link, name: 'Linked', folders: [extra] }])
+    await projects.update(projects.findPrimary(link)!, { folders: [real, extra] })
+    expect(projects.known()).toEqual([{ path: link, name: 'Linked', folders: [extra] }])
+  })
+
+  it('keeps two projects that share a folder, each with it once', async () => {
+    const a = path.join(dir, 'a')
+    const b = path.join(dir, 'b')
+    await mkdir(a)
+    await mkdir(b)
+    await write([record(a, 'A', { folders: [link, real] }), record(b, 'B', { folders: [real] })])
+    const projects = await open()
+    expect(projects.known()).toEqual([
+      { path: a, name: 'A', folders: [link] },
+      { path: b, name: 'B', folders: [real] },
+    ])
+  })
+
+  it('keeps a record whose folder cannot be read in time, and starts anyway', async () => {
+    const file = memoryFile({ version: 1, projects: [record(link, 'Slow'), record(real, 'Real')] })
+    const projects = new Projects({
+      file,
+      platform,
+      missingCheckTimeoutMs: 20,
+      isDirectory: async () => true,
+      realpath: (value) => (value === link ? new Promise<string>(() => {}) : realpath(value)),
+    })
+    await projects.load()
+    expect(projects.known().map((project) => project.path)).toEqual([link, real])
   })
 })
 

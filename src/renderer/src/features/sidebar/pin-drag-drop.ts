@@ -49,7 +49,7 @@ export const usePinDragStore = create<PinDragStore>()(() => ({
   overOwnProjectKey: null,
 }))
 
-function pointInRect(point: { x: number; y: number }, rect: DOMRect, pad = 4): boolean {
+export function pointInRect(point: { x: number; y: number }, rect: DOMRect, pad = 4): boolean {
   return (
     point.x >= rect.left - pad &&
     point.x <= rect.right + pad &&
@@ -186,6 +186,14 @@ export function updatePinDragPointer(point: { x: number; y: number }): void {
 
   if (overPinnedZone !== prevPinned || overOwnProjectKey !== prevOwn) {
     usePinDragStore.setState({ overPinnedZone, overOwnProjectKey })
+  }
+}
+
+/** Takes the highlight off the Pinned zone and the own project row, when another drop wins. */
+export function clearPinDragHover(): void {
+  const { overPinnedZone, overOwnProjectKey } = usePinDragStore.getState()
+  if (overPinnedZone || overOwnProjectKey !== null) {
+    usePinDragStore.setState({ overPinnedZone: false, overOwnProjectKey: null })
   }
 }
 

@@ -59,6 +59,7 @@ export type SessionMenuItem =
   | 'exportConversation'
   | 'showInParent'
   | 'showInProject'
+  | 'moveToProject'
   | 'moveToBotPrivate'
   | 'removeWorktree'
   | 'leave'
@@ -166,6 +167,8 @@ export interface SessionMenuContext {
   scripts?: boolean
   /** Its computer keeps reminders. */
   remind?: boolean
+  /** The menu offers Move to project, enabled or with the reason it cannot move now. */
+  move?: boolean
   /** A window of its own: it can move to one, has one, or this is it. Left out where none is. */
   ownWindow?: 'none' | 'open' | 'this'
 }
@@ -205,12 +208,14 @@ export function sessionMenuGroups(
     restart = false,
     scripts = false,
     remind = false,
+    move = false,
     ownWindow,
   }: SessionMenuContext,
 ): SessionMenuItem[][] {
   const running = isRunning(summary)
   const restartItem: SessionMenuItem[] = restart ? ['restart'] : []
   const remindItem: SessionMenuItem[] = remind ? ['remindMenu'] : []
+  const moveItem: SessionMenuItem[] = move ? ['moveToProject'] : []
   const windowItems: SessionMenuItem[] =
     ownWindow === 'none'
       ? ['openInWindow']
@@ -334,6 +339,7 @@ export function sessionMenuGroups(
         ...windowItems,
         ...((summary.prs?.length ?? (summary.pr ? 1 : 0)) > 0 ? (['pullRequest'] as const) : []),
         'showInFolder',
+        ...moveItem,
       ],
       [
         ...(topLevel && canFork ? (['fork'] as const) : []),
@@ -369,6 +375,7 @@ export function sessionMenuGroups(
           [
             'openInEditor',
             'showInFolder',
+            ...moveItem,
             'openTerminal',
             ...(scripts ? (['projectScripts'] as const) : []),
             'closeTerminals',
@@ -397,6 +404,7 @@ export function sessionMenuGroups(
             'copyResume',
             'copySessionId',
             'showInFolder',
+            ...moveItem,
             'exportConversation',
             ...restartItem,
           ],

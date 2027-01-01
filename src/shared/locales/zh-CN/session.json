@@ -1917,6 +1917,8 @@
     "omittedShort_other": "省掉了 {{count}} 轮",
     "whole": "带过去的内容。",
     "summarize": "已要求它先总结前面的对话再接着做",
+    "moved": "已移动到 {{project}}",
+    "movedCarried_other": "已移动到 {{project}} · 带上前面 {{count}} 轮",
     "atLimit": {
       "headline": "{{agent}}接着跑",
       "why": {

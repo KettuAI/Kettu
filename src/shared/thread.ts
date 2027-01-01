@@ -1585,6 +1585,11 @@ export interface TakeoverEntry {
   provider?: string | null
   /** Structured details for an automatic quota-limit takeover. */
   atLimit?: AtLimitTakeoverDetails
+  /**
+   * The session moved to another project: its agent starts again in that folder. `project` is the
+   * project's name then, null for No project.
+   */
+  movedTo?: { project: string | null }
   after: string | null
 }
 
@@ -4585,6 +4590,9 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.roleTitle === undefined || typeof value.roleTitle === 'string') &&
         (value.clearedRoleTitle === undefined || typeof value.clearedRoleTitle === 'string') &&
         (value.atLimit === undefined || isAtLimitTakeoverDetails(value.atLimit)) &&
+        (value.movedTo === undefined ||
+          (isRecord(value.movedTo) &&
+            (value.movedTo.project === null || typeof value.movedTo.project === 'string'))) &&
         (value.after === null || typeof value.after === 'string')
       )
     case 'git':

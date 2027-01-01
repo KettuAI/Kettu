@@ -137,6 +137,18 @@
       "cannotSelfApprove": "This request requires the user's approval and cannot be approved by the Bot. Call escalate_work_request to show it to the user."
     },
     "notFound": "This session no longer exists",
+    "move": {
+      "changed": "This session moved meanwhile. Try again.",
+      "heldOutside": "Another program has this session open. Close it there before moving the session.",
+      "notUser": "Only a session you started yourself can move to another project.",
+      "sideChat": "A side chat stays with its session.",
+      "subSession": "A sub-session stays in the project of its parent.",
+      "hasSubSessions": "A session with sub-sessions stays in its project.",
+      "archived": "Restore the session before moving it.",
+      "worktree": "A session in a worktree stays in the project of its repository.",
+      "pending": "Messages wait to go in this session. Send or remove them before moving it.",
+      "noProject": "That project is not available."
+    },
     "subSessionProject": "A sub-session belongs to the project of its parent",
     "subSessionNested": "Only a top-level session can have sub-sessions",
     "subSessionNotUser": "Only a user session can have sub-sessions",
