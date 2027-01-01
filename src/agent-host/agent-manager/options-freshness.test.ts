@@ -65,6 +65,7 @@ async function setupHarness(options: {
     models: ['m-1', 'm-2'] as string[],
     empty: false,
     fail: null as null | 'auth_required' | 'network',
+    onSessionNew: null as null | (() => Promise<void> | void),
     authStatus: null as
       | null
       | (() =>
@@ -81,6 +82,7 @@ async function setupHarness(options: {
     launches: 0,
     stops: 0,
     opened: 0,
+    deleted: 0,
     liveSessions: 0,
     activeSessions: 0,
     busySessions: 0,
@@ -138,7 +140,8 @@ async function setupHarness(options: {
         authMethods: [],
       }))
       .onRequest(methods.agent.logout, () => ({}))
-      .onRequest(methods.agent.session.new, () => {
+      .onRequest(methods.agent.session.new, async () => {
+        if (vendor.onSessionNew) await vendor.onSessionNew()
         if (vendor.fail === 'auth_required') throw RequestError.authRequired()
         if (vendor.fail === 'network') throw new RequestError(-32603, 'fetch failed')
         counts.opened++
@@ -147,7 +150,10 @@ async function setupHarness(options: {
           configOptions: vendor.empty ? [] : [acpModelOption(vendor.models)],
         }
       })
-      .onRequest(methods.agent.session.delete, () => ({}))
+      .onRequest(methods.agent.session.delete, () => {
+        counts.deleted++
+        return {}
+      })
       .onRequest(methods.agent.session.close, () => ({}))
     if (options.enableAuthStatus) {
       base.onRequest(methods.agent.auth.status, async () =>
@@ -1174,6 +1180,72 @@ describe('generic options freshness path', () => {
       } finally {
         internal.guardAuthFlip = origGuard
       }
+
+      // 6. CodeRabbit 5117369749: A hidden-options probe launched on runtime A whose `session/new`
+      //    already answered and finishes finalization AFTER runtime A is replaced by runtime B
+      //    (whose key is valid) must be discarded instead of calling `optionsSeen` with A's
+      //    obsolete models, while still cleaning up A's hidden session in `finally`.
+      h.vendor.fail = null
+      h.extraEnv.FACTORY_API_KEY = 'fk-runtime-a'
+      h.counts.liveSessions = 0
+      await h.agents.agentEnvChanged('droid')
+      const runtimeA = await h.agents.ensureReady('droid')
+      let releaseRuntimeAFinalize!: () => void
+      const runtimeAFinalizeGate = new Promise<void>((resolve) => {
+        releaseRuntimeAFinalize = resolve
+      })
+      let removedStaleSessionId: string | null = null
+      const staleRuntimeA = {
+        ...runtimeA,
+        connection: {
+          ...runtimeA.connection,
+          newSession: async () => {
+            await runtimeAFinalizeGate
+            return {
+              sessionId: 's-stale-a',
+              config: [
+                {
+                  id: 'model',
+                  name: 'Model',
+                  category: 'model' as const,
+                  type: 'select' as const,
+                  value: 'a-only-stale-model',
+                  choices: [{ value: 'a-only-stale-model', name: 'A Stale' }],
+                },
+              ],
+            }
+          },
+          removeHidden: async (sessionId: string) => {
+            removedStaleSessionId = sessionId
+          },
+        },
+      }
+      const hiddenProbeA = (
+        h.agents as unknown as {
+          readInHiddenSession: (
+            s: unknown,
+            r: unknown,
+            log: (msg: string) => void,
+            folder: string | undefined,
+          ) => Promise<unknown>
+        }
+      ).readInHiddenSession(slot, staleRuntimeA, () => {}, undefined)
+
+      // Replace runtime A with runtime B under a fresh key B while A's setup is finalizing.
+      h.extraEnv.FACTORY_API_KEY = 'fk-runtime-b'
+      h.vendor.models = ['b-fresh-model']
+      await h.agents.agentEnvChanged('droid')
+      const runtimeB = await h.agents.ensureReady('droid')
+      expect(runtimeB).not.toBe(runtimeA)
+      expect(await h.agents.refreshOptions('droid')).toBe('read')
+      expect(h.models()).toEqual(['b-fresh-model', 'custom:fallback-safe'])
+
+      // Release obsolete setup from runtime A: must return null, keep B's catalog, and clean up.
+      releaseRuntimeAFinalize()
+      const staleResult = await hiddenProbeA
+      expect(staleResult).toBeNull()
+      expect(h.models()).toEqual(['b-fresh-model', 'custom:fallback-safe'])
+      expect(removedStaleSessionId).toBe('s-stale-a')
     } finally {
       h.counts.liveSessions = 0
       delete h.extraEnv.FACTORY_API_KEY

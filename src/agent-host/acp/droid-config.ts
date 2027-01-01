@@ -138,14 +138,14 @@ export interface DroidConnectionOptions {
   droidConfigOptions?: () => DroidConfigLocateOptions
   /** Latest parsed `.factory/settings.json` snapshot cached on the slot for synchronous filtering. */
   droidSettings?: () => ParsedDroidSettings | null
-  /** Monotonic settings generation on the slot so superseded opening reads are rejected. */
-  droidSettingsGeneration?: () => number
-  /** Updates the slot's cached `.factory/settings.json` snapshot after a fresh session-open read. */
+  /** Allocates an ordered read ticket on the slot before reading `.factory/settings.json`. */
+  beginDroidSettingsRead?: () => number
+  /** Updates the slot's cached `.factory/settings.json` snapshot; returns `false` when rejected as stale. */
   noteDroidSettings?: (
     settings: ParsedDroidSettings,
     fingerprint?: string,
-    options?: { error?: boolean; expectedGeneration?: number },
-  ) => void
+    options?: { error?: boolean; token?: number },
+  ) => boolean | void
   /** Subscribes a live connection to `.factory/settings.json` or plan-state changes on the slot. */
   registerDroidReconciler?: (reconcile: () => Promise<void>) => () => void
 }
@@ -1314,6 +1314,7 @@ export class DroidSessionConfig {
   private readonly promptEndTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly targetReconcileTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private unregisterReconciler: (() => void) | null = null
+  private disposed = false
   private reconcileGeneration = 0
   private reconcileQueued = false
   private reconcileRun: Promise<void> | null = null
@@ -1329,7 +1330,7 @@ export class DroidSessionConfig {
   }
 
   private ensureReconcilerRegistered(): void {
-    if (this.unregisterReconciler) return
+    if (this.disposed || this.unregisterReconciler) return
     const register = this.getHooks().registerDroidReconciler
     if (!register) return
     this.unregisterReconciler = register(() => this.reconcileOpenSessions())
@@ -1370,6 +1371,7 @@ export class DroidSessionConfig {
   }
 
   private scheduleTargetReconcile(sessionId: string): void {
+    if (this.disposed) return
     const tracked = this.liveSessions.get(sessionId)
     if (!tracked?.needsTargetReconcile || this.targetReconcileTimers.has(sessionId)) return
     const attempt = tracked.targetReconcileAttempts ?? 0
@@ -1408,6 +1410,7 @@ export class DroidSessionConfig {
   }
 
   onTargetRegistered(sessionId: string): void {
+    if (this.disposed) return
     const tracked = this.liveSessions.get(sessionId)
     if (!tracked?.needsTargetReconcile) return
     tracked.targetReconcileAttempts = 0
@@ -1420,6 +1423,7 @@ export class DroidSessionConfig {
   }
 
   private schedulePromptEndReconcile(sessionId: string): void {
+    if (this.disposed) return
     const tracked = this.liveSessions.get(sessionId)
     if (!tracked?.deferredSwitchPending || this.promptEndTimers.has(sessionId)) return
     const attempt = tracked.promptEndAttempts ?? 0
@@ -1441,6 +1445,7 @@ export class DroidSessionConfig {
   }
 
   onPromptEnd(sessionId: string): void {
+    if (this.disposed) return
     const tracked = this.liveSessions.get(sessionId)
     if (!tracked?.deferredSwitchPending) return
     const prev = this.promptEndTimers.get(sessionId)
@@ -1453,6 +1458,7 @@ export class DroidSessionConfig {
   }
 
   clear(): void {
+    this.disposed = true
     for (const timer of this.promptEndTimers.values()) clearTimeout(timer)
     this.promptEndTimers.clear()
     for (const timer of this.targetReconcileTimers.values()) clearTimeout(timer)
@@ -1590,6 +1596,7 @@ export class DroidSessionConfig {
   }
 
   reconcileOpenSessions(): Promise<void> {
+    if (this.disposed) return Promise.resolve()
     this.reconcileGeneration++
     this.reconcileQueued = true
     this.reconcileRun ??= this.drainReconcileQueue().finally(() => {
@@ -1729,6 +1736,7 @@ export class DroidSessionConfig {
     getTarget?: () => SessionTarget | undefined,
     isBusy?: () => boolean,
   ): Promise<ConfigOption[]> {
+    if (this.disposed) return config
     this.noteSessionOptions(sessionId, options)
     if (options.providerLaunch) return config
 
@@ -1741,32 +1749,36 @@ export class DroidSessionConfig {
     if (tracked) this.liveSessions.set(sessionId, tracked)
 
     const hooks = this.getHooks()
-    const settingsGen = hooks.droidSettingsGeneration?.()
+    const readToken = hooks.beginDroidSettingsRead?.()
     const locate = hooks.droidConfigOptions?.() ?? {
       env: hooks.env,
       home: hooks.home,
       platform: hooks.platform,
     }
     const read = await readDroidSettings(locate)
-    const superseded =
-      this.reconcileGeneration !== openGen ||
-      (settingsGen !== undefined && hooks.droidSettingsGeneration?.() !== settingsGen)
+    if (this.disposed) return config
+    const supersededByReconcile = this.reconcileGeneration !== openGen
     let settings: ParsedDroidSettings
-    if (superseded) {
+    if (supersededByReconcile) {
       settings = hooks.droidSettings?.() ?? this.activeSettings() ?? read.settings
     } else {
-      settings = read.error ? (this.activeSettings() ?? read.settings) : read.settings
-      if (!read.error) {
-        this.cachedSettings = read.settings
+      const candidate = read.error ? (this.activeSettings() ?? read.settings) : read.settings
+      const accepted =
+        hooks.noteDroidSettings?.(candidate, read.fingerprint, {
+          ...(read.error ? { error: true } : {}),
+          ...(readToken !== undefined ? { token: readToken } : {}),
+        }) !== false
+      if (accepted) {
+        settings = candidate
+        if (!read.error) this.cachedSettings = read.settings
+      } else {
+        settings = hooks.droidSettings?.() ?? this.activeSettings() ?? candidate
       }
-      hooks.noteDroidSettings?.(settings, read.fingerprint, {
-        ...(read.error ? { error: true } : {}),
-        ...(settingsGen !== undefined ? { expectedGeneration: settingsGen } : {}),
-      })
     }
     this.rememberKnownCustomModels(settings)
 
     const markIfChangedDuringOpen = (res: ConfigOption[]): ConfigOption[] => {
+      if (this.disposed) return res
       if (tracked && this.reconcileGeneration !== openGen) {
         tracked.needsTargetReconcile = true
         tracked.targetReconcileAttempts = 0

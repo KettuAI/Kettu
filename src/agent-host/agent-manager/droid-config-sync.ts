@@ -354,23 +354,23 @@ export function droidConnectionHooks(
     hasDroidPlan: () => droidPlanFlag(host, slot),
     droidConfigOptions: () => droidConfigOptions(host, slot),
     droidSettings: () => slot.droidParsedSettings,
-    droidSettingsGeneration: () => slot.droidSettingsSeq,
+    beginDroidSettingsRead: () => ++slot.droidSettingsSeq,
     noteDroidSettings: (settings, fingerprint, options) => {
-      if (
-        options?.expectedGeneration !== undefined &&
-        slot.droidSettingsSeq !== options.expectedGeneration
-      ) {
-        return
+      const token = options?.token
+      if (token !== undefined) {
+        if (token < slot.droidSettingsCommittedSeq) return false
+        slot.droidSettingsCommittedSeq = token
       }
       if (options?.error) {
         if (fingerprint !== undefined) {
           slot.droidObservedSettingsFp = formatObservedSettingsFp(fingerprint, true)
         }
-        return
+        return true
       }
       slot.droidParsedSettings = settings
       slot.droidCustomModelsCount = settings.customModels.length
       if (fingerprint !== undefined) slot.droidObservedSettingsFp = fingerprint
+      return true
     },
     registerDroidReconciler: (reconcile) => {
       slot.droidReconcilers.add(reconcile)
@@ -782,13 +782,21 @@ async function runImportDroidCustomModelsSerial(
   log: (message: string) => void,
 ): Promise<ConfigOption[] | null> {
   if (!isDroidAvailable(slot)) return null
-  const read = await readDroidSettings(droidConfigOptions(host, slot))
+  let readToken = ++slot.droidSettingsSeq
+  let read = await readDroidSettings(droidConfigOptions(host, slot))
   if (read.error) return null
-  slot.droidSettingsSeq++
-  slot.droidParsedSettings = read.settings
-  slot.droidAppliedSettingsJson = JSON.stringify(read.settings)
-  slot.droidObservedSettingsFp = read.fingerprint
-  slot.droidCustomModelsCount = read.settings.customModels.length
+  if (readToken < slot.droidSettingsCommittedSeq) {
+    readToken = ++slot.droidSettingsSeq
+    read = await readDroidSettings(droidConfigOptions(host, slot))
+    if (read.error) return null
+  }
+  if (readToken >= slot.droidSettingsCommittedSeq) {
+    slot.droidSettingsCommittedSeq = readToken
+    slot.droidParsedSettings = read.settings
+    slot.droidAppliedSettingsJson = JSON.stringify(read.settings)
+    slot.droidObservedSettingsFp = read.fingerprint
+    slot.droidCustomModelsCount = read.settings.customModels.length
+  }
   const planState = droidPlanState(host, slot)
   if (planState !== 'no-plan' || read.settings.customModels.length === 0) {
     if (planState === 'no-plan' && read.path && read.settings.customModels.length === 0) {
@@ -868,9 +876,17 @@ async function runSyncDroidLocalConfigSerial(
     return { hasCustomModels: false, changed: false }
   }
 
-  const read = await readDroidSettings(droidConfigOptions(host, slot))
+  let readToken = ++slot.droidSettingsSeq
+  let read = await readDroidSettings(droidConfigOptions(host, slot))
   if (read.error) {
     return { hasCustomModels: slot.droidCustomModelsCount > 0, changed: false }
+  }
+  if (readToken < slot.droidSettingsCommittedSeq) {
+    readToken = ++slot.droidSettingsSeq
+    read = await readDroidSettings(droidConfigOptions(host, slot))
+    if (read.error) {
+      return { hasCustomModels: slot.droidCustomModelsCount > 0, changed: false }
+    }
   }
   const prevSettingsJson = slot.droidAppliedSettingsJson
   const nextSettingsJson = JSON.stringify(read.settings)
@@ -883,11 +899,13 @@ async function runSyncDroidLocalConfigSerial(
       : (parsedPrevLiveFp?.customIds ?? null)
   const prevCount = slot.droidCustomModelsCount
   const nextCount = read.settings.customModels.length
-  slot.droidSettingsSeq++
-  slot.droidObservedSettingsFp = read.fingerprint
-  slot.droidParsedSettings = read.settings
-  slot.droidAppliedSettingsJson = nextSettingsJson
-  slot.droidCustomModelsCount = nextCount
+  if (readToken >= slot.droidSettingsCommittedSeq) {
+    slot.droidSettingsCommittedSeq = readToken
+    slot.droidObservedSettingsFp = read.fingerprint
+    slot.droidParsedSettings = read.settings
+    slot.droidAppliedSettingsJson = nextSettingsJson
+    slot.droidCustomModelsCount = nextCount
+  }
   const parsedChanged = prevSettingsJson !== null && nextSettingsJson !== prevSettingsJson
   const planState = droidPlanState(host, slot)
   const settingsChanged = prevFp !== null && !droidFpMatchesSettings(prevFp, read.fingerprint)
@@ -1141,7 +1159,10 @@ export async function probeDroidRuntimeOptions(
         if (options?.strict) throw new HostError('agent_error', error.message)
         return null
       }
-      if (noteDroidRuntimeAuthState(host, slot, 'unauthenticated') === 'stale') {
+      if (
+        slot.runtime !== runtime ||
+        noteDroidRuntimeAuthState(host, slot, 'unauthenticated') === 'stale'
+      ) {
         return null
       }
       const fallback = await importDroidCustomModels(host, slot, log)
@@ -1152,7 +1173,7 @@ export async function probeDroidRuntimeOptions(
     host.noteNetworkError?.(slot.id, error)
     throw error
   }
-  if (isDroidRuntimeKeyStale(host, slot)) return null
+  if (slot.runtime !== runtime || isDroidRuntimeKeyStale(host, slot)) return null
   if (!config) {
     if (options?.strict) {
       throw new HostError(
@@ -1354,6 +1375,9 @@ export function createDroidLimitsFacade<
     hasPlan: (slot: Slot): boolean => hasDroidPlan(slot),
     hasFactoryKey: (slot: Slot): boolean => hasDroidFactoryEnvKey(getHost(), slot),
     isRuntimeKeyStale: (slot: Slot): boolean => isDroidRuntimeKeyStale(getHost(), slot),
+    isStaleRuntime: (slot: Slot, runtime: AgentRuntime): boolean =>
+      slot.def.id === 'droid' &&
+      (slot.runtime !== runtime || isDroidRuntimeKeyStale(getHost(), slot)),
     noteRuntimeStarted: (slot: Slot, env: Env) => noteDroidRuntimeStarted(getHost(), slot, env),
     resetCredentials: (slot: Slot, options?: { logout?: boolean }) =>
       resetDroidCredentials(getHost(), slot, options),

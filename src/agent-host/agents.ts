@@ -6789,7 +6789,7 @@ export class AgentManager {
         const emptyDevinModels = slot.def.id === 'devin' && !hasModelOption(setup.config)
 
         try {
-          if (this.usageLimits.droid.isRuntimeKeyStale(slot)) return null
+          if (this.usageLimits.droid.isStaleRuntime(slot, runtime)) return null
           if (
             isKiro &&
             (isKiroCollapsedModelList(cachedConfig, effectiveConfig) ||

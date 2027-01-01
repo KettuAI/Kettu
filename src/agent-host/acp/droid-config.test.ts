@@ -1540,6 +1540,129 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
     expect((await inspectDroidConfig(host, eioSlot)).stale).toBe(false)
     eioSessionCfg.clear()
 
+    // Case L (CodeRabbit 5117369741): `DroidSessionConfig.clear()` is terminal -- if the
+    // connection closes before `onSessionOpened` runs (or mid-`readDroidSettings`), no reconciler
+    // callback is registered on the slot and no session is retained.
+    const disposedSlot = makeSlot(true)
+    const disposedConnHooks = droidConnectionHooks(host, disposedSlot)
+    const disposedCfg = new DroidSessionConfig(() => ({
+      ...disposedConnHooks,
+      home: root,
+      env: { [HOST_HOME_VAR]: root },
+      platform: HOST_PLATFORM,
+      log: () => {},
+    }))
+    disposedCfg.clear()
+    await disposedCfg.onSessionOpened(
+      's-after-close',
+      cachedConfig,
+      {},
+      async (_opt, _val, cur) => cur ?? [],
+    )
+    expect(disposedSlot.droidReconcilers.size).toBe(0)
+
+    // Case M (CodeRabbit 5117369744): Two overlapping `onSessionOpened` reads are totally ordered
+    // via `beginDroidSettingsRead` tickets so an older slower opening read A cannot overwrite a
+    // newer opening read B's committed `slot.droidParsedSettings` or `slot.droidObservedSettingsFp`.
+    const overlapSlot = makeSlot(true)
+    overlapSlot.account = { kind: 'account', label: 'Factory Pro', email: 'pro@example.com' }
+    await writeFile(settingsFile, settingsAJson, 'utf8')
+    const fpSnapA = (
+      await droidSettingsState({
+        env: { [HOST_HOME_VAR]: root },
+        home: root,
+        platform: HOST_PLATFORM,
+      })
+    ).fingerprint
+    let releaseOpenA!: (val: string) => void
+    const openAGate = new Promise<string>((resolve) => {
+      releaseOpenA = resolve
+    })
+    let openAStarted!: () => void
+    const openAStartedP = new Promise<void>((resolve) => {
+      openAStarted = resolve
+    })
+    let overlapReadCount = 0
+    const overlapConnHooks = droidConnectionHooks(host, overlapSlot)
+    const overlapCfg = new DroidSessionConfig(() => ({
+      ...overlapConnHooks,
+      home: root,
+      env: { [HOST_HOME_VAR]: root },
+      platform: HOST_PLATFORM,
+      droidConfigOptions: () => ({
+        home: root,
+        env: { [HOST_HOME_VAR]: root },
+        platform: HOST_PLATFORM,
+        fs: {
+          readFile: (async () => {
+            overlapReadCount++
+            if (overlapReadCount === 1) {
+              openAStarted()
+              return await openAGate
+            }
+            return settingsBJson
+          }) as unknown as NonNullable<
+            import('./droid-config').DroidConfigLocateOptions['fs']
+          >['readFile'],
+        },
+      }),
+      log: () => {},
+    }))
+    const baseOpenConfig: ConfigOption[] = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'claude-opus-4-6',
+        choices: [{ value: 'claude-opus-4-6', name: 'Claude Opus 4.6' }],
+      },
+    ]
+    const openAPromise = overlapCfg.onSessionOpened(
+      's-overlap-a',
+      baseOpenConfig,
+      {},
+      async (_opt, _val, cur) => cur ?? [],
+    )
+    await openAStartedP
+    // Write B on disk and open B (ticket 2), which completes and commits B while A (ticket 1) waits.
+    await writeFile(settingsFile, settingsBJson, 'utf8')
+    const fpSnapB = (
+      await droidSettingsState({
+        env: { [HOST_HOME_VAR]: root },
+        home: root,
+        platform: HOST_PLATFORM,
+      })
+    ).fingerprint
+    expect(fpSnapB).not.toBe(fpSnapA)
+    const openedB = await overlapCfg.onSessionOpened(
+      's-overlap-b',
+      baseOpenConfig,
+      {},
+      async (_opt, _val, cur) => cur ?? [],
+    )
+    expect(openedB.find((o) => o.category === 'model')?.choices?.map((c) => c.value)).toEqual([
+      'claude-opus-4-6',
+      'custom:snap-b-new',
+    ])
+    expect(overlapSlot.droidParsedSettings?.customModels.map((m) => m.id)).toEqual([
+      'custom:snap-b-new',
+    ])
+    expect(overlapSlot.droidObservedSettingsFp).toBe(fpSnapB)
+
+    // Now release the older opening read A; it must be rejected and return B's choices.
+    releaseOpenA(settingsAJson)
+    const openedA = await openAPromise
+    expect(overlapSlot.droidParsedSettings?.customModels.map((m) => m.id)).toEqual([
+      'custom:snap-b-new',
+    ])
+    expect(overlapSlot.droidObservedSettingsFp).toBe(fpSnapB)
+    expect(openedA.find((o) => o.category === 'model')?.choices?.map((c) => c.value)).toEqual([
+      'claude-opus-4-6',
+      'custom:snap-b-new',
+    ])
+    overlapCfg.clear()
+
     // Case F (Suggestion): Signed-out slot with no custom models reports `stale: false`.
     await writeFile(settingsFile, JSON.stringify({ customModels: [] }), 'utf8')
     const signedOutEmpty = makeSlot(true)

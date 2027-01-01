@@ -502,8 +502,10 @@ export class Slot {
   droidLastFactoryKeyToken = ''
   /** Monotonic counter bumped when `syncDroidLocalConfig` installs a cached catalog so older queued observations are discarded. */
   droidCatalogSeq = 0
-  /** Monotonic counter bumped when settings sync commits a fresh parsed snapshot so superseded opening reads never overwrite it. */
+  /** Monotonic ticket counter allocated before every Droid settings read to order snapshot writes. */
   droidSettingsSeq = 0
+  /** Highest `droidSettingsSeq` ticket committed to `slot` so older overlapping reads are discarded. */
+  droidSettingsCommittedSeq = 0
   /** Monotonic counter bumped on runtime Droid auth transitions so queued usage updates never override newer auth events. */
   droidAuthEpoch = 0
   /** Live ACP connection callbacks notified when `.factory/settings.json` or plan status changes. */
