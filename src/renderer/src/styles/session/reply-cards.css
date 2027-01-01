@@ -1049,8 +1049,18 @@
   gap: calc(4 * var(--rc-px)) calc(11 * var(--rc-px));
   margin-top: 0;
 }
+/* Counts say something else once cut: without room beside the title they go under it. */
+.rc-head:has(> .rc-head-aside > .rc-sum) {
+  flex-wrap: wrap;
+  row-gap: calc(2 * var(--rc-px));
+}
+.rc-head:has(> .rc-head-aside > .rc-sum) > h4 {
+  flex-basis: 40%;
+}
+.rc-head-aside:has(> .rc-sum) {
+  max-width: 100%;
+}
 .rc-head-aside > .rc-sum {
-  flex-wrap: nowrap;
   margin: 0;
 }
 .rc-sum > [data-state='bad'] > b {
