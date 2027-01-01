@@ -62,6 +62,7 @@ import { useHostName } from '@renderer/stores/window-host'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { InboxIdentityMark } from './inbox-mark'
 import { useInboxUiStore } from './inbox-store'
+import { ignoreRepeatClick } from './repeat-click'
 import { sendInboxNote } from './send-note'
 import {
   clearOptimisticRequest,
@@ -318,7 +319,7 @@ export function RequestCard({
   if (!current && !lastAnswered) return null
 
   const undoStrip = lastAnswered ? (
-    <div className="k-ib-last" role="status">
+    <div className="k-ib-last" role="status" onClickCapture={ignoreRepeatClick}>
       <span className="k-ib-last__icon" aria-hidden="true">
         <Icon icon={Tick02Icon} size={14} stroke={2.2} />
       </span>
@@ -506,14 +507,16 @@ export function RequestCardBody({
   }
 
   return (
-    <EntryRequestBody
-      item={item}
-      ts={ts}
-      onAnswered={onAnswered}
-      onAnswerFailed={onAnswerFailed}
-      onEnlargeDecision={onEnlargeDecision}
-      onClose={onClose}
-    />
+    <div className="contents" onClickCapture={ignoreRepeatClick}>
+      <EntryRequestBody
+        item={item}
+        ts={ts}
+        onAnswered={onAnswered}
+        onAnswerFailed={onAnswerFailed}
+        onEnlargeDecision={onEnlargeDecision}
+        onClose={onClose}
+      />
+    </div>
   )
 }
 
