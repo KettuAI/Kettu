@@ -35,6 +35,7 @@ import {
 import { routineHost, routineKey } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
+import { useLaunchLists } from '@renderer/stores/launch-lists'
 import { isProjectArchived, type useProjectsStore } from '@renderer/stores/projects'
 import { useRemindersStore } from '@renderer/stores/reminders'
 import { useRoutinesStore } from '@renderer/stores/routines'
@@ -599,6 +600,7 @@ function subscribeWaiting(listener: () => void): () => void {
       useInboxUiStore.subscribe(notify),
       useRoutinesStore.subscribe(notify),
       useInboxRequestsStore.subscribe(notify),
+      useLaunchLists.subscribe(notify),
     ]
   }
   return () => {
@@ -609,12 +611,15 @@ function subscribeWaiting(listener: () => void): () => void {
   }
 }
 
-const waitingEntries = () => readWaiting(true)
-const waitingCount = () => readWaiting(false).length
+const NOTHING_WAITING: readonly OverviewWaitingEntry[] = []
+const reading = () => useLaunchLists.getState().reading
+
+const waitingEntries = () => (reading() ? NOTHING_WAITING : readWaiting(true))
+const waitingCount = () => (reading() ? 0 : readWaiting(false).length)
 
 /**
  * Shared deduplicated waiting targets list matching `useOverviewNavBadge().waiting` and
- * `useOverviewModel().waitingItems` 1:1.
+ * `useOverviewModel().waitingItems` 1:1. Empty while a launch still reads what may wait.
  */
 export function useOverviewWaitingTargets(): readonly OverviewWaitingEntry[] {
   return useSyncExternalStore(subscribeWaiting, waitingEntries, waitingEntries)
@@ -634,6 +639,8 @@ export function useOverviewNavBadge(): {
   const unreadCompleted = useUnreadCompleted()
   const inbox = useInboxBadge()
   const waiting = useSyncExternalStore(subscribeWaiting, waitingCount, waitingCount)
+  const readingInbox = useLaunchLists((s) => s.readingInbox)
+  if (readingInbox) return { waiting, unread: 0, inboxWaiting: 0, inboxUnread: 0 }
   const unread = inbox.unread + unreadCompleted
   return {
     waiting,

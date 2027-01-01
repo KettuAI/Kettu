@@ -11,6 +11,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { lazyPart, useReadyValue, type LazyPartHandle } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { ErrorBoundary, ErrorBoundaryFallback } from '@renderer/components/ui/error-boundary'
+import { OverviewLoading } from '@renderer/features/overview/overview-loading'
 import { LaunchState } from '@renderer/features/shell/launch-state'
 import { useNarrowWindow, usePhoneWindow } from '@renderer/features/shell/narrow'
 import { SHEET } from '@renderer/features/shell/sheet'
@@ -26,6 +27,7 @@ import { newBotDraftKey } from '@renderer/stores/form-drafts'
 import { holdFlushes } from '@renderer/stores/frame-batch'
 import { loadProjectRepositories, showProjects, useGitStore } from '@renderer/stores/git'
 import { allowsTerminal, useHostsStore } from '@renderer/stores/hosts'
+import { useLaunchLists } from '@renderer/stores/launch-lists'
 import {
   findProjectForRepoPath,
   isPathWithinRepo,
@@ -448,7 +450,7 @@ function pageOf(main: MainView, botOfShown: string | null, taskFolder: string | 
     return (
       <PageSheet>
         <PartBoundary>
-          <OverviewPage />
+          <OverviewOnceRead />
         </PartBoundary>
       </PageSheet>
     )
@@ -633,6 +635,11 @@ function pageOf(main: MainView, botOfShown: string | null, taskFolder: string | 
     )
   }
   return null
+}
+
+/** Overview, which shows nothing of its lists before a launch has read them all. */
+function OverviewOnceRead() {
+  return useLaunchLists((s) => s.readingInbox) ? <OverviewLoading /> : <OverviewPage />
 }
 
 /** A page alone on the main area's sheet; SidePanelArea lays out the sheets beside its pane. */

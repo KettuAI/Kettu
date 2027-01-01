@@ -32,6 +32,7 @@ import {
   type OverviewLoadResult,
 } from '@shared/home-inbox'
 import { errorCode, errorMessage, hostAt, learnAgentInboxHost } from '@renderer/lib/host'
+import { whenIdle } from '@renderer/lib/when-idle'
 import { sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 
 const UNSUPPORTED_RPC_RE = /\bunknown method\b|\bnot implemented\b|\bmethod not found\b/i
@@ -44,10 +45,17 @@ function isUnsupportedRemoteInboxRpc(error: unknown, message: string): boolean {
 interface HostLoad {
   pages: AgentInboxPageLoad
   done: Promise<OverviewLoadResult>
+  /** A launch asked: the finished messages come once the window is idle. */
+  paced: boolean
 }
 
 /** The load each host is in, which a later one of the host takes over from. */
 const loads = new Map<string | null, HostLoad>()
+
+/** Goes on with the finished messages of a launch, which wait for the window to be idle. */
+let readOn: (() => void) | null = null
+/** Someone looks at the inbox, so nothing of it waits any more. */
+let lookedAt = false
 
 interface AgentInboxStore extends AgentInboxStoreState {
   /** Local host completed initial load (even if empty or unsupported). */
@@ -57,7 +65,12 @@ interface AgentInboxStore extends AgentInboxStoreState {
   remoteErrors: Record<string, string>
   /** Hosts that returned `muted` in `agentInbox.list` (support finished reports, mute, remove). */
   supportsV2ByHost: Record<string, boolean>
-  load(hostId?: string | null): Promise<OverviewLoadResult>
+  /**
+   * Reads the messages of the host named, null being this computer; resolves with the last page.
+   * With `openRead`, which hears once the open ones are in, the finished ones after them wait for an
+   * idle window.
+   */
+  load(hostId?: string | null, openRead?: () => void): Promise<OverviewLoadResult>
   receive(event: AgentInboxChangedPayload, hostId: string | null): void
   hostClosed(hostId: string): void
   answer(id: string, answer: AgentInboxAnswer, label?: string): Promise<AgentInboxItem>
@@ -88,9 +101,10 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
   remoteErrors: {},
   supportsV2ByHost: {},
 
-  load(hostId = null) {
+  load(hostId = null, openRead) {
     const pages = new AgentInboxPageLoad(hostId)
-    const load: HostLoad = { pages, done: Promise.resolve({ ok: true }) }
+    const paced = openRead !== undefined
+    const load: HostLoad = { pages, done: Promise.resolve({ ok: true }), paced }
     loads.set(hostId, load)
     const taken = () => loads.get(hostId) !== load
     // A later load of the host goes on instead; after the host closed there is none.
@@ -132,6 +146,12 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
             delete remoteErrors[hostId]
             return { ...next, mutedByHost, supportsV2ByHost, remoteErrors }
           })
+          // Every page holds the open ones first, so none is left after a finished one.
+          if (cursor !== undefined && openRead && result.items.at(-1)?.status === 'done') {
+            openRead()
+            await idleOrLookedAt()
+            if (taken()) return other()
+          }
         } while (cursor !== undefined)
       } catch (caught) {
         if (taken()) return other()
@@ -612,6 +632,41 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
     }
   },
 }))
+
+function idleOrLookedAt(): Promise<void> {
+  if (lookedAt) return Promise.resolve()
+  return new Promise((resolve) => {
+    readOn = resolve
+    whenIdle(resolve)
+  })
+}
+
+/** Reads this computer's messages at launch: `open` ends with the open ones, `whole` with all. */
+export function loadInboxAtLaunch(): { open: Promise<unknown>; whole: Promise<unknown> } {
+  let openRead = (): void => {}
+  const read = new Promise<void>((resolve) => (openRead = resolve))
+  const whole = useAgentInboxStore.getState().load(null, openRead)
+  return { open: Promise.race([read, whole]), whole }
+}
+
+/** The user went to the inbox: what a launch left for later is read now. */
+export function readWholeInbox(): void {
+  lookedAt = true
+  readOn?.()
+}
+
+/**
+ * Whether an event's message was in the inbox before: it is listed, or it is older than others and
+ * on a page a launch has yet to read.
+ */
+export function knownInboxItem(item: AgentInboxItem, hostId: string | null): boolean {
+  const { byId, hosts } = useAgentInboxStore.getState()
+  if (byId[item.id]) return true
+  if (!loads.get(hostId)?.paced) return false
+  return Object.values(byId).some(
+    (listed) => hosts[listed.id] === hostId && listed.createdAt > item.createdAt,
+  )
+}
 
 /** A connection to another host opened: read its non-blocking inbox messages. */
 export function agentInboxHostOpened(hostId: string): void {
