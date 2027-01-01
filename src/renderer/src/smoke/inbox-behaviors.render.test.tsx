@@ -2060,18 +2060,32 @@ describe('Inbox review fixes (items 2–13)', () => {
     const fakeActivity = document.createElement('div')
     fakeActivity.setAttribute('data-sidebar-activity-view', '')
     const outsideInput = document.createElement('input')
-    document.body.append(fakeActivity, outsideInput)
+    const fakeMenu = document.createElement('div')
+    fakeMenu.setAttribute('role', 'menu')
+    const menuItem = document.createElement('button')
+    fakeMenu.append(menuItem)
+    const fakeDialog = document.createElement('div')
+    fakeDialog.setAttribute('role', 'dialog')
+    const customControl = document.createElement('button')
+    customControl.addEventListener('keydown', (e) => e.preventDefault())
+    document.body.append(fakeActivity, outsideInput, fakeMenu, fakeDialog, customControl)
     fireEvent.pointerDown(fakeActivity)
     fireEvent.keyDown(document.body, { key: 'Shift' })
     fireEvent.keyDown(document.body, { key: 'x' })
     fireEvent.keyDown(outsideInput, { key: 'r' })
     fireEvent.keyDown(outsideInput, { key: 'ArrowDown' })
+    fireEvent.keyDown(menuItem, { key: 'ArrowDown' })
+    fireEvent.keyDown(fakeDialog, { key: 'r' })
+    fireEvent.keyDown(customControl, { key: 'ArrowDown' })
     act(() => useAgentInboxStore.getState().hostClosed('remote-1'))
     await settle()
     expect(markReadSpy).not.toHaveBeenCalled()
     expect(useViewStore.getState().inboxBotId).toBeNull()
     fakeActivity.remove()
     outsideInput.remove()
+    fakeMenu.remove()
+    fakeDialog.remove()
+    customControl.remove()
 
     // Clicking inside the Inbox sheet acknowledges the item and marks it + the session read
     // (and markRead's own updatedAt bump keeps inboxBotId stable).
@@ -2375,6 +2389,23 @@ describe('Inbox review fixes (items 2–13)', () => {
         createdAt: 700,
         updatedAt: 700,
       })
+      const liveSkewedRemote2 = makeItem({
+        id: 'remote2-skew-live-1',
+        sessionId: sessionKey(REMOTE_HOST_2, 'skew-main'),
+        botId: undefined,
+        sender: { kind: 'bot', id: 'skew-bot' },
+        kind: 'report',
+        renderKind: 'report',
+        title: 'Live report from clock-behind remote host',
+        unread: true,
+        createdAt: 100,
+        updatedAt: 100,
+      })
+      act(() => {
+        // Live event arriving before `REMOTE_HOST_2` Inbox load completes (even with a remote clock
+        // timestamp behind the renderer) must NOT be treated as pre-mount state.
+        useAgentInboxStore.getState().receive({ item: liveSkewedRemote2 }, REMOTE_HOST_2)
+      })
       act(() => {
         useSessionsStore.setState((s) => ({
           byId: {
@@ -2399,14 +2430,24 @@ describe('Inbox review fixes (items 2–13)', () => {
             ...s.byId,
             [preMountRemote2.id]: preMountRemote2,
             [preMountRemote2Live.id]: preMountRemote2Live,
+            [liveSkewedRemote2.id]: liveSkewedRemote2,
           },
           hosts: {
             ...s.hosts,
             [preMountRemote2.id]: REMOTE_HOST_2,
             [preMountRemote2Live.id]: REMOTE_HOST_2,
+            [liveSkewedRemote2.id]: REMOTE_HOST_2,
           },
           loadedHosts: { ...s.loadedHosts, [REMOTE_HOST_2]: true },
         }))
+        useInboxUiStore
+          .getState()
+          .selectSender(inboxSenderHostKey(REMOTE_HOST_2, { kind: 'bot', id: 'skew-bot' }))
+      })
+      await settle()
+      expect(markReadSpy).not.toHaveBeenCalledWith('remote2-skew-live-1', false)
+
+      act(() => {
         useInboxUiStore
           .getState()
           .selectSender(inboxSenderHostKey(REMOTE_HOST_2, { kind: 'bot', id: 'live-bot' }))
