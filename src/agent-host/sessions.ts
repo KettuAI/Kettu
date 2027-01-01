@@ -5326,8 +5326,7 @@ export class SessionManager {
     if (live && (live.handoffSendNext || this.restarts.goesOnAfterRestart(live))) return true
     if (this.hasPausedTurnFailure(record, live)) return false
     if (record.origin === 'bot_work' && this.acceptsReports(record.id)) {
-      const host = this.turnEndAttentionHost()
-      delete host.hasOpenReportingBotWorkFrom
+      const host = { ...this.turnEndAttentionHost(), hasOpenReportingBotWorkFrom: undefined }
       if (hasOpenDelegatedWork(host, record.id)) return true
     }
     return this.familyBusy(record.id, false)
@@ -26118,6 +26117,7 @@ export class SessionManager {
       this.refreshRelease(targetLive)
     }
 
+    for (const id of stoppedSessionIds) if (this.stoppedWork.has(id)) this.touch(id)
     const alreadyIdle =
       !stoppedTurn &&
       clearedQueue === 0 &&

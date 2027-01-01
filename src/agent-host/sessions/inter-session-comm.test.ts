@@ -229,6 +229,7 @@ function setup(
     planLimits?: PlanLimit[]
     now?: () => number
     attachments?: unknown
+    summary?: SessionEvents['summary']
     botWorkHasUnfinishedRequest?: (id: string) => boolean
     hasOpenReportingDispatchFrom?: (id: string) => boolean
     botWorkReportsTo?: (workSessionId: string, callerSessionId: string) => boolean
@@ -271,6 +272,7 @@ function setup(
   const patchBatches: PatchBatch[] = []
   const events = new Proxy(
     {
+      ...(extra?.summary && { summary: extra.summary }),
       patches(batch: PatchBatch) {
         patchBatches.push(batch)
       },
@@ -336,8 +338,9 @@ describe('combineReportTexts', () => {
 
 describe('independent inter-session communication channel', () => {
   async function waitingHandoff(modeChoices?: Array<{ value: string; name: string }>) {
-    const state = { active: true, remote: false }
+    const state = { active: true, remote: false, pending: new Map<string, boolean>() }
     const { sessions, fake } = setup(false, undefined, {
+      summary: (summary) => state.pending.set(summary.id, summary.workPending === true),
       botWorkHasUnfinishedRequest: () => state.active,
       modeChoices,
       hasOpenReportingDispatchFrom: () => state.remote,
@@ -375,6 +378,21 @@ describe('independent inter-session communication channel', () => {
     const delivered = vi.spyOn(workReports, 'deliverReport')
     return { sessions, fake, state, sessionId, target, send, finish, reports, live, delivered }
   }
+
+  it.each([false, true])(
+    'broadcasts cleared work when an idle caller stops (remote %s) (#14841)',
+    async (remote) => {
+      const { sessions, sessionId, target, send, live, fake, finish, state } =
+        await waitingHandoff()
+      if (remote) Object.assign(live.get(sessionId)!.record.bot!, { homeHostId: 'home' })
+      await send(await target())
+      await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+      await finish(0, true)
+      expect(state.pending.get(sessionId)).toBe(true)
+      expect((await sessions.stopFromTool(sessionId)).alreadyIdle).toBe(true)
+      expect(state.pending.get(sessionId)).toBe(false)
+    },
+  )
 
   it.each(['target', 'caller'])(
     'keeps reports deferred across a second stop of %s (#14841)',
