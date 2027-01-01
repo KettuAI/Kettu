@@ -383,10 +383,15 @@ const CANDIDATE_RE =
 // A UDP candidate can still show that STUN worked even if its mapping is unreadable.
 const UDP_CANDIDATE_TYPE = /\bcandidate:\S+\s+\S+\s+udp\s+(?:\S+\s+)*?typ\s+(\S+)/i
 
+/** Strips any SDP `a=` attribute prefix so trickle ICE candidates conform to W3C WebRTC. */
+export function normalizeIceCandidateLine(line: string): string {
+  return line.trim().replace(/^a=/i, '')
+}
+
 function parseIceCandidateHeader(
   line: string,
 ): { proto: string; address: string; port: number; type: string; tail: string } | null {
-  const match = CANDIDATE_RE.exec(line.trim())
+  const match = CANDIDATE_RE.exec(normalizeIceCandidateLine(line))
   if (!match) return null
   const port = Number(match[3])
   if (!Number.isInteger(port) || port <= 0 || port > 65535) return null
@@ -756,26 +761,22 @@ export class PeerOffer {
     pc.onicecandidate = (event) => {
       if (this.settled) return
       const candidate = event.candidate
-      if (
-        !candidate ||
-        typeof candidate.candidate !== 'string' ||
-        candidate.candidate.length === 0
-      ) {
-        return
-      }
+      if (!candidate || typeof candidate.candidate !== 'string') return
+      const line = normalizeIceCandidateLine(candidate.candidate)
+      if (line.length === 0) return
       const check = canEmitLocalCandidate(
-        candidate.candidate,
+        line,
         this.localCandidateCount,
         this.localHostCandidateCount,
       )
       if (!check.allow) return
       this.localCandidateCount++
       if (!check.reflexive) this.localHostCandidateCount++
-      this.localCandidates.push(candidate.candidate)
+      this.localCandidates.push(line)
       const msg: P2pMessage = {
         type: 'p2p.candidate',
         id: this.id,
-        candidate: candidate.candidate,
+        candidate: line,
         mid:
           typeof candidate.sdpMid === 'string' &&
           candidate.sdpMid.length > 0 &&
@@ -854,21 +855,23 @@ export class PeerOffer {
         if (this.pc) void this.applyAnswer(message.sdp)
         else this.pendingAnswerSdp = message.sdp
         break
-      case 'p2p.candidate':
+      case 'p2p.candidate': {
         if (this.remoteCandidateCount >= MAX_P2P_CANDIDATES) return
-        if (!isUsableIceCandidate(message.candidate)) return
+        const line = normalizeIceCandidateLine(message.candidate)
+        if (!isUsableIceCandidate(line)) return
         this.remoteCandidateCount++
         if (this.remoteSet && this.pc) {
           void this.pc
-            .addIceCandidate({ candidate: message.candidate, sdpMid: message.mid || '0' })
+            .addIceCandidate({ candidate: line, sdpMid: message.mid || '0' })
             .catch(() => {})
         } else {
           this.pendingRemoteCandidates.push({
-            candidate: message.candidate,
+            candidate: line,
             sdpMid: message.mid || '0',
           })
         }
         break
+      }
       case 'p2p.close':
         this.fail(message.reason ?? 'closed', false)
         break
@@ -1116,15 +1119,16 @@ export class PeerAnswers {
         const current = this.pending
         if (!current || current.id !== message.id || current.closed || current.opened) return
         if (current.remoteCandidateCount >= MAX_P2P_CANDIDATES) return
-        if (!isUsableIceCandidate(message.candidate)) return
+        const line = normalizeIceCandidateLine(message.candidate)
+        if (!isUsableIceCandidate(line)) return
         current.remoteCandidateCount++
         if (current.remoteSet && current.pc) {
           void current.pc
-            .addIceCandidate({ candidate: message.candidate, sdpMid: message.mid || '0' })
+            .addIceCandidate({ candidate: line, sdpMid: message.mid || '0' })
             .catch(() => {})
         } else {
           current.pendingCandidates.push({
-            candidate: message.candidate,
+            candidate: line,
             sdpMid: message.mid || '0',
           })
         }
@@ -1266,26 +1270,22 @@ export class PeerAnswers {
     pc.onicecandidate = (event) => {
       if (attempt.closed || attempt.opened) return
       const candidate = event.candidate
-      if (
-        !candidate ||
-        typeof candidate.candidate !== 'string' ||
-        candidate.candidate.length === 0
-      ) {
-        return
-      }
+      if (!candidate || typeof candidate.candidate !== 'string') return
+      const line = normalizeIceCandidateLine(candidate.candidate)
+      if (line.length === 0) return
       const check = canEmitLocalCandidate(
-        candidate.candidate,
+        line,
         attempt.localCandidateCount,
         attempt.localHostCandidateCount,
       )
       if (!check.allow) return
       attempt.localCandidateCount++
       if (!check.reflexive) attempt.localHostCandidateCount++
-      attempt.localCandidates.push(candidate.candidate)
+      attempt.localCandidates.push(line)
       const msg: P2pMessage = {
         type: 'p2p.candidate',
         id: attempt.id,
-        candidate: candidate.candidate,
+        candidate: line,
         mid:
           typeof candidate.sdpMid === 'string' &&
           candidate.sdpMid.length > 0 &&

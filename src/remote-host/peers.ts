@@ -147,18 +147,20 @@ function wrapDataChannel(dc: NativeDataChannel): DataChannelLike {
 }
 
 function toNativeStunServers(config: RtcConfig): Array<{ hostname: string; port: number }> {
-  const out: Array<{ hostname: string; port: number }> = []
   for (const entry of config.iceServers ?? []) {
     const urls = Array.isArray(entry.urls) ? entry.urls : [entry.urls]
     for (const raw of urls) {
       const parsed = parseStunEndpoint(raw)
-      // `libjuice` supports UDP STUN only; pass `{ hostname, port }` directly (ZERO TURN).
+      // `libjuice` supports only a single UDP STUN endpoint (`juice_config_t.stun_server_host`),
+      // and `libdatachannel` overwrites it across loop iterations (picking the last entry if given
+      // multiple!). Return ONLY the #1 highest-ranked STUN server (`StunProber` puts the fastest
+      // verified live server first) and ZERO TURN.
       if (parsed && parsed.scheme === 'stun') {
-        out.push({ hostname: parsed.host, port: parsed.port })
+        return [{ hostname: parsed.host, port: parsed.port }]
       }
     }
   }
-  return out
+  return []
 }
 
 function createDeferred<T>(): {
@@ -221,12 +223,16 @@ function wrapPeerConnection(
     }
   })
 
-  pc.onLocalCandidate((candidate, sdpMid) => {
+  pc.onLocalCandidate((rawCandidate, sdpMid) => {
     if (closed) return
     if (sdpMid === 'unspec') {
       answerDeferred.reject(new Error('Invalid SDP description type'))
       return
     }
+    // libdatachannel prefixes trickle candidate lines with `a=`, whereas W3C WebRTC expects
+    // bare `candidate:...` attribute values.
+    const candidate = rawCandidate.trim().replace(/^a=/i, '')
+    if (!candidate) return
     const item: RtcIceCandidateInit = { candidate, sdpMid: sdpMid || '0' }
     if (iceCandidateHandler) {
       iceCandidateHandler({ candidate: item })
@@ -293,8 +299,9 @@ function wrapPeerConnection(
       pc.setRemoteDescription(description.sdp, description.type)
     },
     async addIceCandidate(candidate: RtcIceCandidateInit): Promise<void> {
-      if (closed || !candidate.candidate) return
-      pc.addRemoteCandidate(candidate.candidate, candidate.sdpMid || '0')
+      const normalized = candidate.candidate?.trim().replace(/^a=/i, '')
+      if (closed || !normalized) return
+      pc.addRemoteCandidate(normalized, candidate.sdpMid || '0')
     },
     close(): void {
       if (closed) return

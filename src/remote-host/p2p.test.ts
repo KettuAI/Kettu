@@ -769,4 +769,42 @@ describe('Real UDP STUN RTT prober, NAT classifier, and zero-third-party StunPoo
     expect(preparedCloud.nat).toBe('cone')
     expect(cloudStun.requests()).toBeGreaterThanOrEqual(1)
   })
+
+  it('gathers normalized W3C srflx trickle candidates from the top-ranked live STUN server when primary STUN is dead', async () => {
+    const deadStun = await startLocalUdpStunServer({ mode: 'drop' })
+    const liveStun = await startLocalUdpStunServer({ mode: 'echo', mappedPort: 49123 })
+    const create = await loadPeers(log)
+    expect(create).not.toBeNull()
+
+    const pool = new StunPool({
+      factory: () => create,
+      cloudAllowed: () => true,
+      signedStun: () => [`127.0.0.1:${deadStun.port}`, `127.0.0.1:${liveStun.port}`],
+      envStun: () => [],
+      probeOptions: { timeoutMs: 140, retryAfterMs: 50 },
+    })
+
+    const sent: P2pMessage[] = []
+    const offer = new PeerOffer({
+      system: pool.peerSystem()!,
+      label: P2P_LABEL,
+      send: (msg) => sent.push(msg),
+    })
+    cleanups.push(() => offer.close())
+
+    await vi.waitFor(
+      () => {
+        const cands = sent
+          .filter(
+            (m): m is Extract<P2pMessage, { type: 'p2p.candidate' }> => m.type === 'p2p.candidate',
+          )
+          .map((m) => m.candidate)
+        expect(
+          cands.some((c) => c.startsWith('candidate:') && c.includes(' 49123 typ srflx')),
+        ).toBe(true)
+        expect(cands.every((c) => !c.startsWith('a='))).toBe(true)
+      },
+      { timeout: 5_000 },
+    )
+  })
 })

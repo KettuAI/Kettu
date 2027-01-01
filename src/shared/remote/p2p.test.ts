@@ -649,6 +649,12 @@ describe('ICE candidate filtering, srflx reservation, and signed region forwardi
     expect(isUsableIceCandidate(cand('::1'))).toBe(true)
     expect(isUsableIceCandidate(cand('203.0.113.8', 'srflx'))).toBe(true)
     expect(isUsableIceCandidate(cand('a1b2c3d4.local'))).toBe(true)
+    // libdatachannel / legacy polyfill `a=candidate:...` trickle lines must also be accepted.
+    expect(
+      isUsableIceCandidate(
+        'a=candidate:2 1 UDP 1678769919 203.0.113.3 40054 typ srflx raddr 0.0.0.0 rport 0',
+      ),
+    ).toBe(true)
   })
 
   it('reserves reflexive candidate slots so virtual NIC host floods never starve srflx candidates', async () => {

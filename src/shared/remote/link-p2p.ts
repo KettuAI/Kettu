@@ -118,6 +118,16 @@ export class PeerConnector {
     this.offers.get(message.id)?.signal(message)
   }
 
+  /** Cancels any pending un-opened punch without closing an already-reusable active peer. */
+  abortInflight(): void {
+    const current = this.inflight
+    if (!current) return
+    this.inflight = null
+    current.abortedByAllWaiters = true
+    this.offers.delete(current.offer.id)
+    current.offer.close()
+  }
+
   /** Cancels all in-flight offers and closes any cached `RTCPeerConnection`. */
   closeAll(): void {
     this.inflight = null
@@ -373,10 +383,8 @@ export class ControlP2pUpgrader<TSession> {
 
   /** Immediately retries background Control Lane P2P upgrade, bypassing cooldown/backoff. */
   retryNow(): void {
-    if (this.timer) {
-      clearTimeout(this.timer)
-      this.timer = null
-    }
+    this.cancel()
+    this.connector.abortInflight()
     this.connector.resetBackoff()
     this.schedule(0, true)
   }
