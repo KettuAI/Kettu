@@ -38,3 +38,46 @@ it.each([
     { type: 'text', text: ' now' },
   ])
 })
+
+it.each(['', ', [@next](file:///repo/next)'])(
+  'keeps the outer parenthesis after a link%s',
+  (next) => {
+    const uri = 'file:///repo/draft%20(final.txt'
+    const text = `See ([@draft (final.txt](${uri})${next}) now`
+    expect(parseReplayedText(text, 'u', [], { patches: [], effects: [] })).toMatchObject([
+      { text: 'See (' },
+      { ref: { attachment: { uri } } },
+      ...(next ? [{ text: ', ' }, { ref: { attachment: { uri: 'file:///repo/next' } } }] : []),
+      { text: ') now' },
+    ])
+  },
+)
+
+it.each(['1)%20notes.txt', 'a%20((1)).txt', 'raw space.txt', '1) notes.txt', 'guide%20(2)'])(
+  'preserves the full URI for %s',
+  (file) => {
+    const uri = `file:///repo/${file}`
+    const inputs = userInputs([
+      { type: 'resource', resource: { uri, mimeType: 'text/plain', text: 'sample' } },
+      { type: 'resource_link', name: decodeURIComponent(file), uri },
+    ])
+    expect(inputs).toHaveLength(2)
+    for (const [i, input] of inputs.entries()) {
+      if (input.type !== 'text') throw new Error('Expected a file link')
+      const parts = parseReplayedText(input.text, 'u', [], { patches: [], effects: [] })
+      expect
+        .soft(parts)
+        .toMatchObject([{ ref: { attachment: { uri, sent: i === 0 ? 'embedded' : 'linked' } } }])
+    }
+  },
+)
+
+it('keeps prose after a raw-space URI', () => {
+  const uri = 'file:///repo/a file.txt'
+  const after = ' (see [docs](https://example.org))'
+  const text = `[@alias](${uri})${after}`
+  expect(parseReplayedText(text, 'u', [], { patches: [], effects: [] })).toMatchObject([
+    { ref: { attachment: { uri, sent: 'linked' } } },
+    { text: after },
+  ])
+})
