@@ -368,8 +368,91 @@ describe('independent inter-session communication channel', () => {
     }
     const reports = async () => (await sessions.snapshot(sessionId)).entries.filter(isReport)
     await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
-    return { sessions, fake, state, sessionId, target, send, finish, reports }
+    const { live, workReports } = sessions as unknown as {
+      live: Map<string, Live>
+      workReports: { deliverReport(id: string): Promise<boolean> }
+    }
+    const delivered = vi.spyOn(workReports, 'deliverReport')
+    return { sessions, fake, state, sessionId, target, send, finish, reports, live, delivered }
   }
+
+  it('removes failed queued work before a retry (#14841)', async () => {
+    const { sessions, fake, target, send, finish, live } = await waitingHandoff()
+    const id = await target()
+    await sessions.prompt(id, [{ type: 'text', text: 'Earlier turn' }])
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+    await send(id)
+    await finish(0, true)
+    expect(live.get(id)!.record.pendingInterSession).toHaveLength(1)
+    fake.prompts[1]!.done.reject(new Error('Earlier turn failed'))
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(3))
+    expect(sessions.pendingInterSessionOf(id)).toEqual([])
+    expect((await sessions.open(id)).session.pendingInterSession).toEqual([])
+    expect(live.get(id)!.record.pendingInterSession).toBeUndefined()
+    await send(id, false, 'Retry only')
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(4))
+    expect(fake.prompts[3]!.text).toContain('Retry only')
+    fake.prompts[3]!.done.resolve({ stopReason: 'end_turn' })
+    await finish(2, false)
+  })
+
+  const treeActions = ['stop', 'close', 'stop deferred', 'close deferred']
+  it.each(treeActions)('does not wake a parent during tree %s (#14841)', async (action) => {
+    const { sessions, sessionId, fake, send, finish, live, delivered } = await waitingHandoff()
+    const { id } = await sessions.create({
+      agentId: 'codex',
+      projectPath: dir,
+      parentId: sessionId,
+      startedBy: sessionId,
+    })
+    await send(id)
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+    await finish(0, true)
+    const child = live.get(id)!
+    if (action.endsWith('deferred')) {
+      child.record.pendingIdleReports = [
+        { starterId: sessionId, entryId: child.turn!.entryId!, at: Date.now() },
+      ]
+    }
+    if (action.startsWith('stop')) await sessions.stopFromTool(sessionId, true)
+    else await sessions.close(sessionId)
+    expect(delivered).not.toHaveBeenCalled()
+    expect(child.record.pendingIdleReports).toBeUndefined()
+    expect(sessions.pendingInterSessionOf(sessionId)).toEqual([])
+    if (action.startsWith('close')) expect(live.has(sessionId)).toBe(false)
+    expect(fake.prompts).toHaveLength(2)
+  })
+
+  it.each(['failure', 'double stop', 'turn end during stop'])(
+    'reports once for active and queued work on %s (#14841)',
+    async (outcome) => {
+      const { sessions, fake, target, send, finish, delivered, reports } = await waitingHandoff()
+      const id = await target()
+      await send(id)
+      await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+      expect((await send(id)).delivered).toBe('queued')
+      await finish(0, true)
+      if (outcome === 'failure') fake.prompts[1]!.done.reject(new Error('Revision failed'))
+      else if (outcome === 'double stop') {
+        await Promise.all([sessions.stopFromTool(id), sessions.stopFromTool(id)])
+      } else {
+        const gate = deferred<string[]>()
+        const host = sessions as unknown as { stopBackgroundForStop(): Promise<string[]> }
+        vi.spyOn(host, 'stopBackgroundForStop').mockReturnValueOnce(gate.promise)
+        const stopping = sessions.stopFromTool(id)
+        fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
+        await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+        gate.resolve([])
+        await stopping
+      }
+      await vi.waitFor(() => expect(fake.prompts).toHaveLength(3))
+      expect(delivered).toHaveBeenCalledTimes(1)
+      expect((await reports()).map((e) => e.from?.ended?.stopReason)).toEqual([
+        outcome === 'failure' ? null : 'cancelled',
+      ])
+      await finish(2, false)
+    },
+  )
 
   it.each(['failed', 'stop', 'interrupt', 'archive', 'delete'] as const)(
     'wakes a waiting handoff when an existing session ends with %s (#14508)',

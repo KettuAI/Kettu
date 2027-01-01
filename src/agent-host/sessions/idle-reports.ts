@@ -57,6 +57,7 @@ export function parsePendingIdleReports(value: unknown): {
 }
 
 export interface IdleReportHost {
+  syncQueue(live: Live): void
   stopped(): boolean
   now(): number
   getLive(sessionId: string): Live | undefined
@@ -458,6 +459,8 @@ export class IdleReportController {
     stopReason: StopReason | null,
     failure: SessionEndedFailure | null = null,
     options?: { excludeStarterId?: string; writeNow?: boolean },
+    exclude?: ReadonlySet<string>,
+    botOnly = false,
   ): void {
     this.cancelWaitingReport(sessionId)
     if (this.host.stopped()) return
@@ -481,6 +484,8 @@ export class IdleReportController {
     const isStillValid = (): boolean => this.host.stopEpochOf(sessionId) === stopEpoch
 
     for (const item of remaining) {
+      if (exclude?.has(item.starterId)) continue
+      if (botOnly && this.host.getRecord(item.starterId)?.origin !== 'bot_work') continue
       const settle = this.host.oweReport(item.starterId)
       const from = this.buildFrom(sessionId, agent, stopReason, completedAt, {
         entryId: item.entryId,
@@ -495,30 +500,38 @@ export class IdleReportController {
     }
   }
 
-  /** A stopped or discarded directive cannot report through a future turn. */
   interruptWork(
     sessionId: string,
-    stopReason: 'cancelled' | null,
-    teardown = false,
+    why: StopReason | 'close' | null,
+    finished?: Turn,
+    batch?: ReadonlySet<string>,
     dropped?: Live['pendingInterSession'],
   ): void {
     const live = this.host.getLive(sessionId)
+    const pending = live?.record.pendingIdleReports
+    if (batch) this.flush(sessionId, 'cancelled', null, { writeNow: true }, batch, why !== 'close')
     if (!live || this.host.stopped()) return
-    const waiting = new Set<string>()
-    if (teardown && live.turn) {
-      for (const target of this.unreportedTargets(live, live.turn)) waiting.add(target.starterId)
-    }
-    for (const item of dropped ?? [...live.pendingInterSession, live.startingBotPrompt]) {
-      if (!item?.from) continue
-      const id = delegatedWorkCallerOf(item.from, sessionId)
-      if (!id || this.host.getRecord(id)?.origin !== 'bot_work') continue
-      waiting.add(id)
-      item.from = { ...item.from, report: false }
+    const { turn, pendingInterSession: queue } = live
+    const stopReason = batch || why === 'cancelled' ? ('cancelled' as const) : null
+    const waiting = new Map<string, string>()
+    for (const item of dropped ?? [...queue, live.startingBotPrompt]) {
+      const id = delegatedWorkCallerOf(item?.from, sessionId)
+      if (!item || !id || this.host.getRecord(id)?.origin !== 'bot_work') continue
+      waiting.set(id, item.id)
+      if (!dropped && item !== live.startingBotPrompt) queue.splice(queue.indexOf(item), 1)
     }
     if (!dropped) delete live.startingBotPrompt
-    for (const id of waiting) {
-      if (this.host.getRecord(id)?.origin !== 'bot_work') continue
-      if (live.record.pendingIdleReports?.some((item) => item.starterId === id)) continue
+    if (!dropped && waiting.size) this.host.syncQueue(live)
+    if (batch && turn && !turn.ended && !turn.suppressReport) {
+      turn.suppressReport = true
+      for (const t of this.unreportedTargets(live, turn)) waiting.set(t.starterId, t.entryId)
+      turn.waitReported = new Map(waiting)
+    }
+    if (finished && !finished.suppressReport)
+      for (const target of this.unreportedTargets(live, finished)) waiting.delete(target.starterId)
+    for (const { starterId } of pending ?? []) waiting.delete(starterId)
+    for (const id of waiting.keys()) {
+      if (batch?.has(id) || this.host.getRecord(id)?.origin !== 'bot_work') continue
       const agent = this.host.agentName(sessionId)
       const ended = { agent, stopReason, completedAt: this.host.now() }
       const from = { sessionId, title: this.host.toolName(sessionId), ended }
@@ -541,11 +554,6 @@ export class IdleReportController {
       })
       return
     }
-    record.pendingIdleReports = record.pendingIdleReports.filter(
-      (item) => this.host.getRecord(item.starterId)?.origin === 'bot_work',
-    )
-    if (record.pendingIdleReports.length)
-      return this.flush(sessionId, 'cancelled', null, { writeNow: true })
     delete record.pendingIdleReports
     this.host.saveRecord(sessionId, true)
   }

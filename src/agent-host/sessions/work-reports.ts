@@ -22,7 +22,7 @@ export interface WorkReportsHost {
   readonly deps: SessionManagerDeps
   readonly idleReports: IdleReportController
   readonly reportsOwed: Map<string, number>
-  goesOnAfterRestart(live: Live): boolean
+  acceptsReports(id: string): boolean
   readonly live: Map<string, Live>
   readonly releasing: Map<string, Promise<void>>
   readonly closing: Map<string, Promise<void>>
@@ -52,17 +52,6 @@ export interface WorkReportsHost {
 export class WorkReports {
   constructor(private readonly host: WorkReportsHost) {}
 
-  acceptsReports(record: SessionRecord): boolean {
-    if (record.origin !== 'bot_work') return true
-    const live = this.host.live.get(record.id)
-    const continuing =
-      live && (live.turn || live.handoffSendNext || this.host.goesOnAfterRestart(live))
-    if (record.lastTurn?.reason === 'cancelled' && !continuing) return false
-    const { deps } = this.host
-    const unfinished = deps.botWorkHasUnfinishedRequest ?? deps.botWorkHasActiveRequest
-    return record.bot?.homeHostId != null || unfinished?.(record.id) !== false
-  }
-
   /**
    * Resolves the local caller session that should receive a turn-end completion report for
    * `entryId`, or null when the entry is ineligible or guarded against local reporting.
@@ -84,7 +73,7 @@ export class WorkReports {
       (this.host.deps.botWorkReportsTo?.(live.id, starterId) ||
         (live.record.bot?.botId !== undefined &&
           entry.from.bot?.id === live.record.bot.botId &&
-          this.host.records.get(starterId)?.origin !== 'bot_work'))
+          !(this.host.has(starterId) && this.host.recordOf(starterId).origin === 'bot_work')))
     ) {
       return null
     }
@@ -285,8 +274,9 @@ export class WorkReports {
       releaseOwed?.()
       this.notifyDroppedRoutineReport(sessionId)
     }
-    const target = this.host.live.get(sessionId)?.record ?? this.host.records.get(sessionId)
-    if ((target && !this.acceptsReports(target)) || (isStillValid && !isStillValid())) {
+    const valid = isStillValid
+    isStillValid = () => this.host.acceptsReports(sessionId) && (!valid || valid())
+    if (isStillValid && !isStillValid()) {
       notifyDropped()
       return false
     }
@@ -301,7 +291,6 @@ export class WorkReports {
     let delivered: boolean
     try {
       delivered = await this.putReport(sessionId, (live) => {
-        if (!this.acceptsReports(live.record)) return false
         if ((isStillValid && !isStillValid()) || pausedBefore()) return false
         // Counted only here, so a report that never arrives uses up none of the limit.
         const reportLimit = limitOf()
@@ -335,6 +324,7 @@ export class WorkReports {
           from,
           interSessionKind: 'notification',
         })
+        if (live.record.lastTurn?.continuesAt != null) return true
         this.host.scheduleInterSessionDelivery(live)
         const { status } = live.thread.session
         if (status === 'failed' || status === 'auth_required') {

@@ -479,7 +479,7 @@ import { IdleReportController } from './sessions/idle-reports'
 import { hasOpenReportingChildSessions } from './sessions/routine-children'
 import {
   delegatedWorkCallerOf,
-  hasOpenSessionReports,
+  hasOpenDelegatedWork,
   shouldSuppressTurnEndedAttention,
   type TurnEndAttentionHost,
 } from './sessions/turn-end-attention'
@@ -2008,6 +2008,10 @@ export class SessionManager {
     })
     this.sends = new Sends(deps.sends ?? null, () => this.now())
     this.idleReports = new IdleReportController({
+      syncQueue: (live) => {
+        this.interSession.syncPendingInterSessionView(live)
+        this.persist(live)
+      },
       stopped: () => this.stopped,
       now: () => this.now(),
       getLive: (sessionId) => this.live.get(sessionId),
@@ -3293,7 +3297,7 @@ export class SessionManager {
     })
     this.workReports = new WorkReports({
       deps: this.deps,
-      goesOnAfterRestart: (live) => this.restarts.goesOnAfterRestart(live),
+      acceptsReports: (id) => this.acceptsReports(id),
       idleReports: this.idleReports,
       reportsOwed: this.reportsOwed,
       touch: (sessionId) => this.touch(sessionId),
@@ -5320,9 +5324,21 @@ export class SessionManager {
     const live = this.live.get(record.id)
     if (live && (live.handoffSendNext || this.restarts.goesOnAfterRestart(live))) return true
     if (this.hasPausedTurnFailure(record, live)) return false
-    if (this.familyBusy(record.id, false)) return true
-    if (record.origin !== 'bot_work' || !this.workReports.acceptsReports(record)) return false
-    return hasOpenSessionReports(this.turnEndAttentionHost(), record.id)
+    if (record.origin === 'bot_work' && this.acceptsReports(record.id)) {
+      const host = this.turnEndAttentionHost()
+      delete host.hasOpenReportingBotWorkFrom
+      if (hasOpenDelegatedWork(host, record.id)) return true
+    }
+    return this.familyBusy(record.id, false)
+  }
+
+  private acceptsReports(id: string, cur = this.live.get(id)): boolean {
+    const record = this.toolRecord(id)
+    if (record?.origin !== 'bot_work') return true
+    const busy = cur && (cur.turn || cur.handoffSendNext || this.restarts.goesOnAfterRestart(cur))
+    if (!busy && record.lastTurn?.reason === 'cancelled') return false
+    const open = this.deps.botWorkHasUnfinishedRequest ?? this.deps.botWorkHasActiveRequest
+    return record.bot?.homeHostId != null || open?.(id) !== false
   }
 
   /** Whether an idle session stopped on a turn failure so queued inter-session work stays paused. */
@@ -21127,7 +21143,7 @@ export class SessionManager {
     this.restarts.restartSoon(live)
     this.restarts.fillRestartLine(live)
     this.updateResume.releaseUpdateAutoResumeSlot(live.id)
-    if (stopReason === null) this.idleReports.interruptWork(live.id, null)
+    if (stopReason === null) this.idleReports.interruptWork(live.id, null, turn)
     live.sendNext = false
     live.sendNextInterSession = false
     if (turn.attachments.length > 0) void this.deps.attachments?.release(turn.attachments)
@@ -21616,7 +21632,7 @@ export class SessionManager {
     }
     if (autoCompact) {
       if (stopReason !== 'end_turn') {
-        this.idleReports.interruptWork(live.id, stopReason === 'cancelled' ? 'cancelled' : null)
+        this.idleReports.interruptWork(live.id, stopReason, turn)
         this.pauseQueue(live)
         if (
           autoCompact.replay?.entryId &&
@@ -21628,7 +21644,7 @@ export class SessionManager {
         this.touch(live.id)
         this.applyPendingSwitchAfterTurn(live)
       } else if (autoCompactFailed) {
-        this.idleReports.interruptWork(live.id, null)
+        this.idleReports.interruptWork(live.id, null, turn)
         this.pauseQueue(live)
         this.compactions.emitContextOverflowNotice(live, {
           compactFailed: true,
@@ -21697,7 +21713,7 @@ export class SessionManager {
       ) {
         this.compactions.startAutoCompact(live, { chosen, chosenInterSession })
       } else if (hasInterSession || hasQueue || stopReason === 'max_tokens' || wasManualCompact) {
-        this.idleReports.interruptWork(live.id, null)
+        this.idleReports.interruptWork(live.id, null, turn)
         this.pauseQueue(live)
         this.compactions.emitContextOverflowNotice(live, {
           compactFailed: wasManualCompact || live.contextOverflowCompactTried,
@@ -21720,7 +21736,7 @@ export class SessionManager {
       const next = () => this.interSession.drainNextAfterTurn(live)
       if (!this.applyPendingSwitchAfterTurn(live, next)) next()
     } else {
-      this.idleReports.interruptWork(live.id, stopReason === 'cancelled' ? 'cancelled' : null)
+      this.idleReports.interruptWork(live.id, stopReason, turn)
       this.pauseQueue(live)
       this.applyPendingSwitchAfterTurn(live)
     }
@@ -25955,7 +25971,7 @@ export class SessionManager {
     // stopped sessions so a late report cannot wake the caller after `stop_session`.
     for (const id of stoppedSessionIds) {
       this.reportStopEpoch.set(id, (this.reportStopEpoch.get(id) ?? 0) + 1)
-      this.idleReports.interruptWork(id, 'cancelled', true)
+      this.idleReports.interruptWork(id, 'cancelled', undefined, stoppedSessionIds)
       this.idleReports.clearForStop(id)
     }
     const starterIds = new Set<string>()
@@ -26975,6 +26991,7 @@ export class SessionManager {
     options?: { preserveOutsideTail?: boolean; keepQueueState?: boolean },
   ): Promise<void> {
     if (!options?.keepQueueState) this.releasedQueues.forgetAll(records)
+    const exclude = new Set(records.map((record) => record.id))
     this.sideQuestions.endSide(
       records.map((record) => record.id),
       false,
@@ -26989,10 +27006,8 @@ export class SessionManager {
       const existing = this.closing.get(record.id)
       if (existing) prev.set(record.id, existing)
       const live = this.live.get(record.id)
-      if (!options?.keepQueueState && !live?.closing) {
-        this.idleReports.interruptWork(record.id, 'cancelled', true)
-        this.idleReports.flush(record.id, 'cancelled', null, { writeNow: true })
-      }
+      if (!options?.keepQueueState && !live?.closing)
+        this.idleReports.interruptWork(record.id, 'close', undefined, exclude)
       if (live) {
         live.closing = true
         if (!kept) live.removing = true
