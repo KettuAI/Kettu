@@ -12,7 +12,6 @@ import {
   powerMonitor,
   powerSaveBlocker,
   protocol,
-  safeStorage,
   session,
   shell,
   systemPreferences,
@@ -229,9 +228,12 @@ import {
   detectUnsupportedSocksProxyAuth,
   sessionProxy,
 } from './proxy'
+import { loadSecretStores } from './secret-stores'
 import { Sharing } from './sharing'
 import { KettuUnauthorized } from './sharing/kettu'
 import { onceFetch, type OnceSession } from './sharing/once'
+import { SharingStore } from './sharing/store'
+import { identityCipher, tokenCipher } from './system-cipher'
 import { createDesktopNetworkGate, reconcileDesktopAccountChange } from './onboarding-network-gate'
 import { restrictPermissions } from './permissions'
 import { QuitFlow } from './quit'
@@ -248,8 +250,6 @@ import {
   loadRelayKey,
   newIdentity,
   newRelayKey,
-  OwnRelayAccessKeysStore,
-  type IdentityCipher,
 } from './remote-identity'
 import { watchPresence } from './presence'
 import { watchClockJump, type ClockJumpWatcher } from './clock-jump'
@@ -266,10 +266,7 @@ import { accessKeyEnd, relayComboInit } from '@shared/remote/own-relay'
 import { relayReport } from '@shared/remote/status'
 import { withSessions } from '@shared/remote/sessions'
 import { EXIT_FLUSH_OPTIONS, flushBeforeExit, readJsonFile } from './json-file'
-import { MarketKeys, marketKeysFile } from './market-keys'
 import { SshAuditLog, sshAuditFile } from './ssh-audit'
-import { SshSecretsStore, sshSecretsFile } from './ssh-secrets'
-import { SshVault, sshVaultFile } from './ssh-vault'
 import { formatDisplayInboxDir } from '../remote-host/plugin-remote'
 import {
   ConfigSyncService,
@@ -437,6 +434,21 @@ async function start(): Promise<void> {
       ),
     ),
   ])
+  const accountLog = createLogger('account')
+  const accountDeviceId = (): Promise<string | undefined> =>
+    loadAccountDeviceId(userDataPath, (message) => accountLog.warn(message)).catch(
+      (error: unknown) => {
+        accountLog.warn(`Could not load account device id: ${(error as Error).message}`)
+        return undefined
+      },
+    )
+  // What the start needs of plain files further on, read by the time it gets there.
+  const filesLoading = Promise.all([
+    startupStep('browserOrigins', () => BrowserOriginStore.load(userDataPath)),
+    startupStep('accountFile', () => Account.read(accountFile(userDataPath), accountLog)),
+    startupStep('sharingFile', () => SharingStore.load(userDataPath, tokenCipher)),
+    accountDeviceId(),
+  ])
   let ready = false
   let triggerSafeThemeMode: (() => void) | null = null
   // Late-bound quit state so early listeners never hit a TDZ before quitFlow is created.
@@ -490,6 +502,8 @@ async function start(): Promise<void> {
   void markRunning().catch((error: unknown) => log.error('Could not mark the run', error))
   const agentHostAhead = startAgentHostAhead()
   electronApp.setAppUserModelId(APP_USER_MODEL_ID)
+  // The system opens its keychain at the first use, which everything encrypted waits for.
+  void startupStep('keychain', () => identityCipher.available()).catch(() => {})
   const wasOpenedAtLogin =
     process.platform === 'darwin' ? app.getLoginItemSettings().wasOpenedAtLogin : false
   // The session holding the computer, which the overlay draws and the Computer pane shows.
@@ -902,9 +916,7 @@ async function start(): Promise<void> {
   syncThemeDesktopIcons()
 
   const mediaGrants = new MediaGrants()
-  const browserOrigins = await startupStep('browserOrigins', () =>
-    BrowserOriginStore.load(userDataPath),
-  )
+  const [browserOrigins, storedSignIn, sharingStore] = await filesLoading
   // From the pages' own partition, with the cache they loaded the icon into. The file is read in
   // the background; the window asks for the icons and waits for it then.
   const browserSession = session.fromPartition(BROWSER_PARTITION)
@@ -921,12 +933,6 @@ async function start(): Promise<void> {
     }),
     changed: (event) => broadcast('browser:site-icon', event),
   })
-  const signIns = await startupStep('signIns', () =>
-    startSignIns(userDataPath, browserSession.cookies, (sites) =>
-      broadcast('sign-ins:changed', sites),
-    ),
-  )
-  registerSignInIpc(signIns.signIns)
   // The browser tools need the host to answer them, and the pages need the window, so each takes
   // the other's work through this one late binding.
   let browserTools: BrowserTools | null = null
@@ -1195,50 +1201,38 @@ async function start(): Promise<void> {
         frame: string,
       ) => Promise<{ png: Buffer; width: number; height: number } | null>)
     | null = null
-  const identityCipher: IdentityCipher = {
-    available: () => safeStorage.isAsyncEncryptionAvailable(),
-    encrypt: (text) => safeStorage.encryptStringAsync(text),
-    decrypt: (encrypted) => safeStorage.decryptStringAsync(encrypted),
-    plainText: () =>
-      process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text',
-  }
-  const marketKeys = await startupStep('marketKeys', () =>
-    MarketKeys.load({
-      file: marketKeysFile(userDataPath),
-      cipher: identityCipher,
-      plainTextAllowed: false,
-      servers: () => settings.marketServers(),
-      changed: (contents) => {
+  // Side by side, as the window waits for all of them.
+  const [signIns, { marketKeys, sshSecrets, sshVault, ownRelayKeyStore }] = await Promise.all([
+    startupStep('signIns', () =>
+      startSignIns(userDataPath, browserSession.cookies, (sites) =>
+        broadcast('sign-ins:changed', sites),
+      ),
+    ),
+    loadSecretStores(userDataPath, {
+      marketServers: () => settings.marketServers(),
+      marketKeysChanged: (contents) => {
         hostRef.current?.pushMarketKeys(contents)
         configSyncRef?.localChanged()
       },
-      log: createLogger('market-keys'),
-    }),
-  )
-  const sshSecrets = await startupStep('sshSecrets', () =>
-    SshSecretsStore.load({
-      file: sshSecretsFile(userDataPath),
-      cipher: identityCipher,
-      changed: (secrets) => {
+      sshSecretsChanged: (secrets) => {
         hostRef.current?.pushSshSecrets(secrets)
         configSyncRef?.localChanged()
       },
-      log: createLogger('ssh-secrets'),
-    }),
-  )
-  const sshVault = await startupStep('sshVault', () =>
-    SshVault.load({
-      file: sshVaultFile(userDataPath),
-      secrets: sshSecrets,
-      changed: (snapshot) => {
+      sshVaultChanged: (snapshot) => {
         hostRef.current?.pushSshVault(snapshot)
         configSyncRef?.localChanged()
         broadcast('ssh-vault:changed', snapshot)
         hostAdmin?.sshVaultChanged(snapshot)
       },
-      log: createLogger('ssh-vault'),
     }),
-  )
+    startupStep('sessionWindows', () =>
+      sessionWindows.load(userDataPath, {
+        leaving: () => quitFlow.quitting,
+        restore: settings.get().general.restoreLastSession,
+      }),
+    ),
+  ])
+  registerSignInIpc(signIns.signIns)
   const sshAudit = new SshAuditLog(sshAuditFile(userDataPath), createLogger('ssh-audit'))
   let remoteDesktopRef: RemoteDesktopHostService | null = null
   const computerOverlay = new ComputerOverlay({
@@ -1537,7 +1531,7 @@ async function start(): Promise<void> {
       }),
     )
   }
-  const agentHost = new AgentHost({
+  const agentHost: AgentHost = new AgentHost({
     ahead: agentHostAhead,
     settings: () => buildHostSettings(),
     // The menu bar panel's port takes only the events it draws, never sessions or requests.
@@ -1862,17 +1856,10 @@ async function start(): Promise<void> {
   } catch (error) {
     log.error(`Using the push gateway at ${PUSH_URL} instead`, error)
   }
-  const accountLog = createLogger('account')
-  const accountDeviceId = (): Promise<string | undefined> =>
-    loadAccountDeviceId(userDataPath, (message) => accountLog.warn(message)).catch(
-      (error: unknown) => {
-        accountLog.warn(`Could not load account device id: ${(error as Error).message}`)
-        return undefined
-      },
-    )
   const account = await startupStep('account', () =>
     Account.load({
       file: accountFile(userDataPath),
+      signIn: storedSignIn,
       api: new AccountApi(accountBase, accountFetch),
       cipher: identityCipher,
       clientInfo: async () => {
@@ -1931,12 +1918,6 @@ async function start(): Promise<void> {
   }
   // What the relay, push and the account's hosts go by: a sign-in with Kettu's services on.
   const accountInUse = (): boolean => cloudOn() && signedIn()
-  // Per-entry self-hosted relay access keys, kept encrypted under OS keychain/DPAPI/0600 file.
-  const ownRelayKeyStore = await startupStep('relayKeys', () =>
-    OwnRelayAccessKeysStore.load(userDataPath, identityCipher, (error: unknown) => {
-      log.error('The own relay access keys cannot be read', error)
-    }),
-  )
   ownRelayKeysRef = () => ownRelayKeyStore.current()
   accountSignedInRef = () => signedIn()
   void refreshOwnRelayCapabilities()
@@ -2883,6 +2864,7 @@ async function start(): Promise<void> {
   const sharing = await startupStep('sharing', () =>
     Sharing.load({
       userDataPath,
+      store: sharingStore,
       contentDir: join(userDataPath, 'artifacts', 'content'),
       host: {
         content: (id, version) => agentHost.artifactContent(id, version),
@@ -2899,14 +2881,9 @@ async function start(): Promise<void> {
       },
       viewerFiles: (type, languages) => artifacts.viewers.forPage(type, languages),
       locale: currentLocale,
-      cipher: {
-        encrypt: async (text) => (await safeStorage.encryptStringAsync(text)).toString('base64'),
-        decrypt: async (encoded) =>
-          (await safeStorage.decryptStringAsync(Buffer.from(encoded, 'base64'))).result,
-      },
-      encryptionAvailable: () => safeStorage.isAsyncEncryptionAvailable(),
-      plainText: () =>
-        process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text',
+      cipher: tokenCipher,
+      encryptionAvailable: () => identityCipher.available(),
+      plainText: () => identityCipher.plainText(),
       // Kettu's hosts alone: the same session publishes to the user's own Cloudflare account.
       fetch: guardKettuFetch(
         (url, init) => sharingSession.fetch(url, init) as unknown as Promise<Response>,
@@ -3879,12 +3856,6 @@ async function start(): Promise<void> {
   // After the paired devices are read, which an offer depends on.
   void remoteHost.setEnabled(settings.get().remote.enabled).finally(() => remoteOffers.start())
   watchPresence((present) => remoteHost.setPresent(present))
-  await startupStep('sessionWindows', () =>
-    sessionWindows.load(app.getPath('userData'), {
-      leaving: () => quitFlow.quitting,
-      restore: settings.get().general.restoreLastSession,
-    }),
-  )
   await startupStep('windowPage', () => windowPageReady)
   const window = createMainWindow(start)
   // The page waits for all of the themes before it draws; read now, they are there when it asks.
