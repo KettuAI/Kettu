@@ -13,6 +13,7 @@ import { usePendingSession } from '@renderer/stores/pending-sessions'
 import { attachMention } from '@renderer/features/session/composer/attachments'
 import { isNewSessionDraft, newSessionDraftId } from '@renderer/features/session/composer/drafts'
 import { allPanes, findPane, focusedPane, type Layout } from '@renderer/features/split/layout'
+import { queryShown } from '@renderer/lib/covered'
 import { isAway, otherHosts, useHostsStore, useOtherHost } from '@renderer/stores/hosts'
 import {
   findProjectForSession,
@@ -311,9 +312,8 @@ function draftOf(target: ComposerDestination): string {
 function editorInPane(paneId: string): EditorView | null {
   const escaped = CSS.escape(paneId)
   const editor =
-    document.querySelector<HTMLElement>(
-      `[data-split-pane="${escaped}"] [data-composer] .cm-editor`,
-    ) ?? document.querySelector<HTMLElement>(`[data-split-pane="${escaped}"] .cm-editor`)
+    queryShown(`[data-split-pane="${escaped}"] [data-composer] .cm-editor`) ??
+    queryShown(`[data-split-pane="${escaped}"] .cm-editor`)
   const view = editor ? EditorView.findFromDOM(editor) : null
   return view && !view.state.readOnly ? view : null
 }
@@ -344,9 +344,7 @@ function composerOf(target: ComposerDestination): EditorView | null {
 
 /** The composer of a Bot's page, which shows alone and lies in no pane. */
 function editorOfDraft(draft: string): EditorView | null {
-  const editor = document.querySelector<HTMLElement>(
-    `[data-composer-session="${CSS.escape(draft)}"] .cm-editor`,
-  )
+  const editor = queryShown(`[data-composer-session="${CSS.escape(draft)}"] .cm-editor`)
   const view = editor ? EditorView.findFromDOM(editor) : null
   return view && !view.state.readOnly ? view : null
 }

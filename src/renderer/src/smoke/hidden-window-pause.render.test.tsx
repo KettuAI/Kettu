@@ -96,7 +96,8 @@ describe('hidden window renderer rAF and DOMTimer pause (#13470)', () => {
     expect(rafSpy.mock.calls.length).toBe(rafBefore)
     expect(flushed).toEqual([])
 
+    // What is in view, before the rest.
     setHostWindowHidden(false)
-    expect(flushed).toEqual(['all'])
+    expect(flushed).toEqual(['frame'])
   })
 })

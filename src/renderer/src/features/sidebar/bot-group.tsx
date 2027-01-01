@@ -139,6 +139,7 @@ import { botWorkStatus, hasSessionIndicator, joinBackground, pendingBackground }
 import { useOpenWorkMark } from './open-work-mark'
 import { SubagentBadge } from './subagent-badge'
 import { useBadgeSubagents, waitsOf } from './use-badge-subagents'
+import { useSessionPrefetch } from './use-hover-prefetch'
 import { ThemedRowMenu } from './themed-row-menu'
 import { statusFields } from './themed-rows'
 import { RowEnd, SessionIndicator } from './session-indicator'
@@ -766,6 +767,12 @@ export const BotRow = memo(function BotRow({
   )
   const defaultChatId = botDefaultChat(bot)?.id ?? null
   const activeChatId = shownChatId ?? defaultChatId ?? orderedChats[0]?.id ?? null
+  // The chat a click shows (openBotSmart).
+  const nextChatId = unreadState.latestUnreadChatId ?? activeChatId
+  const sessionPrefetch = useSessionPrefetch(
+    openChats.find((chat) => chat.id === nextChatId)?.sessionId,
+    !away && !viewing,
+  )
   // The chats without a row of their own now, whose marks the Bot's row adds up.
   const foldedChats = useMemo(
     () => (showSubchats ? orderedChats.slice(listedCount) : openChats),
@@ -1050,6 +1057,9 @@ export const BotRow = memo(function BotRow({
         data-badge-open={badgeOpen || undefined}
         data-draft={hasDraft ? '' : undefined}
         data-expandable={expandable ? (expandCount > 99 ? 'wide' : '') : undefined}
+        onPointerEnter={sessionPrefetch.onPointerEnter}
+        onPointerLeave={sessionPrefetch.onPointerLeave}
+        onPointerDown={sessionPrefetch.onPointerDown}
       >
         <ContextMenu
           onOpenChange={(next) => {
