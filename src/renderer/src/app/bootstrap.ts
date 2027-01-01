@@ -774,6 +774,11 @@ function loadRestWhenIdle(): void {
       load().catch((error: unknown) => console.warn('Could not read ahead', error))
     })
   }
+  whenIdle(() => {
+    import('@renderer/features/session/older-steps')
+      .then(({ shortenOlderSteps }) => shortenOlderSteps())
+      .catch((error: unknown) => console.warn('Could not start shortening older steps', error))
+  })
 }
 
 /** Loads everything the shell shows; also runs after the agent host comes back. */
