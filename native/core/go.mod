@@ -3,6 +3,7 @@ module github.com/kettuai/kettu/native/core
 go 1.27.5
 
 require (
+	github.com/ebitengine/purego v0.11.3
 	github.com/klauspost/compress v1.21.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/text v0.45.0

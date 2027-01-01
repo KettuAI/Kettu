@@ -6,12 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/kettuai/kettu/native/core/internal/pipe"
+	"github.com/kettuai/kettu/native/core/internal/priority"
 	"github.com/kettuai/kettu/native/core/internal/usage/logs"
 	"github.com/kettuai/kettu/native/core/internal/usage/store"
 )
@@ -154,6 +156,8 @@ func (s *Service) sendProgress() {
 
 func (s *Service) work() {
 	defer s.done.Done()
+	runtime.LockOSThread() // For good: the thread ends with the goroutine.
+	priority.Lower()
 	for {
 		select {
 		case <-s.stop:
