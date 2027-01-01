@@ -127,6 +127,7 @@ import { useIsSessionTabStop } from './tab-stop-store'
 import { useHoverOutputsPrefetch, useSessionPrefetch } from './use-hover-prefetch'
 import { useRenaming } from './use-renaming'
 import { RowHostName } from './row-host-name'
+import { useStatusPreviewGate } from './status/preview-intent'
 
 const DeleteTasksDialog = lazyPart(() =>
   import('@renderer/features/tasks/delete-task-dialog').then((module) => ({
@@ -240,6 +241,11 @@ export const TaskRow = memo(function TaskRow({
   const [cardMounted, setCardMounted] = useState(false)
   if (cardOpen && !cardMounted) setCardMounted(true)
   const { view } = useTaskView(task.id, (expanded || cardOpen) && !away)
+  // In the status list, a card waits while rows move under a still pointer.
+  const previewGate = useStatusPreviewGate()
+  useEffect(() => {
+    if (previewGate && cardOpen) return previewGate.onQuiet(() => setCardOpen(false))
+  }, [previewGate, cardOpen])
 
   const [moreOpen, setMoreOpen] = useState(false)
   const [moreMounted, setMoreMounted] = useState(false)
@@ -659,7 +665,11 @@ export const TaskRow = memo(function TaskRow({
                 open={cardOpen && !sortState.dragging && !pinPopOpen}
                 onOpenChange={(open) =>
                   setCardOpen(
-                    open && !sortState.dragging && !pinPopOpen && !badgeInUse(row.current),
+                    open &&
+                      !sortState.dragging &&
+                      !pinPopOpen &&
+                      !badgeInUse(row.current) &&
+                      previewGate?.quiet() !== true,
                   )
                 }
                 onOpenChangeComplete={(open) => {

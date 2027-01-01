@@ -1598,5 +1598,34 @@
       "mine": "You entered: {{time}}",
       "useMine": "Use mine"
     }
+  },
+  "grouping": {
+    "label": "Group sessions",
+    "project": "By project",
+    "status": "By status"
+  },
+  "status": {
+    "label": "Sessions",
+    "needsYou": "Needs you",
+    "running": "Running",
+    "active": "Active",
+    "settled": "Settled",
+    "settle": "Settle",
+    "moveToActive": "Move to active",
+    "settledTitle": "Settled “{{title}}”",
+    "settledCount_one": "Settled {{count}} session",
+    "settledCount_other": "Settled {{count}} sessions",
+    "activeTitle": "Moved “{{title}}” to active",
+    "activeCount_one": "Moved {{count}} session to active",
+    "activeCount_other": "Moved {{count}} sessions to active",
+    "emptyTitle": "No sessions yet",
+    "emptyBody": "New sessions show here by what they need, across your projects.",
+    "allSettled": "Everything is settled.",
+    "openShelf": "Show settled sessions",
+    "closeShelf": "Hide settled sessions",
+    "shelfEmpty": "Settle a finished session to put it here.",
+    "dropToSettle": "Drop to settle",
+    "dropToActive": "Drop to move to active",
+    "tag": "Settled"
   }
 }

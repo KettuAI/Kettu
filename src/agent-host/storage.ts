@@ -4,6 +4,7 @@ import { copyFile, link, open, readFile, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { readSessionHome, type SessionHome } from '@shared/at-limit'
 import { parseStoredSessionGoal, type SessionGoal } from '@shared/session-goal'
+import { parseSessionOrganization } from '@shared/session-organization'
 import { parseBotToolSet, type BotToolSet } from '@shared/bot-tools'
 import {
   isPinnedProjectSortMode,
@@ -779,6 +780,8 @@ export interface SessionRecord {
   pinnedAt?: number // when the user pinned it, which orders pinned sessions
   pinScope?: SessionPinScope // 'project' keeps it at top of its project; omitted means global Pinned group
   archivedAt?: number // when the user archived it; off the sidebar while set
+  settledAt?: number // when the user settled it; never with a pin, an archive or a parent
+  organizationRevision?: number // counts changes of its settled and pinned state, for undo
   autoArchived?: SessionAutoArchived
   /** When it was last restored or imported, from which its time without activity counts anew. */
   unarchivedAt?: number
@@ -2255,6 +2258,7 @@ export function parseSessionsFile(
           ? { pinScope: 'sidebar' as const }
           : {}),
       ...parseStoredArchiveFields(item.archivedAt, item.autoArchived, item.unarchivedAt),
+      ...parseSessionOrganization({ ...item, origin, parentId: item.parentId }),
       ...sideRecordOf(item.side, item.sideKept),
       ...(origin === 'bot_main' ? movedChatFields(item.movedChat, item.archivedAt) : {}),
       ...(Array.isArray(item.draftedOn) && item.draftedOn.length > 0

@@ -575,6 +575,8 @@ interface ViewStore {
   allRowsShown: Record<string, true>
   /** Whether a session's sub-agents list and count the finished ones too, not only running ones. */
   showFinishedSubagents: boolean
+  /** Whether the status arrangement's Settled shelf is open. */
+  settledShelfOpen: boolean
   /**
    * The row being renamed and its group, whose end shows the rename keys. A row's own id, so one
    * still saving its name does not clear another's. Not persisted.
@@ -653,6 +655,7 @@ interface Persisted {
   expandedParents: Record<string, boolean>
   familyFinishedExpanded?: Record<string, boolean>
   showFinishedSubagents?: boolean
+  settledShelfOpen?: boolean
   /** Per panel; the per-project `sidePane` of earlier versions is not read. */
   sidePanes?: Record<string, SidePane>
   sideLast?: Record<string, SidePane>
@@ -755,6 +758,7 @@ export const useViewStore = create<ViewStore>()(() => ({
   familyFinishedExpanded: savedBooleanMap(saved.familyFinishedExpanded),
   allRowsShown: {},
   showFinishedSubagents: saved.showFinishedSubagents === true,
+  settledShelfOpen: saved.settledShelfOpen === true,
   renamingIn: null,
   ...savedPanels(saved),
   floatingBoardAutoHidden: {},
@@ -1090,6 +1094,7 @@ function serializePersistedView(state: ViewStore): string {
     expandedParents: remembered(state.expandedParents),
     familyFinishedExpanded: remembered(state.familyFinishedExpanded),
     showFinishedSubagents: state.showFinishedSubagents,
+    settledShelfOpen: state.settledShelfOpen,
     sidePanes: ofKept(state.sidePane),
     sideLast: ofKept(state.sideLast),
     sideTabs: ofKept(state.sideTabs),
@@ -1160,6 +1165,7 @@ useViewStore.subscribe((state, previous) => {
     state.expandedParents === previous.expandedParents &&
     state.familyFinishedExpanded === previous.familyFinishedExpanded &&
     state.showFinishedSubagents === previous.showFinishedSubagents &&
+    state.settledShelfOpen === previous.settledShelfOpen &&
     state.sidePane === previous.sidePane &&
     state.sideLast === previous.sideLast &&
     state.sideTabs === previous.sideTabs &&

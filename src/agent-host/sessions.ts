@@ -843,6 +843,7 @@ import { Replays, ReplayStopped, unlessStopped } from './sessions/replays'
 import { LibraryChanges } from './sessions/library-changes'
 import { botSessionAbove } from './sessions/session-tool-sets'
 import { SideQuestions } from './sessions/side-questions'
+import { SessionOrganization } from './sessions/organization'
 import { SideSessions } from './sessions/side-sessions'
 import { BotLevels } from './sessions/bot-levels'
 import { planBotTurn, type BotTurnPlan } from './sessions/bot-turn-plan'
@@ -1301,6 +1302,8 @@ export class SessionManager {
   /** Whether a sweep of unreferenced prompt prefix files is waiting to run. */
   private promptPrefixSweepPending = false
   private readonly sideQuestions: SideQuestions
+  /** Settles sessions for the sidebar's status arrangement. */
+  readonly organization: SessionOrganization
   /** The side chats: sessions beside another one, which no list shows. */
   readonly sides: SideSessions
   private readonly libraryChanges: LibraryChanges
@@ -2137,6 +2140,22 @@ export class SessionManager {
       startCarried: (source, entries) =>
         this.forks.forkAntigravityCarried(source, entries, 'same', undefined, 'sideApart'),
     })
+    this.organization = new SessionOrganization({
+      now: this.now,
+      recordOf: (sessionId) => this.recordOf(sessionId),
+      find: (sessionId) => this.live.get(sessionId)?.record ?? this.records.get(sessionId),
+      descendants: (sessionId) => this.descendants(sessionId),
+      waiting: (record) => {
+        const live = this.live.get(record.id)
+        if (this.toolSessionsOf.waitingRequestsOf(record, live) > 0) return true
+        return !live?.prepared && Boolean(this.folderQuestions.asks(record.id))
+      },
+      busy: (record) => this.busyForSettle(record),
+      saveRecord: (sessionId) => this.saveRecord(sessionId),
+      listed: (sessionId) => this.records.has(sessionId),
+      writable: () => !this.deps.file.readOnly,
+      durable: () => this.deps.file.flushWritten(),
+    })
     this.sideQuestions = new SideQuestions({
       deps: this.deps,
       records: this.records,
@@ -2157,6 +2176,7 @@ export class SessionManager {
       isTeardownPending: (sessionId) => this.isTeardownPending(sessionId),
       hasActiveTransition: (live, options) => this.hasActiveTransition(live, options),
       firstAgentOf: (record) => this.histories.firstAgentOf(record),
+      userWrote: (record) => this.organization.userMessage(record),
       storedBlob: (sessionId, hash) => this.storedBlob(sessionId, hash),
       abortProactiveCompact: (live) => this.abortProactiveCompact(live),
       applyRewind: (live, options) => this.rewinds.applyRewind(live, options),
@@ -3884,6 +3904,7 @@ export class SessionManager {
       children: (parentId) => this.children(parentId),
       indexRecordLinks: (record) => this.indexRecordLinks(record),
       saveRecord: (sessionId) => this.saveRecord(sessionId),
+      unsettle: (record) => this.organization.placed(record),
     })
     this.pullRequestEvents = new PullRequestEvents({
       live: this.live,
@@ -4525,6 +4546,20 @@ export class SessionManager {
     return false
   }
 
+  /** `isSessionBusy`, and also what a prepared session or a closed one still has lined up. */
+  private busyForSettle(record: SessionRecord): boolean {
+    if ((record.queue?.length ?? 0) > 0 || (record.pendingInterSession?.length ?? 0) > 0)
+      return true
+    if (this.reviving.has(record.id) || this.sideQueues.has(record.id)) return true
+    const live = this.live.get(record.id)
+    if (!live) return false
+    if (live.thread.session.queue.length > 0 || live.pendingInterSession.length > 0) return true
+    if (live.first !== null || live.heldFirst !== null || live.promptSubmitHolds > 0) return true
+    if (live.deliveringInterSession || this.waitsForWorktreeSetup(live)) return true
+    if (live.opening || live.attaching || this.hasActiveTransition(live)) return true
+    return this.isSessionBusy(live)
+  }
+
   private busyCount(agentId: AgentId): number {
     let count = 0
     for (const live of this.live.values()) {
@@ -4717,6 +4752,7 @@ export class SessionManager {
           }
         : {}),
       archivedAt: record.archivedAt ?? null,
+      ...this.organization.view(record),
       autoArchived: record.autoArchived ? { ...record.autoArchived } : null,
       acpSessionId: record.acpSessionId || null,
       plan: live ? this.planProgressOf(live) : null,
@@ -7968,6 +8004,7 @@ export class SessionManager {
     const joins = options?.joins === true
     if (keepTurnPrompts(record, prompts, added, { now: this.now(), joins })) {
       notifyStepUserJoin(live, options?.content, this.deps.task?.current)
+      this.organization.userMessage(record)
     }
     this.ownerTurns.note(live, prompts, joins)
   }
@@ -18967,6 +19004,7 @@ export class SessionManager {
         this.interSession.scheduleInterSessionDelivery(live)
         return { itemId: null }
       }
+      if (!kettu && !from && !channel) this.organization.userMessage(live.record)
       const stepStop = isActiveStepStopPrompt({
         sessionId,
         content,
@@ -24241,13 +24279,15 @@ export class SessionManager {
       if (record.pinnedAt === undefined && record.pinScope === undefined) return
       delete record.pinnedAt
       delete record.pinScope
+      this.organization.placed(record)
       this.saveRecord(sessionId)
       return
     }
     const nextScope = allowedPinScope(scope, record.origin)
     const currentScope =
       record.pinnedAt === undefined ? null : allowedPinScope(record.pinScope, record.origin)
-    if (currentScope === nextScope) return
+    if (currentScope === nextScope && record.settledAt === undefined) return
+    this.organization.placed(record)
     record.pinnedAt = this.now()
     if (nextScope === 'project' || nextScope === 'sidebar') record.pinScope = nextScope
     else delete record.pinScope
@@ -24368,6 +24408,7 @@ export class SessionManager {
       else delete record.leftSubSessions
       delete record.pinnedAt
       delete record.pinScope
+      this.organization.placed(record)
       this.pluginSessions.keep(record.id, this.lastSummaries.has(record.id))
       record.archivedAt = this.now()
       if (options?.autoArchive) {

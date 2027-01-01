@@ -72,6 +72,8 @@ import { emitAppEvent } from './events'
 import { back, forward, historyKey, navigateHistory, toggleHistory } from './history'
 import { sidePanelUsed, usedPane } from './used-pane'
 import { attachWheelZoom } from './wheel-zoom'
+import { isStatusGrouping } from '@renderer/features/sidebar/status/status-prefs'
+import { statusVisibleOrder } from '@renderer/features/sidebar/status/use-status-model'
 
 /**
  * Whether the page handles Mod+O, Mod+N, Mod+Shift+N, Mod+, and Mod+B, and the whole history's
@@ -1063,27 +1065,32 @@ function stepSession(delta: -1 | 1): void {
   const { byId } = useSessionsStore.getState()
   const tasks = useTasksStore.getState().summaries
   const projectsState = useProjectsStore.getState()
-  const order = visibleOrder(
-    {
-      ...view,
-      hosts: sidebarHosts(),
-      away: awayHosts(),
-      flat: useSettingsStore.getState().settings.appearance.sidebarArrangement === 'flat',
-      shownBotIds: parseShownProjectBotIds(shownProjectBotIdsKey(useBotsStore.getState().byId)),
-    },
-    byId,
-    projectsState.projects,
-    tasks,
-    projectsState.noProjects,
-    projectsState.projectGroups,
-  )
-  if (!order.length) return
   const currentId =
     view.main.kind === 'session'
       ? view.main.sessionId
       : view.main.kind === 'task'
         ? view.main.taskId
         : null
+  const order =
+    isStatusGrouping() && view.sidebarView !== 'activity'
+      ? statusVisibleOrder(currentId)
+      : visibleOrder(
+          {
+            ...view,
+            hosts: sidebarHosts(),
+            away: awayHosts(),
+            flat: useSettingsStore.getState().settings.appearance.sidebarArrangement === 'flat',
+            shownBotIds: parseShownProjectBotIds(
+              shownProjectBotIdsKey(useBotsStore.getState().byId),
+            ),
+          },
+          byId,
+          projectsState.projects,
+          tasks,
+          projectsState.noProjects,
+          projectsState.projectGroups,
+        )
+  if (!order.length) return
   const at = currentId ? order.indexOf(currentId) : -1
   const next = order[(at + delta + order.length) % order.length]!
   const summary = byId[next]

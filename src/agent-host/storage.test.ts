@@ -956,6 +956,26 @@ describe('the host files', () => {
     })
   })
 
+  it('keeps a settled time only on an open top-level user session, and the revision always', () => {
+    const settled: SessionRecord = { ...session, settledAt: 20, organizationRevision: 2 }
+    expect(parseSessionsFile({ sessions: [settled] })).toEqual({
+      version: 1,
+      sessions: [settled],
+    })
+    expect(
+      parseSessionsFile({
+        sessions: [{ ...session, parentId: 'p', settledAt: 20, organizationRevision: 2 }],
+      }),
+    ).toEqual({ version: 1, sessions: [{ ...session, parentId: 'p', organizationRevision: 2 }] })
+    expect(parseSessionsFile({ sessions: [{ ...session, pinnedAt: 10, settledAt: 20 }] })).toEqual({
+      version: 1,
+      sessions: [{ ...session, pinnedAt: 10 }],
+    })
+    expect(
+      parseSessionsFile({ sessions: [{ ...session, settledAt: 'x', organizationRevision: -1 }] }),
+    ).toEqual({ version: 1, sessions: [session] })
+  })
+
   it('heals persisted workflow step sessions whose origin drifted to user (#6237)', () => {
     const taskRef = {
       taskId: 't-step3',

@@ -815,6 +815,17 @@
         "description": "Bot 在上，所有电脑的项目排在一起"
       }
     },
+    "sidebarGrouping": {
+      "name": "会话排列",
+      "description": "按状态时，所有项目的会话按「等你处理」「运行中」「活跃」排在一起，已收尾的放进底部的抽屉。",
+      "keywords": "侧边栏 会话排列 按项目 按状态 等你处理 运行中 活跃 已收尾 收尾 抽屉 sidebar group sessions by project by status settled",
+      "project": {
+        "name": "按项目"
+      },
+      "status": {
+        "name": "按状态"
+      }
+    },
     "sidebarPages": {
       "headingClassic": "侧边栏里的页面",
       "headingActivity": "活动栏里的页面",

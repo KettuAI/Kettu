@@ -42,6 +42,8 @@ export interface InactiveSessionsHost {
   children(parentId: string): SessionRecord[]
   indexRecordLinks(record: SessionRecord): void
   saveRecord(sessionId: string): void
+  /** A session that moved under a parent, which is never settled itself. */
+  unsettle(record: SessionRecord): void
 }
 
 /** Finds inactive sessions and what keeps them. */
@@ -189,9 +191,10 @@ export class InactiveSessions {
       if (!child || child.parentId !== expectedParent) continue
       child.parentId = record.id
       this.host.indexRecordLinks(child)
-      // Only a top-level session is pinned.
+      // Only a top-level session is pinned or settled.
       delete child.pinnedAt
       delete child.pinScope
+      if (child.settledAt !== undefined) this.host.unsettle(child)
       this.host.saveRecord(id)
     }
   }

@@ -2,6 +2,7 @@
 
 import { useTranslation } from 'react-i18next'
 import { shownReduceMotion, type SettingsFile } from '@shared/settings'
+import { readSidebarGrouping, SIDEBAR_GROUPINGS } from '@shared/sidebar-grouping'
 import { ControlError, Segmented, SettingSwitch } from './controls'
 import { useApply } from './use-apply'
 import { useSettings } from './use-settings'
@@ -189,5 +190,26 @@ export function CloseSidePanelWithLastTab({ label }: { label: string }) {
         onChange={(v) => apply({ appearance: { closeSidePanelWithLastTab: v } })}
       />
     </>
+  )
+}
+
+/** Lists the sidebar's sessions by project or by status, as the sidebar's View menu does. */
+export function SidebarGroupingControl() {
+  const { t } = useTranslation('settings')
+  const value = readSidebarGrouping(useSettings().appearance.sidebarGrouping)
+  const [apply, error] = useApply()
+  return (
+    <span className="k-end">
+      <ControlError error={error} />
+      <Segmented
+        label={t('appearance.sidebarGrouping.name')}
+        value={value}
+        options={SIDEBAR_GROUPINGS.map((mode) => ({
+          value: mode,
+          label: t(`appearance.sidebarGrouping.${mode}.name`),
+        }))}
+        onChange={(v) => apply({ appearance: { sidebarGrouping: v } })}
+      />
+    </span>
   )
 }

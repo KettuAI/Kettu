@@ -817,6 +817,17 @@
         "description": "Bots on top, every computer's projects together"
       }
     },
+    "sidebarGrouping": {
+      "name": "Group sessions",
+      "description": "By status lists every project's sessions together under Needs you, Running and Active, with settled ones in a shelf at the bottom.",
+      "keywords": "sidebar group sessions by project by status needs you running active settled settle shelf",
+      "project": {
+        "name": "By project"
+      },
+      "status": {
+        "name": "By status"
+      }
+    },
     "sidebarPages": {
       "headingClassic": "Pages in sidebar",
       "headingActivity": "Pages in Activity bar",

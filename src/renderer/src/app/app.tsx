@@ -91,6 +91,7 @@ import { isBotOnlyMigrationPlan } from '@shared/migration-contract'
 import { registerOfflineBotPackageHandler } from '@renderer/features/migration/offline-hook'
 import { hostAt } from '@renderer/lib/host'
 import { useNewBotGroup } from '@renderer/features/sidebar/bot-group-actions'
+import { SettledShelf } from '@renderer/features/sidebar/status/settled-shelf'
 import { openImportBotDialog, useImportBotStore } from '@renderer/stores/import-bot'
 import { useMigrationStore } from '@renderer/stores/migration'
 import { useOverlayPresence } from '@renderer/stores/overlays'
@@ -733,6 +734,7 @@ const SIDEBAR_LIST = (
 )
 const SIDEBAR_NOTICES = (
   <>
+    <SettledShelf variant="classic" />
     <RequestBar variant="classic" />
     <CompletedSelectionBar />
     <SidebarNotices />

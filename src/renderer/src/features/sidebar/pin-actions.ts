@@ -12,6 +12,7 @@ import type {
 import type { BotGroupRow } from '@shared/bot-groups'
 import type { BotView } from '@shared/bots'
 import { projectGroupCollapseKey } from '@shared/project-groups'
+import { isSettled } from '@shared/session-organization'
 import { hostPinScope, sessionPinScope } from '@shared/session-pin'
 import { hasMultiHostHeadings } from '@shared/sidebar-pins'
 import { isNoOpPinChoice, pinPlaceToWireScope, type PinPlace } from '@shared/sidebar-pin-model'
@@ -95,9 +96,14 @@ export async function runPinSession(
       targetKey: `session:${summary.id}`,
       toastText: place !== null ? toastLabelForPlace(place) : null,
       flash: place !== null,
-      onUndo: () => {
-        void restoreSessionPin(summary.id, prevScope)
-      },
+      // Pinning a settled session also took it out of Settled, which unpinning alone would not
+      // put back, so that pin offers no Undo.
+      onUndo:
+        place !== null && isSettled(summary)
+          ? undefined
+          : () => {
+              void restoreSessionPin(summary.id, prevScope)
+            },
     })
   } catch (error) {
     toast(errorMessage(error), undefined, { tone: 'warning' })
@@ -159,11 +165,14 @@ export async function runPinSessions(
       targetKey: `session:${changes[0]!.summary.id}`,
       toastText: place !== null ? toastLabelForPlace(place) : null,
       flash: place !== null,
-      onUndo: () => {
-        void Promise.all(
-          changes.map(({ summary, prevScope }) => restoreSessionPin(summary.id, prevScope)),
-        )
-      },
+      onUndo:
+        place !== null && changes.some(({ summary }) => isSettled(summary))
+          ? undefined
+          : () => {
+              void Promise.all(
+                changes.map(({ summary, prevScope }) => restoreSessionPin(summary.id, prevScope)),
+              )
+            },
     })
   } catch (error) {
     toast(errorMessage(error), undefined, { tone: 'warning' })

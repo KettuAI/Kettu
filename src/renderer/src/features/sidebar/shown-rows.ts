@@ -1,6 +1,7 @@
 import { useLayoutEffect, type RefObject } from 'react'
 import { isOutOfReach } from '@renderer/lib/covered'
 import { retainSelected } from '@renderer/stores/session-selection'
+import { isStatusGrouping } from './status/status-prefs'
 import { syncOpenWorkMark, useOpenWorkMark, watchShownWork } from './open-work-mark'
 import { resolveSidebarTabStop, useIsGroupTabStop } from './tab-stop-store'
 
@@ -14,12 +15,32 @@ function shownRows(list: HTMLElement): HTMLElement[] {
   )
 }
 
+/** The Settled shelf, when it sits under the classic list rather than inside it. */
+export function shelfBeside(list: HTMLElement): HTMLElement | null {
+  // By project there is no shelf to look for.
+  if (!isStatusGrouping()) return null
+  const shelf = list.ownerDocument.querySelector<HTMLElement>('[data-status-shelf]')
+  return shelf && !list.contains(shelf) ? shelf : null
+}
+
 /** The sessions whose rows can be picked, in the order the sidebar shows them. */
 export function shownSessionOrder(row: Element): string[] {
-  const list = row.closest<HTMLElement>('.kettu-side-list')
+  const list =
+    row.closest<HTMLElement>('.kettu-side-list') ??
+    (row.closest('[data-status-shelf]')
+      ? row.ownerDocument.querySelector<HTMLElement>('.kettu-side-list')
+      : null)
   if (!list) return []
+  const shelf = shelfBeside(list)
+  const rows = shelf ? [...shownRows(list), ...shownRows(shelf)] : shownRows(list)
   // A pinned session's row may repeat under the task it started.
-  return [...new Set(shownRows(list).map((row) => row.dataset['pickId']!))]
+  return [...new Set(rows.map((row) => row.dataset['pickId']!))]
+}
+
+/** Lets go of picked rows the Settled shelf under the classic list no longer shows. */
+export function retainShelfSelection(shelf: HTMLElement): void {
+  const list = shelf.ownerDocument.querySelector<HTMLElement>('.kettu-side-list')
+  if (list && !list.contains(shelf)) retainSelected(() => new Set(shownSessionOrder(list)))
 }
 
 /**

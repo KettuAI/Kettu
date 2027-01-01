@@ -139,6 +139,7 @@ import { TreeLine } from './tree-line'
 import { useHoverOutputsPrefetch, useSessionPrefetch } from './use-hover-prefetch'
 import { useRenaming } from './use-renaming'
 import { RowHostName } from './row-host-name'
+import { useStatusPreviewGate } from './status/preview-intent'
 
 export { INDENT_PAD, NESTED_STEP, ROW_PAD, TreeLine }
 
@@ -209,6 +210,7 @@ export const SessionRow = memo(function SessionRow({
   pastLimit = false,
   pickKey,
   stoppedTasks,
+  organizeTool,
 }: {
   node: SessionNode
   /** Prevents this duplicate row (e.g. Needs you) from claiming the list's single Tab stop. */
@@ -242,6 +244,8 @@ export const SessionRow = memo(function SessionRow({
   pickKey?: CompletedPickKey
   /** Stopped workflows that started from this conversation, folded underneath it. */
   stoppedTasks?: readonly TaskSummary[]
+  /** Takes the Archive tool's place on hover: the status list's Settle or Move to active. */
+  organizeTool?: ReactNode
 }) {
   const { t } = useTranslation('sidebar')
   const { summary, children } = node
@@ -443,6 +447,21 @@ export const SessionRow = memo(function SessionRow({
     cancelCardClose()
   }, [cancelCardOpen, cancelCardClose])
 
+  // Only the status list gives a gate, and only its rows have the Settle tool.
+  const previewGate = useStatusPreviewGate()
+  const onOrganizeRef = useRef(false)
+  const closeCardNow = useCallback(() => {
+    cancelCardTimers()
+    setCardOpen(false)
+  }, [cancelCardTimers])
+  const cardHeld = useCallback(
+    () => onOrganizeRef.current || previewGate?.quiet() === true,
+    [previewGate],
+  )
+  useEffect(() => {
+    if (previewGate && cardMounted) return previewGate.onQuiet(closeCardNow)
+  }, [previewGate, cardMounted, closeCardNow])
+
   const cancelLongPress = useCallback(() => {
     if (longPressTimerRef.current !== null) {
       clearTimeout(longPressTimerRef.current)
@@ -474,7 +493,8 @@ export const SessionRow = memo(function SessionRow({
         !menuOpenRef.current &&
         !moreOpenRef.current &&
         !pinPopOpenRef.current &&
-        !badgeInUse(row.current)
+        !badgeInUse(row.current) &&
+        !cardHeld()
       ) {
         outputsPrefetch.cancel()
         setCardOpen(true)
@@ -488,7 +508,7 @@ export const SessionRow = memo(function SessionRow({
         cardOpenRafRef.current = null
       }
     }
-  }, [cardMounted, outputsPrefetch])
+  }, [cardMounted, outputsPrefetch, cardHeld])
 
   const scheduleCardOpen = useCallback(() => {
     cancelCardClose()
@@ -497,7 +517,8 @@ export const SessionRow = memo(function SessionRow({
       sortDraggingRef.current ||
       menuOpenRef.current ||
       moreOpenRef.current ||
-      pinPopOpenRef.current
+      pinPopOpenRef.current ||
+      cardHeld()
     ) {
       return
     }
@@ -511,7 +532,8 @@ export const SessionRow = memo(function SessionRow({
         menuOpenRef.current ||
         moreOpenRef.current ||
         pinPopOpenRef.current ||
-        badgeInUse(row.current)
+        badgeInUse(row.current) ||
+        cardHeld()
       ) {
         return
       }
@@ -519,7 +541,7 @@ export const SessionRow = memo(function SessionRow({
       if (cardMountedRef.current) setCardOpen(true)
       else setCardMounted(true)
     }, HOVER_CARD_OPEN_DELAY_MS)
-  }, [cancelCardClose, cancelCardOpen, outputsPrefetch])
+  }, [cancelCardClose, cancelCardOpen, outputsPrefetch, cardHeld])
 
   const scheduleCardClose = useCallback(() => {
     cardShouldOpenRef.current = false
@@ -1195,6 +1217,8 @@ export const SessionRow = memo(function SessionRow({
 
   // A row on a computer that is away keeps only More.
   const archiveTool = canQuickArchive && !away && !selecting
+  const organizeShown = organizeTool != null && !away && !selecting && !themed
+  const quickArchive = archiveTool && !organizeShown
   const canQuickPin =
     !away && !selecting && !branch && summary.parentId === null && summary.origin === 'user'
   const hasHostLayer = useHasHostLayer()
@@ -1416,14 +1440,14 @@ export const SessionRow = memo(function SessionRow({
         data-pick-id={summary.id}
         className="ui-as-chat-row"
         data-activity-row={context ? '' : undefined}
-        data-has-archive={archiveTool && !drawn ? '' : undefined}
+        data-has-archive={(quickArchive || organizeShown) && !drawn ? '' : undefined}
         data-has-pin={hoverPinPlan && !drawn ? '' : undefined}
         data-indent={indent || undefined}
         data-menu={menuOpen || moreOpen || pinPopOpen || undefined}
         data-selecting={selecting ? (pickable ? '' : 'off') : undefined}
         data-has-tools={sidebarRowToolCount({
           renaming: rename.renaming || selecting,
-          canArchive: archiveTool,
+          canArchive: archiveTool || organizeShown,
           canPin: canQuickPin,
         })}
         data-has-badges={
@@ -1561,7 +1585,7 @@ export const SessionRow = memo(function SessionRow({
                       setMoreOpen(true)
                     }}
                   >
-                    {archivePending && !archiveTool ? (
+                    {archivePending && !quickArchive ? (
                       <RingSpinner aria-hidden />
                     ) : (
                       <Glyph icon={MoreHorizontalIcon} size={15} />
@@ -1584,7 +1608,24 @@ export const SessionRow = memo(function SessionRow({
                     }}
                   />
                 )}
-                {archiveTool && (
+                {organizeShown && (
+                  // Pointing at Settle closes the row's card at once, so it never covers the tool.
+                  <span
+                    className="contents"
+                    onPointerEnter={() => {
+                      onOrganizeRef.current = true
+                      closeCardNow()
+                    }}
+                    onPointerLeave={() => {
+                      onOrganizeRef.current = false
+                    }}
+                    onPointerDown={closeCardNow}
+                    onFocusCapture={closeCardNow}
+                  >
+                    {organizeTool}
+                  </span>
+                )}
+                {quickArchive && (
                   <RowToolTooltip label={t('row.archive')}>
                     <button
                       type="button"

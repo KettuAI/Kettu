@@ -1,0 +1,170 @@
+/* The sidebar's list by status (features/sidebar/status): its sections, and the Settled shelf at
+   the sidebar's foot, under every project's list. */
+.kettu-status-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.kettu-status-section {
+  display: flex;
+  flex-direction: column;
+}
+.kettu-status-section__label {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  padding: 2px 6px 4px;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-normal);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.kettu-status-section:first-child .kettu-status-section__label {
+  padding-top: var(--space-2);
+}
+.kettu-status-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  padding: 8px 6px;
+}
+.kettu-status-empty__title {
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text);
+}
+.kettu-status-empty__body {
+  font-size: var(--text-small);
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+
+/* A drop place: a dashed outline that fills while the pointer is over it. */
+.kettu-status-drop {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--sidebar-row-height);
+  padding: 0 8px;
+  border: var(--hairline) dashed var(--border-default);
+  border-radius: var(--sidebar-item-radius);
+  font-size: var(--text-small);
+  color: var(--muted);
+  transition:
+    background-color var(--duration-fast) ease,
+    border-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kettu-status-drop[data-hot] {
+  border-color: var(--focus);
+  background: var(--hover);
+  color: var(--ink);
+}
+
+/* Its rows line up with the list's above; only the rule over it is inset. It takes a third of the
+   sidebar at most (the room settled-shelf.tsx reads), and never more than eight rows, so the list
+   above always keeps most of the height. */
+.kettu-status-shelf {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  max-height: var(--status-shelf-room, none);
+  padding-top: var(--space-1);
+}
+.kettu-status-shelf::before {
+  content: '';
+  position: absolute;
+  inset: 0 var(--space-2) auto;
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+.kettu-status-shelf__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: none;
+  width: 100%;
+  height: var(--sidebar-row-height);
+  padding: 0 6px;
+  border: var(--hairline) dashed transparent;
+  border-radius: var(--sidebar-item-radius);
+  font-size: var(--ui-size);
+  /* Quieter than a row's title, yet clear of 4.5:1 on the sidebar in both themes. */
+  color: var(--text-secondary);
+  text-align: start;
+  transition:
+    background-color var(--duration-fast) ease,
+    border-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kettu-status-shelf__head:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.kettu-status-shelf__head:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 50%, transparent);
+}
+.kettu-status-shelf[data-dropping] .kettu-status-shelf__head {
+  border-color: var(--border-default);
+  color: var(--ink);
+}
+.kettu-status-shelf__head[data-hot] {
+  border-color: var(--focus);
+  background: var(--hover);
+}
+.kettu-status-shelf__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kettu-status-shelf__count {
+  flex: none;
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
+.kettu-status-shelf__chev {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-tertiary);
+  transform: rotate(-90deg);
+  transition: transform var(--duration-fast) ease;
+}
+.kettu-status-shelf[data-open] .kettu-status-shelf__chev {
+  transform: none;
+}
+/* Room on every side of the rows, so a focused row's ring is never cut by the scroll box; the
+   negative margin keeps the rows on the list's left and right edges, and eight rows still fit
+   whole. settled-shelf.tsx scrolls by the same room. */
+.kettu-status-shelf__body {
+  --shelf-ring-room: 3px;
+  position: relative;
+  min-height: 0;
+  margin-inline: calc(var(--shelf-ring-room) * -1);
+  padding: var(--shelf-ring-room);
+  scroll-padding-block: var(--shelf-ring-room);
+  max-height: calc(var(--sidebar-row-height) * 8 + var(--shelf-ring-room) * 2);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.kettu-status-shelf__empty {
+  padding: 4px 6px 6px;
+  font-size: var(--text-small);
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+/* A row's project and computer under its title, only in the status list. */
+[data-status-section] .kettu-activity-row__context {
+  color: var(--text-tertiary);
+}
+@media (prefers-reduced-motion: reduce) {
+  .kettu-status-shelf__chev,
+  .kettu-status-shelf__head,
+  .kettu-status-drop {
+    transition: none;
+  }
+}

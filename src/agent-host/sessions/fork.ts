@@ -48,6 +48,8 @@ const NOT_FORKED = [
   'pinnedAt',
   'pinScope',
   'archivedAt',
+  'settledAt',
+  'organizationRevision',
   'leftSubSessions',
   'routine',
   'task',

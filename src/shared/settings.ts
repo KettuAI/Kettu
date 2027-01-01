@@ -25,6 +25,7 @@ import type { LanguageSetting, Locale } from './locale'
 import type { MarketServer, MarketSkill } from './marketplace'
 import { DEFAULT_MODEL_LINE, type ModelLine } from './model-line'
 import type { ProjectSortMode } from './project-sort'
+import type { SidebarGrouping } from './sidebar-grouping'
 import {
   DEFAULT_IN_APP_TOAST_DURATION,
   IN_APP_TOAST_DURATIONS,
@@ -471,6 +472,7 @@ export interface SettingsFile {
     sidebarActivityTime: boolean // show compact last-activity time on idle session rows
     closeSidePanelWithLastTab: boolean // closing the last tab in the side panel collapses it instead of showing the panel list
     sidebarArrangement: SidebarArrangement // how the sidebar lays out several computers: by computer or flat
+    sidebarGrouping: SidebarGrouping // whether the sidebar lists sessions by project or by status
     projectSort: ProjectSortMode // how each host orders its non-pinned projects in the sidebar
     thisComputerName: ThisComputerName // this computer's label without a custom name: "This computer" or its system name
     // Every page of Kettu's once and any of plugins', as the sidebar lists them; replaced whole.
@@ -1571,6 +1573,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     sidebarActivityTime: true,
     closeSidePanelWithLastTab: true,
     sidebarArrangement: 'byHost',
+    sidebarGrouping: 'project',
     projectSort: 'manual',
     thisComputerName: 'thisComputer',
     sidebarOrder: [...SIDEBAR_PAGES],

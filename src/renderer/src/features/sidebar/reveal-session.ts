@@ -28,7 +28,9 @@ import {
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { PINNED_GROUP, useViewStore } from '@renderer/stores/view'
+import { shelfBeside } from './shown-rows'
 import { sidebarScroller } from './sidebar-glide'
+import { isStatusGrouping } from './status/status-prefs'
 
 export type RevealSessionSource = 'manual' | 'auto'
 
@@ -90,7 +92,10 @@ function findSidebarSessionRow(sessionId: string): HTMLElement | null {
     typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
       ? CSS.escape(sessionId)
       : sessionId.replace(/["\\]/g, '\\$&')
-  const matches = Array.from(list.querySelectorAll<HTMLElement>(`[data-session-id="${escaped}"]`))
+  const shelf = shelfBeside(list)
+  const matches = [list, ...(shelf ? [shelf] : [])].flatMap((root) =>
+    Array.from(root.querySelectorAll<HTMLElement>(`[data-session-id="${escaped}"]`)),
+  )
   if (matches.length === 0) return null
   const index = pickPreferredRevealRowIndex(
     matches.map((match) => ({
@@ -200,6 +205,18 @@ function revealPlan(sessionId: string): SidebarRevealResult {
   })
 }
 
+/**
+ * The plan by status: only Pinned opens, and no folder is listed. A long section always shows the
+ * row in front, which is the one revealed, so nothing more is mounted for it.
+ */
+function statusRevealPlan(plan: SidebarRevealPlan): SidebarRevealPlan {
+  return {
+    ...plan,
+    expandCollapsedKeys: plan.expandCollapsedKeys.filter((key) => key === PINNED_GROUP),
+    showAllRowsKey: null,
+  }
+}
+
 /** The headings, groups and folder around the row of `sessionId`, outermost first. */
 export function sessionContainerKeys(sessionId: string): readonly string[] {
   const plan = revealPlan(sessionId)
@@ -217,8 +234,10 @@ export function revealSession(
   options?: RevealSessionOptions,
 ): RevealSessionOutcome {
   const source: RevealSessionSource = options?.source ?? 'manual'
-  const plan = revealPlan(sessionId)
-  if (!plan.ok) return plan
+  const projectPlan = revealPlan(sessionId)
+  if (!projectPlan.ok) return projectPlan
+  // By status there are no folders to open: the arrangement by project keeps its own as they were.
+  const plan = isStatusGrouping() ? statusRevealPlan(projectPlan) : projectPlan
 
   const seq = ++activeRevealSeq
   cancelPendingRevealFrame()

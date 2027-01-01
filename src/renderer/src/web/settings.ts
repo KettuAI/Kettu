@@ -6,6 +6,7 @@ import { isInAppToastDuration } from '@shared/attention-toast'
 import { sanitizeHostWorkspaces } from '@shared/host-workspaces'
 import { isNotificationSoundTiming, normalizeNotificationSounds } from '@shared/notification-sounds'
 import { readProjectSortMode } from '@shared/project-sort'
+import { readSidebarGrouping } from '@shared/sidebar-grouping'
 import {
   HOST_SETTING_KEYS,
   READ_ONLY_HOST_SETTING_KEYS,
@@ -349,6 +350,7 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
       : DEFAULT_SETTINGS.appearance.conversationWidth,
     sidebarStyle: readSidebarStyle(next.appearance.sidebarStyle),
     sidebarArrangement: readSidebarArrangement(next.appearance.sidebarArrangement),
+    sidebarGrouping: readSidebarGrouping(next.appearance.sidebarGrouping),
     projectSort: readProjectSortMode(next.appearance.projectSort),
     sidebarOrder: readSidebarOrder(next.appearance.sidebarOrder),
     sidebarHidden: readSidebarPages(next.appearance.sidebarHidden),
