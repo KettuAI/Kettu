@@ -1686,13 +1686,15 @@ export const antigravityReader: LogReader = {
         const fileKey = canonicalPathKey(canonicalFile, context.platform)
         if (seenDbFiles.has(fileKey)) continue
         seenDbFiles.add(fileKey)
-        if (!isSqliteReadyForRead(file)) continue
-
-        const info = await statSqliteWithWal(file)
-        if (!info) continue
         const cursor = context.cursor(file)
         // 若目录归属的 agentId 发生变化，忽略旧游标以重新归属历史行。
         const effectiveCursor = cursor && cursor.agentId === agentId ? cursor : null
+        const info = isSqliteReadyForRead(file) ? await statSqliteWithWal(file) : null
+        if (!info) {
+          // Antigravity is writing it; as below, its transcript never stands in for it then.
+          if (cursorHasSteps(effectiveCursor?.state)) dbSessionsWithUsage.add(sessionId)
+          continue
+        }
         if (unchanged(effectiveCursor, info.size, info.mtimeNs)) {
           const prevState = parseConversationCursorState(effectiveCursor?.state)
           if (prevState) {

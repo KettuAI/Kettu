@@ -21,7 +21,7 @@ type reader struct{ shared.Databases }
 
 // New is the reader of ZCode's own database, or of an added instance's.
 func New(agentID string) logs.Reader {
-	return &reader{shared.Databases{Harness: agent, Agent: agentID}}
+	return &reader{shared.Databases{Harness: agent, Agent: agentID, GoOn: true}}
 }
 
 func (r *reader) For(agentID string) logs.Reader { return New(agentID) }
@@ -71,8 +71,10 @@ type state struct {
 }
 
 func (r *reader) read(scan *logs.Scan, db *sqlite.DB, file *shared.Changed) (whole bool, err error) {
-	// As in the app, a database whose tables cannot be listed counts as read until it changes.
-	usage, _ := shared.ColumnsOf(db, "model_usage")
+	usage, err := shared.ColumnsOf(db, "model_usage")
+	if err != nil {
+		return false, err
+	}
 	whole = true
 	if has(usage, "id") {
 		if whole, err = r.readSessions(scan, db, file, usage); err != nil || !whole {
@@ -95,7 +97,10 @@ func has(columns shared.Columns, name string) bool {
 func (r *reader) readSessions(
 	scan *logs.Scan, db *sqlite.DB, file *shared.Changed, usage shared.Columns,
 ) (whole bool, err error) {
-	query := requests(db, usage)
+	query, err := requests(db, usage)
+	if err != nil {
+		return false, err
+	}
 	var sessions []session
 	err = shared.Each(scan, db, `
 		SELECT COALESCE(session_id, ''), COUNT(*), MAX(COALESCE(completed_at, started_at, '')),
@@ -150,7 +155,7 @@ const (
 )
 
 // requests selects a session's requests, up to the condition that names it.
-func requests(db *sqlite.DB, usage shared.Columns) string {
+func requests(db *sqlite.DB, usage shared.Columns) (query string, err error) {
 	var names []string
 	for _, name := range []string{
 		"id", "session_id", "model_id", "status", "started_at", "completed_at", "input_tokens", "output_tokens",
@@ -158,7 +163,10 @@ func requests(db *sqlite.DB, usage shared.Columns) string {
 	} {
 		names = append(names, usage.Of("u", name))
 	}
-	session, _ := shared.ColumnsOf(db, "session") // Without it, a request has no project.
+	session, err := shared.ColumnsOf(db, "session") // Without it, a request has no project.
+	if err != nil {
+		return "", err
+	}
 	join := ""
 	directory, updated := "NULL", "NULL"
 	if has(session, "id") {
@@ -171,7 +179,7 @@ func requests(db *sqlite.DB, usage shared.Columns) string {
 		}
 	}
 	names = append(names, directory, updated)
-	return "SELECT " + strings.Join(names, ", ") + " FROM model_usage u" + join + " WHERE "
+	return "SELECT " + strings.Join(names, ", ") + " FROM model_usage u" + join + " WHERE ", nil
 }
 
 func (r *reader) readRequests(
