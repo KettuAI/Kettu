@@ -65,6 +65,7 @@ import { createLogger } from '../log'
 import { isAuxiliaryWindow } from '../window'
 import { notifyWindowChildBlur, notifyWindowChildFocus } from '../window-focus'
 import type { AllowedSites } from '@shared/ipc'
+import { keepTree } from './accessibility-tree'
 import {
   ANNOTATE_BINDING,
   ANNOTATE_WORLD,
@@ -2674,6 +2675,7 @@ export class BrowserViews {
     for (const tab of this.tabsOf(browser)) {
       const keepWarm = driving || (browser.shown && browser.frozen && tab.id === selectedId)
       this.contentsOf(tab)?.setBackgroundThrottling(!keepWarm)
+      keepTree(this.contentsOf(tab), driving)
       const keepDevToolsWarm = browser.shown && browser.devtoolsFrozen && tab.id === selectedId
       this.devtoolsContentsOf(tab)?.setBackgroundThrottling(!keepDevToolsWarm)
     }

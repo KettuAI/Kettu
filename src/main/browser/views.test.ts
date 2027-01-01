@@ -441,6 +441,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
       control: (sessionId) =>
         options?.linkControl ? toolsRef.current!.control(sessionId) : currentControl,
       created: (tabId, contents) => toolsRef.current!.watch(tabId, contents),
+      reattached: (tabId, contents) => toolsRef.current!.reattached(tabId, contents),
       isInjecting: (tabId) => injectingTabs.has(tabId),
       send: (state) => {
         states.push(state)
@@ -2521,6 +2522,47 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     expect(page.scale).toBe(1)
     expect(page.landed.every(({ x, y }) => x > 0 && x <= 630 && y > 0 && y <= 415)).toBe(true)
   }, 20_000)
+
+  it('has a page keep its accessibility tree only during the turns that use it (#14805)', async () => {
+    const { views, external, tools } = await setup(new FakeBrowserWindow(), { linkControl: true })
+    const sessionId = 'sess-tree-14805'
+    const url = 'http://127.0.0.1:3000/'
+    const tabId = views.newTab(sessionId, url)!
+    const page = createdViews[0]!.webContents
+    pinchPage(page)
+    commit(page, url)
+    const sent = () =>
+      page.debugger.commands
+        .splice(0)
+        .map(({ method }) => method)
+        .filter((method) => method.startsWith('Accessibility.'))
+    const snapshot = () => tools.call(1, sessionId, 'browser_snapshot', {}, '', undefined, tabId)
+    expect(sent()).toEqual([])
+
+    await snapshot()
+    await snapshot()
+    expect(sent()).toEqual([
+      'Accessibility.enable',
+      'Accessibility.getFullAXTree',
+      'Accessibility.getFullAXTree',
+    ])
+    // A call that gives up on a stalled capture ends the debugger's session, and its domains with it.
+    const call = new AbortController()
+    const stalled = views.steady(tabId, () => new Promise(() => call.abort()), {
+      signal: call.signal,
+    })
+    await expect(stalled).rejects.toThrow()
+    expect(sent()).toEqual(['Accessibility.enable'])
+    tools.turnEnded(sessionId)
+    expect(sent()).toEqual(['Accessibility.disable'])
+
+    // The next turn goes on in another browser and ends there.
+    await snapshot()
+    expect(sent()).toEqual(['Accessibility.enable', 'Accessibility.getFullAXTree'])
+    external.setSessionEngine(sessionId, 'autoconnect')
+    tools.turnEnded(sessionId)
+    expect(sent()).toEqual(['Accessibility.disable'])
+  })
 
   it('zooms each tab by a pinch of its own, up to 3, until a double tap or a new page (#8570)', async () => {
     const { views } = await setup(new FakeBrowserWindow())
