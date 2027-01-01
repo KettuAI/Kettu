@@ -2,9 +2,14 @@
 // change batcher (B-Events), and deduplicated terminal folder sync without bloating `host.ts`.
 
 import type { SessionSummary } from '@shared/agent-host'
+import { isReadMethod } from '@shared/log/requests'
+import { anyHiddenSession } from '../agent-manager/hidden-activity'
 import { IdleReclaimer } from '../idle-reclaim'
 import { SessionChangeBatcher } from '../sessions/change-batcher'
 import type { LogFn } from '../storage'
+
+/** An agent heard from this recently may be in the middle of an answer. */
+const AGENT_QUIET_MS = 5_000
 
 export interface HostHousekeepingDeps {
   isBusy(): boolean
@@ -20,6 +25,7 @@ export interface HostHousekeepingSource {
   isStartupLoading(): boolean
   hub: { readonly activeRequestCount: number }
   sessions: { hasActiveTurn(): boolean; sessionFolders(): string[] }
+  diagnostics: { readonly heardAt: number }
   threads: { shrinkMemory(): Promise<void> } | null
   usage: { shrinkMemory(): Promise<void> }
   reminders: { store: { sessionsChanged(ids: ReadonlySet<string>, archiveChanged: boolean): void } }
@@ -31,11 +37,18 @@ export interface HostHousekeepingSource {
 }
 
 export function createHostHousekeeping(source: HostHousekeepingSource): HostHousekeeping {
+  const agentSpeaks = (): boolean => {
+    const quietMs = Date.now() - source.diagnostics.heardAt
+    // Below zero the computer's clock was set back.
+    return quietMs >= 0 && quietMs < AGENT_QUIET_MS
+  }
   return new HostHousekeeping({
     isBusy: () =>
       source.isStartupLoading() ||
       source.hub.activeRequestCount > 0 ||
-      source.sessions.hasActiveTurn(),
+      source.sessions.hasActiveTurn() ||
+      anyHiddenSession() ||
+      agentSpeaks(),
     shrinkDatabases: () =>
       Promise.all([source.threads?.shrinkMemory(), source.usage.shrinkMemory()]).then(() => {}),
     sessionsChanged: (ids, archiveChanged) =>
@@ -86,14 +99,15 @@ export class HostHousekeeping {
     this.deps.emitFolders(paths)
   }
 
-  noteRequestActivity(activeRequests: number): void {
-    if (activeRequests > 0) this.idleReclaim.noteActivity()
-    else this.idleReclaim.checkIdle()
+  /** A request was answered; one that only reads does not keep the host in use. */
+  noteRequest(method: string): void {
+    if (isReadMethod(method)) this.idleReclaim.noteRead()
+    else this.idleReclaim.noteUse()
   }
 
-  noteBusyCounts(running: number): void {
-    if (running > 0) this.idleReclaim.noteActivity()
-    else this.idleReclaim.checkIdle()
+  /** A turn began or ended, or a question came or went. */
+  noteTurns(): void {
+    this.idleReclaim.noteUse()
   }
 
   noteSummary(
@@ -107,8 +121,9 @@ export class HostHousekeeping {
     this.sessionChanges.noteRemoved(sessionId, foldersDirty)
   }
 
+  /** The start is over: what it left behind is the first to go. */
   checkIdle(): void {
-    this.idleReclaim.checkIdle()
+    this.idleReclaim.arm()
   }
 
   dispose(): void {

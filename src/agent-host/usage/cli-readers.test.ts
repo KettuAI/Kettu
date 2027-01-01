@@ -1043,8 +1043,9 @@ describe('MiniMax Code SQLite reader (#8436)', () => {
       reasoning: 40,
       cacheRead: 200,
       cacheWrite: 30,
-      cost: null, // 0.0 from custom provider falls back to price table
     })
+    // 0.0 from a custom provider falls back to the price table.
+    expect(scan.rows[0]!.cost ?? null).toBeNull()
 
     // Insert a second row with reported positive cost and verify incremental cursor resumes.
     const db2 = new DatabaseSync(dbPath)

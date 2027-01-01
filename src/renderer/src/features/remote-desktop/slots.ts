@@ -16,6 +16,7 @@ export const REMOTE_DESKTOP_SLOTS: OwnSlots = {
       icon: ComputerIcon,
       label: () => i18n.t('remoteDesktop:title'),
       open: () => openRemoteDesktopHub(),
+      part: 'remote-desktop-hub',
       shows: (main) => main.kind === 'remote-desktop-hub' || main.kind === 'remote-desktop',
       useAvailable,
     },

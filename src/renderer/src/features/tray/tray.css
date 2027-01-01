@@ -70,8 +70,7 @@ html[data-theme='dark'] {
   width: 70%;
   height: 70%;
   border-radius: 9999px;
-  background: currentColor;
-  opacity: 0.22;
+  background: color-mix(in srgb, currentColor 22%, transparent);
 }
 
 .tabular {

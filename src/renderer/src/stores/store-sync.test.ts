@@ -9371,21 +9371,24 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const firstErrSnapshot = filesMod.useFilesStore.getState().byProject[remoteProject]
       expect(firstErrSnapshot?.error).toBe('Host offline')
 
-      // Repeated identical errors reuse the same snapshot and ensureLinkChecked retries at most once.
+      // Links and a session that shows again wait for the pause after a failure, which doubles.
+      // Repeated identical errors reuse the same snapshot.
       vi.advanceTimersByTime(2_000)
       filesMod.ensureLinkChecked(remoteProject, 'batch2_skc_review.html')
-      await flushMicrotasks()
+      filesMod.ensureFreshFiles(remoteProject)
+      await vi.advanceTimersByTimeAsync(27_999)
+      expect(listCalls).toBe(1)
+      await vi.advanceTimersByTimeAsync(1)
       expect(listCalls).toBe(2)
       expect(filesMod.useFilesStore.getState().byProject[remoteProject]).toBe(firstErrSnapshot)
 
-      vi.advanceTimersByTime(2_000)
       filesMod.ensureLinkChecked(remoteProject, 'other.html')
-      await flushMicrotasks()
+      await vi.advanceTimersByTimeAsync(59_999)
       expect(listCalls).toBe(2)
 
-      // 2. Once the remote host comes back, keepFilesFresh / ensureFreshFiles recover automatically.
+      // 2. Once the remote host comes back, its projects are listed at once.
       mode = 'initial'
-      filesMod.ensureFreshFiles(remoteProject)
+      filesMod.rewatchFiles(REMOTE_HOST)
       await flushMicrotasks()
       expect(listCalls).toBe(3)
       expect(filesMod.useFilesStore.getState().byProject[remoteProject]?.error).toBeNull()
@@ -10054,6 +10057,141 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           [],
         ),
       ).toEqual([wtRepoA, wtRoot, wtRepoB])
+    })
+  })
+
+  describe('files and repositories read again in the background', () => {
+    it('lists what a view shows on focus, and the rest when needed or while the user rests', async () => {
+      const filesMod = await import('./files')
+      const listed: HostParams<'files.list'>[] = []
+      hostMock.mockImplementation((method: string, params: HostParams<'files.list'>) => {
+        if (method !== 'files.list') return Promise.resolve(undefined)
+        listed.push(params)
+        return Promise.resolve({ paths: ['a.ts'], truncated: false })
+      })
+      const lists = async (ms = 0) => {
+        await vi.advanceTimersByTimeAsync(ms)
+        return listed.splice(0)
+      }
+      for (const root of ['/shown', '/a', '/b']) filesMod.keepFilesFresh(root)
+      filesMod.showFileList('/shown')
+      expect(await lists()).toEqual(['/shown', '/a', '/b'].map((projectPath) => ({ projectPath })))
+
+      filesMod.refreshWatchedFiles()
+      expect(await lists()).toEqual([{ projectPath: '/shown', background: true }])
+      filesMod.ensureFreshFiles('/a')
+      expect(await lists()).toEqual([{ projectPath: '/a', background: true }])
+      filesMod.ensureFreshFiles('/a')
+      expect(await lists(5 * 60_000 - 1)).toEqual([])
+      expect(await lists(1)).toEqual([{ projectPath: '/b', background: true }])
+
+      // Opening the list of a folder that was left waiting reads it at once.
+      filesMod.refreshWatchedFiles()
+      await lists()
+      filesMod.showFileList('/b')
+      expect(await lists()).toEqual([{ projectPath: '/b' }])
+      expect(await lists(60 * 60_000)).toEqual([{ projectPath: '/a', background: true }])
+
+      // An agent at work holds back the lists of its own computer, and of no other.
+      const { useSessionsStore } = await import('./sessions')
+      const worksIn = (projectPath: string) =>
+        useSessionsStore.setState({
+          byId: { s1: { id: 's1', projectPath, status: 'running' } as SessionSummary },
+        })
+      worksIn('/a')
+      filesMod.refreshWatchedFiles()
+      await lists()
+      expect(await lists(60 * 60_000)).toEqual([])
+      worksIn(`kettu-host:${'b'.repeat(32)}:/a`)
+      expect(await lists(4_999)).toEqual([])
+      expect(await lists(1)).toEqual([{ projectPath: '/a', background: true }])
+    })
+
+    it('reads the repositories a turn worked in, the others and a hidden project later', async () => {
+      const { loadProjectRepositories, showProjects, useGitStore } = await import('./git')
+      const { projectTurnEnded } = await import('./turn-repositories')
+      const { useProjectsStore } = await import('./projects')
+      const { useThreadsStore } = await import('./threads')
+      const roots = ['/work/api', '/work/web', '/work/docs', '/work/site']
+      const asked: HostParams<'git.repositories'>[] = []
+      let changed = 0
+      hostMock.mockImplementation((method: string, params: HostParams<'git.repositories'>) => {
+        if (method !== 'git.repositories') return new Promise(() => {})
+        asked.push(params)
+        const read = params.repositories ?? roots
+        return Promise.resolve(read.map((root) => ({ root, name: root, changed })))
+      })
+      const asks = async (ms = 0) => {
+        await vi.advanceTimersByTimeAsync(ms)
+        return asked.splice(0)
+      }
+      const counts = () => useGitStore.getState().repositories['/work']?.map((repo) => repo.changed)
+      useProjectsStore.setState({
+        projects: [
+          {
+            path: '/work',
+            name: 'work',
+            repositories: roots.map((path) => ({
+              path,
+              name: path,
+              source: 'discovered',
+              git: true,
+            })),
+          } as Project,
+        ],
+      })
+      const tool = (id: string, entry: Partial<ToolEntry>) => ({
+        kind: 'tool',
+        id,
+        title: '',
+        content: [],
+        locations: [],
+        ...entry,
+      })
+      const endTurn = (...tools: (Partial<ToolEntry> & { rawInputDigest?: object })[]) => {
+        const entries = [
+          { kind: 'user', id: 'before' },
+          tool('t0', { toolKind: 'edit', locations: [{ path: '/work/site/old.ts' }] }),
+          { kind: 'user', id: 'prompt' },
+          ...tools.map((entry, i) => tool(`t${i + 1}`, entry)),
+        ]
+        const state = {
+          order: entries.map(({ id }) => id),
+          byId: Object.fromEntries(entries.map((entry) => [entry.id, entry])),
+        }
+        useThreadsStore.setState({ replicas: { s1: { state } } } as never)
+        projectTurnEnded('/work', { id: 's1', projectPath: '/work/api' } as SessionSummary)
+      }
+
+      showProjects(['/work/api'])
+      void loadProjectRepositories('/work')
+      expect(await asks()).toEqual([{ projectPath: '/work' }])
+
+      changed = 1
+      endTurn(
+        { toolKind: 'read', locations: [{ path: '/work/web/read.ts' }] },
+        { toolKind: 'execute', rawInput: 'cd ../docs && git commit -am x' },
+      )
+      expect(await asks(1_499)).toEqual([])
+      expect(await asks(1)).toEqual([
+        { projectPath: '/work', repositories: ['/work/api', '/work/docs'] },
+      ])
+      expect(counts()).toEqual([1, 0, 1, 0])
+      expect(await asks(2 * 60_000)).toEqual([{ projectPath: '/work' }])
+      expect(counts()).toEqual([1, 1, 1, 1])
+
+      // A long command whose text the window was not sent may have worked anywhere.
+      endTurn({ toolKind: 'execute', title: 'make', rawInputDigest: { size: 4_000, lines: 90 } })
+      expect(await asks(1_500)).toEqual([{ projectPath: '/work' }])
+      expect(await asks(10 * 60_000)).toEqual([])
+
+      // Out of view it waits, until a pane or another view shows it.
+      showProjects([])
+      endTurn({ toolKind: 'edit', locations: [{ path: '/work/web/a.ts' }] })
+      expect(await asks(10 * 60_000)).toEqual([])
+      showProjects(['/work/web'])
+      expect(await asks()).toEqual([{ projectPath: '/work' }])
+      expect(await asks(10 * 60_000)).toEqual([])
     })
   })
 

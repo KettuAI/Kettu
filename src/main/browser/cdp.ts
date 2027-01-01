@@ -18,9 +18,10 @@ import {
   type ControlWaitOptions,
   type SurfaceControls,
 } from '@shared/control'
+import { keepsTree } from './accessibility-tree'
 import { originOf } from './origins'
 import { isNeverOpened } from './policy'
-import { asCdpTarget, type CdpTarget, type CdpTargetLike } from './transport'
+import { asCdpTarget, isCdpTarget, type CdpTarget, type CdpTargetLike } from './transport'
 
 /** The outline an agent reads, before its "... N more lines" marker. */
 export const MAX_SNAPSHOT_LINES = 2_000
@@ -836,7 +837,7 @@ export class BrowserCdp {
       committedLoaders: new Map(),
     }
     this.pages.set(tabId, page)
-    this.enableDomains(page, target)
+    this.enableDomains(page, source)
     const off = target.onMessage((method, params) => {
       this.event(page, method, params)
     })
@@ -851,22 +852,25 @@ export class BrowserCdp {
   reattached(tabId: string, source: CdpTargetLike): void {
     const page = this.pages.get(tabId)
     if (!page) return
-    const target = asCdpTarget(source)
     // Drop transient network/loading trackers whose completion events were lost across detach.
     page.inFlight.clear()
     page.loading = false
-    this.enableDomains(page, target)
+    this.enableDomains(page, source)
   }
 
-  private enableDomains(page: PageState, target: CdpTarget): void {
-    for (const method of [
-      'DOM.enable',
-      'Runtime.enable',
-      'Log.enable',
-      'Network.enable',
-      'Accessibility.enable',
-    ]) {
+  private enableDomains(page: PageState, source: CdpTargetLike): void {
+    const target = asCdpTarget(source)
+    for (const method of ['DOM.enable', 'Runtime.enable', 'Log.enable']) {
       void target.sendCommand(method).catch(() => {})
+    }
+    // Only the requests are listed, so the page keeps no response bodies for anyone to ask for.
+    void target
+      .sendCommand('Network.enable', { maxTotalBufferSize: 0, maxResourceBufferSize: 0 })
+      .catch(() => {})
+    // A tab of another browser is attached only while an agent uses it. A page of the built-in one
+    // always is, so `keepTree` turns this on and off with the turns that use it.
+    if (isCdpTarget(source) || keepsTree(source)) {
+      void target.sendCommand('Accessibility.enable').catch(() => {})
     }
     const navAtStart = page.nav
     void target

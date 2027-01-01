@@ -7,6 +7,7 @@ import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { useHasSessionDraft } from '@renderer/features/session/composer/drafts'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { formatHomeBadgeCount } from '@shared/home-inbox'
+import { useOverviewNavBadge } from '@renderer/features/overview/overview-nav-badge'
 import { strongestSignal } from '@renderer/features/routines/model'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -35,6 +36,21 @@ export function DraftHeld({
   children: (drafted: boolean) => ReactNode
 }): ReactNode {
   return children(useHasSessionDraft(draftKey))
+}
+
+export interface OverviewNumbers {
+  overviewWaiting: number
+  overviewUnread: number
+}
+
+/** Draws what shows Overview's numbers, so a change of one renders that and not the shell. */
+export function OverviewHeld({
+  children,
+}: {
+  children: (numbers: OverviewNumbers) => ReactNode
+}): ReactNode {
+  const { waiting, unread } = useOverviewNavBadge()
+  return children({ overviewWaiting: waiting, overviewUnread: unread })
 }
 
 /**

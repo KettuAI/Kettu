@@ -26,6 +26,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { useShallow } from 'zustand/react/shallow'
 import { visibleBotsForHost } from '@shared/bot-sidebar-dedupe'
 import type { BotView } from '@shared/bots'
 import { reorderVisibleSidebarPages } from '@shared/sidebar-activity-layout'
@@ -78,7 +79,12 @@ import { useAccountStore } from '@renderer/stores/account'
 import { useBotsStore } from '@renderer/stores/bots'
 import { isAway, shownHosts, useOtherHosts } from '@renderer/stores/hosts'
 import { isSessionInArchivedProject, useProjectsStore } from '@renderer/stores/projects'
-import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
+import {
+  activityBucketVersion,
+  hostOfSession,
+  sessionTitle,
+  useSessionsStore,
+} from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { setSettingsDot } from '@renderer/stores/updates'
 import {
@@ -90,6 +96,7 @@ import {
 } from '@renderer/stores/view'
 import { barItems, useBarTabStop } from './bar-tab-stop'
 import { InsecureMark } from './insecure-card'
+import { OverviewHeld } from './nav-ends'
 import { HiddenPagesMenu } from './nav-menu'
 import { openLocalMarketplaceInbox } from '@renderer/features/marketplace/needs-inbox-store'
 import { useSidebarNavModel, type SidebarNavModel } from './sidebar-nav'
@@ -209,15 +216,16 @@ function ActivityBarCommonMenuItems({ page }: { page?: SidebarPageEntry }) {
 function usePageSignalDetail(
   page: SidebarPageEntry,
   nav: SidebarNavModel,
+  { overviewWaiting, overviewUnread = 0 }: ActivityPageSignalsInput,
   usageDetail: string | null,
 ): string | null {
   const { t } = useTranslation('sidebar')
   switch (page.key) {
     case 'overview':
-      return nav.overviewWaiting > 0
-        ? t('activityBar.signals.overviewWaiting', { count: nav.overviewWaiting })
-        : nav.overviewUnread > 0
-          ? t('activityBar.signals.overviewUnread', { count: nav.overviewUnread })
+      return overviewWaiting > 0
+        ? t('activityBar.signals.overviewWaiting', { count: overviewWaiting })
+        : overviewUnread > 0
+          ? t('activityBar.signals.overviewUnread', { count: overviewUnread })
           : null
     case 'routines': {
       const sig = nav.routineSignal
@@ -279,7 +287,7 @@ function ActivityPageButton({
   const [menuOpen, setMenuOpen] = useState(false)
   const { key } = page
   const label = page.title ?? page.label
-  const detail = usePageSignalDetail(page, nav, usageDetail)
+  const detail = usePageSignalDetail(page, nav, signalsInput, usageDetail)
   const ariaLabel = detail ? `${label} \u00b7 ${detail}` : label
   const ranked = resolveActivityPageSignal(key, signalsInput)
   const isCurrent = nav.active === key
@@ -292,6 +300,7 @@ function ActivityPageButton({
       data-kettu-slot="sidebar-item"
       data-ab-item={key}
       data-page={key}
+      data-opens={page.part}
       tabIndex={tabIndex}
       aria-label={ariaLabel}
       aria-current={isCurrent ? 'page' : undefined}
@@ -442,7 +451,16 @@ function ActivitySessionsButton({ tabIndex }: { tabIndex: number }) {
   const showSignalDot = narrow ? !sidebarDrawer : sidebarCollapsed && !sidebarPeeking
 
   const lastViewedSession = useViewStore((s) => s.lastViewedSession)
-  const sessionsById = useSessionsStore((s) => s.byId)
+  const lastSession = useSessionsStore(
+    useShallow((s) => {
+      const summary =
+        lastViewedSession?.kind === 'session' ? s.byId[lastViewedSession.sessionId] : undefined
+      if (!summary) return null
+      const { id, archivedAt, origin, projectPath, projectOwner, scratch } = summary
+      const { title, task, bot } = summary
+      return { id, archivedAt, origin, projectPath, projectOwner, scratch, title, task, bot }
+    }),
+  )
   const botsById = useBotsStore((s) => s.byId)
   const projects = useProjectsStore((s) => s.projects)
 
@@ -450,20 +468,23 @@ function ActivitySessionsButton({ tabIndex }: { tabIndex: number }) {
     () =>
       resolveLastViewedSessionTarget({
         target: lastViewedSession,
-        sessionsById,
+        sessionsById: lastSession ? { [lastSession.id]: lastSession } : {},
         botsById,
         isSessionProjectArchived: (session) => isSessionInArchivedProject(session, projects),
         sessionTitleOf: sessionTitle,
       }),
-    [lastViewedSession, sessionsById, botsById, projects],
+    [lastViewedSession, lastSession, botsById, projects],
   )
 
   const hostFilter = useViewStore((s) => s.hostFilter)
   const hostWorkspaces = useSettingsStore((s) => s.settings.hostWorkspaces)
   const otherHosts = useOtherHosts()
   const botHomes = useBotsStore((s) => s.homes)
+  // Moves with each change of a session that the dot can depend on, and with no other.
+  const sessionsVersion = useSessionsStore((s) => activityBucketVersion(s.byId))
 
   const signal = useMemo(() => {
+    void sessionsVersion
     if (!showSignalDot) {
       return { waitingCount: 0, hasError: false, hasUnread: false }
     }
@@ -491,7 +512,7 @@ function ActivitySessionsButton({ tabIndex }: { tabIndex: number }) {
       }
     }
     return aggregateActivitySessionsSignal({
-      sessions: Object.values(sessionsById),
+      sessions: Object.values(useSessionsStore.getState().byId),
       bots: visibleBots,
       isSessionExcluded: (session) =>
         !onlineHosts.has(hostOfSession(session)) || isSessionInArchivedProject(session, projects),
@@ -503,7 +524,7 @@ function ActivitySessionsButton({ tabIndex }: { tabIndex: number }) {
     hostWorkspaces,
     botsById,
     botHomes,
-    sessionsById,
+    sessionsVersion,
     projects,
   ])
 
@@ -576,6 +597,7 @@ function ActivitySessionsButton({ tabIndex }: { tabIndex: number }) {
       aria-keyshortcuts={showShortcut ? ariaShortcut : undefined}
       aria-current={isLit ? 'page' : undefined}
       data-open={menuOpen ? '' : undefined}
+      data-opens={!isLit && resolvedLast?.target.kind === 'bot' ? 'bot' : undefined}
       onClick={handleClick}
       className="kettu-ab-btn"
     >
@@ -836,10 +858,10 @@ export function ActivityBar() {
   const tabStop = useBarTabStop(barRef, 'newSession')
   const [dragPreview, setDragPreview] = useState<{ from: number; to: number } | null>(null)
 
+  // Overview's numbers are added where they show, by `OverviewHeld`.
   const signalsInput = useMemo<ActivityPageSignalsInput>(
     () => ({
-      overviewWaiting: nav.overviewWaiting,
-      overviewUnread: nav.overviewUnread,
+      overviewWaiting: 0,
       routineSignal: nav.routineSignal,
       routineRunningCount: nav.routineRunningCount,
       marketplaceSignal: nav.marketplaceSignal,
@@ -847,8 +869,6 @@ export function ActivityBar() {
       plugins: Object.fromEntries(nav.availablePages.map((page) => [page.key, page.badge])),
     }),
     [
-      nav.overviewWaiting,
-      nav.overviewUnread,
       nav.routineSignal,
       nav.routineRunningCount,
       nav.marketplaceSignal,
@@ -938,17 +958,26 @@ export function ActivityBar() {
                   disabled={nav.visiblePages.length <= 1}
                   className="kettu-ab-sortable"
                 >
-                  {(handleRef) => (
-                    <ActivityPageButton
-                      page={page}
-                      nav={nav}
-                      signalsInput={signalsInput}
-                      usageDetail={page.key === 'usage' ? usageDetail : null}
-                      tabIndex={tabIndexOf(page.key)}
-                      dragging={isDragging}
-                      handleRef={handleRef}
-                    />
-                  )}
+                  {(handleRef) => {
+                    const button = (signals: ActivityPageSignalsInput) => (
+                      <ActivityPageButton
+                        page={page}
+                        nav={nav}
+                        signalsInput={signals}
+                        usageDetail={page.key === 'usage' ? usageDetail : null}
+                        tabIndex={tabIndexOf(page.key)}
+                        dragging={isDragging}
+                        handleRef={handleRef}
+                      />
+                    )
+                    return page.key === 'overview' ? (
+                      <OverviewHeld>
+                        {(numbers) => button({ ...signalsInput, ...numbers })}
+                      </OverviewHeld>
+                    ) : (
+                      button(signalsInput)
+                    )
+                  }}
                 </SortableGroup>
                 {showDropAfter && <span className="kettu-ab-drop" aria-hidden="true" />}
               </Fragment>
@@ -956,7 +985,15 @@ export function ActivityBar() {
           })}
         </SortableList>
         {nav.hiddenPages.length > 0 && (
-          <ActivityMoreButton nav={nav} signalsInput={signalsInput} tabIndex={tabIndexOf('more')} />
+          <OverviewHeld>
+            {(numbers) => (
+              <ActivityMoreButton
+                nav={nav}
+                signalsInput={{ ...signalsInput, ...numbers }}
+                tabIndex={tabIndexOf('more')}
+              />
+            )}
+          </OverviewHeld>
         )}
       </div>
 

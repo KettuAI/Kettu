@@ -148,14 +148,15 @@
   background: var(--select);
   color: var(--ink);
 }
-/* What a theme's layout shows only while the pointer or the keyboard is on its row. */
+/* What a theme's layout shows only while the pointer or the keyboard is on its row. The parts after
+   each `:hover` name the button, or every element inside anything hovered is styled again. */
 @media (hover: hover) {
   [data-theme-hover]:not(
     :hover,
     :focus-visible,
     [data-popup-open],
-    :is(:hover, :focus-within) > *,
-    .kettu-ab-bar:is(:hover, :focus-within) *
+    :is(:hover, :focus-within) > :where([data-theme-hover]),
+    .kettu-ab-bar:is(:hover, :focus-within) :where([data-theme-hover])
   ) {
     opacity: 0;
   }

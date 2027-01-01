@@ -1,4 +1,5 @@
 import type { AtLimitRule, AtLimitSettings } from './at-limit'
+import { normalizeProxyCredential } from './proxy-text'
 import type { BrowserEngineMode, BrowserIdleDetachMode } from './browser'
 import type { ComputerUseSettings } from './computer-use'
 import {
@@ -1346,13 +1347,16 @@ export function checkCustomProxyUrl(raw: string): CustomProxyUrlIssue | null {
 }
 
 /**
- * Normalizes a custom proxy URL for storage by trimming whitespace and removing a single trailing
- * slash when the URL is otherwise valid.
+ * Normalizes valid custom proxy URLs by trimming whitespace, escaping literal credential percents,
+ * and removing a single trailing slash.
  */
 export function normalizeCustomProxyUrl(raw: string): string {
   const trimmed = raw.trim()
   if (checkCustomProxyUrl(trimmed) !== null) return trimmed
-  return trimmed.endsWith('/') ? trimmed.slice(0, -1) : trimmed
+  const normalized = trimmed.replace(/\/\/([^/?#\\]*@)/, (_, auth: string) => {
+    return `//${normalizeProxyCredential(auth)}`
+  })
+  return normalized.endsWith('/') ? normalized.slice(0, -1) : normalized
 }
 
 /**

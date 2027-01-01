@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Cancel01Icon,
   Folder01Icon,
@@ -22,6 +22,7 @@ import {
   normalizeRepoPathKey,
 } from '@renderer/stores/project-repos'
 import { isFolderMissing, projectFolders, useProjectsStore } from '@renderer/stores/projects'
+import { showRepositories } from '@renderer/stores/turn-repositories'
 import { AddFolderMenu } from './add-folder-menu'
 import {
   ignoreRepositoryPath,
@@ -83,6 +84,7 @@ export function FoldersPage({ project }: { project: Project }) {
   const { t } = useTranslation('sidebar')
   const projects = useProjectsStore((s) => s.projects)
   const branches = useBranches(project)
+  useEffect(() => showRepositories(project.path), [project.path])
   const saved = useMemo(() => projectFolders(project), [project])
   const folders = useListChange(saved, (edit) => changeProjectFolders(project.path, edit))
   const ignored = useListChange(project.ignoreRepositories ?? [], (edit) =>

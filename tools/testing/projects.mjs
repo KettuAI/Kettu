@@ -111,6 +111,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/agent-host/sessions/switch-agent-suggest-route.test.ts',
   'src/agent-host/settings-file.test.ts',
   'src/agent-host/sqlite.test.ts',
+  'src/agent-host/start.test.ts',
   'src/agent-host/watch-until-gone.test.ts',
   'src/daemon/control-socket.test.ts',
   'src/daemon/daemon.test.ts',

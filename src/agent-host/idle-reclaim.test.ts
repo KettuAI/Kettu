@@ -1,142 +1,148 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_IDLE_RECLAIM_MS, IdleReclaimer, MAX_IDLE_GC_PAUSE_MS } from './idle-reclaim'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { IdleReclaimer, MAX_IDLE_RECLAIM_MS } from './idle-reclaim'
+
+const MINUTE = 60_000
+
+let busy = false
+/** How long the next collections hold the host up, and how long they did so far. */
+let pauseMs = 0
+let paused = 0
+const shrink = vi.fn(async () => {})
+const gc = vi.fn(() => {
+  paused += pauseMs
+})
+const logs: string[] = []
+
+function start(): IdleReclaimer {
+  return new IdleReclaimer({
+    isBusy: () => busy,
+    shrinkDatabases: shrink,
+    gc,
+    now: () => performance.now() + paused,
+    log: (_level, message) => logs.push(message),
+  })
+}
+
+/** Lets the time pass, a minute's rest at a time after `each`. */
+async function minutes(count: number, each?: () => void): Promise<void> {
+  for (let i = 0; i < count; i++) {
+    each?.()
+    await vi.advanceTimersByTimeAsync(MINUTE)
+  }
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  busy = false
+  pauseMs = 12
+  paused = 0
+  logs.length = 0
+  shrink.mockReset()
+  gc.mockClear()
+})
 
 afterEach(() => {
   vi.useRealTimers()
 })
 
 describe('IdleReclaimer', () => {
-  it('runs SQLite shrink and GC once after 60 s continuous idle, then stays quiet until new activity', async () => {
-    vi.useFakeTimers()
-    let busy = false
-    let clock = 0
-    const shrink = vi.fn(async () => {})
-    const gc = vi.fn(() => {
-      clock += 12
-    })
-    const logs: { level: string; message: string }[] = []
+  it('cleans up once after a minute without use, the start included', async () => {
+    const reclaimer = start()
+    reclaimer.arm()
+    await vi.advanceTimersByTimeAsync(MINUTE - 1)
+    expect(shrink).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(shrink).toHaveBeenCalledTimes(1)
+    expect(gc).toHaveBeenCalledTimes(1)
+    await minutes(600)
+    expect(shrink).toHaveBeenCalledTimes(1)
 
-    const reclaimer = new IdleReclaimer({
-      idleMs: DEFAULT_IDLE_RECLAIM_MS,
-      maxGcPauseMs: MAX_IDLE_GC_PAUSE_MS,
-      isBusy: () => busy,
-      shrinkDatabases: shrink,
-      gc,
-      now: () => clock,
-      log: (level, message) => logs.push({ level, message }),
-    })
+    reclaimer.noteUse()
+    await vi.advanceTimersByTimeAsync(40_000)
+    reclaimer.noteUse()
+    await vi.advanceTimersByTimeAsync(MINUTE - 1)
+    expect(gc).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(gc).toHaveBeenCalledTimes(2)
+    reclaimer.stop()
+  })
 
-    // Startup completes and host settles into idle.
-    reclaimer.checkIdle()
-    await vi.advanceTimersByTimeAsync(59_999)
+  it('never cleans up while the host is busy, however long ago it was noted', async () => {
+    const reclaimer = start()
+    reclaimer.noteUse()
+    busy = true
+    await minutes(300)
     expect(shrink).not.toHaveBeenCalled()
     expect(gc).not.toHaveBeenCalled()
 
-    await vi.advanceTimersByTimeAsync(1)
-    expect(shrink).toHaveBeenCalledTimes(1)
-    expect(gc).toHaveBeenCalledTimes(1)
-    expect(reclaimer.isGcDisabled).toBe(false)
-    expect(reclaimer.lastPauseMs).toBe(12)
-
-    // Staying idle for hours must not fire again until another busy-to-idle transition.
-    await vi.advanceTimersByTimeAsync(10 * 60_000)
-    expect(shrink).toHaveBeenCalledTimes(1)
-    expect(gc).toHaveBeenCalledTimes(1)
-
-    // New request arrives, runs, then finishes -> arms a fresh 60 s idle cycle.
-    busy = true
-    reclaimer.noteActivity()
-    await vi.advanceTimersByTimeAsync(120_000)
-    expect(shrink).toHaveBeenCalledTimes(1)
-    expect(gc).toHaveBeenCalledTimes(1)
-
     busy = false
-    reclaimer.checkIdle()
-    await vi.advanceTimersByTimeAsync(59_999)
+    await minutes(2)
     expect(gc).toHaveBeenCalledTimes(1)
-    await vi.advanceTimersByTimeAsync(1)
-    expect(shrink).toHaveBeenCalledTimes(2)
-    expect(gc).toHaveBeenCalledTimes(2)
-
     reclaimer.stop()
   })
 
-  it('aborts synchronous GC if activity arrives while shrinking databases', async () => {
-    vi.useFakeTimers()
-    let busy = false
-    let releaseShrink!: () => void
-    const shrink = vi.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          releaseShrink = resolve
-        }),
-    )
-    const gc = vi.fn()
-
-    const reclaimer = new IdleReclaimer({
-      idleMs: 60_000,
-      isBusy: () => busy,
-      shrinkDatabases: shrink,
-      gc,
-      log: () => {},
-    })
-
-    reclaimer.checkIdle()
-    await vi.advanceTimersByTimeAsync(60_000)
+  it('does not collect when the host is used again while the databases shrink', async () => {
+    const reclaimer = start()
+    let shrunk = (): void => {}
+    shrink.mockImplementationOnce(() => new Promise<void>((resolve) => (shrunk = resolve)))
+    reclaimer.arm()
+    await minutes(1)
     expect(shrink).toHaveBeenCalledTimes(1)
-    expect(gc).not.toHaveBeenCalled()
 
-    // A new turn starts while SQLite shrink is awaiting worker replies.
     busy = true
-    reclaimer.noteActivity()
-    releaseShrink()
-    await Promise.resolve()
-    await Promise.resolve()
+    shrunk()
+    await minutes(5)
     expect(gc).not.toHaveBeenCalled()
 
-    // Once the turn finishes and 60 s of idle pass, reclaim runs cleanly.
     busy = false
-    reclaimer.checkIdle()
-    shrink.mockImplementationOnce(async () => {})
-    await vi.advanceTimersByTimeAsync(60_000)
+    await minutes(2)
     expect(gc).toHaveBeenCalledTimes(1)
-
     reclaimer.stop()
   })
 
-  it('permanently disables idle GC after a pause exceeding 100 ms while still shrinking SQLite', async () => {
-    vi.useFakeTimers()
-    let clock = 0
-    const shrink = vi.fn(async () => {})
-    const gc = vi.fn(() => {
-      clock += 135
-    })
-    const logs: { level: string; message: string }[] = []
-
-    const reclaimer = new IdleReclaimer({
-      idleMs: 60_000,
-      maxGcPauseMs: 100,
-      isBusy: () => false,
-      shrinkDatabases: shrink,
-      gc,
-      now: () => clock,
-      log: (level, message) => logs.push({ level, message }),
-    })
-
-    reclaimer.checkIdle()
-    await vi.advanceTimersByTimeAsync(60_000)
-    expect(gc).toHaveBeenCalledTimes(1)
-    expect(reclaimer.isGcDisabled).toBe(true)
-    expect(logs.some((entry) => entry.level === 'warn' && entry.message.includes('135 ms'))).toBe(
-      true,
-    )
-
-    // Subsequent busy-to-idle cycles still shrink SQLite caches, but never invoke GC again.
-    reclaimer.noteActivity()
-    await vi.advanceTimersByTimeAsync(60_000)
-    expect(shrink).toHaveBeenCalledTimes(2)
+  it('is not held back by reads, and cleans up after them alone four times an hour', async () => {
+    const reclaimer = start()
+    reclaimer.noteUse()
+    await vi.advanceTimersByTimeAsync(30_000)
+    reclaimer.noteRead()
+    await vi.advanceTimersByTimeAsync(30_000)
     expect(gc).toHaveBeenCalledTimes(1)
 
+    await minutes(120, () => reclaimer.noteRead())
+    expect(gc.mock.calls.length - 1).toBe(8)
+
+    // The wait for reads does not hold back the one after use.
+    gc.mockClear()
+    reclaimer.noteRead()
+    reclaimer.noteUse()
+    await minutes(1)
+    expect(gc).toHaveBeenCalledTimes(1)
+    reclaimer.stop()
+  })
+
+  it('waits twice as long after each collection over 100 ms, and as before after a short one', async () => {
+    const reclaimer = start()
+    /** The idle minutes until the collection after one use. */
+    const waited = async (): Promise<number> => {
+      gc.mockClear()
+      reclaimer.noteUse()
+      let count = 0
+      while (gc.mock.calls.length === 0) {
+        await minutes(1)
+        count++
+      }
+      return count
+    }
+
+    pauseMs = 135
+    const waits: number[] = []
+    for (let i = 0; i < 9; i++) waits.push(await waited())
+    expect(waits).toEqual([1, 2, 4, 8, 16, 32, 60, 60, MAX_IDLE_RECLAIM_MS / MINUTE])
+    expect(logs[0]).toContain('135 ms')
+
+    pauseMs = 90
+    expect(await waited()).toBe(60)
+    expect(await waited()).toBe(1)
     reclaimer.stop()
   })
 })

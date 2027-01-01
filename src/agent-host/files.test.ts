@@ -38,7 +38,7 @@ import {
   type InPlaceHandle,
   type RunSystemCommand,
 } from './files'
-import { createExec, type Exec } from './git/exec'
+import { createExec, type Exec, type ExecLane } from './git/exec'
 import { encodeAs } from './testing/encode'
 import { tempFolder } from './testing/temp'
 import { NO_CHOICE } from './text-encoding/decode'
@@ -246,6 +246,33 @@ describe('FilesService list requests', () => {
     gate.resolve()
     expect((await failed).map((result) => result.status)).toEqual(['rejected', 'rejected'])
     expect((await next).paths).toEqual([])
+  })
+
+  it('shares a background scan until a command of it starts, and raises it for who waits', async () => {
+    const queued = Promise.withResolvers<void>()
+    const started = Promise.withResolvers<void>()
+    const lanes: ExecLane[] = []
+    const { root, files } = await setup(async (cmd, args, options) => {
+      if (args.includes('--stage') && options.lane) {
+        lanes.push(options.lane)
+        queued.resolve()
+        await started.promise
+      }
+      return noGit(cmd, args, options)
+    })
+    const background = files.list(root, true)
+    await queued.promise
+    expect(lanes.map(({ priority }) => priority)).toEqual(['low'])
+    const waited = files.list(root)
+    expect(lanes.map(({ priority }) => priority)).toEqual(['normal'])
+
+    lanes[0]!.begun = true
+    await writeFile(path.join(root, 'later.ts'), '')
+    const after = files.list(root, true)
+    started.resolve()
+    expect(await waited).toBe(await background)
+    expect((await after).paths).toEqual(['later.ts'])
+    expect(lanes).toHaveLength(2)
   })
 })
 

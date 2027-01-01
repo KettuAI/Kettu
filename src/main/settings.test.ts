@@ -4765,6 +4765,7 @@ describe('proxy.applyToBrowser setting (#3546)', () => {
       'socks5://127.0.0.1:1080/path',
     ]) {
       expect(checkCustomProxyUrl(bad), bad).toBe('path-query-fragment')
+      expect(normalizeCustomProxyUrl(bad)).toBe(bad)
       expect(() =>
         validateSettingsPatch({ proxy: { mode: 'custom', url: bad, noProxy: '' } }),
       ).toThrow(/path, query, or fragment/i)
@@ -4783,9 +4784,18 @@ describe('proxy.applyToBrowser setting (#3546)', () => {
       ['http://127.0.0.1:7890/', 'http://127.0.0.1:7890'],
       ['  https://user:pass@proxy.example.com:8443/  ', 'https://user:pass@proxy.example.com:8443'],
       ['socks5://127.0.0.1:1080/', 'socks5://127.0.0.1:1080'],
+      ['http://u%:p%@h:8/', 'http://u%25:p%25@h:8'],
+      ['https://u:p%z%%@h:8', 'https://u:p%25z%25%25@h:8'],
+      ['http://u%2f:p%2F%25@h:8', 'http://u%2f:p%2F%25@h:8'],
+      ['http://u:p%C3%A9%e4%b8%ad@h:8', 'http://u:p%C3%A9%e4%b8%ad@h:8'],
+      ['http://u:p%41%80@h:8', 'http://u:p%41%2580@h:8'],
     ] as const) {
       expect(checkCustomProxyUrl(input)).toBeNull()
       expect(normalizeCustomProxyUrl(input)).toBe(expected)
+      expect(normalizeCustomProxyUrl(expected)).toBe(expected)
+      await save({ version: 1, proxy: { mode: 'custom', url: input, noProxy: '' } })
+      const savedProxy = (await SettingsStore.load(dir)).get().proxy
+      expect(savedProxy).toEqual({ mode: 'custom', url: expected, noProxy: '' })
       expect(
         validateSettingsPatch({ proxy: { mode: 'custom', url: input, noProxy: '' } }).proxy,
       ).toEqual({ mode: 'custom', url: expected, noProxy: '' })

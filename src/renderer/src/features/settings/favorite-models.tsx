@@ -123,7 +123,7 @@ const EMPTY_CUSTOM_MODEL_TIERS: Record<string, CustomModelTier> = {}
 const EMPTY_SAVED_MODELS: readonly string[] = []
 
 const DEFERRED_MODEL_ROW_CLASS =
-  'k-row shrink-0 [contain-intrinsic-size:auto_48px] [content-visibility:auto] focus-within:[content-visibility:visible] hover:[content-visibility:visible]'
+  'k-row shrink-0 [contain-intrinsic-size:auto_48px] [content-visibility:auto] focus-within:[content-visibility:visible]'
 
 const JUST_NOW_MS = 60_000
 

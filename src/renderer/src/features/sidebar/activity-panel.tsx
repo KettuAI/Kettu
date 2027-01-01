@@ -59,6 +59,7 @@ import {
   useOtherHost,
   useOtherHosts,
 } from '@renderer/stores/hosts'
+import { useLaunchLists } from '@renderer/stores/launch-lists'
 import {
   activeProjects,
   canManageProjectGroups,
@@ -107,7 +108,7 @@ import { BotList, GlobalBotList } from './bot-group'
 import { useBotsSectionSummary, useNewBotTarget } from './bot-group-hooks'
 import { useBotViewHead } from './bot-view-head'
 import { NewBotSlot } from './new-bot-button'
-import { HostEmpty } from './host-groups'
+import { HostEmpty, NoMatches } from './host-groups'
 import { HostHover } from './host-hover'
 import { openSessionImportDialog } from '@renderer/stores/session-import'
 import { CreateProjectGroupDialog } from './project-group-dialog'
@@ -447,7 +448,10 @@ export function ActivityPanel() {
   const nameHints = useMemo(() => projectNameHints(visibleProjects), [visibleProjects])
   const projectsLoaded = useProjectsStore((s) => s.loaded)
   const sessionsLoaded = useSessionsStore((s) => s.loaded)
-  const loaded = projectsLoaded && sessionsLoaded
+  const choosing = useLaunchLists((s) => s.choosing)
+  const loaded = projectsLoaded && sessionsLoaded && !choosing
+  // Activity mixes in the tasks and Bots.
+  const reading = useLaunchLists((s) => s.reading)
   const loadError = useProjectsStore((s) => s.error)
   const sessionsError = useSessionsStore((s) => s.error)
   const sidebarView = useViewStore((s) => s.sidebarView)
@@ -885,7 +889,7 @@ export function ActivityPanel() {
             {t('common:actions.retry')}
           </Button>
         </div>
-      ) : !loaded ? (
+      ) : !loaded || (sidebarView === 'activity' && reading) ? (
         <div className="ui-as-side__group">
           <span data-kettu-slot="sidebar-group" className="ui-as-side__label">
             <Skeleton className="h-3 w-16" />
@@ -1081,9 +1085,7 @@ export function ActivityPanel() {
                   {byHost && hosts ? (
                     <div className="ui-as-side__group">
                       <SidebarFilterBar className="kettu-filter-bar--multi" />
-                      {!hasProjectsViewMatches && (
-                        <span className="ui-as-side__empty">{t('view.noMatches')}</span>
-                      )}
+                      {!hasProjectsViewMatches && <NoMatches />}
                       <SortableList
                         className="kettu-side-hosts"
                         onMove={handleMoveHost}
@@ -1111,9 +1113,7 @@ export function ActivityPanel() {
                     <div className="ui-as-side__group" role="group" aria-label={t('nav.projects')}>
                       {flatHosts ? (
                         <>
-                          {!hasProjectsViewMatches && (
-                            <span className="ui-as-side__empty">{t('view.noMatches')}</span>
-                          )}
+                          {!hasProjectsViewMatches && <NoMatches />}
                           {flatHosts.map((h) => (
                             <FlatHostProjects
                               key={h ?? THIS_COMPUTER}
@@ -1132,9 +1132,7 @@ export function ActivityPanel() {
                       ) : (
                         <>
                           {statusMatches
-                            ? !hasProjectsViewMatches && (
-                                <span className="ui-as-side__empty">{t('view.noMatches')}</span>
-                              )
+                            ? !hasProjectsViewMatches && <NoMatches />
                             : singleHostProjects.length === 0 &&
                               singleHostGroups.length === 0 &&
                               !singleScratch &&

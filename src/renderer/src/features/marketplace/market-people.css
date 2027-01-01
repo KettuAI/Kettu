@@ -46,7 +46,7 @@
 button.mkt-by:hover {
   color: var(--ink);
 }
-button.mkt-by:hover > span:last-child {
+button.mkt-by:hover > .mkt-by-name {
   text-decoration: underline;
   text-underline-offset: 3px;
   text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
@@ -75,7 +75,7 @@ button.mkt-by:hover > span:last-child {
 .mkt-foot > .mkt-by {
   flex: 0 1 auto;
 }
-.mkt .mkt-card > header > div:has(small :is([data-warn], [data-new], [data-dim])) b {
+.mkt .mkt-card > header > div:has(small :is([data-warn], [data-new], [data-dim])) > b {
   -webkit-line-clamp: 1;
 }
 /* a long name takes the line of the type, never that of a state */

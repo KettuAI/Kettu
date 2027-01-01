@@ -39,11 +39,14 @@ export function NavMenu({
     <ContextMenu>
       {tooltip ? (
         <Tooltip key={drawnKey(row)}>
-          <TooltipTrigger render={<ContextMenuTrigger render={row} />} delay={700} />
+          <TooltipTrigger
+            render={<ContextMenuTrigger render={row} data-opens={page?.part} />}
+            delay={700}
+          />
           <TooltipContent side="right">{tooltip}</TooltipContent>
         </Tooltip>
       ) : (
-        <ContextMenuTrigger render={row} />
+        <ContextMenuTrigger render={row} data-opens={page?.part} />
       )}
       <ContextMenuContent>
         {page && (
@@ -90,6 +93,7 @@ export function HiddenPagesMenu({
           <DropdownMenuItem
             key={page.key}
             data-sidebar-hidden-page={page.key}
+            data-opens={page.part}
             onClick={() => onOpen(page)}
           >
             <MenuGlyph icon={page.icon} />

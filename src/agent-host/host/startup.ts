@@ -115,6 +115,13 @@ export async function snapshotDirEntries(dir: string): Promise<string[]> {
   }
 }
 
+let codeReadAt: number | null = null
+
+/** Notes that the process has read its own code, after which it waits for its first message. */
+export function noteCodeRead(): void {
+  codeReadAt ??= Math.round(process.uptime() * 1000)
+}
+
 export class StartupRunner {
   readonly timings: StartupTimings
   private readonly now: () => number
@@ -314,9 +321,12 @@ export class StartupRunner {
     )
     const line = `Startup ready in ${totalMs} ms (${parts.join(', ')})`
     this.options.log('info', line)
+    const beganAt = Math.max(0, Math.round(process.uptime() * 1000) - totalMs)
+    const loadMs = Math.min(codeReadAt ?? beganAt, beganAt)
     writePerfRecord('agent-host', 'startup', {
-      // The process first reads its own code, before any of the steps.
-      loadMs: Math.max(0, Math.round(process.uptime() * 1000) - totalMs),
+      // The process first reads its own code, then waits for what the steps go by.
+      loadMs,
+      waitMs: beganAt - loadMs,
       totalMs,
       took: { ...this.took },
     })

@@ -1346,7 +1346,9 @@ export interface HostSilentEvent {
 
 /** Messages main sends to the preload alone; they are never forwarded to the page. */
 export interface PreloadEventContract {
-  'agent-host:port': [] // the MessagePort travels in the event's ports
+  // The MessagePort travels in the event's ports. `early`: the host still starts, and says on the
+  // port when it is ready.
+  'agent-host:port': { early: true } | null
   'agent-host:reset': HostResetEvent
   'agent-host:silent': HostSilentEvent
   'terminal-host:port': []

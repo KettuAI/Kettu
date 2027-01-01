@@ -88,6 +88,8 @@ type WithoutId<T> = T extends unknown ? Omit<T, 'id'> : never
 export class UsageStore {
   /** How the database opened; `unavailable` when the worker never got that far. */
   readonly ready: Promise<UsageDbStatus>
+  /** How many notices of changed rows came; one follows every change. */
+  changes = 0
   private settleReady: (status: UsageDbStatus) => void = () => {}
   private worker: UsageWorker | null = null
   private readonly retiring = new WeakSet<UsageWorker>()
@@ -155,6 +157,7 @@ export class UsageStore {
           options.onProgress(reply.progress)
           break
         case 'changed':
+          this.changes++
           notifyStorageWrite(options.file, true)
           options.onChanged()
           break

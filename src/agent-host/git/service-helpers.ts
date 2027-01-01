@@ -95,6 +95,17 @@ export function hasObservedRefsChange(previous: GitStatus | null, next: GitStatu
   )
 }
 
+/** Whether the branch reached its upstream between two reads, as a push has it do. */
+export function hasReachedUpstream(previous: GitStatus | null, next: GitStatus): boolean {
+  const before = previous?.upstream ?? null
+  if (previous === null || !next.upstream) return false
+  if (before === null) return true
+  if (before.name !== next.upstream.name) return false
+  // A commit pushed at once never shows as ahead.
+  const moved = next.upstream.ahead === 0 && next.head.oid !== previous.head.oid
+  return moved || next.upstream.ahead < before.ahead
+}
+
 /** Returns the branch name only when HEAD points to a commit (neither detached nor unborn). */
 export function committedBranch(status: GitStatus | null | undefined): string | null {
   if (!status || status.head.detached || status.head.oid === null) return null

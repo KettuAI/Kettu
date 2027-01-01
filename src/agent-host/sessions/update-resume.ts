@@ -242,10 +242,11 @@ export class UpdateResume {
       }
     }
     for (const record of this.host.records.values()) {
+      // First what tells nearly all of a long history apart, since every update comes through here.
       if (
+        record.origin !== 'bot_work' ||
         seen.has(record.id) ||
         this.host.live.has(record.id) ||
-        record.origin !== 'bot_work' ||
         this.host.isArchived(record) ||
         this.host.isProjectArchived(record)
       ) {

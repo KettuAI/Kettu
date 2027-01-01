@@ -38,6 +38,7 @@ import {
 } from '@shared/terminal-agent'
 import { statfs } from 'node:fs/promises'
 import path from 'node:path'
+import { coreProgram } from '@shared/core-program'
 import { HOLD_TASKS_AFTER } from '@shared/host-control'
 import type {
   AdminAnswer,
@@ -319,7 +320,8 @@ export class Hosts {
       log: agentLog,
       modulePath: bundle('agent-host.cjs'),
       socketName: 'agent-host',
-      execArgv: ['--expose-gc'],
+      // Node.js lets the space for new objects grow to several times this, and keeps it.
+      execArgv: ['--expose-gc', '--max-semi-space-size=8'],
       env: {
         ...options.env,
         UV_THREADPOOL_SIZE: options.env.UV_THREADPOOL_SIZE || '16',
@@ -337,6 +339,11 @@ export class Hosts {
         fakeAgentPath: options.env.KETTU_FAKE_AGENT || null,
         threadWorkerPath: bundle('thread-worker.cjs'),
         usageWorkerPath: bundle('usage-worker.cjs'),
+        corePath: coreProgram(
+          options.env,
+          process.platform,
+          path.join(options.bundleDir, '..', 'helpers'),
+        ),
         agyWorkerPath: bundle('agy-worker.cjs'),
         sessionRouterPath: bundle('session-router.cjs'),
         clineHostPath: bundle('cline-host.cjs'),

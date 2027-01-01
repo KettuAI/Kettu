@@ -52,7 +52,8 @@ export function loadLanguage(locale: Locale): Promise<void> {
     read = loadCatalog(locale)
       .then((catalog) => {
         for (const [ns, messages] of Object.entries(catalog)) {
-          i18next.addResourceBundle(locale, ns, messages)
+          // Nothing changes a catalog once it is read, so i18next keeps it instead of a copy.
+          i18next.addResourceBundle(locale, ns, messages, false, false, { skipCopy: true })
         }
         loaded.add(locale)
         for (const listener of listeners) listener()

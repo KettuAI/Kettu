@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { REMOVED_PLUGIN_METHODS, type HostEvent } from '@shared/agent-host'
+import type { HostEvent } from '@shared/agent-host'
 import type { PortChannel } from '@shared/port-channel'
 import type { PortDevice } from '@shared/remote/device'
+import { REMOVED_PLUGIN_METHODS } from '@shared/removed-methods'
 import type { DiffContent, ToolEntry } from '@shared/thread'
 import {
   DEVICE_INTERACTIVE_RUNNING,
@@ -33,8 +34,11 @@ class FakePort implements PortChannel<unknown> {
   }
   onClose(): void {}
   close(): void {}
+  receive(message: unknown): void {
+    this.listener?.(message)
+  }
   request(id: number, method: string, params: unknown): void {
-    this.listener?.({ type: 'request', id, method, params })
+    this.receive({ type: 'request', id, method, params })
   }
   answer(id: number): Answer | undefined {
     return this.sent.find((message) => message.id === id)
@@ -340,6 +344,39 @@ describe('a port that takes only some events', () => {
     release()
     await settle()
     expect(panel.answer(1)).toMatchObject({ type: 'response' })
+  })
+})
+
+describe('whether somebody can see a port', () => {
+  it('is told for windows and devices, as they open and whenever it changes', () => {
+    const told: [string, boolean][] = []
+    const h = new PortHub({
+      handlers: {} as Handlers,
+      validators: {} as Validators,
+      closed: () => {},
+      hidden: (portId, hidden) => told.push([portId, hidden]),
+      log: () => {},
+    })
+    const window = new FakePort()
+    const phone = new FakePort()
+    h.setWindowPace(7, 2_000)
+    const windowId = h.add(window, null, null, 7)
+    const phoneId = h.add(phone, DEVICE)
+    h.add(new FakePort(), null, ['agent.status'], 8)
+    expect(told.splice(0)).toEqual([
+      [windowId, true],
+      [phoneId, false],
+    ])
+    h.setWindowPace(7, 0)
+    phone.receive({ type: 'pace', ms: 250 })
+    phone.receive({ type: 'pace', ms: 0 })
+    // Only main says it of a window.
+    window.receive({ type: 'pace', ms: 250 })
+    expect(told).toEqual([
+      [windowId, false],
+      [phoneId, true],
+      [phoneId, false],
+    ])
   })
 })
 

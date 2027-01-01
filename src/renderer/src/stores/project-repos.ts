@@ -188,6 +188,15 @@ export function projectsWithRepoPath(projects: readonly Project[], folderPath: s
   return found ? [found, ...others] : others
 }
 
+/** `held` with the summaries `read` again in place of its own. */
+export function withReadSummaries(
+  held: readonly RepositorySummary[],
+  read: readonly RepositorySummary[],
+): RepositorySummary[] {
+  const byRoot = new Map(read.map((summary) => [normalizeRepoPathKey(summary.root), summary]))
+  return held.map((summary) => byRoot.get(normalizeRepoPathKey(summary.root)) ?? summary)
+}
+
 /** Total uncommitted file count from a live `GitStatus`. */
 export function statusChangedCount(status: GitStatus | undefined): number {
   if (!status?.repo) return 0

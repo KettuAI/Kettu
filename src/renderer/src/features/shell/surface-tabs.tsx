@@ -184,7 +184,7 @@ import { focusSurfaceList, requestSurfaceListFocus, SURFACE_ICON } from './surfa
 import { PaneIcon, PaneSpinner, PanelButton } from './panel-button'
 import { TabMark } from './tab-mark'
 import { useTabRowFit } from './tab-row-fit'
-import { SHEET_HEAD } from './sheet'
+import { SHEET_HEAD, sheetHeadRef } from './sheet'
 import { BarRoom, CaptionSpace, CornerControlsSpace } from './top-bar'
 
 // The row of tabs at the top of a session's side panel: every terminal, page, device and pane the
@@ -1212,6 +1212,7 @@ export function SurfaceTabs({
   const asked = closing[0] ?? null
   return (
     <div
+      ref={sheetHeadRef}
       data-corner-head={maximized ? '' : undefined}
       className={cn(
         'kp-head kp-head--tabs app-region-drag',
@@ -1442,6 +1443,7 @@ function SurfaceTab({
       role="tab"
       aria-selected={item.selected}
       title={item.title}
+      data-opens={item.selected ? undefined : `pane:${item.kind}`}
       onClick={onSelect}
       onDoubleClick={() => {
         if (terminal || realSide) {
@@ -1823,7 +1825,11 @@ function CountMenu({
               <DropdownMenuSeparator />
               <DropdownMenuLabel>{t(`shell:surfaces.kinds.${kind}`)}</DropdownMenuLabel>
               {own.map((item) => (
-                <DropdownMenuItem key={item.key} onClick={() => onSelect(item)}>
+                <DropdownMenuItem
+                  key={item.key}
+                  data-opens={`pane:${item.kind}`}
+                  onClick={() => onSelect(item)}
+                >
                   <span className="kp-tablist__mark">{item.icon}</span>
                   <span className="kp-tablist__text">
                     <span className="kp-tablist__name">{item.name}</span>

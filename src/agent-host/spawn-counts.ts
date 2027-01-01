@@ -20,11 +20,15 @@ export function because<T>(cause: WorkCause, run: () => T): T {
   return causes.run({ cause, at: Date.now() }, run)
 }
 
+/** What the present work is for, as of `agoMs` ago. */
+export function presentCause(agoMs = 0): WorkCause {
+  const work = causes.getStore()
+  return work && Date.now() - agoMs - work.at < CAUSE_HOLDS_MS ? work.cause : 'other'
+}
+
 /** Counts a process that was asked for `agoMs` ago, in the course of the present work. */
 export function countSpawn(kind: SpawnKind, agoMs = 0): void {
-  const work = causes.getStore()
-  const held = work && Date.now() - agoMs - work.at < CAUSE_HOLDS_MS
-  const cause = held ? work.cause : 'other'
+  const cause = presentCause(agoMs)
   const byCause = counts.get(kind) ?? {}
   byCause[cause] = (byCause[cause] ?? 0) + 1
   counts.set(kind, byCause)

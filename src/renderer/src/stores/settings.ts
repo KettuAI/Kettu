@@ -123,7 +123,6 @@ export function applyAppearance(settings: SettingsFile, fade = false): void {
   applyCodeSize(root, codeSize)
   applyCodeLigatures(root, codeLigatures)
   applyConversationWidth(root, conversationWidth)
-  root.dataset.reduceMotion = reduceMotion
   syncReduceMotionStyles(reduceMotion)
   invalidateThemeNoMotion()
   setBackgroundMotion(backgroundMotion)

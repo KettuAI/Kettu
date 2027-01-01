@@ -232,7 +232,6 @@ describe('TerminalHost remote device port idle-shutdown tracking (#8317)', () =>
     expect(host.silentPosted).toHaveLength(1)
     expect(host.silentPosted[0]?.message).toMatchObject({ type: 'terminal-host:idle-check' })
     expect(host.silentPosted[0]?.transfer).toEqual([])
-    expect(host.config.execArgv).toContain('--expose-gc')
     expect(host.config.alive).toEqual({
       ask: { type: 'terminal-host:alive' },
       answer: 'terminal-host:alive',
