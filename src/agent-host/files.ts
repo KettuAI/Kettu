@@ -24,7 +24,6 @@ import {
   type FileHandle,
 } from 'node:fs/promises'
 import path from 'node:path'
-import { setImmediate as nextTurn } from 'node:timers/promises'
 import {
   FILE_LIST_LIMIT,
   FILE_MATCH_CHARS,
@@ -47,6 +46,7 @@ import {
 import type { MediaFile, MediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
 import { HostError, invalidParams, notFound } from './errors'
+import { inLane, PendingScans, type ExecLane } from './files/pending-scans'
 import { commandFailureText, GIT_TIMEOUT_MS, type Exec, type ExecResult } from './git/exec'
 import { t } from './i18n'
 import { mapLimit } from './map-limit'
@@ -1007,7 +1007,7 @@ export class FilesService {
   private readonly limits: FilesLimits
   private readonly paths: path.PlatformPath
   private readonly locks = new KeyLock()
-  private readonly pendingLists = new Map<string, Promise<FileList>>()
+  private readonly lists = new PendingScans<FileList>()
 
   constructor(private readonly deps: FilesServiceDeps) {
     this.limits = { ...DEFAULT_LIMITS, ...deps.limits }
@@ -1063,18 +1063,17 @@ export class FilesService {
     return keys
   }
 
-  /** The files under `root`, relative and sorted. `root` is a canonical project path. */
-  list(root: string): Promise<FileList> {
-    const pending = this.pendingLists.get(root)
-    if (pending) return pending
-    const scan = nextTurn().then(async () => {
-      // Only share a scan before its first read. A refresh during I/O may follow a change.
-      this.pendingLists.delete(root)
-      const git = await this.listGit(root, this.limits.list, 0)
-      return (git ?? (await this.walk(root, this.limits.list))).list
+  /**
+   * The files under `root`, relative and sorted. `root` is a canonical project path. The commands
+   * of a `background` list, which nobody waits for, let the others go first.
+   */
+  list(root: string, background = false): Promise<FileList> {
+    return this.lists.run(root, background, async (lane) => {
+      const git = await this.listGit(root, this.limits.list, 0, lane)
+      // Where git cannot run, the walk makes the first read.
+      lane.begun = true
+      return (git ?? (await this.walk(root, this.limits.list, 0, lane))).list
     })
-    this.pendingLists.set(root, scan)
-    return scan
   }
 
   /**
@@ -1086,22 +1085,20 @@ export class FilesService {
     root: string,
     limit: number,
     depth: number,
+    lane: ExecLane,
   ): Promise<InternalFileList | null> {
     const [staged, others, deleted, untracked, excluded] = await Promise.all([
-      this.git(root, ['ls-files', '-z', '--stage']),
-      this.git(root, ['ls-files', '-z', '--others', '--exclude-standard']),
-      this.git(root, ['ls-files', '-z', '--deleted']),
+      this.git(root, ['ls-files', '-z', '--stage'], lane),
+      this.git(root, ['ls-files', '-z', '--others', '--exclude-standard'], lane),
+      this.git(root, ['ls-files', '-z', '--deleted'], lane),
       // Untracked folders, each once as `name/` however much it holds, where empty ones may be.
-      this.git(root, ['ls-files', '-z', '--others', '--directory', '--exclude-standard']),
+      this.git(root, ['ls-files', '-z', '--others', '--directory', '--exclude-standard'], lane),
       // An ignored folder once as `name/`, which git does not go into.
-      this.git(root, [
-        'ls-files',
-        '-z',
-        '--others',
-        '--ignored',
-        '--directory',
-        '--exclude-standard',
-      ]),
+      this.git(
+        root,
+        ['ls-files', '-z', '--others', '--ignored', '--directory', '--exclude-standard'],
+        lane,
+      ),
     ])
     const cached = gitOutput('git ls-files --stage', staged)
     const extra = gitOutput('git ls-files --others', others)
@@ -1149,7 +1146,7 @@ export class FilesService {
     const nested = sortedUnique(nestedRaw)
     // A folder whose tracked files are all gone from disk is no untracked folder to git.
     const emptied = this.foldersWithout(gone.split('\0'), ownPaths)
-    const empty = await this.emptyFolders(root, [...folders.split('\0'), ...emptied])
+    const empty = await this.emptyFolders(root, [...folders.split('\0'), ...emptied], lane)
     // Git names the project's own folder when it ignores all of it, so nothing else is listed.
     if (depth === 0 && ignored.split('\0').includes('./')) {
       const truncated = ownPaths.length > limit
@@ -1200,8 +1197,8 @@ export class FilesService {
           const info = await lstat(subRoot)
           if (!info.isDirectory()) return null
           const sub = (await this.hasGitMarker(subRoot))
-            ? await this.listGit(subRoot, subLimit, depth + 1)
-            : await this.walk(subRoot, subLimit, depth + 1)
+            ? await this.listGit(subRoot, subLimit, depth + 1, lane)
+            : await this.walk(subRoot, subLimit, depth + 1, lane)
           return sub ? { prefix, sub } : null
         } catch {
           return null
@@ -1381,7 +1378,11 @@ export class FilesService {
    * The folders empty on disk under git's untracked `candidates`, leaving out what git ignores
    * and nested repositories, whose files the list leaves out too.
    */
-  private async emptyFolders(root: string, candidates: string[]): Promise<string[]> {
+  private async emptyFolders(
+    root: string,
+    candidates: string[],
+    lane: ExecLane,
+  ): Promise<string[]> {
     const found: string[] = []
     let budget = this.limits.folderScan
     const full = () => budget <= 0 || found.length >= this.limits.folders
@@ -1419,7 +1420,7 @@ export class FilesService {
     for (let from = 0; from < found.length; from += IGNORE_BATCH) {
       const batch = found.slice(from, from + IGNORE_BATCH)
       // `-z` takes only `--stdin`, so paths come one a line; one git cannot check is left out.
-      const result = await this.git(root, ['check-ignore', '--', ...batch])
+      const result = await this.git(root, ['check-ignore', '--', ...batch], lane)
       if (result.failure !== null || (result.code !== 0 && result.code !== 1)) {
         for (const folder of batch) ignored.add(folder)
         continue
@@ -2368,12 +2369,13 @@ export class FilesService {
     return parseGrep(output, query, limit, this.limits.matchChars)
   }
 
-  private git(root: string, args: string[]): Promise<ExecResult> {
+  private git(root: string, args: string[], lane?: ExecLane): Promise<ExecResult> {
     return this.deps.exec('git', ['-c', 'core.quotepath=off', ...args], {
       cwd: root,
       timeoutMs: GIT_TIMEOUT_MS,
       ...(args[0] === 'ls-files' ? { queueTimeoutMs: GIT_TIMEOUT_MS } : {}),
       maxBuffer: GIT_MAX_BUFFER,
+      ...(lane && inLane(lane)),
     })
   }
 
@@ -2394,6 +2396,7 @@ export class FilesService {
     root: string,
     limit: number,
     nestedDepth = 0,
+    lane: ExecLane = { priority: 'normal' },
     maxDepth = this.limits.depth,
   ): Promise<InternalFileList> {
     const top = await this.realRoot(root)
@@ -2531,11 +2534,12 @@ export class FilesService {
           const prefixDepth = prefix.split('/').length
           try {
             const sub =
-              (await this.listGit(subRoot, subLimit, nestedDepth + 1)) ??
+              (await this.listGit(subRoot, subLimit, nestedDepth + 1, lane)) ??
               (await this.walk(
                 subRoot,
                 subLimit,
                 nestedDepth + 1,
+                lane,
                 Math.max(0, maxDepth - prefixDepth),
               ))
             return { prefix, sub }

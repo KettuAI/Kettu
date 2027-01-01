@@ -12669,9 +12669,9 @@ export class AgentHost {
       'attachments.update': ({ id, thumb, scaled }) => this.attachments.update(id, thumb, scaled),
       'attachments.remove': ({ id }) => this.attachments.remove(id),
       'attachments.held': ({ ids }) => this.attachments.held(ids),
-      'files.list': ({ projectPath, known }) =>
+      'files.list': ({ projectPath, known, background }) =>
         this.filesCall(projectPath, async (root) => {
-          const list = await this.files.list(root)
+          const list = await this.files.list(root, background)
           this.fileWatches.listed(root, list)
           return answerFileList(list, known)
         }),

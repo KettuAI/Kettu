@@ -2239,7 +2239,12 @@ describe('createValidators', () => {
       projectPath: '/p',
       known: 'ab',
     })
+    expect(posix['files.list']({ projectPath: '/p', background: true })).toEqual({
+      projectPath: '/p',
+      background: true,
+    })
     rejects(() => posix['files.list']({ projectPath: '/p', known: 1 }))
+    rejects(() => posix['files.list']({ projectPath: '/p', background: 'yes' }))
     rejects(() => posix['files.list']({ projectPath: 'p' }))
 
     const listFolder = posix['files.listFolder']
