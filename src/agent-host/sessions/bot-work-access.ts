@@ -26,6 +26,12 @@ export interface BotWorkAccessHost {
   isWorkSessionActive(sessionId: string): boolean
   isArchived(record: SessionRecord): boolean
   isBotWorkReadOnly(sessionId: string): boolean
+  isScratchRecord(
+    record: Pick<SessionRecord, 'projectPath' | 'scratch'> &
+      Partial<Pick<SessionRecord, 'origin' | 'parentId' | 'projectOwner'>>,
+  ): boolean
+  isInBotWorkspaceSync(folder: string): boolean
+  findRegisteredProjectOf(record: Pick<SessionRecord, 'projectPath' | 'projectOwner'>): unknown
   assertRegistered(sessionId: string): void
   recordOf(sessionId: string): SessionRecord
   readThread(record: SessionRecord, window?: boolean): Promise<StoredThread | null>
@@ -59,12 +65,34 @@ export class BotWorkAccess {
   }
 
   /** Resolves the effective visibility of a local `bot_work` session (`bot_private` or `project`). */
-  botWorkVisibilityOf(record: Pick<SessionSummary, 'origin' | 'bot'>): BotWorkVisibility {
+  botWorkVisibilityOf(
+    record: Pick<SessionSummary, 'origin' | 'bot'> &
+      Partial<Pick<SessionSummary, 'id' | 'projectPath' | 'projectOwner' | 'scratch'>>,
+  ): BotWorkVisibility {
     if (record.bot?.visibility === 'project' || record.bot?.visibility === 'bot_private') {
       return record.bot.visibility
     }
+    if (
+      record.scratch === true ||
+      (record.projectPath !== undefined &&
+        (!record.projectPath ||
+          this.host.isScratchRecord({
+            projectPath: record.projectPath,
+            origin: record.origin,
+          }) ||
+          this.host.isInBotWorkspaceSync(record.projectPath) ||
+          this.host.findRegisteredProjectOf({
+            projectPath: record.projectPath,
+            projectOwner: record.projectOwner,
+          }) === undefined))
+    ) {
+      return 'bot_private'
+    }
     const botId = record.bot?.botId
-    return (botId ? this.host.deps.botDefaultWorkVisibility?.(botId) : undefined) ?? 'bot_private'
+    return (
+      (botId ? this.host.deps.botDefaultWorkVisibility?.(botId, record.id) : undefined) ??
+      'bot_private'
+    )
   }
 
   /** 拒绝用户对 `bot_private` 态的 Bot 所属工作会话执行写操作；`project` 态允许用户直接协作。 */

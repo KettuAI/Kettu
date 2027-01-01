@@ -500,10 +500,16 @@ import { RequestWorkers, workPermissionCeiling } from './request-worker'
 import {
   canElevateWorkOrder,
   clearWorkEscalationState,
+  defaultBotWorkVisibility,
   elevateWorkOrder,
   finalizeStoppedWork,
+  launchBotWorkVisibility,
+  nextVisibilitySeq,
+  remoteEventWorkState,
   settleClosedOrArchivedWaitingState,
   settleDetachedWork,
+  syncRequestVisibility,
+  tagVis,
   type WorkLifecycleHost,
 } from './work-lifecycle'
 import { WorkLevels } from './work-levels'
@@ -6748,15 +6754,14 @@ export class BotManager {
   }
 
   /** Returns the default work-session visibility configured for a Bot (`bot_private` unless opted in). */
-  defaultWorkVisibility(botId: string): BotWorkVisibility {
-    return botDefaultWorkVisibility(this.bots.get(botId))
+  defaultWorkVisibility(botId: string, sessionId?: string): BotWorkVisibility {
+    return defaultBotWorkVisibility(this.workLifecycleHost(), botId, sessionId)
   }
 
   /** Keeps the Bot ledger's `visibility` field in sync when a work session toggles visibility in place. */
-  onWorkVisibilityChanged(sessionId: string, visibility: BotWorkVisibility): void {
-    const req = this.findLatestRequestForSession(null, sessionId)
-    if (!req || req.visibility === visibility) return
-    req.visibility = visibility
+  onWorkVisibilityChanged(sessionId: string, visibility: BotWorkVisibility, hostId?: string): void {
+    const req = this.findLatestRequestForSession(hostId ?? null, sessionId)
+    if (!req || !syncRequestVisibility(req, visibility)) return
     req.updatedAt = this.now()
     void this.persistRequests()
     this.emitRequest(req)
@@ -10379,7 +10384,9 @@ export class BotManager {
       ...(requestedRole ? { role: requestedRole } : {}),
       visibility: isBotWorkVisibility(params.visibility)
         ? params.visibility
-        : botDefaultWorkVisibility(bot),
+        : isExtraFolder && !authorized.inheritedProjectPath
+          ? 'bot_private'
+          : botDefaultWorkVisibility(bot),
       worktree: useWorktree,
       ...(params.repositories && params.repositories.length > 0
         ? { repositories: [...params.repositories] }
@@ -11434,6 +11441,7 @@ export class BotManager {
   > {
     if (request.targetHostId === null || !this.deps.remote) return { kind: 'not_found' }
     const excluded = this.ignoredRemoteSessionSet(request)
+    const seq = nextVisibilitySeq()
     const res = await this.callRemote({
       kind: 'find_request_session',
       hostId: request.targetHostId,
@@ -11466,6 +11474,7 @@ export class BotManager {
       return { kind: 'not_found' }
     }
     const match = parseRemoteRequestMatch(res.data, excluded)
+    if (match) tagVis(match.state, seq)
     return match
       ? { kind: 'found', match }
       : {
@@ -11491,7 +11500,7 @@ export class BotManager {
     },
   ): Promise<void> {
     if (update.archivedAt != null && !BOT_TERMINAL_STATUSES.has(request.status)) {
-      await this.applySessionState(request, { ...update, archivedAt: null })
+      await this.applySessionState(request, tagVis({ ...update, archivedAt: null }, update))
       if (!this.disposed && request.archivedAt === null) {
         await this.applySessionState(request, update)
       }
@@ -11550,6 +11559,7 @@ export class BotManager {
     })
     request.sessionId = match.sessionId
     this.lastWaitingProbeFailure.delete(request.id)
+    syncRequestVisibility(request, st?.visibility, st ?? undefined)
     request.branch = typeof match.branch === 'string' ? match.branch : null
     request.worktree =
       useWorktree &&
@@ -11680,9 +11690,7 @@ export class BotManager {
         fromOutside && isTrustedBotWorkSource(request.source.kind)
           ? 'channel'
           : request.source.kind,
-      visibility: request.workspace
-        ? 'bot_private'
-        : (request.visibility ?? botDefaultWorkVisibility(bot)),
+      visibility: launchBotWorkVisibility(this.workLifecycleHost(), bot, request),
     }
     const level = effectiveBotRequestLevel(request)
     request.level = level
@@ -15223,6 +15231,7 @@ export class BotManager {
 
   /** Handles remote host online/offline, rename, project, and session state events pushed by main. */
   async onRemoteEvent(event: BotRemoteEvent): Promise<void> {
+    if (event.kind === 'session_update') tagVis(event)
     await this.load()
     if (event.kind === 'host_renamed') {
       const trimmed = event.hostName.trim()
@@ -15277,20 +15286,7 @@ export class BotManager {
       return
     }
     if (event.kind === 'session_update') {
-      const eventState: BotWorkSessionState = {
-        status: event.status,
-        permissionCount: event.permissionCount,
-        error: event.error ?? null,
-        lastTurnEndedAt: event.lastTurnEndedAt ?? null,
-        ...(event.lastTurnReason !== undefined ? { lastTurnReason: event.lastTurnReason } : {}),
-        ...(event.lastTurnContinuesAt !== undefined
-          ? { lastTurnContinuesAt: event.lastTurnContinuesAt }
-          : {}),
-        workPending: event.workPending === true,
-        ...(event.archivedAt !== undefined ? { archivedAt: event.archivedAt } : {}),
-        ...(event.interrupted !== undefined ? { interrupted: event.interrupted } : {}),
-        ...(event.droppedCalls ? { droppedCalls: event.droppedCalls } : {}),
-      }
+      const eventState = remoteEventWorkState(event)
       if (event.botRequestId && this.dispatchingRemote.has(event.botRequestId)) {
         const inFlight = this.requests.get(event.botRequestId)
         if (
@@ -15350,6 +15346,7 @@ export class BotManager {
         }
       }
       if (!request) return
+      syncRequestVisibility(request, event.visibility, event, this.workLifecycleHost())
       this.workers.seen(event.hostId, event.sessionId, event)
       await this.noteRemoteResume(request, event)
       // Read a newer delivery first, so the turn that reported it ends with its card.
@@ -16901,6 +16898,7 @@ export class BotManager {
       lastTurnReason?: StopReason | 'failed' | 'limit' | null
       lastTurnContinuesAt?: number | null
       interrupted?: SessionInterrupted | null
+      visibility?: BotWorkVisibility
     },
   ): Promise<void> {
     const bot = this.bots.get(request.botId)
@@ -16908,6 +16906,7 @@ export class BotManager {
     if (request.sessionId && this.isStoppingSession(request.targetHostId, request.sessionId)) {
       return
     }
+    syncRequestVisibility(request, update.visibility, update, this.workLifecycleHost())
     const cutBefore = request.cutAt
     const prevContinuesAt = request.continuesAt
     const plannedContinueAt = plannedLimitContinueAt(update)

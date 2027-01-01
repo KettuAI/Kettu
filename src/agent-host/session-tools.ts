@@ -2753,6 +2753,7 @@ export class SessionTools {
       } catch (error) {
         mapHostError(error)
       }
+      this.deps.onRemoteBotWorkVisibilityChanged?.(remoteHost.hostId, session.id, visibility)
       const desc =
         visibility === 'project'
           ? `Moved "${titleOf(session)}" (id: ${session.id}) on "${remoteHost.name}" to the project list (collaborative).`
