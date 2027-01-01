@@ -41,8 +41,8 @@ export function useInboxAutoRead(r: InboxSenderRow | null | undefined): string |
         const ks = [t !== 'b' && `s:${sk(i.sessionId, h)}`, t !== 's' && b && `b:${bk(h, b)}`]
         const g = t !== 'a' || i.updatedAt < t0 + sy(h)
         if (!g && i.unread) [`i:${i.id}`, ...ks].forEach((k) => k && (c++, lv.add(k), u0.delete(k)))
-        else if (t === 'a' && m0[i.id] !== V(i)) c += ((m0[i.id] = V(i)), ++e0)
-        ks.forEach((k) => g && k && n.has(k) && !lv.has(k) && (u0.add(k), (c += ++e0)))
+        else if (t === 'a' && m0[i.id] !== V(i)) c += ((m0[i.id] = V(i)), 1)
+        ks.forEach((k) => g && k && n.has(k) && !lv.has(k) && (c++, u0.add(k)))
       }
       if ((pu = n) && c) P()
     }

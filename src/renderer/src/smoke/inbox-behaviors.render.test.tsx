@@ -3356,11 +3356,25 @@ describe('Inbox review fixes (items 2–13)', () => {
         loaded: true,
         error: null,
       })
+      const OTHER_HYDRATE_HOST = '3'.repeat(32)
+      const otherBotRaw = 'other-hydrate-bot'
+      const otherBotId = botKey(OTHER_HYDRATE_HOST, otherBotRaw)
+      const otherMainId = sessionKey(OTHER_HYDRATE_HOST, 'other-hydrate-main')
+      const otherOpeningReport = makeItem({
+        id: 'ov-other-opening-1',
+        sessionId: otherMainId,
+        botId: otherBotId,
+        sender: { kind: 'bot', id: otherBotRaw },
+        title: 'Unrelated sender awaiting initial Bot hydration',
+        unread: false,
+        createdAt: 900,
+        updatedAt: 900,
+      })
       useAgentInboxStore.setState({
-        byId: { [ovReport.id]: ovReport },
-        hosts: { [ovReport.id]: null },
-        supportsV2ByHost: { local: true },
-        loadedHosts: { local: true },
+        byId: { [ovReport.id]: ovReport, [otherOpeningReport.id]: otherOpeningReport },
+        hosts: { [ovReport.id]: null, [otherOpeningReport.id]: OTHER_HYDRATE_HOST },
+        supportsV2ByHost: { local: true, [OTHER_HYDRATE_HOST]: true },
+        loadedHosts: { local: true, [OTHER_HYDRATE_HOST]: true },
         loaded: true,
       })
       useViewStore.setState({ main: { kind: 'overview' }, inboxBotId: null })
@@ -3424,11 +3438,123 @@ describe('Inbox review fixes (items 2–13)', () => {
       await settle()
       expect(markReadSpy).toHaveBeenCalledTimes(1)
 
+      // Initial Bot hydration for an unrelated sender B (`OTHER_HYDRATE_HOST`) must NOT advance
+      // sender A's retry token or repeat sender A's failed `markRead`.
+      act(() => {
+        useBotsStore.setState((s) => ({
+          byId: {
+            ...s.byId,
+            [otherBotId]: {
+              ...bot,
+              id: otherBotId,
+              name: 'Other Hydrate Bot',
+              mainSessionId: otherMainId,
+              unread: true,
+            },
+          },
+          loadedHosts: { ...s.loadedHosts, [OTHER_HYDRATE_HOST]: true },
+        }))
+      })
+      await settle()
+      expect(markReadSpy).toHaveBeenCalledTimes(1)
+
       // Another interaction inside Overview Inbox grants one fresh attempt and marks it read.
       fireEvent.pointerDown(ovTwoPane)
       await settle()
       expect(markReadSpy).toHaveBeenCalledTimes(2)
       expect(useAgentInboxStore.getState().byId['ov-repost-1']?.unread).toBe(false)
+
+      // First page of each `load(hostId)` resets the host's clock-offset bound instead of retaining
+      // an earlier load's bound across a disconnect + backward host-clock correction.
+      cleanup()
+      markReadSpy.mockClear()
+      const REMOTE_HOST_8 = '4'.repeat(32)
+      const r8BotRaw = 'r8-clock-step-bot'
+      const r8BotId = botKey(REMOTE_HOST_8, r8BotRaw)
+      const r8MainId = sessionKey(REMOTE_HOST_8, 'r8-clock-step-main')
+      let r8Clock = 10_000
+      const nowSpy2 = vi.spyOn(Date, 'now').mockImplementation(() => r8Clock)
+      try {
+        // 1. Earlier load records offset `0` (`now: 10_000` at renderer `10_000`), then disconnects.
+        kettuTarget['hosts'] = {
+          request: vi.fn(async (h: string, method: string) => {
+            if (h === REMOTE_HOST_8 && method === 'agentInbox.list') {
+              return { items: [], muted: [], now: 10_000 }
+            }
+            return {}
+          }),
+        }
+        await useAgentInboxStore.getState().load(REMOTE_HOST_8)
+        useAgentInboxStore.getState().hostClosed(REMOTE_HOST_8)
+
+        // 2. Host clock steps backward by 1,000 ms. Inbox opens at renderer time `10_000`.
+        useBotsStore.setState({
+          byId: {
+            [r8BotId]: {
+              ...bot,
+              id: r8BotId,
+              name: 'R8 Clock Step Bot',
+              mainSessionId: r8MainId,
+              unread: true,
+            },
+          },
+          loaded: true,
+          loadedHosts: { '': true, [REMOTE_HOST_8]: true },
+        })
+        useSessionsStore.setState({
+          byId: {
+            [r8MainId]: {
+              ...baseSession,
+              id: r8MainId,
+              bot: { botId: r8BotRaw, botName: 'R8 Clock Step Bot', role: 'main' },
+              attention: 'unread',
+            },
+          },
+          loaded: true,
+          error: null,
+        })
+        useViewStore.setState({ main: { kind: 'overview' }, inboxBotId: null })
+        render(
+          <TooltipProvider>
+            <InboxPage embedded />
+          </TooltipProvider>,
+        )
+        await settle()
+
+        // 3. Report created AFTER opening (renderer `10_100`, stepped-back host timestamp `9_100`);
+        //    next `agentInbox.list` samples host `10_000` and arrives at renderer `11_000` (fresh bound `-1_000`).
+        const r8PostOpenSteppedReport = makeItem({
+          id: 'r8-stepped-post-1',
+          sessionId: 'r8-clock-step-main',
+          botId: r8BotRaw,
+          sender: { kind: 'bot', id: r8BotRaw },
+          title: 'Post-open report after backward host clock correction',
+          unread: true,
+          createdAt: 9_100,
+          updatedAt: 9_100,
+        })
+        kettuTarget['hosts'] = {
+          request: vi.fn(async (h: string, method: string) => {
+            if (h === REMOTE_HOST_8 && method === 'agentInbox.list') {
+              r8Clock = 11_000
+              return { items: [r8PostOpenSteppedReport], muted: [], now: 10_000 }
+            }
+            return {}
+          }),
+        }
+        await act(async () => {
+          await useAgentInboxStore.getState().load(REMOTE_HOST_8)
+          useInboxUiStore
+            .getState()
+            .selectSender(inboxSenderHostKey(REMOTE_HOST_8, { kind: 'bot', id: r8BotRaw }))
+        })
+        await settle()
+        expect(markReadSpy).not.toHaveBeenCalledWith('r8-stepped-post-1', false)
+        expect(useAgentInboxStore.getState().byId['r8-stepped-post-1']?.unread).toBe(true)
+        expect(useViewStore.getState().inboxBotId).toBeNull()
+      } finally {
+        nowSpy2.mockRestore()
+      }
     } finally {
       delete kettuTarget['hosts']
     }
