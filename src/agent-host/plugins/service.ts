@@ -1357,11 +1357,12 @@ export class PluginsService {
         this.pendingRemovalAttempts = 0
         return
       }
-      // A failed repair may still have the old version on disk as the active package.
-      if (
-        pending.some((entry) => entry.includes('/v-git-')) &&
-        (await this.deps.file.flushWritten?.()) === false
-      )
+      // The disk inventory can still refer to the former Git version or its program.
+      const git = pending.some((entry) => {
+        const target = parsePendingRemoval(entry)
+        return target?.kind === 'version' && file.plugins[target.id]?.source.kind === 'git'
+      })
+      if (git && (await this.deps.file.flushWritten?.()) === false)
         return this.schedulePendingRemovalRetry()
       const remaining: string[] = []
       for (const entry of pending) {
@@ -1816,12 +1817,7 @@ export class PluginsService {
       const dir = this.packageDir({ id, dir: previous.dir })
       const pkg = readPackage(await readPackageFolder(dir), this.deps.appVersion)
       await this.recalls.refuse({ ...previous, source: record.source, pkg }, record.recallsAccepted)
-      const left = {
-        dir: record.dir,
-        revision: record.revision,
-        contents: record.contents,
-        program: record.program,
-      }
+      const left = foldersOf(record)
       const was = await this.snapshot(record)
       try {
         const restore = settingsForRollback(record, pkg.contents, was)
@@ -1830,19 +1826,17 @@ export class PluginsService {
         await this.undo(record, was)
         throw error
       }
-      recheckApproval(record, left.contents.permissions)
+      recheckApproval(record, was.contents.permissions)
       record.program = previous.program
+      record.declined = record.revision
       record.revision = previous.revision
       deferDynamicAccess(record, was, true)
       record.previous = null
-      record.declined = left.revision
       record.held = null
       record.availableUpdate = null
       this.touch(record)
       await this.recalls.settle(record)
-      this.save()
-      await this.removePackageDirLocked(id, left.dir, file)
-      await this.dropPrograms(record, [left.program])
+      await this.saveVersion(file, record, left)
       return this.installed(record)
     })
   }
@@ -1956,6 +1950,7 @@ export class PluginsService {
     prior?: RecoveryItems,
   ): Promise<PluginRecord> {
     const accepted = await this.refuseRecalled(source, fetched, before, acceptRecall)
+    const left = before ? foldersOf(before) : []
     const was = before ? await this.snapshot(before) : null
     const file = await this.inventory()
     const undoable = this.trash.has(id)
@@ -2025,7 +2020,6 @@ export class PluginsService {
         }
       : null
     const repair = source.kind === 'git' && sameGitTree(record.revision, fetched.revision)
-    const stale = repair ? old?.dir : record.previous?.dir
     if (was) deferDynamicAccess(record, was)
     if (!repair) {
       record.declined = null
@@ -2051,19 +2045,22 @@ export class PluginsService {
     // A version the recall does not name lets go of a plugin the one before kept off.
     await this.recalls.settle(record)
     if (file.pendingRemovals) this.setPendingRemovals(file, file.pendingRemovals)
-    this.save()
-    if (repair && (await this.deps.file.flushWritten?.()) === false) {
-      if (stale) this.setPendingRemovals(file, [...(file.pendingRemovals ?? []), `${id}/${stale}`])
-      this.schedulePendingRemovalRetry()
-      throw new HostError('unavailable', t('plugins.repairNotSaved'))
-    }
-    for (const gone of [stale, keep ? undefined : old?.dir]) {
-      if (gone && gone !== dir) {
-        await this.removePackageDirLocked(id, gone, file)
-      }
-    }
-    await this.dropPrograms(record, had)
+    await this.saveVersion(file, record, left)
     return record
+  }
+
+  private async saveVersion(file: PluginsFile, record: PluginRecord, left: string[]) {
+    this.save()
+    const kept = foldersOf(record)
+    const stale = [...new Set(left)].filter((dir) => !kept.includes(dir))
+    if (!stale.length) return
+    if (record.source.kind === 'git' && (await this.deps.file.flushWritten?.()) === false) {
+      const entries = stale.map((dir) => `${record.id}/${dir}`)
+      this.setPendingRemovals(file, [...(file.pendingRemovals ?? []), ...entries])
+      this.schedulePendingRemovalRetry()
+      throw new HostError('unavailable', t('plugins.versionNotSaved'))
+    }
+    for (const dir of stale) await this.removePackageDirLocked(record.id, dir, file)
   }
 
   /** Captures a plugin's package pointer and per-item user settings before a change mutates them. */

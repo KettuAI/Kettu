@@ -1118,6 +1118,59 @@ it.each([true, false])(
   30000,
 )
 
+it.each(['rollback', 'second update'])(
+  'keeps the last saved Git folders until the inventory is written: %s',
+  async (change) => {
+    const { h, source, commit } = await gitFixture()
+    const { id } = await h.plugins.install((await h.plugins.inspect(source)).token)
+    const a = h.plugins.packageDirOf(id)!
+    await commit('1.1.0')
+    await h.plugins.install((await h.plugins.inspect(source)).token)
+    const b = h.plugins.packageDirOf(id)!
+    h.plugins.stop()
+    const [old, kept] = change === 'rollback' ? [b, a] : [a, b]
+    const inventory = h.saved()
+    const record = inventory.plugins[id]!
+    const obsolete = change === 'rollback' ? record : record.previous!
+    const dir = 'p-0123456789ab'
+    obsolete.program = { dir, sha256: null, archive: null, hash: 'a'.repeat(64), firstStart: null }
+    const program = path.join(h.plugins.folderOf(id), dir)
+    await mkdir(program)
+    const flushWritten = vi.fn(async () => {
+      expect(existsSync(a)).toBe(true)
+      expect(existsSync(b)).toBe(true)
+      expect(existsSync(program)).toBe(true)
+      return false
+    })
+    const { plugins, saved } = await host(inventory, { exec: h.exec, flushWritten })
+    try {
+      const update = async () => {
+        await commit('1.2.0')
+        const [checked] = await plugins.checkUpdates(id)
+        return plugins.applyUpdate(id, checked!.availableUpdate!.revision)
+      }
+      await expect(change === 'rollback' ? plugins.rollBack(id) : update()).rejects.toMatchObject({
+        code: 'unavailable',
+      })
+      expect(flushWritten).toHaveBeenCalledOnce()
+      expect(saved().pendingRemovals).toEqual([`${id}/${path.basename(old)}`, `${id}/${dir}`])
+      await plugins.cleanupPendingRemovals()
+      expect(existsSync(old)).toBe(true)
+      expect(existsSync(program)).toBe(true)
+      flushWritten.mockResolvedValue(true)
+      await plugins.cleanupPendingRemovals()
+      expect(existsSync(old)).toBe(false)
+      expect(existsSync(program)).toBe(false)
+      expect(existsSync(kept)).toBe(true)
+      expect(existsSync(plugins.packageDirOf(id)!)).toBe(true)
+      expect(saved().pendingRemovals).toBeUndefined()
+    } finally {
+      plugins.stop()
+    }
+  },
+  30000,
+)
+
 it('repairs missing Git files and keeps the last working rollback and user data', async () => {
   const { h, source, commit, repo, run } = await gitFixture()
   const { id, revision } = await h.plugins.install((await h.plugins.inspect(source)).token)

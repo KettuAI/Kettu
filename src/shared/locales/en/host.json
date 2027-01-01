@@ -2437,7 +2437,7 @@
     "recalled": "Kettu recalled this plugin: {{reason}}",
     "noRestore": "Nothing waits to be restored for this plugin.",
     "notSaved": "The change couldn’t be saved, so the plugin is as it was before.",
-    "repairNotSaved": "The repaired plugin is in use, but Kettu couldn’t save its location yet. Kettu kept the old folder and will retry saving.",
+    "versionNotSaved": "Kettu switched plugin versions but couldn’t save the change. It kept the old files and will try saving again.",
     "noSetting": "This plugin has no setting {{key}} to set.",
     "setting": {
       "noFolder": "There’s no folder at {{path}}.",
