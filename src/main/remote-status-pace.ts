@@ -10,7 +10,15 @@ import { STATUS_LIVE_MS, type RemoteStatus } from '@shared/remote/status'
 const NUMBERS_MS = 60_000
 
 /** The fields that move by themselves. Turning from null to a number, or back, is a change like any. */
-const NUMBERS: ReadonlySet<string> = new Set(['rtt', 'bytesIn', 'bytesOut'])
+const NUMBERS: ReadonlySet<string> = new Set([
+  'rtt',
+  'p2pRtt',
+  'relayRtt',
+  'bytesIn',
+  'bytesOut',
+  'dataBytesIn',
+  'dataBytesOut',
+])
 
 type StatusEvent = Extract<HostAdminEvent, { type: 'remote.changed' }>
 
