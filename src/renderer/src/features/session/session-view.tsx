@@ -39,6 +39,7 @@ import { PaneContext, usePane } from '@renderer/features/split/pane-context'
 import { StepSentBack } from '@renderer/features/tasks/step-crumb'
 import { ProjectConfigSkippedBanner } from './project-config-banner'
 import { RestartBanner } from './restart-banner'
+import { useFollows } from '@renderer/hooks/use-follows'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
 import { errorMessage, host, resolveSessionHost } from '@renderer/lib/host'
 import { dispatchGoalAction } from '@renderer/lib/remote-session-compat'
@@ -121,6 +122,9 @@ import { useWaitingPause } from './use-waiting-pause'
 import { firstWaiting, pressWaitingCard } from './waiting-card'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { WorktreeGoneComposer, WorktreeState } from './worktree/worktree-state'
+
+/** The longest a loaded conversation waits for its turn while other updates keep coming. */
+const THREAD_LIMIT_MS = 600
 
 /** A session: its thread, and the composer or the subagent bar under it. */
 export function SessionView({
@@ -303,6 +307,8 @@ function SessionBody({
   const empty = useThreadsStore((s) => (s.replicas[sessionId]?.state?.order.length ?? 0) === 0)
   const session = useSessionView(sessionId)
   const renderersReady = useRenderersReady()
+  // The composer and the thread in one go would hold the window up when a conversation has loaded.
+  const showsThread = useFollows(!!session && renderersReady, THREAD_LIMIT_MS)
   const hostId = hostOfSession(summary)
   const name = agentName(summary.agentId, hostId)
   const agentRemoved = useAgentsStore((s) => isAgentRemoved(s, summary.agentId, hostId))
@@ -643,7 +649,7 @@ function SessionBody({
         )}
       </ColumnScroller>
     )
-  } else if (!renderersReady) {
+  } else if (!showsThread) {
     body = (
       <ColumnScroller>
         <ThreadSkeleton />
