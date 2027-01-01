@@ -38,6 +38,7 @@ import {
 } from '@shared/terminal-agent'
 import { statfs } from 'node:fs/promises'
 import path from 'node:path'
+import { coreProgram } from '@shared/core-program'
 import { HOLD_TASKS_AFTER } from '@shared/host-control'
 import type {
   AdminAnswer,
@@ -337,6 +338,11 @@ export class Hosts {
         fakeAgentPath: options.env.KETTU_FAKE_AGENT || null,
         threadWorkerPath: bundle('thread-worker.cjs'),
         usageWorkerPath: bundle('usage-worker.cjs'),
+        corePath: coreProgram(
+          options.env,
+          process.platform,
+          path.join(options.bundleDir, '..', 'helpers'),
+        ),
         agyWorkerPath: bundle('agy-worker.cjs'),
         sessionRouterPath: bundle('session-router.cjs'),
         clineHostPath: bundle('cline-host.cjs'),

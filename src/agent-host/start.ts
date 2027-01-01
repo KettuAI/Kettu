@@ -25,7 +25,8 @@ import { AgentHost } from './host'
 import type { HostOptions } from './host/options'
 import { because } from './spawn-counts'
 import { nodeThreadWorker } from './threads/store'
-import { nodeUsageWorker } from './usage/store'
+import { coreUsageWorkers } from './usage/core-worker'
+import { nodeUsageWorker, type UsageWorkerFactory } from './usage/store'
 
 export interface StartedAgentHost {
   /**
@@ -97,6 +98,8 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
     }
     configureAgyWorker(message.agyWorkerPath ?? null)
     userDataPath = message.userDataPath
+    const usageWorker: UsageWorkerFactory = (file) =>
+      nodeUsageWorker(new Worker(message.usageWorkerPath, { workerData: { file } }))
     host = AgentHost.start({
       userDataPath: message.userDataPath,
       appVersion: message.appVersion,
@@ -134,8 +137,11 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       mirrorTraffic: !message.isPackaged && process.env.KETTU_ACP_LOG === '1',
       threadWorker: (data) =>
         nodeThreadWorker(new Worker(message.threadWorkerPath, { workerData: data })),
-      usageWorker: (file) =>
-        nodeUsageWorker(new Worker(message.usageWorkerPath, { workerData: { file } })),
+      usageWorker: message.corePath
+        ? coreUsageWorkers(message.corePath, usageWorker, (level, text) =>
+            writeLog(level, 'host', text),
+          )
+        : usageWorker,
     })
     host.then(
       () => {

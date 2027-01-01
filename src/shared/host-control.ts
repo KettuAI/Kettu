@@ -172,6 +172,8 @@ export type MainToHost =
       fakeAgentPath: string | null // tools/fake-agent/main.ts in development, or from KETTU_FAKE_AGENT
       threadWorkerPath: string // the thread worker's bundle, which main builds beside the host's
       usageWorkerPath: string // the usage worker's bundle, built the same way
+      // `kettu-core`, which does the usage worker's work in a process of its own; absent for the worker.
+      corePath?: string | null
       // The Antigravity SQLite worker's bundle, built the same way; optional in tests.
       agyWorkerPath?: string
       // The session router's bundle, which a per-session agent's process runs under the user's Node.js.
