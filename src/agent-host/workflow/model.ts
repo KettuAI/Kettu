@@ -122,6 +122,8 @@ export interface RoundRecord {
   document: { artifactId: string; version: number; title: string } | null
   /** The user chose its outcome anew once it was done: what its agent had reported, and why. */
   changed?: { from: string; note: string | null }
+  /** Sibling branch work stopped when this round's back arrow crossed before a split. */
+  cutBeside?: CutBranch[]
   /** Files and links its report handed over; a record stored before them has none. */
   deliverables?: StepDeliverable[]
   sentBack: SentBack | null
@@ -191,6 +193,17 @@ export interface CutRound {
   roundId: string
   state: Extract<RoundState, 'working' | 'picking' | 'reviewing' | 'person' | 'stuck'>
   stuck: RoundRecord['stuck']
+}
+
+/** Sibling branch work cut short when a round sent the flow back before a split. */
+export interface CutBranch {
+  stepId: string
+  /** The lanes it was reached from. */
+  arrivals: string[]
+  cut?: CutRound
+  sentBack: SentBack | null
+  retryNote: string | null
+  userInput?: StepUserInput | null
 }
 
 /** How a step the user left out was passed, to take that back; a pass is no round. */
@@ -522,6 +535,8 @@ function isRound(value: unknown): value is RoundRecord {
       (isRecord(value.changed) &&
         isString(value.changed.from) &&
         isNullableString(value.changed.note))) &&
+    (value.cutBeside === undefined ||
+      (Array.isArray(value.cutBeside) && value.cutBeside.every(isCutBranch))) &&
     (value.deliverables === undefined ||
       (Array.isArray(value.deliverables) &&
         value.deliverables.length <= MAX_STEP_DELIVERABLES &&
@@ -585,6 +600,18 @@ function isCutRound(value: unknown): value is CutRound {
     isString(value.roundId) &&
     CUT_STATES.has(value.state) &&
     isStuck(value.stuck)
+  )
+}
+
+function isCutBranch(value: unknown): value is CutBranch {
+  return (
+    isRecord(value) &&
+    isString(value.stepId) &&
+    isStringList(value.arrivals) &&
+    (value.cut === undefined || isCutRound(value.cut)) &&
+    (value.sentBack === null || isSentBack(value.sentBack)) &&
+    isNullableString(value.retryNote) &&
+    (value.userInput === undefined || value.userInput === null || isStepUserInput(value.userInput))
   )
 }
 

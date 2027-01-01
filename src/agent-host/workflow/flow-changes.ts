@@ -112,7 +112,7 @@ export function firstStep(workflow: Workflow, skip: readonly string[]): Workflow
 }
 
 /** The round as it is now, to go back to; null for one that has not begun. */
-function cutOf(round: RoundRecord): CutRound | null {
+export function cutOf(round: RoundRecord): CutRound | null {
   const { state } = round
   switch (state) {
     case 'working':
@@ -608,6 +608,7 @@ export class FlowChanges {
           delete lane.kept
         }
       }
+      this.restoreCutBeside(task, round)
       count(task, stepId, before.name, -1)
       count(task, stepId, outcome.name, 1)
       round.changed = { from: round.changed?.from ?? before.name, note: note?.trim() || null }
@@ -619,6 +620,66 @@ export class FlowChanges {
       await this.host.follow(task, round)
       return this.host.view(task)
     }, options)
+  }
+
+  /** Takes sibling branches stopped by this round's back arrow back in, held by the user. */
+  private restoreCutBeside(task: TaskRecord, round: RoundRecord): void {
+    const beside = round.cutBeside
+    if (!beside?.length) return
+    delete round.cutBeside
+    const downstream = forwardReach(task.workflow, round.stepId)
+    for (const entry of beside) {
+      let canResumeRound = true
+      let alreadyMerged = false
+      for (const laneId of entry.arrivals) {
+        const lane = laneOf(task, laneId)
+        if (!lane) continue
+        if (lane.state === 'merged') {
+          alreadyMerged = true
+          continue
+        }
+        if (lane.state === 'abandoned') {
+          lane.state = 'open'
+          delete lane.kept
+        } else if (lane.state === 'removed') {
+          lane.state = 'open'
+          lane.worktree = null
+          delete lane.kept
+          canResumeRound = false
+        }
+      }
+      if (alreadyMerged) continue
+      if (entry.cut && canResumeRound && this.goBackTo(task, entry.cut)) continue
+      if (downstream.has(entry.stepId)) {
+        for (const laneId of entry.arrivals) {
+          this.host.activate(task, entry.stepId, laneId, {
+            ...(entry.sentBack ? { sentBack: entry.sentBack } : {}),
+            retryNote: entry.retryNote,
+            userInput: entry.userInput ?? null,
+          })
+        }
+        continue
+      }
+      const existing = task.waiting.find((w) => w.stepId === entry.stepId)
+      if (existing) {
+        for (const laneId of entry.arrivals) {
+          if (!existing.arrivals.includes(laneId)) existing.arrivals.push(laneId)
+        }
+        existing.heldAtStart = true
+      } else {
+        task.waiting.push({
+          stepId: entry.stepId,
+          since: this.host.now(),
+          arrivals: [...entry.arrivals],
+          sentBack: entry.sentBack,
+          retryNote: entry.retryNote,
+          ...(entry.userInput ? { userInput: structuredClone(entry.userInput) } : {}),
+          blocked: null,
+          heldAtStart: true,
+          picker: null,
+        })
+      }
+    }
   }
 
   /** Stops what would lead to the step once more, such as the work it had sent back. */

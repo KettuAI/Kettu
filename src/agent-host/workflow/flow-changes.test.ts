@@ -1737,6 +1737,96 @@ describe("changing a finished step's outcome", () => {
     expect(h.round('join')).toMatchObject({ state: 'working', n: 2, branch: 'task' })
     expect(h.round('back')!.state).toBe('done')
   })
+
+  it('brings a stopped sibling branch back when changing an outcome that went back before a split (#14761)', async () => {
+    const splitBack = flow({
+      plan: { arrows: [['Done', ['front', 'back']]] },
+      front: {
+        arrows: [
+          ['Done', 'join'],
+          ['Back to the plan', 'plan', 1],
+        ],
+      },
+      back: { arrows: [['Done', 'join']] },
+      join: { arrows: [['Done', '!done']] },
+    })
+    const h = await open({ workflow: splitBack })
+    await h.start()
+    await h.report('plan')
+    const backCut = h.round('back')!
+    const backLane = h.record().rounds.find((r) => r.id === backCut.id)!.lane
+    expect(backCut.state).toBe('working')
+
+    await h.report('front', 'Back to the plan')
+    expect(h.round('back')!.state).toBe('stopped')
+    expect(h.record().lanes.find((l) => l.id === backLane)?.state).toBe('abandoned')
+    expect(h.round('plan')).toMatchObject({ state: 'working', n: 2 })
+    expect(taskRecordOf(structuredClone(h.record()))).toEqual(h.record())
+
+    // Survives a restart before the user changes the outcome.
+    const h2 = await h.again()
+    const sent = h2.sent.length
+    await h2.change('front', 'Done')
+    expect(h2.round('plan')!.state).toBe('stopped')
+    expect(h2.round('back')).toMatchObject({
+      id: backCut.id,
+      state: 'working',
+      heldByUser: 'stopped',
+      endedAt: null,
+    })
+    expect(h2.sent).toHaveLength(sent)
+    expect(h2.round('join')).toBeUndefined()
+    expect(h2.view().waiting.map((w) => w.stepId)).toEqual(['join'])
+    expect(h2.record().lanes.find((l) => l.id === backLane)?.state).toBe('open')
+
+    await h2.engine.retry(h2.view().id, 'back', 'Continue')
+    await h2.report('back')
+    expect(h2.round('join')).toMatchObject({ state: 'working', branch: 'task' })
+    expect(h2.merges.sort()).toEqual(['task-back into /wt/main', 'task-front into /wt/main'])
+  })
+
+  it('restores a finished sibling waiting at the join and a queued sibling held by the user (#14761)', async () => {
+    const splitBack = flow({
+      plan: { arrows: [['Done', ['front', 'back']]] },
+      front: {
+        arrows: [
+          ['Done', 'join'],
+          ['Back to the plan', 'plan', 1],
+        ],
+      },
+      back: { arrows: [['Done', 'join']] },
+      join: { arrows: [['Done', '!done']] },
+    })
+
+    // Subcase A: back already finished and was waiting at the join.
+    const finished = await open({ workflow: splitBack })
+    await finished.start()
+    await finished.report('plan')
+    await finished.report('back')
+    await finished.report('front', 'Back to the plan')
+    expect(finished.view().waiting).toEqual([])
+    await finished.change('front', 'Done')
+    expect(finished.round('join')).toMatchObject({ state: 'working', branch: 'task' })
+    expect(finished.merges.sort()).toEqual(['task-back into /wt/main', 'task-front into /wt/main'])
+
+    // Subcase B: back was queued without a session yet under workingLimit: 1.
+    const queued = await open({ workflow: splitBack, workingLimit: 1 })
+    await queued.start()
+    await queued.report('plan')
+    expect(queued.round('back')!.state).toBe('queued')
+    await queued.report('front', 'Back to the plan')
+    const createdBefore = queued.created.length
+    await queued.change('front', 'Done')
+    expect(queued.created).toHaveLength(createdBefore)
+    expect(queued.round('join')).toBeUndefined()
+    expect(
+      queued
+        .view()
+        .waiting.map((w) => w.stepId)
+        .sort(),
+    ).toEqual(['back', 'join'])
+    expect(queued.record().waiting.find((w) => w.stepId === 'back')?.heldAtStart).toBe(true)
+  })
 })
 
 describe('what is stored of the changes', () => {
@@ -1769,6 +1859,23 @@ describe('what is stored of the changes', () => {
     ]) {
       expect(taskRecordOf({ ...good, ...bad }), JSON.stringify(bad)).toBeNull()
     }
+
+    const cutBeside = [
+      { stepId: 'back', arrivals: ['back~2'], cut, sentBack: null, retryNote: null },
+    ]
+    const withBeside = {
+      ...stored,
+      rounds: stored.rounds.map((r, i) => (i === 0 ? { ...r, cutBeside } : r)),
+    }
+    expect(taskRecordOf(withBeside)).toEqual(withBeside)
+    expect(
+      taskRecordOf({
+        ...stored,
+        rounds: stored.rounds.map((r, i) =>
+          i === 0 ? { ...r, cutBeside: [{ ...cutBeside[0]!, arrivals: 'bad' }] } : r,
+        ),
+      }),
+    ).toBeNull()
   })
 })
 

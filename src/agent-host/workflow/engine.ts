@@ -131,7 +131,7 @@ import {
   recoverStrandedEnding,
   syncUserEndMergeOnBoot,
 } from './end-merge'
-import { firstStep, FlowChanges, type ChangeOptions } from './flow-changes'
+import { cutOf, firstStep, FlowChanges, type ChangeOptions } from './flow-changes'
 import type { TaskGit } from './git'
 import { parseWorkflow } from './format'
 import { arrowKey, forwardReach, outcomeOf, stepOf } from './graph'
@@ -142,6 +142,7 @@ import type { ResolvedWorkflow, WorkflowLibrary } from './library'
 import {
   applyTaskPinAndArchive,
   TASK_ID,
+  type CutBranch,
   type HeldPick,
   type LaneRecord,
   type PathBase,
@@ -6578,7 +6579,9 @@ export class TaskEngine implements TaskSessionHooks {
       next = ended ? { kind: 'end', end: outcome.end } : { kind: 'retry' }
     } else if (isBackArrow(task.workflow, step.id, outcome)) {
       const target = outcome.to[0]!
-      this.stopFrom(task, target, round.id)
+      const cutBeside = this.stopFrom(task, target, round.id, [], true)
+      if (cutBeside.length > 0) round.cutBeside = cutBeside
+      else delete round.cutBeside
       this.activate(task, target, round.lane, {
         sentBack: {
           stepId: step.id,
@@ -6642,11 +6645,30 @@ export class TaskEngine implements TaskSessionHooks {
     target: string,
     except: string,
     keepLanes: readonly string[] = [],
-  ): void {
+    captureBeside = false,
+  ): CutBranch[] {
     const reached = forwardReach(task.workflow, target)
     reached.add(target)
+    const exceptRound = task.rounds.find((r) => r.id === except)
+    const isOwnLane = (laneId: string): boolean =>
+      Boolean(
+        exceptRound &&
+        (laneId === exceptRound.lane || this.isDescendantLane(task, laneId, exceptRound.lane)),
+      )
+    const beside: CutBranch[] = []
     for (const round of task.rounds) {
       if (round.id === except || !LIVE.has(round.state) || !reached.has(round.stepId)) continue
+      if (captureBeside && !isOwnLane(round.lane)) {
+        const cut = cutOf(round)
+        beside.push({
+          stepId: round.stepId,
+          arrivals: [round.lane, ...(round.merge?.lanes ?? [])],
+          ...(cut ? { cut } : {}),
+          sentBack: round.sentBack,
+          retryNote: round.retryNote,
+          ...(round.userInput ? { userInput: structuredClone(round.userInput) } : {}),
+        })
+      }
       this.stopRound(task, round)
     }
     const ending = task.rounds.find((r) => r.id === task.ending?.roundId)
@@ -6684,6 +6706,21 @@ export class TaskEngine implements TaskSessionHooks {
         continue
       }
       if (waiting.stepId === target) continue
+      if (captureBeside) {
+        const droppedBeside = waiting.arrivals.filter(
+          (laneId) => laneAffected(laneId) && !isOwnLane(laneId),
+        )
+        if (droppedBeside.length > 0) {
+          beside.push({
+            stepId: waiting.stepId,
+            arrivals: droppedBeside,
+            ...(waiting.cut ? { cut: waiting.cut } : {}),
+            sentBack: waiting.sentBack,
+            retryNote: waiting.retryNote,
+            ...(waiting.userInput ? { userInput: structuredClone(waiting.userInput) } : {}),
+          })
+        }
+      }
       const keptArrivals = waiting.arrivals.filter((laneId) => !laneAffected(laneId))
       if (keptArrivals.length === 0) continue
       waiting.arrivals = keptArrivals
@@ -6723,6 +6760,7 @@ export class TaskEngine implements TaskSessionHooks {
         lane.state = 'abandoned'
       }
     }
+    return beside
   }
 
   private leaveWorking(round: RoundRecord): void {
