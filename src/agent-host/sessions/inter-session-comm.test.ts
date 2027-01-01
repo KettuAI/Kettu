@@ -354,8 +354,8 @@ describe('independent inter-session communication channel', () => {
       bot: { botId: 'b', role: 'work', homeHostId: null, requestId: 'req2', sourceKind: 'handoff' },
     })
     const target = async () => (await sessions.create({ agentId: 'codex', projectPath: dir })).id
-    const send = (id: string, report = true) =>
-      sessions.sendFromBot(id, 'Revise', {
+    const send = (id: string, report = true, text = 'Revise') =>
+      sessions.sendFromBot(id, text, {
         sessionId,
         title: 'Follow-up',
         bot: { id: 'b', name: 'Bot B', level: 'read' },
@@ -392,9 +392,10 @@ describe('independent inter-session communication channel', () => {
     },
   )
 
-  it('does not run a stopped directive after lowering the mode (#14841)', async () => {
+  async function stopWhileLoweringMode() {
     const choices = ['read-only', 'workspace-write'].map((value) => ({ value, name: value }))
-    const { sessions, fake, target, send, finish, reports } = await waitingHandoff(choices)
+    const handoff = await waitingHandoff(choices)
+    const { sessions, fake, target, send, finish } = handoff
     const id = await target()
     const gate = deferred<void>()
     const changes: string[] = []
@@ -417,11 +418,31 @@ describe('independent inter-session communication channel', () => {
     await vi.waitFor(() => expect(changes).toEqual(['workspace-write', 'read-only']))
     await finish(0, true)
     await sessions.stopFromTool(id)
+    return { ...handoff, id, gate, changes }
+  }
+
+  it('does not run a stopped directive after lowering the mode (#14841)', async () => {
+    const { sessions, fake, id, gate, changes, reports, finish } = await stopWhileLoweringMode()
     gate.resolve()
     await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
     expect((await reports()).map((e) => e.from?.ended?.stopReason)).toEqual(['cancelled'])
     await vi.waitFor(() => expect(changes.at(-1)).toBe('workspace-write'))
     expect(sessions.pendingInterSessionOf(id)).toEqual([])
+    await finish(1, false)
+  })
+
+  it('resumes a Bot directive queued after a stop during mode change (#14841)', async () => {
+    const { sessions, fake, id, gate, changes, send, finish } = await stopWhileLoweringMode()
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+    expect(await send(id, false, 'Check again')).toMatchObject({ delivered: 'queued' })
+    expect(sessions.pendingInterSessionOf(id)).toHaveLength(1)
+    gate.resolve()
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(3))
+    expect(fake.prompts[2]!.text).toContain('Check again')
+    expect(changes).toEqual(['workspace-write', 'read-only', 'workspace-write', 'read-only'])
+    expect(sessions.pendingInterSessionOf(id)).toEqual([])
+    fake.prompts[2]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(changes.at(-1)).toBe('workspace-write'))
     await finish(1, false)
   })
 

@@ -25511,7 +25511,8 @@ export class SessionManager {
     if (ok && userValue !== null && userValue !== plan.mode) {
       live.record.botTurnRestore = { optionId: plan.optionId, value: userValue, applied: plan.mode }
     }
-    if (live.startingBotPrompt !== item) return this.restoreBotMode(live)
+    if (live.startingBotPrompt !== item)
+      return this.restoreBotMode(live).then(() => this.resumeDeferredDispatch(live))
     delete live.startingBotPrompt
     if (
       !ok ||
