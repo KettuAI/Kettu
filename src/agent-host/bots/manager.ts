@@ -3324,7 +3324,7 @@ export class BotManager {
     { report, rearmed }: { report: boolean; rearmed: boolean },
   ): void {
     const request = this.findLatestRequestForSession(targetHostId, sessionId)
-    if (!request || request.source.kind === 'routine') return
+    if (!request || (request.source.kind === 'routine' && !request.parentRequestId)) return
     const source = { ...request.source }
     if (report) delete source.reportPolicy
     else if (rearmed) source.reportPolicy = 'on_error'

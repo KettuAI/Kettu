@@ -3293,6 +3293,7 @@ export class SessionManager {
     })
     this.workReports = new WorkReports({
       deps: this.deps,
+      goesOnAfterRestart: (live) => this.restarts.goesOnAfterRestart(live),
       idleReports: this.idleReports,
       reportsOwed: this.reportsOwed,
       touch: (sessionId) => this.touch(sessionId),
@@ -5319,12 +5320,9 @@ export class SessionManager {
     const live = this.live.get(record.id)
     if (live && (live.handoffSendNext || this.restarts.goesOnAfterRestart(live))) return true
     if (this.hasPausedTurnFailure(record, live)) return false
-    return (
-      this.familyBusy(record.id, false) ||
-      (record.origin === 'bot_work' &&
-        this.workReports.acceptsReports(record) &&
-        hasOpenSessionReports(this.turnEndAttentionHost(), record.id))
-    )
+    if (this.familyBusy(record.id, false)) return true
+    if (record.origin !== 'bot_work' || !this.workReports.acceptsReports(record)) return false
+    return hasOpenSessionReports(this.turnEndAttentionHost(), record.id)
   }
 
   /** Whether an idle session stopped on a turn failure so queued inter-session work stays paused. */
@@ -24196,7 +24194,6 @@ export class SessionManager {
         outcome: 'Session archived',
       })
       for (const item of all) {
-        this.idleReports.flush(item.id, 'cancelled', null, { writeNow: true })
         await this.decisions.withdrawSessionDecisions(item.id)
         this.projectGate.withdraw(item.id)
       }
@@ -25508,13 +25505,14 @@ export class SessionManager {
         `Could not lower session ${live.id} for a Bot's message: ${(error as Error).message}`,
       )
     } finally {
-      delete live.startingBotPrompt
       live.deliveringInterSession = false
     }
     if (this.live.get(live.id) !== live || live.closing || live.removing) return
     if (ok && userValue !== null && userValue !== plan.mode) {
       live.record.botTurnRestore = { optionId: plan.optionId, value: userValue, applied: plan.mode }
     }
+    if (live.startingBotPrompt !== item) return this.restoreBotMode(live)
+    delete live.startingBotPrompt
     if (
       !ok ||
       !canSend(live.thread.session.status) ||
@@ -26990,9 +26988,11 @@ export class SessionManager {
       const existing = this.closing.get(record.id)
       if (existing) prev.set(record.id, existing)
       const live = this.live.get(record.id)
+      if (!options?.keepQueueState && !live?.closing) {
+        this.idleReports.interruptWork(record.id, 'cancelled', true)
+        this.idleReports.flush(record.id, 'cancelled', null, { writeNow: true })
+      }
       if (live) {
-        if (!options?.keepQueueState && !live.closing)
-          this.idleReports.interruptWork(record.id, 'cancelled', true)
         live.closing = true
         if (!kept) live.removing = true
       }
@@ -27132,7 +27132,6 @@ export class SessionManager {
       if (!this.has(sessionId)) return
       const all = [...this.descendants(sessionId), record]
       for (const item of all) {
-        this.idleReports.flush(item.id, 'cancelled', null, { writeNow: true })
         await this.decisions.withdrawSessionDecisions(item.id)
         this.atLimit.clearSession(item.id)
         this.pluginRouting.turnStarted(item.id)

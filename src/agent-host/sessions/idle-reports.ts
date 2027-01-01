@@ -3,7 +3,7 @@
 import type { LastTurn } from '@shared/agent-host'
 import type { ReportPendingWork } from '@shared/host-dispatch'
 import { sanitizeSessionEndedFailure, type SessionEndedFailure } from '@shared/session-failure'
-import type { FromSession, Patch, QueuedPrompt, StopReason } from '@shared/thread'
+import type { FromSession, Patch, StopReason } from '@shared/thread'
 import { reportText } from '../session-tools/reports'
 import type { SessionRecord } from '../storage'
 import type { Live, Turn } from './live'
@@ -500,7 +500,7 @@ export class IdleReportController {
     sessionId: string,
     stopReason: 'cancelled' | null,
     teardown = false,
-    dropped?: QueuedPrompt[],
+    dropped?: Live['pendingInterSession'],
   ): void {
     const live = this.host.getLive(sessionId)
     if (!live || this.host.stopped()) return
@@ -515,15 +515,13 @@ export class IdleReportController {
       waiting.add(id)
       item.from = { ...item.from, report: false }
     }
+    if (!dropped) delete live.startingBotPrompt
     for (const id of waiting) {
       if (this.host.getRecord(id)?.origin !== 'bot_work') continue
       if (live.record.pendingIdleReports?.some((item) => item.starterId === id)) continue
       const agent = this.host.agentName(sessionId)
-      const from: FromSession = {
-        sessionId,
-        title: this.host.toolName(sessionId),
-        ended: { agent, stopReason, completedAt: this.host.now() },
-      }
+      const ended = { agent, stopReason, completedAt: this.host.now() }
+      const from = { sessionId, title: this.host.toolName(sessionId), ended }
       const epoch = this.host.stopEpochOf(id)
       const valid = () => this.host.stopEpochOf(id) === epoch
       const text = reportText(agent, sessionId, stopReason)

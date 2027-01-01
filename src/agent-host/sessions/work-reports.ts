@@ -22,6 +22,7 @@ export interface WorkReportsHost {
   readonly deps: SessionManagerDeps
   readonly idleReports: IdleReportController
   readonly reportsOwed: Map<string, number>
+  goesOnAfterRestart(live: Live): boolean
   readonly live: Map<string, Live>
   readonly releasing: Map<string, Promise<void>>
   readonly closing: Map<string, Promise<void>>
@@ -53,13 +54,13 @@ export class WorkReports {
 
   acceptsReports(record: SessionRecord): boolean {
     if (record.origin !== 'bot_work') return true
-    if (record.lastTurn?.reason === 'cancelled' && !this.host.live.get(record.id)?.turn)
-      return false
-    const { botWorkHasUnfinishedRequest, botWorkHasActiveRequest } = this.host.deps
-    return (
-      record.bot?.homeHostId != null ||
-      (botWorkHasUnfinishedRequest ?? botWorkHasActiveRequest)?.(record.id) !== false
-    )
+    const live = this.host.live.get(record.id)
+    const continuing =
+      live && (live.turn || live.handoffSendNext || this.host.goesOnAfterRestart(live))
+    if (record.lastTurn?.reason === 'cancelled' && !continuing) return false
+    const { deps } = this.host
+    const unfinished = deps.botWorkHasUnfinishedRequest ?? deps.botWorkHasActiveRequest
+    return record.bot?.homeHostId != null || unfinished?.(record.id) !== false
   }
 
   /**

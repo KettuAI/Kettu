@@ -33,6 +33,7 @@ import type { SessionToolsDeps } from '../session-tools/types'
 import { SessionManager } from '../sessions'
 import { shouldDisableDefaultModeRequestUserInput } from './default-mode-questions'
 import type { SessionEvents } from './deps'
+import type { Live } from './live'
 import { returnedFile, sessionsFile } from '../storage'
 import type { ScratchFolders } from '../scratch'
 import { FakeChild, FakeClaudeSdk, type FakeQuery } from '../testing/fake-claude-sdk'
@@ -334,10 +335,11 @@ describe('combineReportTexts', () => {
 })
 
 describe('independent inter-session communication channel', () => {
-  async function waitingHandoff() {
+  async function waitingHandoff(modeChoices?: Array<{ value: string; name: string }>) {
     const state = { active: true, remote: false }
     const { sessions, fake } = setup(false, undefined, {
       botWorkHasUnfinishedRequest: () => state.active,
+      modeChoices,
       hasOpenReportingDispatchFrom: () => state.remote,
     })
     await sessions.load()
@@ -389,6 +391,70 @@ describe('independent inter-session communication channel', () => {
       await finish(2, false)
     },
   )
+
+  it('does not run a stopped directive after lowering the mode (#14841)', async () => {
+    const choices = ['read-only', 'workspace-write'].map((value) => ({ value, name: value }))
+    const { sessions, fake, target, send, finish, reports } = await waitingHandoff(choices)
+    const id = await target()
+    const gate = deferred<void>()
+    const changes: string[] = []
+    fake.connection.setConfigOption = async (_, optionId, value) => {
+      changes.push(String(value))
+      if (value === 'read-only') await gate.promise
+      return [
+        {
+          id: optionId,
+          type: 'select',
+          name: 'Mode',
+          category: 'mode',
+          value: String(value),
+          choices,
+        },
+      ]
+    }
+    await sessions.setConfigOption(id, 'mode', 'workspace-write', { remember: false })
+    await send(id)
+    await vi.waitFor(() => expect(changes).toEqual(['workspace-write', 'read-only']))
+    await finish(0, true)
+    await sessions.stopFromTool(id)
+    gate.resolve()
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+    expect((await reports()).map((e) => e.from?.ended?.stopReason)).toEqual(['cancelled'])
+    await vi.waitFor(() => expect(changes.at(-1)).toBe('workspace-write'))
+    expect(sessions.pendingInterSessionOf(id)).toEqual([])
+    await finish(1, false)
+  })
+
+  it('keeps a report while Send now waits for a switch (#14841)', async () => {
+    const { sessions, fake, sessionId, target, send, reports } = await waitingHandoff()
+    const id = await target()
+    await send(id)
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+    const gate = deferred<void>()
+    const switching = sessions as unknown as {
+      applyPendingSwitchAfterTurn(live: Live, next: () => void): boolean
+    }
+    vi.spyOn(switching, 'applyPendingSwitchAfterTurn').mockImplementationOnce((live, next) => {
+      live.applyingPendingSwitch = gate.promise.then(() => {
+        live.applyingPendingSwitch = null
+        next()
+      })
+      return true
+    })
+    const user = await sessions.queue(sessionId, [{ type: 'text', text: 'Replace' }])
+    await sessions.sendNow(sessionId, user.itemId!)
+    await vi.waitFor(() => expect(sessions.summary(sessionId).lastTurn?.reason).toBe('cancelled'))
+    expect(sessions.summary(sessionId).workPending).toBe(true)
+    fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(sessions.pendingInterSessionOf(sessionId)).toHaveLength(1))
+    gate.resolve()
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(3))
+    expect(fake.prompts[2]!.text).toContain('Replace')
+    fake.prompts[2]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(4))
+    expect((await reports()).map((e) => e.from?.sessionId)).toEqual([id])
+    fake.prompts[3]!.done.resolve({ stopReason: 'end_turn' })
+  })
 
   it('does not wait for or wake on report: false (#14508)', async () => {
     const { sessions, fake, target, send, finish, reports } = await waitingHandoff()
