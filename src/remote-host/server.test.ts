@@ -866,6 +866,8 @@ describe("a device's notifications", () => {
     await device.send({ type: 'pace', ms: BACKGROUND_PACE_MS })
     await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
     expect(spy).toHaveBeenCalledTimes(1)
+    // The agent host hears it too, so it no longer asks GitHub for a device nobody looks at.
+    await expect.poll(() => t.forwarded).toContainEqual({ type: 'pace', ms: BACKGROUND_PACE_MS })
 
     // Returning to foreground does not re-trigger the background transition, disconnecting does.
     await device.send({ type: 'pace', ms: 0 })

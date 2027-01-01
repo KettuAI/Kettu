@@ -17,6 +17,14 @@ afterEach(async () => {
 })
 
 describe("the daemon's own requests", () => {
+  it.each(['http', 'https'])('applies %s custom credentials with literal percents', (scheme) => {
+    const url = `${scheme}://u%:p%2f%25%%@127.0.0.1:18080`
+    const expected = `${scheme}://u%25:p%2f%25%25%25@127.0.0.1:18080`
+    const proxy = { mode: 'custom' as const, url, noProxy: '' }
+    expect(applyDaemonProcessProxy(proxy, {}).HTTP_PROXY).toBe(expected)
+    expect(daemonProcessProxyFallback()).toEqual({ direct: false, reason: null })
+  })
+
   it('goes direct to an address in a range of the list, and through the proxy elsewhere', async () => {
     const seen: string[] = []
     const server = createServer((req, res) => {

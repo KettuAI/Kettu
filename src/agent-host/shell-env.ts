@@ -20,10 +20,10 @@ import { harnessOf, type AgentId } from '@shared/agents'
 import { readsSocksProxy } from '@shared/socks-support'
 import { powerShellScriptArgs } from '@shared/windows-shell'
 import {
+  commandLookup,
   deleteEnv,
   findCommand,
   getEnv,
-  isExecutableFile,
   pathEntries,
   type Env,
 } from './find-command'
@@ -436,6 +436,8 @@ export interface ResolveOptions {
   gitBashFs?: WindowsGitBashFs
   /** Called when a configured Windows Git Bash path is invalid or missing. */
   onGitBashWarning?: (warning: string) => void
+  /** Called with the variables once they are read, before anything is looked up with them. */
+  onVariables?: (env: Env) => void
 }
 
 /** A value of the user's or the system's environment as the registry keeps it, unexpanded. */
@@ -685,11 +687,15 @@ export async function resolveShellEnvironment(options: ResolveOptions): Promise<
       return result(withBash, warning)
     }
     const withRegistry = async (registry: RegistryEnvironment | undefined): Promise<Env> => {
-      if (!registry) return await withWindowsToolchainPaths(inherited, options.toolchainFs)
+      if (!registry) {
+        options.onVariables?.(inherited)
+        return await withWindowsToolchainPaths(inherited, options.toolchainFs)
+      }
       const variables = withoutElectronVars(
         withRegistryVariables(inherited, registry, options.registryBaseline ?? null),
         platform,
       )
+      options.onVariables?.(variables)
       const { vars } = collectRegistryVars(variables, registry)
       return await withWindowsToolchainPaths(
         withRegistryPath(variables, registry),
@@ -720,10 +726,15 @@ export async function resolveShellEnvironment(options: ResolveOptions): Promise<
       ? { readNpmGlobalPrefix: options.readNpmGlobalPrefix }
       : {}),
   }
+  const complete = async (read: Env): Promise<Env> => {
+    const variables = withoutElectronVars(read, platform)
+    options.onVariables?.(variables)
+    return await withPosixToolchainPaths(variables, posixToolchain)
+  }
   try {
     const env = await runProbe(shell, options, options.timeoutMs ?? SHELL_ENV_TIMEOUT_MS)
     return {
-      env: await withPosixToolchainPaths(withoutElectronVars(env, platform), posixToolchain),
+      env: await complete(env),
       source: 'login-shell',
       shell,
       durationMs: Date.now() - started,
@@ -731,7 +742,7 @@ export async function resolveShellEnvironment(options: ResolveOptions): Promise<
     }
   } catch (error) {
     return {
-      env: await withPosixToolchainPaths(withoutElectronVars(baseEnv, platform), posixToolchain),
+      env: await complete(baseEnv),
       source: 'fallback',
       shell,
       durationMs: Date.now() - started,
@@ -753,7 +764,7 @@ export interface NodeProbe {
 
 /** Finds `node` and `npm` and asks `node --version`, with the agent environment. */
 export async function probeNode(env: Env, platform: Platform): Promise<NodeProbe> {
-  const lookup = { platform, env, isExecutable: (file: string) => isExecutableFile(file, platform) }
+  const lookup = commandLookup(platform, env)
   const [nodePath, npmPath] = await Promise.all([
     findCommand('node', lookup),
     findCommand('npm', lookup),
@@ -818,6 +829,10 @@ export interface EnvironmentServiceDeps {
  */
 export class EnvironmentService {
   private resolved: ShellEnvironment | null = null
+  /** The first read's variables, for as long as the rest of it takes. */
+  private variablesRead: Env | null = null
+  /** Settles once the variables of the read under way are known. */
+  private variablesWait: Promise<void> | null = null
   private node: NodeProbe = { nodeVersion: null, npmPath: null, nodePath: null }
   private current: Promise<void> | null = null
   private proxy: ProxySettings = { mode: 'environment' }
@@ -860,9 +875,25 @@ export class EnvironmentService {
    * proxy as it is now. Wait for it before each start of a program, not once.
    */
   ready(): Promise<void> {
-    this.current ??= this.run()
+    this.current ??= this.read()
     if (!this.system || !this.systemWanted()) return this.current
     return Promise.all([this.current, this.system.refresh()]).then(() => {})
+  }
+
+  /**
+   * The environment for what only looks up a variable, such as an agent's configuration folder.
+   * It does not wait for the programs asked after the variables are read, so its `PATH` can lack
+   * folders and Windows its Git Bash: whatever starts a program waits for `ready`.
+   */
+  async variables(agentId?: AgentId): Promise<Env> {
+    await this.variablesPending()
+    return this.agentEnv(agentId)
+  }
+
+  /** What `variables` still waits for; null once it answers at once. */
+  variablesPending(): Promise<void> | null {
+    this.current ??= this.read()
+    return this.variablesWait
   }
 
   /** Re-reads the OS system proxy (returns true when the effective system proxy changed). */
@@ -879,14 +910,33 @@ export class EnvironmentService {
 
   reload(): Promise<void> {
     this.retries = 0
-    this.current = this.run(true)
+    this.current = this.read(true)
     if (!this.system || !this.systemWanted()) return this.current
     return Promise.all([this.current, this.system.refresh({ force: true })]).then(() => {})
   }
 
-  private async run(again = false): Promise<void> {
+  private read(again = false): Promise<void> {
+    const wait = Promise.withResolvers<void>()
+    const known = (): void => {
+      if (this.variablesWait === wait.promise) this.variablesWait = null
+      wait.resolve()
+    }
+    this.variablesWait = wait.promise
+    const run = this.run(again, known)
+    void run.then(known, known)
+    return run
+  }
+
+  /** `known` is called as soon as the variables are. */
+  private async run(again: boolean, known: () => void): Promise<void> {
     const resolve = this.deps.resolve ?? resolveShellEnvironment
     if (again) await this.readBaseline()
+    // A later read replaces the environment there is only once it is whole.
+    const first = this.resolved === null
+    const onVariables = (env: Env): void => {
+      this.variablesRead = env
+      known()
+    }
     this.resolved = await resolve({
       platform: this.deps.platform,
       nodeRuntime: this.deps.nodeRuntime,
@@ -903,7 +953,10 @@ export class EnvironmentService {
         ? { readNpmGlobalPrefix: this.deps.readNpmGlobalPrefix }
         : {}),
       ...(this.deps.onGitBashWarning ? { onGitBashWarning: this.deps.onGitBashWarning } : {}),
+      ...(first ? { onVariables } : {}),
     })
+    this.variablesRead = null
+    known()
     if (this.resolved.registry) {
       this.registry = this.resolved.registry
       this.registryBaseline ??= this.resolved.registry
@@ -955,7 +1008,7 @@ export class EnvironmentService {
     this.retries++
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null
-      this.current = this.run().then(() => {
+      this.current = this.read().then(() => {
         if (this.resolved?.source === 'fallback') return
         for (const listener of this.recoveredListeners) listener()
       })
@@ -980,7 +1033,7 @@ export class EnvironmentService {
     if (this.terminalShellPath === shellPath) return Promise.resolve()
     this.terminalShellPath = shellPath
     if (this.deps.platform === 'win32' && this.current !== null) {
-      this.current = this.run(false)
+      this.current = this.read()
       return this.current
     }
     return Promise.resolve()
@@ -1025,7 +1078,11 @@ export class EnvironmentService {
   }
 
   private baseEnv(): Env {
-    return this.resolved?.env ?? withoutElectronVars(this.deps.baseEnv, this.deps.platform)
+    return (
+      this.resolved?.env ??
+      this.variablesRead ??
+      withoutElectronVars(this.deps.baseEnv, this.deps.platform)
+    )
   }
 
   private withFolder(env: Env, agentId: AgentId | undefined): Env {

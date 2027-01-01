@@ -15,6 +15,8 @@ import { detachableBuffer, prepareTransferable, TRANSFER_THRESHOLD_BYTES } from 
 
 const dirs: string[] = []
 const stores: ThreadStore[] = []
+/** `pnpm test:core` leaves the searches to the program, so the workers do not divide them. */
+const inCore = Boolean(process.env.KETTU_TEST_CORE)
 
 afterEach(async () => {
   vi.restoreAllMocks()
@@ -316,7 +318,10 @@ it('closes reader and writer workers in parallel and rejects new requests during
   expect(logs).toEqual([])
 })
 
-it('terminates a fast reader while waiting on a hung writer and bounds double hangs to one timeout', async () => {
+it('terminates a fast reader while waiting on a hung writer and bounds double hangs to one timeout', async ({
+  skip,
+}) => {
+  skip(inCore)
   holdTimeouts()
   let readerReadyResolve = (): void => {}
   const readerReady = new Promise<void>((resolve) => {
@@ -713,7 +718,10 @@ describe('Transferable 零拷贝辅助与大线程/Blob 回传', () => {
     expect((await store.search(['beta-removed-token'])).candidates).toEqual([])
   })
 
-  it('dispatches high-priority page/tail reader requests ahead of queued normal reads', async () => {
+  it('dispatches high-priority page/tail reader requests ahead of queued normal reads', async ({
+    skip,
+  }) => {
+    skip(inCore)
     const dispatched: string[] = []
     let releaseFirst = (): void => {}
     const firstGate = new Promise<void>((resolve) => {
@@ -762,7 +770,10 @@ describe('Transferable 零拷贝辅助与大线程/Blob 回传', () => {
     expect(dispatched).toEqual(['outline', 'page', 'tail', 'outline', 'search'])
   })
 
-  it('pauses queued search, find, and snippets reads on the reader while rebuildSearchIndex runs', async () => {
+  it('pauses queued search, find, and snippets reads on the reader while rebuildSearchIndex runs', async ({
+    skip,
+  }) => {
+    skip(inCore)
     const events: string[] = []
     let releaseOutline = (): void => {}
     const outlineGate = new Promise<void>((resolve) => {
@@ -992,7 +1003,10 @@ describe('Transferable 零拷贝辅助与大线程/Blob 回传', () => {
     expect(found.candidates.map((c) => c.sessionId)).toEqual(['s-null-service'])
   })
 
-  it('suspends the reader worker before damaged-index rebuild, keeps searches safe during lock failure, and resumes after retry (#11753)', async () => {
+  it('suspends the reader worker before damaged-index rebuild, keeps searches safe during lock failure, and resumes after retry (#11753)', async ({
+    skip,
+  }) => {
+    skip(inCore)
     const events: string[] = []
     const store = open((data) => {
       const inner = inThreadWorker(data, { startDelayMs: 60_000, retryMs: 40, sliceRestMs: 0 })
@@ -1093,5 +1107,25 @@ describe('Transferable 零拷贝辅助与大线程/Blob 回传', () => {
     // Calling shrinkMemory after close is a safe no-op.
     await store.close()
     await expect(store.shrinkMemory()).resolves.toBeUndefined()
+  })
+
+  it('lets a worker drop its page caches half a minute after its last request', () => {
+    holdTimeouts()
+    const shrink = vi.spyOn(ThreadDb.prototype, 'shrinkMemory')
+    const handle = startThreadService({ file: tempFile(), contentDir: null }, () => {})
+    for (let id = 1; id <= 30; id++) {
+      vi.advanceTimersByTime(5_000)
+      handle({ id, op: 'write', sessionId: 's1', change: change('m1') })
+    }
+    expect(shrink).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(30_000)
+    expect(shrink).toHaveBeenCalledTimes(1)
+    vi.advanceTimersByTime(600_000)
+    expect(shrink).toHaveBeenCalledTimes(1)
+
+    handle({ id: 31, op: 'head', sessionId: 's1' })
+    handle({ id: 32, op: 'close' })
+    vi.advanceTimersByTime(60_000)
+    expect(shrink).toHaveBeenCalledTimes(1)
   })
 })

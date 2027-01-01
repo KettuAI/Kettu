@@ -1430,7 +1430,11 @@
     "couldntStart": "无法启动 {{agent}}"
   },
   "newSession": {
-    "glow": { "label": "背景动效", "off": "关闭背景动效", "on": "打开背景动效" },
+    "glow": {
+      "label": "背景动效",
+      "off": "关闭背景动效",
+      "on": "打开背景动效"
+    },
     "title": "新建会话",
     "subSessionTitle": "新建子会话",
     "subSessionProject": "子会话在父会话的项目中工作",
@@ -2219,7 +2223,12 @@
     "alwaysHost": "始终在 {{browser}} 中打开这个站点",
     "alwaysHostSession": "始终在会话浏览器中打开这个站点",
     "openFailed": "无法打开链接：{{error}}",
-    "pluginFailed": "{{plugin}} 没能显示这个链接：{{message}}"
+    "pluginFailed": "{{plugin}} 没能显示这个链接：{{message}}",
+    "heldTitle": "没有自动取预览",
+    "heldSecret": "地址里像是有密钥，取预览时会发给 {{site}}",
+    "heldLong_other": "地址里带着 {{count}} 个字符的内容，取预览时会发给 {{site}}",
+    "showPreview": "显示预览",
+    "noPreview": "这个网页没有预览"
   },
   "alert": {
     "note": "说明",
@@ -2333,26 +2342,27 @@
     "video": "视频"
   },
   "webImage": {
-    "load": "加载",
-    "more": "更多加载方式",
-    "loadAll_other": "加载这条回复里的全部 {{count}} 张",
-    "always": "始终加载 {{site}} 的图片",
-    "stopAlways": "不再自动加载 {{site}} 的图片",
+    "heldTitle": "这张图先没显示",
+    "secret": "地址里像是有密钥，显示时会发给 {{site}}",
+    "long_other": "地址里带着 {{count}} 个字符的内容，显示时会发给 {{site}}",
+    "many": "这条回复的图片超过 {{max}} 张，后面的先停下",
+    "show": "显示这张",
+    "showRest_other": "显示剩下 {{count}} 张",
+    "address": "查看地址",
     "openLink": "打开链接",
     "copyAddress": "复制图片地址",
     "loading": "正在加载…",
-    "trusted": "以后自动加载 {{site}} 的图片",
-    "untrusted": "{{site}} 的图片改为点了才加载",
+    "failedTitle": "图片没加载出来",
     "failed": {
-      "gone": "没能加载：图片已不存在（{{code}}）",
-      "denied": "没能加载：网站不允许查看（{{code}}）",
-      "status": "没能加载：网站出错了（{{code}}）",
-      "timeout": "没能加载：等了 15 秒没有回应",
-      "too_large": "没能加载：图片太大",
-      "unsupported": "没能加载：这不是能显示的图片",
-      "unreachable": "没能加载：连不上这个网站",
-      "refused": "没能加载：这个地址不在公网上",
-      "storage": "没能加载：存不到磁盘上"
+      "gone": "图片已不存在（{{code}}）",
+      "denied": "网站不允许查看（{{code}}）",
+      "status": "网站出错了（{{code}}）",
+      "timeout": "等了 15 秒没有回应",
+      "too_large": "图片太大",
+      "unsupported": "这不是能显示的图片",
+      "unreachable": "连不上这个网站",
+      "refused": "这个地址不在公网上",
+      "storage": "存不到磁盘上"
     }
   },
   "viewer": {
@@ -4007,5 +4017,9 @@
       "gone": "市场里没有「{{card}}」这张卡片",
       "show": "看卡片"
     }
+  },
+  "riskyLinks": {
+    "always": "以后都显示",
+    "allowed": "以后都直接显示，不再提醒"
   }
 }

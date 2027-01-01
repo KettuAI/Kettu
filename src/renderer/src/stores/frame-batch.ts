@@ -15,6 +15,8 @@ type TurnEndedFn = (summary: SessionSummary) => void
 const HIDDEN_SUMMARY_FLUSH_MS = 100
 /** Minimum spacing between visible streaming rAF flushes (~60 Hz ceiling on 120 Hz+ displays). */
 export const MIN_VISIBLE_FLUSH_GAP_MS = 16
+/** The longest a view that is being drawn keeps updates waiting. */
+const MAX_HOLD_MS = 200
 
 let frameId = 0
 let pendingHiddenFrame = false
@@ -30,6 +32,8 @@ let threadFlush: ThreadFlushFn | null = null
 let summaryCommit: SummaryCommitFn | null = null
 let summaryLookup: SummaryLookupFn | null = null
 let visibilitySubscribed = false
+let holdTimer: ReturnType<typeof setTimeout> | null = null
+let heldFlush: ThreadFlushMode | null = null
 
 const pendingSummaries = new Map<string, SessionSummary>()
 const pendingTurnEnded = new Map<string, { summary: SessionSummary; callback: TurnEndedFn }>()
@@ -67,7 +71,8 @@ function ensureVisibilityFlush(): void {
         pendingTurnEnded.size > 0
       ) {
         pendingHiddenFrame = false
-        flushFrame('all')
+        // What is in view first. The rest follows on the timer it has while the window is visible.
+        flushFrame('frame')
       }
       return
     }
@@ -116,11 +121,48 @@ function clearGapTimer(): boolean {
   return true
 }
 
+/**
+ * Keeps the timed flushes waiting until the returned function is called, for `MAX_HOLD_MS` at most.
+ * A large view, such as a session just chosen, is drawn in slices, and React starts it again from
+ * nothing whenever a store changes meanwhile.
+ */
+export function holdFlushes(): () => void {
+  if (holdTimer !== null) clearTimeout(holdTimer)
+  const timer = setTimeout(release, MAX_HOLD_MS)
+  function release(): void {
+    if (holdTimer !== timer) return
+    clearTimeout(timer)
+    holdTimer = null
+    const mode = heldFlush
+    heldFlush = null
+    if (mode === null) return
+    // Once the view it waited for is painted, and not before.
+    requestAnimationFrame(() => {
+      setTimeout(() => {
+        if (isPageHidden()) pendingHiddenFrame = true
+        else flushWhenFree(mode)
+      })
+    })
+  }
+  holdTimer = timer
+  return release
+}
+
+/** `flushFrame` for a timer: while flushes are held it is made up for afterwards. */
+export function flushWhenFree(mode: ThreadFlushMode): void {
+  if (holdTimer === null) flushFrame(mode)
+  else if (heldFlush !== 'all') heldFlush = mode
+}
+
 /** Schedules a unified animation-frame flush (visible/pinned/urgent patches plus summaries). */
 export function scheduleFrameFlush(): void {
   ensureVisibilityFlush()
   if (isPageHidden()) {
     pendingHiddenFrame = true
+    return
+  }
+  if (holdTimer !== null) {
+    heldFlush ??= 'frame'
     return
   }
   if (frameId !== 0 || gapTimer !== null) return
@@ -156,6 +198,10 @@ function requestFlush(): void {
         frameTime - lastRafFlushAt < effectiveGap
       ) {
         requestFlush()
+        return
+      }
+      if (holdTimer !== null) {
+        heldFlush ??= 'frame'
         return
       }
       runFlush('frame', hasFrameTime ? frameTime : Number.NEGATIVE_INFINITY)

@@ -46,6 +46,8 @@ export const useBotPreparedStore = create<BotPreparedStore>()(() => ({ prepared:
 // Same leave and idle cleanup windows as New session's prepared lifecycle.
 const LEFT_MS = 60_000
 const IDLE_MS = 30 * 60_000
+// Quick switches between Bots or agents open one session, for the last of them.
+const SWITCH_MS = 200
 
 let target: BotPrepareTarget | null = null
 let shownCount = 0
@@ -53,6 +55,8 @@ let idle = false
 let leftTimer: ReturnType<typeof setTimeout> | null = null
 let idleTimer: ReturnType<typeof setTimeout> | null = null
 let prepareToken = 0
+// Opens the session a switch holds back; null when none is held back.
+let openHeld: (() => void) | null = null
 // Sessions discarded intentionally so their removal event does not trigger a re-prepare.
 const discarded = new Set<string>()
 // Older paired hosts that do not implement `bots.prepareChat`, cleared on reconnect/restart.
@@ -116,8 +120,9 @@ function startPayloadOf(t: BotPrepareTarget): BotChatStart {
 
 /**
  * Sets the active blank Bot chat target to pre-warm. Switching host, Bot, or agent discards the
- * previous prepared session immediately; switching model/effort/mode/chat on the same Bot and
- * agent reuses the warmed session in place without cold restart.
+ * previous prepared session immediately, and opens the next once no other switch follows or the
+ * user types or sends; switching model/effort/mode/chat on the same Bot and agent reuses the
+ * warmed session in place without cold restart.
  */
 export function prepareBotChatFor(next: BotPrepareTarget | null): void {
   const current = useBotPreparedStore.getState().prepared
@@ -126,26 +131,43 @@ export function prepareBotChatFor(next: BotPrepareTarget | null): void {
     if (current) discardBotPrepared()
     return
   }
-  if (current && current.scopeKey !== scopeKeyOf(next)) {
-    discardBotPrepared()
+  const switched = current?.scopeKey !== scopeKeyOf(next)
+  if (current && switched) discardBotPrepared()
+  if (!switched || unsupportedHosts.has(hostKeyOf(next.hostId))) {
+    void prepareBotChat(next)
+    return
   }
-  void prepareBotChat(next)
+  const token = startOpening(next)
+  const open = (): void => {
+    clearTimeout(timer)
+    if (openHeld === open) openHeld = null
+    if (token === prepareToken) void openPrepared(next, token, false)
+  }
+  const timer = setTimeout(open, SWITCH_MS)
+  openHeld = open
 }
 
 /** Opens or reuses the prepared Bot blank-chat session on `t.hostId`. */
 export async function prepareBotChat(t: BotPrepareTarget, replace = false): Promise<void> {
-  const key = keyOf(t)
-  const scopeKey = scopeKeyOf(t)
   const current = useBotPreparedStore.getState().prepared
-  if (!replace && current?.key === key && (current.opening || current.preparedId !== null)) return
+  if (!replace && current?.key === keyOf(t) && (current.opening || current.preparedId !== null)) {
+    return
+  }
   if (unsupportedHosts.has(hostKeyOf(t.hostId))) {
     void loadBotCommands(t.hostId, t.botId, t.agentId, t.model)
     return
   }
+  await openPrepared(t, startOpening(t), replace)
+}
+
+/** Shows the session as opening, and gives the token that says it is still the one wanted. */
+function startOpening(t: BotPrepareTarget): number {
+  const scopeKey = scopeKeyOf(t)
+  const current = useBotPreparedStore.getState().prepared
   const token = ++prepareToken
   setPrepared({
     token,
-    key,
+    key: keyOf(t),
     scopeKey,
     hostId: t.hostId,
     botId: t.botId,
@@ -154,6 +176,12 @@ export async function prepareBotChat(t: BotPrepareTarget, replace = false): Prom
     opening: true,
     error: null,
   })
+  return token
+}
+
+async function openPrepared(t: BotPrepareTarget, token: number, replace: boolean): Promise<void> {
+  const key = keyOf(t)
+  const scopeKey = scopeKeyOf(t)
   try {
     const result = await hostAt(t.hostId, 'bots.prepareChat', {
       botId: t.botId,
@@ -233,6 +261,7 @@ export function discardBotPrepared(): void {
  * discarding it on the host, so the host adopts the ready or in-flight prepared session.
  */
 export function claimBotPreparedForSend(hostId: string | null, botId: string): string | null {
+  openHeld?.()
   const current = useBotPreparedStore.getState().prepared
   if (!current || current.hostId !== hostId || current.botId !== botId) return null
   const preparedId = current.preparedId
@@ -326,7 +355,7 @@ export function enterBotEmptyComposer(): void {
     clearTimeout(leftTimer)
     leftTimer = null
   }
-  noteBotPreparedActivity()
+  noteBotPreparedActivity(true)
 }
 
 /** Marks a blank Bot composer as unmounted; discards after `LEFT_MS` once none remain visible. */
@@ -344,9 +373,13 @@ export function leaveBotEmptyComposer(): void {
   }, LEFT_MS)
 }
 
-/** Typing, focusing, or picking options restarts the idle timer and re-warms an idle composer. */
-export function noteBotPreparedActivity(): void {
+/**
+ * Typing, focusing, or picking options restarts the idle timer and re-warms an idle composer.
+ * Typing also opens a session held back for switches; focus and picks (`looksOnly`) come with them.
+ */
+export function noteBotPreparedActivity(looksOnly = false): void {
   if (shownCount === 0) return
+  if (!looksOnly) openHeld?.()
   if (idleTimer) clearTimeout(idleTimer)
   idleTimer = setTimeout(() => {
     idleTimer = null
@@ -411,6 +444,7 @@ export function resetBotPreparedForTests(): void {
   if (idleTimer) clearTimeout(idleTimer)
   leftTimer = null
   idleTimer = null
+  openHeld = null
   target = null
   shownCount = 0
   idle = false

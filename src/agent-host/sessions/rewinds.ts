@@ -489,6 +489,7 @@ export class Rewinds {
     live.contextRevision++
     this.host.update(live, {
       rewound: null,
+      ...(usage?.cost && live.costFromTurns ? { usage } : {}),
       ...(nextUsage ? { usage: nextUsage } : {}),
       context: undefined,
       updatedAt: this.host.now(),

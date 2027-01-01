@@ -3913,6 +3913,9 @@ export interface HostContract
   'sessions.usages': { params: { sessionIds: string[] }; result: { sessions: SessionUsageItem[] } }
   // The memory state, the rule idle Claude Code sessions follow and any version in fallback.
   'sessions.idleRelease': { params: void; result: IdleReleaseState }
+  // A window of this computer has drawn what it opened with, so the host goes on with what it put
+  // off at its start.
+  'launch.shown': { params: void; result: void }
   // The host's load now, then `host.load` every LOAD_READ_MS to this port until the watch's lease
   // of LOAD_LEASE_MS ends; asking again renews it. The host reads its load only while watched.
   'host.load.watch': { params: void; result: HostLoadWatch }
@@ -4330,8 +4333,12 @@ export interface HostContract
   // `git.unwatch` names, so one screen leaving leaves the others watching.
   'git.status': { params: { projectPath: string; watcher?: string }; result: GitStatus }
   // One summary per git repository of the project, read once and cached briefly; it keeps none
-  // of them live, which `git.status` on its `root` does.
-  'git.repositories': { params: { projectPath: string }; result: RepositorySummary[] }
+  // of them live, which `git.status` on its `root` does. With `repositories`, only of those named,
+  // by their paths; hosts from before it answer with all of them.
+  'git.repositories': {
+    params: { projectPath: string; repositories?: string[] }
+    result: RepositorySummary[]
+  }
   'git.unwatch': { params: { projectPath: string; watcher?: string }; result: void }
   'git.fetch': { params: { projectPath: string }; result: GitOperation }
   'git.pull': { params: { projectPath: string }; result: GitOperation }
@@ -4456,8 +4463,12 @@ export interface HostContract
   // The ids of these the host still holds, for the drafts that name them; each is kept from now.
   'attachments.held': { params: { ids: string[] }; result: string[] }
   // `known` is the digest of the list the caller holds: while it is still right the answer says so
-  // and leaves the list out, which is megabytes in a large project.
-  'files.list': { params: { projectPath: string; known?: string }; result: FileList }
+  // and leaves the list out, which is megabytes in a large project. Nobody waits for a `background`
+  // one: its reads let the host's other work go first.
+  'files.list': {
+    params: { projectPath: string; known?: string; background?: boolean }
+    result: FileList
+  }
   // Keeps the connection told, with `files.changed`, when the project's folder changes on disk,
   // until `files.unwatch`.
   'files.watch': { params: { projectPath: string }; result: void }
@@ -5278,22 +5289,6 @@ export type DeviceResult<M extends HostMethod> = HostContract[M] extends { devic
   ? R
   : HostResult<M>
 
-/**
- * The methods that managed Claude Code's and Codex's plugins, which Kettu no longer does. A host
- * answers them with an error that says so.
- */
-export const REMOVED_PLUGIN_METHODS = [
-  'market.plugins',
-  'market.pluginDetails',
-  'market.pluginLogo',
-  'market.installPlugin',
-  'market.uninstallPlugin',
-  'market.setPluginEnabled',
-  'market.addMarketplace',
-  'market.removeMarketplace',
-  'market.installCommunityPlugin',
-] as const
-
 export const HOST_METHODS = [
   'agents.list',
   'agents.check',
@@ -5540,6 +5535,7 @@ export const HOST_METHODS = [
   'sessions.runningWork',
   'sessions.usages',
   'sessions.idleRelease',
+  'launch.shown',
   'host.load.watch',
   'host.load.unwatch',
   'sessions.stopTask',

@@ -60,36 +60,20 @@ import type { DirectAddress } from '@shared/remote/protocol'
 import type { RemoteStatus } from '@shared/remote/status'
 import type { HostInboxStatus } from '@shared/remote/inbox'
 import type { UserForwardsStatus } from '@shared/remote/user-forwards'
-import {
-  BROWSER_DIALOG_LIMITS,
-  BROWSER_FIND_TEXT_MAX_CHARS,
-  DRAFT_BROWSER_SESSION_MAX_CHARS,
-  isBrowserDevToolsMode,
-  isDraftBrowserSession,
-  PANE_PAGE_SIZE_MODES,
-  SESSION_BROWSER_ENGINES,
-  type BrowserBounds,
-  type BrowserDevToolsMode,
-  type BrowserFindOptions,
-  type BrowserOpenLinkResult,
-  type BrowserOriginDecision,
-  type PanePageSizeMode,
-  type SessionBrowserEngine,
-} from '@shared/browser'
+import { SESSION_BROWSER_ENGINES, type SessionBrowserEngine } from '@shared/browser'
 import {
   isBrowserExtensionDownloadTarget,
   normalizeExtensionVersion,
   type BrowserExtensionDownloadTarget,
 } from '@shared/browser-extension-updates'
-import { isAgentId, isRetiredHarness } from '@shared/agents'
-import { isControlOutcome, type ControlAgent } from '@shared/control'
+import { isRetiredHarness } from '@shared/agents'
 import {
   isNotificationSoundPreset,
   isNotificationSoundScenario,
   type NotificationSoundPreset,
   type NotificationSoundScenario,
 } from '@shared/notification-sounds'
-import { effectiveDesktopCloudEnabled, isAgentColor } from '@shared/settings'
+import { effectiveDesktopCloudEnabled } from '@shared/settings'
 import type {
   AppInfo,
   DiscoveredPairOptions,
@@ -125,7 +109,17 @@ import { ReportError, type Reports } from './report'
 import type { BrowserViews } from './browser/views'
 import type { ExternalBrowserManager } from './browser/external'
 import type { SiteIcons } from './browser/site-icons'
-import { originOf } from './browser/origins'
+import { registerBrowserIpc } from './browser/ipc'
+import {
+  BOUNDS_MAX,
+  browserOrigin,
+  browserUrl,
+  externalInstanceId,
+  externalTargetId,
+  isValidBrowserSessionId,
+  sessionId,
+  URL_MAX_CHARS,
+} from './browser/ipc-args'
 import type { SignIns } from './browser/signins/service'
 import { offerUrl, signInChoice, signInRequest, signInSite } from './browser/signins/validate'
 import type { AreaCapture } from './area-capture'
@@ -573,151 +567,6 @@ function releaseNotesRangeOptions(value: unknown): ReleaseNotesRangeRequestOptio
   }
 }
 
-const SESSION_ID_MAX_CHARS = 256
-const URL_MAX_CHARS = 8_192
-const BOUNDS_MAX = 100_000
-
-/** Whether `value` is a valid browser context id (persisted session id or draft browser key). */
-export function isValidBrowserSessionId(value: unknown): value is string {
-  if (typeof value !== 'string' || value.length === 0 || value.includes('\0')) return false
-  const max = isDraftBrowserSession(value) ? DRAFT_BROWSER_SESSION_MAX_CHARS : SESSION_ID_MAX_CHARS
-  return value.length <= max
-}
-
-/** A session a browser call is for: untrusted input from the renderer. */
-function sessionId(value: unknown): string {
-  if (!isValidBrowserSessionId(value)) {
-    throw new Error(`A session id must be a string of 1 to ${SESSION_ID_MAX_CHARS} characters`)
-  }
-  return value
-}
-
-/** A browser tab's id, as main named it: untrusted input from the renderer. */
-export function browserTabId(value: unknown): string {
-  if (typeof value !== 'string' || !/^t[0-9]{1,15}$/.test(value)) {
-    throw new Error('A browser tab id must be a tab main named')
-  }
-  return value
-}
-
-export function externalTargetId(value: unknown): string {
-  if (typeof value !== 'string' || !/^[A-Za-z0-9._:-]{1,160}$/.test(value)) {
-    throw new Error('An external browser target id must be a valid identifier')
-  }
-  return value
-}
-
-export function externalInstanceId(value: unknown): string {
-  if (typeof value !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(value)) {
-    throw new Error('An external browser instance id must be a valid identifier')
-  }
-  return value
-}
-
-const AGENT_NAME_MAX_CHARS = 200
-
-/** The agent a page's pill names: untrusted input from the renderer. */
-function controlAgent(value: unknown): ControlAgent | null {
-  if (value === null) return null
-  const { id, name, dot } = (value ?? {}) as Record<string, unknown>
-  if (
-    typeof id !== 'string' ||
-    id.length === 0 ||
-    id.length > SESSION_ID_MAX_CHARS ||
-    !isAgentId(id) ||
-    typeof name !== 'string' ||
-    name.length > AGENT_NAME_MAX_CHARS ||
-    (dot !== null && !isAgentColor(dot))
-  ) {
-    throw new Error('A page agent must name an agent')
-  }
-  return { id, name, dot }
-}
-
-/** An address the browser may open, and nothing else. */
-function browserUrl(value: unknown): string {
-  if (typeof value !== 'string' || value.length === 0 || value.length > URL_MAX_CHARS) {
-    throw new Error(`A browser URL must be a string of 1 to ${URL_MAX_CHARS} characters`)
-  }
-  let url: URL
-  try {
-    url = new URL(value)
-  } catch {
-    throw new Error('A browser URL must be absolute')
-  }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    throw new Error('A browser URL must be http or https')
-  }
-  return url.href
-}
-
-function browserBounds(value: unknown): BrowserBounds {
-  if (typeof value !== 'object' || value === null)
-    throw new Error('Browser bounds must be an object')
-  const { x, y, width, height, radius } = value as Record<string, unknown>
-  const numbers = [x, y, width, height, radius]
-  if (
-    numbers.some(
-      (number) =>
-        typeof number !== 'number' || !Number.isFinite(number) || number < 0 || number > BOUNDS_MAX,
-    )
-  ) {
-    throw new Error('Browser bounds take five numbers from 0 to 100000')
-  }
-  return {
-    x: Math.round(x as number),
-    y: Math.round(y as number),
-    width: Math.round(width as number),
-    height: Math.round(height as number),
-    radius: Math.round(radius as number),
-  }
-}
-
-/** Validates an in-page search query passed over IPC from the renderer. */
-export function browserFindText(value: unknown): string {
-  if (
-    typeof value !== 'string' ||
-    value.length > BROWSER_FIND_TEXT_MAX_CHARS ||
-    value.includes('\0')
-  ) {
-    throw new Error(
-      `A find query must be a string of at most ${BROWSER_FIND_TEXT_MAX_CHARS} characters`,
-    )
-  }
-  return value
-}
-
-/** Validates optional in-page find flags passed over IPC from the renderer. */
-export function browserFindOptions(value: unknown): BrowserFindOptions | undefined {
-  if (value === undefined) return undefined
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new Error('Find options must be an object')
-  }
-  const { forward, findNext, matchCase } = value as Record<string, unknown>
-  if (forward !== undefined && typeof forward !== 'boolean') {
-    throw new Error('Find option "forward" must be a boolean')
-  }
-  if (findNext !== undefined && typeof findNext !== 'boolean') {
-    throw new Error('Find option "findNext" must be a boolean')
-  }
-  if (matchCase !== undefined && typeof matchCase !== 'boolean') {
-    throw new Error('Find option "matchCase" must be a boolean')
-  }
-  return {
-    ...(forward !== undefined ? { forward } : {}),
-    ...(findNext !== undefined ? { findNext } : {}),
-    ...(matchCase !== undefined ? { matchCase } : {}),
-  }
-}
-
-/** Validates a built-in browser DevTools mode passed over IPC from the renderer. */
-export function browserDevToolsMode(value: unknown): BrowserDevToolsMode {
-  if (!isBrowserDevToolsMode(value)) {
-    throw new Error('A DevTools mode must be closed, docked or detached')
-  }
-  return value
-}
-
 /** A rectangle of the caller's page: four finite numbers from 0, at least a pixel in size. */
 function pageRect(value: unknown): PageRect {
   if (typeof value !== 'object' || value === null) throw new Error('A rectangle must be an object')
@@ -737,15 +586,6 @@ function pageRect(value: unknown): PageRect {
 }
 
 const SHOW_ITEM_MAX_CHARS = 4_096
-
-/** An origin Settings lists: scheme, host and port, as it was stored. */
-function browserOrigin(value: unknown): string {
-  if (typeof value !== 'string' || value.length === 0 || value.length > URL_MAX_CHARS) {
-    throw new Error(`An origin must be a string of 1 to ${URL_MAX_CHARS} characters`)
-  }
-  if (originOf(value) !== value) throw new Error('An origin is a scheme, a host and a port')
-  return value
-}
 
 /** A known host's id: untrusted input from the renderer. */
 function hostIdArg(value: unknown): string {
@@ -788,49 +628,6 @@ function hostRelayRouteArg(value: unknown): HostRelayRoute {
 
 /** The longest text a pairing link may be: its version, keys and every address it may carry. */
 const MAX_PAIRING_LINK = 4096
-
-/** A request id main handed out for a new origin. */
-function originRequestId(value: unknown): number {
-  if (!Number.isSafeInteger(value) || (value as number) < 1) {
-    throw new Error('A browser origin request id must be a positive integer')
-  }
-  return value as number
-}
-
-/** The user's answer to a new origin, as the pane or the card gives it. */
-function originDecision(value: unknown): BrowserOriginDecision {
-  if (value !== 'session' && value !== 'project' && value !== 'deny') {
-    throw new Error('A browser origin answer must be session, project or deny')
-  }
-  return value
-}
-
-/** Positive integer dialog id issued by main for a pending JavaScript dialog. */
-export function browserDialogId(value: unknown): number {
-  if (!Number.isSafeInteger(value) || (value as number) < 1) {
-    throw new Error('A browser dialog id must be a positive integer')
-  }
-  return value as number
-}
-
-/** Positive integer id issued by main for a pending TLS certificate error. */
-export function browserCertErrorId(value: unknown): number {
-  if (!Number.isSafeInteger(value) || (value as number) < 1) {
-    throw new Error('A browser certificate error id must be a positive integer')
-  }
-  return value as number
-}
-
-/** Optional prompt text submitted by the user for a `window.prompt()` dialog. */
-export function browserDialogPromptText(value: unknown): string | undefined {
-  if (value === null || value === undefined) return undefined
-  if (typeof value !== 'string' || value.length > BROWSER_DIALOG_LIMITS.promptText) {
-    throw new Error(
-      `A browser dialog prompt must be a string of at most ${BROWSER_DIALOG_LIMITS.promptText} characters`,
-    )
-  }
-  return value
-}
 
 /** A path to reveal in the file manager: untrusted input from the renderer. */
 export function absolutePath(
@@ -1007,32 +804,6 @@ export function optionalNotificationSoundScenarioArg(
     throw new Error(`Unknown notification sound scenario "${String(value)}"`)
   }
   return value
-}
-
-/**
- * Routes a session link open across built-in views, external desktop browsers (Desktop extension
- * or Chrome direct), and the system browser fallback when the external browser is unavailable.
- */
-export async function openSessionBrowserLink(
-  id: unknown,
-  url: unknown,
-  deps: {
-    browserViews: Pick<BrowserViews, 'isReadOnly' | 'openLink'>
-    externalBrowser: Pick<ExternalBrowserManager, 'engineOf' | 'openLink'>
-    openExternal?: (targetUrl: string) => Promise<void>
-  },
-): Promise<BrowserOpenLinkResult> {
-  const page = sessionId(id)
-  const address = browserUrl(url)
-  if (deps.browserViews.isReadOnly(page)) return 'ignored'
-  if (deps.externalBrowser.engineOf(page) !== 'builtin') {
-    const opened = await deps.externalBrowser.openLink(page, address)
-    if (opened) return 'external'
-    await (deps.openExternal ?? ((targetUrl) => shell.openExternal(targetUrl)))(address)
-    return 'system'
-  }
-  deps.browserViews.openLink(page, address)
-  return 'builtin'
 }
 
 /**
@@ -2294,171 +2065,7 @@ export function registerIpcHandlers({
     return manageWsl(id, { kind: 'uninstall', data })
   })
 
-  handle('browser:show', 3, (_, id, agent, readOnly) => {
-    if (typeof readOnly !== 'boolean')
-      throw new Error('"browser:show" takes a boolean readOnly flag')
-    browserViews.show(sessionId(id), controlAgent(agent), readOnly)
-  })
-  handle('browser:hide', 1, (_, id) => browserViews.hide(sessionId(id)))
-  handle('browser:close', 1, (_, id) => browserViews.close(sessionId(id)))
-  handle('browser:new-tab', 1, (_, id) => {
-    const page = sessionId(id)
-    if (browserViews.isReadOnly(page)) return null
-    return browserViews.newTab(page)
-  })
-  handle('browser:open-tab', 2, (_, id, url) => {
-    const page = sessionId(id)
-    const address = browserUrl(url)
-    if (browserViews.isReadOnly(page)) return null
-    return browserViews.newTab(page, address)
-  })
-  handle('browser:restore-tab', 2, (_, id, url) => {
-    const page = sessionId(id)
-    const address = browserUrl(url)
-    if (browserViews.isReadOnly(page)) return null
-    return browserViews.restoreTab(page, address)
-  })
-  handle('browser:select-tab', 2, (_, id, tab) =>
-    browserViews.selectTab(sessionId(id), browserTabId(tab)),
-  )
-  handle('browser:close-tab', 2, (_, id, tab) => {
-    const page = sessionId(id)
-    if (browserViews.isReadOnly(page)) return
-    browserViews.closeTab(page, browserTabId(tab))
-  })
-  handle('browser:revoke-tab', 2, (_, id, tab) => {
-    const page = sessionId(id)
-    if (browserViews.isReadOnly(page)) return
-    browserViews.allowTab(page, browserTabId(tab), false)
-  })
-  handle('browser:bounds', 2, (_, id, bounds) =>
-    browserViews.setBounds(sessionId(id), bounds === null ? null : browserBounds(bounds)),
-  )
-  handle('browser:resizing', 1, (_, resizing) => {
-    if (typeof resizing !== 'boolean') {
-      throw new Error('"browser:resizing" takes whether the page is being resized')
-    }
-    browserViews.setResizing(resizing)
-  })
-  // The pane's own controls act for the user, except while the agent has the page: they are held
-  // back as a click on it is, and only Take over takes it.
-  handle('browser:navigate', 2, (_, id, url) => {
-    const page = sessionId(id)
-    const address = browserUrl(url)
-    if (browserViews.paneControl(page)) browserViews.navigate(page, address)
-  })
-  // Opening a link from the thread selects a matching tab or opens a tab without disturbing the agent's.
-  handle('browser:open-link', 2, async (_, id, url) => {
-    const page = sessionId(id)
-    const outcome = await openSessionBrowserLink(page, url, { browserViews, externalBrowser })
-    if (outcome === 'external' || outcome === 'builtin') onLocalBrowserBound?.(page)
-    return outcome
-  })
-  handle('browser:back', 1, (_, id) => {
-    if (browserViews.paneControl(sessionId(id))) browserViews.back(sessionId(id))
-  })
-  handle('browser:forward', 1, (_, id) => {
-    if (browserViews.paneControl(sessionId(id))) browserViews.forward(sessionId(id))
-  })
-  handle('browser:reload', 1, (_, id) => {
-    if (browserViews.paneControl(sessionId(id))) browserViews.reload(sessionId(id))
-  })
-  handle('browser:stop', 1, (_, id) => {
-    const page = sessionId(id)
-    if (browserViews.paneControl(page)) browserViews.stop(page)
-  })
-  handle('browser:open-external', 1, (_, id) => browserViews.openExternal(sessionId(id)))
-  handle('browser:page-size', 2, async (_, id, size) => {
-    if (!(PANE_PAGE_SIZE_MODES as readonly unknown[]).includes(size)) {
-      throw new Error('A page size must be fit, desktop, tablet or phone')
-    }
-    const page = sessionId(id)
-    if (browserViews.paneControl(page)) {
-      await browserViews.setPageSize(page, size as PanePageSizeMode)
-    }
-  })
-  handle('browser:set-annotate', 2, async (_, id, enabled) => {
-    if (typeof enabled !== 'boolean') {
-      throw new Error('"browser:set-annotate" takes whether annotation mode is enabled')
-    }
-    const page = sessionId(id)
-    if (enabled && !browserViews.paneControl(page)) return false
-    return browserViews.setAnnotate(page, enabled)
-  })
-  handle('browser:find', 3, (_, id, text, options) =>
-    browserViews.findInPage(sessionId(id), browserFindText(text), browserFindOptions(options)),
-  )
-  handle('browser:stop-find', 1, (_, id) => browserViews.stopFindInPage(sessionId(id)))
-  handle('browser:focus-page', 1, (_, id) => browserViews.focusPage(sessionId(id)))
-  handle('browser:set-devtools', 2, (_, id, mode) =>
-    browserViews.setDevTools(sessionId(id), browserDevToolsMode(mode)),
-  )
-  handle('browser:devtools-bounds', 2, (_, id, bounds) =>
-    browserViews.setDevToolsBounds(sessionId(id), bounds === null ? null : browserBounds(bounds)),
-  )
-  handle('browser:console-errors', 1, (_, id) => browserViews.consoleErrors(sessionId(id)))
-  handle('browser:clear-console-errors', 1, (_, id) =>
-    browserViews.clearConsoleErrors(sessionId(id)),
-  )
-  handle('browser:freeze', 1, (_, id) => browserViews.freeze(sessionId(id)))
-  handle('browser:thaw', 1, (_, id) => browserViews.thaw(sessionId(id)))
-  handle('browser:freeze-devtools', 1, (_, id) => browserViews.freezeDevTools(sessionId(id)))
-  handle('browser:thaw-devtools', 1, (_, id) => browserViews.thawDevTools(sessionId(id)))
-  handle('browser:capture', 1, (_, id) => browserViews.capture(sessionId(id)))
-  handle('browser:take-over', 1, (_, id) =>
-    browserViews.controlRequest(sessionId(id), { type: 'take-over' }),
-  )
-  handle('browser:hand-back', 1, (_, id) =>
-    browserViews.controlRequest(sessionId(id), { type: 'hand-back' }),
-  )
-  handle('browser:release-takeover', 1, (_, id) => browserViews.releaseTakeover(sessionId(id)))
-  handle('browser:transfer', 3, (_, from, to, projectPath) => {
-    const source = sessionId(from)
-    const target = sessionId(to)
-    if (!isDraftBrowserSession(source)) {
-      throw new Error('"browser:transfer" source must be a draft browser key')
-    }
-    if (isDraftBrowserSession(target)) {
-      throw new Error('"browser:transfer" target must be a persisted session id')
-    }
-    const resolvedProject = projectPath === null ? null : projectPathArg(projectPath)
-    const movedBuiltIn = browserViews.transferSession(source, target, resolvedProject)
-    const movedExternal = externalBrowser.transferSession(source, target)
-    if (movedBuiltIn || movedExternal) onLocalBrowserBound?.(target)
-    return movedBuiltIn || movedExternal
-  })
-  handle('browser:answer-ask', 2, (_, id, outcome) => {
-    if (!isControlOutcome(outcome)) throw new Error('An answer to a step must be done or skipped')
-    browserViews.controlRequest(sessionId(id), { type: 'answer', outcome })
-  })
-  // The pane's bar and the thread's card both answer through main, so the page and the thread agree.
-  handle('browser:answer-origin', 3, (_, id, requestId, decision) => {
-    const page = sessionId(id)
-    if (browserViews.isReadOnly(page)) return
-    browserViews.answerOrigin(page, originRequestId(requestId), originDecision(decision))
-  })
-  handle('browser:answer-dialog', 4, (_, id, dialogId, accept, promptText) => {
-    const page = sessionId(id)
-    if (typeof accept !== 'boolean') {
-      throw new Error('"browser:answer-dialog" takes whether the dialog was accepted')
-    }
-    const idNum = browserDialogId(dialogId)
-    const text = browserDialogPromptText(promptText)
-    if (browserViews.isReadOnly(page)) return
-    browserViews.answerDialog(page, idNum, accept, text)
-  })
-  handle('browser:accept-cert-error', 2, (_, id, certErrorId) => {
-    const page = sessionId(id)
-    const errorId = browserCertErrorId(certErrorId)
-    if (browserViews.isReadOnly(page)) return false
-    return browserViews.acceptCertError(page, errorId)
-  })
-  handle('browser:revoke-cert-exception', 2, (_, id, origin) => {
-    const page = sessionId(id)
-    const target = browserOrigin(origin)
-    if (browserViews.isReadOnly(page)) return false
-    return browserViews.revokeCertException(page, target)
-  })
+  registerBrowserIpc(handle, { browserViews, externalBrowser, onLocalBrowserBound, projectPathArg })
   registerComputerIpc(handle, absolutePath)
   const globalShortcut = (id: unknown) => {
     if (!isGlobalShortcutId(id)) throw new Error('The shortcut must be a global one')

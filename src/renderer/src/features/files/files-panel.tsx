@@ -140,6 +140,7 @@ import { TruncatedListNotice } from './truncated-notice'
 import { TruncatedName } from './truncated-name'
 import { uploadInto, useUploadDrop, type Incoming } from './upload'
 import { ReplacePrompt } from './upload-prompt'
+import { useShownFileLists } from './use-shown-file-lists'
 import { VirtualRows } from './virtual-rows'
 
 const SEARCH_DELAY_MS = 250
@@ -889,6 +890,9 @@ function FilesRail({
 }: FilesRailProps) {
   const { t } = useTranslation(['files', 'common'])
   const multiRoot = roots.length > 1
+  // The tree of several folders tells itself which of them are open.
+  const listsAll = searchMode === 'file' && query.trim() !== ''
+  useShownFileLists(multiRoot ? (listsAll ? roots.map((root) => root.path) : []) : [projectPath])
   const hideIgnored = useFilesStore((s) => s.hideIgnored)
   const primaryBare = useFilesStore((s) => {
     const files = s.byProject[projectPath]

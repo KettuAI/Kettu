@@ -125,6 +125,8 @@ export interface RoundRecord {
   /** Files and links its report handed over; a record stored before them has none. */
   deliverables?: StepDeliverable[]
   sentBack: SentBack | null
+  /** Its work was sent back, and the task ended early before anyone began it again. */
+  notRedone?: true
   /** The person's note when they retried it. */
   retryNote: string | null
   stuck: { reason: StuckReason; detail: string | null } | null
@@ -525,6 +527,7 @@ function isRound(value: unknown): value is RoundRecord {
         value.deliverables.length <= MAX_STEP_DELIVERABLES &&
         value.deliverables.every(isStepDeliverable))) &&
     (value.sentBack === null || isSentBack(value.sentBack)) &&
+    (value.notRedone === undefined || value.notRedone === true) &&
     isNullableString(value.retryNote) &&
     isStuck(value.stuck) &&
     typeof value.asking === 'boolean' &&

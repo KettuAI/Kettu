@@ -337,10 +337,10 @@ const ThreadItem = memo(function ThreadItem({
         'data-[sticky-open]:[content-visibility:visible]',
         'data-[elevated-open]:[content-visibility:visible]',
         spacingClass,
-        // A reply's action tooltips float outside its row, which paint containment
-        // would clip; they show only while it is pointed at or focused.
+        // The page button beside a file name at the end of a line floats past the column. The
+        // pointer does not lift containment, which would lay out the whole reply each time.
         item.type === 'reply' &&
-          'hover:[content-visibility:visible] focus-within:[content-visibility:visible]',
+          '[overflow-clip-margin:160px] focus-within:[content-visibility:visible]',
         // The growing tail would flip between skipped and rendered on every chunk,
         // recalculating its whole subtree each time. With the status last, the entry
         // before it grows the same way.
@@ -2231,8 +2231,6 @@ export const Thread = memo(function Thread({
 
   const onContentPointerLeave = useCallback(() => hoverReply(null), [])
 
-  // Read, not watched: an estimate matters only until its item first lays out.
-  const byId = useThreadsStore.getState().replicas[sessionId]?.state?.byId
   const renderedCount = items.length - shownFrom
   const canVirtualize = windowState !== null && renderedCount > windowConfig.windowThreshold
   const tailCutoff = items.length - windowConfig.pinTail
@@ -2286,7 +2284,9 @@ export const Thread = memo(function Thread({
               <WorkflowPlacesContext value={places}>
                 {items.slice(shownFrom).map((item, shownIndex) => {
                   const index = shownFrom + shownIndex
-                  const estimate = estimateOf(item, byId)
+                  // Read, not watched. Read above, every callback would keep the thread it saw.
+                  const { state } = useThreadsStore.getState().replicas[sessionId] ?? {}
+                  const estimate = estimateOf(item, state?.byId)
                   const spacingClass = index > 0 ? spacing(item, items[index - 1]!) : ''
                   const gapPlaceholder = gapOpen && index >= gapStart && index < gapEnd
                   const measured = canVirtualize ? windowState.heights.get(item.key) : undefined

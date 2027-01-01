@@ -61,7 +61,8 @@ vi.mock('./window', () => ({
   WindowStateStore: class {},
   bringForward: (window: unknown) => fake.forward.push(window),
   mainWindow: () => null,
-  pinSessionWindow: vi.fn(),
+  pinOwnWindow: vi.fn(),
+  createTabWindow: vi.fn(),
   sessionWindowOf: (sessionId: string) => fake.open.get(sessionId) ?? null,
   createSessionWindow: (sessionId: string, { quiet }: { quiet: boolean }) => {
     const window = new FakeWindow()
@@ -72,8 +73,9 @@ vi.mock('./window', () => ({
   },
 }))
 
-const { SessionWindows, newWindowBounds, parseSessionWindows, registerSessionWindowIpc } =
+const { SessionWindows, parseSessionWindows, registerSessionWindowIpc } =
   await import('./session-windows')
+const { newWindowBounds } = await import('./kept-windows')
 
 let folder: string
 let leaving: boolean
@@ -237,18 +239,24 @@ describe('the windows that each show one session', () => {
 it('opens the next window a step further, always within the screen', () => {
   const workArea = { x: 0, y: 25, width: 1440, height: 875 }
   const around = { x: 100, y: 50, width: 1280, height: 820 }
-  const first = newWindowBounds(around, workArea, 0)
-  const second = newWindowBounds(around, workArea, 1)
+  const size = { width: 920, height: 820 }
+  const first = newWindowBounds(around, workArea, 0, size)
+  const second = newWindowBounds(around, workArea, 1, size)
   expect(second.x).toBeGreaterThan(first.x)
   for (let open = 0; open < 12; open += 1) {
-    const { x, y, width, height } = newWindowBounds({ ...around, x: 1300, y: 700 }, workArea, open)
+    const { x, y, width, height } = newWindowBounds(
+      { ...around, x: 1300, y: 700 },
+      workArea,
+      open,
+      size,
+    )
     expect(x).toBeGreaterThanOrEqual(0)
     expect(y).toBeGreaterThanOrEqual(25)
     expect(x + width).toBeLessThanOrEqual(1440)
     expect(y + height).toBeLessThanOrEqual(900)
   }
   const small = { x: 10, y: 10, width: 640, height: 400 }
-  expect(newWindowBounds(small, small, 3)).toEqual(small)
+  expect(newWindowBounds(small, small, 3, size)).toEqual(small)
 })
 
 describe('what pages may ask', () => {

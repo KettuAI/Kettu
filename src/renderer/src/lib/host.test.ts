@@ -707,6 +707,11 @@ describe('project update and multi-folder host path qualification', () => {
     })
     expect(routeOf('git.repositories', repoParams)).toBe(HOST_A)
     expect(toHost('git.repositories', repoParams, 0)).toEqual({ projectPath: '/work/app' })
+    const named = { ...repoParams, repositories: [onHost(HOST_A, '/work/app/api')] }
+    expect(toHost('git.repositories', named, 0)).toEqual({
+      projectPath: '/work/app',
+      repositories: ['/work/app/api'],
+    })
     const summaries = fromHost(HOST_A, 'git.repositories', [
       {
         root: '/work/app/api',

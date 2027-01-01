@@ -28,29 +28,21 @@ function isValidPort(value: string): boolean {
   return PORT.test(value) && Number(value) <= 65535
 }
 
-function countChar(text: string, char: string): number {
-  let count = 0
-  for (let i = 0; i < text.length; i++) {
-    if (text[i] === char) count++
-  }
-  return count
-}
-
 /** Trims trailing sentence punctuation and unmatched closing brackets from a URL suffix. */
 function trimSuffix(suffix: string): string {
+  // The brackets of what is kept so far: counting them anew for every one taken off would make a
+  // long run of them freeze the page.
+  const kept: Record<string, number> = { '(': 0, ')': 0, '[': 0, ']': 0, '{': 0, '}': 0 }
+  for (const char of suffix) if (char in kept) kept[char]!++
   let end = suffix.length
-  while (end > 0) {
+  for (; end > 0; end--) {
     const last = suffix[end - 1]!
-    const kept = suffix.slice(0, end)
-    if (SENTENCE_END.test(last)) {
-      end--
-    } else if (last in OPENER && countChar(kept, OPENER[last]!) < countChar(kept, last)) {
-      end--
-    } else {
-      return kept
-    }
+    if (SENTENCE_END.test(last)) continue
+    const opener = OPENER[last]
+    if (!opener || kept[opener]! >= kept[last]!) break
+    kept[last]!--
   }
-  return ''
+  return suffix.slice(0, end)
 }
 
 /** Finds bare IPv4/localhost/IPv6 host:port web addresses in plain text. */

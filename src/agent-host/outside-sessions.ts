@@ -59,6 +59,11 @@ export interface TranscriptTail {
 
 /** `configDir`: the configuration folder the session belongs to, null for the default. */
 export interface OutsideReader {
+  /**
+   * What `holder` and `tail` of an agent's session wait for before they can look, which is where
+   * the agent keeps its files; null when they can look now.
+   */
+  waiting?(agentId: AgentId): Promise<unknown> | null
   lastRequest(
     agentId: AgentId,
     projectPath: string,
@@ -484,6 +489,8 @@ export function claudeOutside(deps: {
   ownPids?: () => ReadonlySet<number>
   /** Shared bounded cache of resolved Claude transcript file paths. */
   transcriptCache?: ClaudeTranscriptPathCache
+  /** What the environments above still wait for; null once they are given at once. */
+  waiting?: () => Promise<unknown> | null
   log(level: 'info' | 'warn' | 'error', message: string): void
 }): OutsideReader {
   const transcriptCache = deps.transcriptCache ?? createClaudeTranscriptPathCache()
@@ -581,6 +588,9 @@ export function claudeOutside(deps: {
     return file
   }
   return {
+    // Antigravity's files are found without the environment.
+    waiting: (agentId) =>
+      harnessOf(agentId) === 'antigravity' ? null : (deps.waiting?.() ?? null),
     async lastRequest(agentId, projectPath, acpSessionId, configDir) {
       if (harnessOf(agentId) !== 'claude-code') return null
       const file = await resolveClaude(projectPath, acpSessionId, configDir)

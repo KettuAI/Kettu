@@ -1968,9 +1968,9 @@ describe('storing a thread again', () => {
     db.close()
 
     const raw = new DatabaseSync(dbPath)
-    expect(raw.prepare('SELECT COUNT(*) AS n FROM blobs WHERE session_id = ?').get('s1')).toEqual({
-      n: 1,
-    })
+    expect(
+      raw.prepare('SELECT COUNT(*) AS n FROM blob_refs WHERE session_id = ?').get('s1'),
+    ).toEqual({ n: 1 })
     raw.close()
   })
 

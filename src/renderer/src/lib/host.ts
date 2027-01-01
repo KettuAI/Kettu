@@ -712,7 +712,8 @@ export function toHost(method: string, params: unknown, depth: number): unknown 
     } else if (
       ((key === 'folders' && isProjectCall(method)) ||
         (key === 'repositories' &&
-          (method === 'sessions.create' ||
+          (method === 'git.repositories' ||
+            method === 'sessions.create' ||
             method === 'tasks.start' ||
             method === 'workflows.answerSuggestion' ||
             method === 'projects.setWorktreeSettings' ||

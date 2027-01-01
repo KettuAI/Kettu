@@ -20,7 +20,6 @@ export function applyAppearance(settings: SettingsFile): void {
   const dark = theme === 'dark' || (theme === 'system' && darkQuery.matches)
   showColorMode(dark ? 'dark' : 'light', false)
   const root = document.documentElement
-  root.dataset.reduceMotion = reduceMotion
   syncReduceMotionStyles(reduceMotion)
   invalidateThemeNoMotion()
   applyUserFonts(root, fonts)

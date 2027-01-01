@@ -11,6 +11,7 @@ import {
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { zstdCompressSync } from 'node:zlib'
 import { afterEach, describe, expect, it } from 'vitest'
 import { isPending } from '@shared/artifact-comments'
 import type { ContextBreakdown } from '@shared/context'
@@ -1721,7 +1722,7 @@ describe('the thread database', () => {
     expect(db.page('s2', null)).not.toBeNull()
     db.close()
     const raw = new DatabaseSync(file)
-    expect(raw.prepare('SELECT COUNT(*) AS n FROM blobs').get()!.n).toBe(0)
+    expect(raw.prepare('SELECT COUNT(*) AS n FROM blob_refs').get()!.n).toBe(0)
     expect(raw.prepare("SELECT COUNT(*) AS n FROM entries WHERE session_id = 's1'").get()!.n).toBe(
       0,
     )
@@ -3453,6 +3454,101 @@ describe("the thread database's token counts", () => {
     db.close()
   })
 
+  it.each(['default', 'legacy'] as const)(
+    'clears costs after a provider notice in %s storage (#13097)',
+    async (format) => {
+      const file = tempFile()
+      const writer = open(file, format === 'legacy' ? LEGACY : undefined)
+      const cost = { amount: 8, currency: 'USD' }
+      const usage = { used: 42, size: 200_000, tokens: null, cost }
+      const notice = { kind: 'notice', severity: 'info', title: 'Switch' } as const
+      writer.write('switched', {
+        head,
+        session: { ...EMPTY_SESSION, usage },
+        entries: [
+          { pos: 0, entry: user('u') },
+          { pos: 1, entry: { ...notice, id: 'n', runsOn: { providerId: 'managed' } } },
+          { pos: 2, entry: { ...notice, id: 'later' } },
+        ],
+      })
+      writer.close()
+      const db = open(file)
+      try {
+        expect(db.head('switched')?.session.usage).toEqual({ ...usage, cost: null })
+        expect(db.usages(['switched']).switched?.cost).toBeNull()
+        expect(db.head('switched')).not.toHaveProperty('costCleared')
+        expect(db.page('switched', null)?.head).toEqual(head)
+        expect(db.load('switched')?.head).toEqual(head)
+        for (const result of [db.windowEncoded('switched', true), db.loadEncoded('switched')]) {
+          expect(result).toMatchObject({ kind: 'parsed', thread: { costCleared: true } })
+          if (result?.kind === 'parsed') expect(result.thread.head).toEqual(head)
+        }
+        db.write('switched', {
+          head,
+          entries: [
+            { pos: 3, entry: user('long', false) },
+            { pos: 4, entry: { ...notice, id: 'extra', title: 'x'.repeat(32_000) } },
+          ],
+        })
+        for (const result of [db.windowEncoded('switched', true), db.loadEncoded('switched')]) {
+          if (result?.kind !== 'raw') throw new Error('Expected a chunked load')
+          expect(result.payload.head).toEqual(head)
+          const thread = await decodeThreadLoad(result.payload, () => {})
+          expect(thread?.costCleared).toBe(true)
+          expect(thread?.head).toEqual(head)
+          expect(thread?.session).not.toHaveProperty('costCleared')
+        }
+      } finally {
+        db.close()
+      }
+    },
+  )
+
+  it('finds zstd provider notices past corrupt or unrelated rows (#13097)', () => {
+    const file = tempFile()
+    const db = open(file)
+    const notice = { kind: 'notice', severity: 'info', title: 'Info' } as const
+    const cost = { amount: 1, currency: 'USD' }
+    const usage = { used: 10, size: 200_000, tokens: null, cost }
+    db.write('bad-notices', {
+      head,
+      session: { ...EMPTY_SESSION, usage },
+      entries: ['switch', 'bad', 'empty', 'broken', 'compressed'].map((id, pos) => ({
+        pos,
+        entry: { ...notice, id },
+      })),
+    })
+    const raw = new DatabaseSync(file)
+    try {
+      const update = raw.prepare('UPDATE entries SET json = ?, json_zstd = ? WHERE entry_id = ?')
+      update.run('{"runsOn":', null, 'bad')
+      update.run('', null, 'empty')
+      update.run('', Buffer.from('not zstd'), 'broken')
+      const compressed = zstdCompressSync(JSON.stringify({ ...notice, id: 'compressed' }))
+      update.run('{"runsOn":{"providerId":"ignored"}}', compressed, 'compressed')
+      expect(db.head('bad-notices')?.session.usage?.cost).toEqual(cost)
+      expect(logs).toEqual([])
+      update.run(
+        '{"kind":"notice","runsOn":{"providerId":"managed"},"severity":"future"}',
+        null,
+        'switch',
+      )
+      expect(db.head('bad-notices')?.session.usage?.cost).toBeNull()
+      expect(logs).toEqual([])
+      const switched = { ...notice, id: 'switch', runsOn: { providerId: null } }
+      update.run('', zstdCompressSync(JSON.stringify(switched)), 'switch')
+      const restored = db.head('bad-notices')!
+      expect(restored.session.usage?.cost).toBeNull()
+      expect(restored.session).not.toHaveProperty('costCleared')
+      expect(db.usages(['bad-notices'])['bad-notices']?.cost).toBeNull()
+      update.run(JSON.stringify(switched), null, 'switch')
+      expect(db.head('bad-notices')?.session.usage?.cost).toBeNull()
+    } finally {
+      raw.close()
+      db.close()
+    }
+  })
+
   it('在 session.usage.cost 缺失时按有效时间线各轮 turn_end.usage.costUsd 兜底估算，并妥善处理实报优先与无定价边界', () => {
     const db = open()
     const makeTurnEnd = (id: string, costUsd: number | null, partialCost?: true): ThreadEntry => ({
@@ -3504,6 +3600,78 @@ describe("the thread database's token counts", () => {
         { pos: 1, entry: makeTurnEnd('e0', 1.5) },
       ],
     })
+
+    // Legacy threads can retain a previous agent's reported total after a takeover (#13097).
+    db.write('s-switched', {
+      head: { agentId: 'codex', acpSessionId: 'acp-2' },
+      session: {
+        ...tokensOnly,
+        usage: { ...tokensOnly.usage!, cost: { amount: 0.88, currency: 'USD' } },
+      },
+      entries: [
+        { pos: 0, entry: user('u0') },
+        { pos: 1, entry: makeTurnEnd('e0', 0.5) },
+        {
+          pos: 2,
+          entry: {
+            kind: 'takeover',
+            id: 'switch',
+            agentId: 'codex',
+            turns: 1,
+            omitted: 0,
+            carried: '',
+            after: null,
+          },
+        },
+        { pos: 3, entry: user('u1') },
+        { pos: 4, entry: makeTurnEnd('e1', 0.25) },
+      ],
+    })
+    expect(db.page('s-switched', null)?.session.usage?.cost).toBeNull()
+    expect(db.page('s-switched', null)?.session).not.toHaveProperty('costCleared')
+    expect(db.load('s-switched')).toMatchObject({ costCleared: true })
+    expect(db.load('s-switched')?.head).not.toHaveProperty('costCleared')
+    expect(db.load('s-switched')?.session).not.toHaveProperty('costCleared')
+    expect(db.usages(['s-switched'])['s-switched']?.cost).toEqual({
+      amount: 0.75,
+      currency: 'USD',
+      source: 'estimated',
+    })
+
+    for (const agentId of ['claude-code', 'claude-code~2', 'opencode', 'codex'] as const) {
+      const notice: ThreadEntry = {
+        kind: 'notice',
+        id: 'switch',
+        severity: 'info',
+        title: 'Provider switched',
+        runsOn:
+          agentId === 'codex'
+            ? undefined
+            : { providerId: agentId === 'claude-code' ? null : 'managed' },
+      }
+      db.write(agentId, {
+        head: { ...head, agentId },
+        session: {
+          ...tokensOnly,
+          usage: { ...tokensOnly.usage!, cost: { amount: 8, currency: 'USD' } },
+        },
+        entries: [
+          { pos: 0, entry: user('u0') },
+          { pos: 1, entry: makeTurnEnd('e0', 0.5) },
+          { pos: 2, entry: notice },
+          { pos: 3, entry: user('u1') },
+          { pos: 4, entry: makeTurnEnd('e1', 0.25) },
+        ],
+      })
+      expect(db.usages([agentId])[agentId]?.cost).toEqual(
+        agentId === 'codex'
+          ? { amount: 8, currency: 'USD', source: 'reported' }
+          : { amount: 0.75, currency: 'USD', source: 'estimated' },
+      )
+      expect(db.page(agentId, null)?.session.usage?.cost?.amount ?? null).toBe(
+        agentId === 'codex' ? 8 : null,
+      )
+    }
 
     // 2. 缺失协议 cost 时累加多轮估算费用（同时忽略无 usage 的空取消轮次）
     db.write('s-estimated', {
@@ -4633,6 +4801,14 @@ describe('entries_by_kind query plans', () => {
     ] as const
 
     const assertPlans = (conn: ThreadDb, label: string) => {
+      const costs = conn.explainQueryPlan('hasTakeover')
+      expect(costs.join(' '), label).toContain(
+        'SEARCH entries USING COVERING INDEX entries_by_kind (session_id=? AND kind=?)',
+      )
+      expect(conn.explainQueryPlan('providerNotices').join(' '), label).toContain(
+        'SEARCH entries USING INDEX entries_by_kind (session_id=? AND kind=?)',
+      )
+      expect(costs.join(' '), label).not.toMatch(/SCAN entries|USING PRIMARY KEY/)
       for (const name of indexedStatements) {
         const plan = conn.explainQueryPlan(name)
         expect(plan.length, `${label}:${name} plan`).toBeGreaterThan(0)

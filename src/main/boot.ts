@@ -3,7 +3,13 @@
 
 import { createRequire } from 'node:module'
 import { app } from 'electron'
-import { compileCacheFor, removeOldCompileCaches, startCompileCache } from './compile-cache'
+import {
+  compileCacheFor,
+  keepsCompileCache,
+  packagedCompileCache,
+  removeOldCompileCaches,
+  startCompileCache,
+} from './compile-cache'
 import { stayRunningWithoutMemory } from './process-control'
 
 const CLEANUP_DELAY_MS = 60_000
@@ -12,11 +18,11 @@ stayRunningWithoutMemory()
 
 if (app.isPackaged) {
   const userData = app.getPath('userData')
-  startCompileCache(compileCacheFor(userData, app.getVersion()))
-  setTimeout(
-    () => void removeOldCompileCaches(userData, app.getVersion()),
-    CLEANUP_DELAY_MS,
-  ).unref()
+  const packaged = packagedCompileCache(process.resourcesPath)
+  const version = packaged === null && keepsCompileCache() ? app.getVersion() : null
+  const cache = packaged ?? (version === null ? null : compileCacheFor(userData, version))
+  if (cache !== null) startCompileCache(cache)
+  setTimeout(() => void removeOldCompileCaches(userData, version), CLEANUP_DELAY_MS).unref()
 }
 
 createRequire(__filename)('./app.js')

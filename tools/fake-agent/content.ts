@@ -550,13 +550,19 @@ export function dayKey(ts: number) {
 }
 `
 
-// The web images scenario's reply. Nothing is asked for them until a click.
+// The web images scenario's reply. Its pictures load by themselves, except the two whose address
+// carries something, and the preview of its last link waits as well. The key is made up.
 const PICTURES = 'https://raw.githubusercontent.com/KettuAI/Kettu/main/assets'
+const CHART = encodeURIComponent(
+  "{type:'bar',data:{labels:['Q1','Q2','Q3','Q4'],datasets:[{label:'Users',data:[50,60,70,180]}]}}",
+)
+const MADE_UP_KEY = ['ghp', 'aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5'].join('_')
 export const WEB_IMAGES_REPLY = `两张截图的对比：
 
 | 浅色 | 深色 |
 | --- | --- |
 | ![浅色工作台](${PICTURES}/workbench-light.webp) | ![深色工作台](${PICTURES}/workbench-dark.webp) |
+| ![上个月的截图](${PICTURES}/not-there-either.png) | ![各季度用户数](https://quickchart.io/chart?c=${CHART}) |
 
 单独一张，下面还有一句话：
 ![Marketplace 首页，说明文字很长时只显示一行，后面的省略掉](${PICTURES}/marketplace-light.webp)
@@ -575,6 +581,14 @@ export const WEB_IMAGES_REPLY = `两张截图的对比：
 ![存储桶里的图片](https://s3.amazonaws.com/kettu-example-bucket/report.png)
 
 最近一次构建 ![构建状态](https://img.shields.io/badge/build-passing-green) 已通过，可以发布。
+
+地址里带着内容的，先不显示：
+
+![各季度用户数](https://quickchart.io/chart?c=${CHART})
+
+![统计图](https://example.com/pixel.png?token=${MADE_UP_KEY})
+
+链接也一样，普通的 https://github.com/KettuAI/Kettu/releases 直接有预览，这一条先问：https://example.com/report?token=${MADE_UP_KEY}
 `
 
 // The media scenario's reply: pictures, a video and a file that cannot play, which it expects in

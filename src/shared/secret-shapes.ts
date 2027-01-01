@@ -1,5 +1,5 @@
-// Text that looks like a credential, which memory refuses: every agent is handed memory and it is
-// kept in plain files.
+// Text that looks like a credential. Memory refuses it, since every agent is handed memory and it is
+// kept in plain files, and the address of a picture or a link that holds one is not asked for.
 
 interface SecretShape {
   name: string
