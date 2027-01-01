@@ -17,6 +17,7 @@ import {
   wantedStartOptions,
 } from './agent-options'
 import { lostValues } from './config-notice'
+import { offered } from './started-options'
 import { tempFolder } from './testing/temp'
 
 const MODE_OPTION: ConfigOption = {
@@ -54,6 +55,29 @@ const AGY_EFFORT_OPTION: ConfigOption = {
     { value: 'high', name: 'High' },
   ],
 }
+
+it('repairs miscategorized effort in Qoder caches', () => {
+  const agentId = 'qoder'
+  const config = [
+    { ...AGY_MODEL_OPTION, value: 'dfmodel', choices: [{ value: 'dfmodel', name: 'DF' }] },
+    { ...AGY_EFFORT_OPTION, id: 'reasoning_effort', category: 'model' as const },
+  ]
+  const model = String(config[0]!.value)
+  const entry = { agentId, config, levels: {}, noLevels: [model], remembered: {}, observedAt: 1 }
+  const parsed = parseAgentOptionsFile({ agents: { [agentId]: entry, grok: { ...entry } } })
+  if (typeof parsed === 'string') throw new Error(parsed)
+  const cached = parsed.agents[agentId]!
+  const values = { model, reasoning_effort: 'high' }
+  expect(preValidateStartValues(agentId, 'Qoder CLI', values, cached)).toBeNull()
+  expect(cached.config).toEqual([config[0], { ...config[1], category: 'thought_level' }])
+  expect(cached.noLevels).toBeUndefined()
+  expect(offered(cached).models?.[0]?.efforts).toEqual(['medium', 'high'])
+  expect(mergeStartValues(cached.config, values)).toEqual(values)
+  expect(preValidateStartValues(agentId, 'Qoder CLI', { model: 'high' }, cached)).toContain(
+    'has no model high',
+  )
+  expect(parsed.agents.grok?.config).toEqual(config)
+})
 
 describe('AgentOptionsStore degraded Antigravity config guard (#6524)', () => {
   it('preserves cached Antigravity models, pins, recents, and remembered choices when started receives degraded configs', async () => {

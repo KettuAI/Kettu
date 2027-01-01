@@ -381,6 +381,7 @@ import {
 import { runWithCursorWorkspaceTrust } from './cursor-trust'
 import { resolveCrowMcpSessionError, type AcpStderrTracker } from './crow-mcp'
 import { nameDevinModels } from './devin-models'
+import { normalizeQoderConfig } from './qoder-config'
 import {
   SESSION_MODELS_META,
   mergeHermesModelConfig,
@@ -2216,6 +2217,7 @@ export class AcpConnection implements AgentConnection {
       }
       if (
         (this.cursor ||
+          this.hooks.agentId === 'qoder' ||
           this.devin ||
           this.agy ||
           this.hermes ||
@@ -3038,7 +3040,7 @@ export class AcpConnection implements AgentConnection {
     modes: Parameters<typeof mapConfig>[1],
     meta?: Record<string, unknown> | null,
   ): ConfigOption[] {
-    const mapped = mapConfig(options, modes)
+    const mapped = normalizeQoderConfig(mapConfig(options, modes), this.hooks.agentId)
     applySessionModelsMeta(mapped, meta)
     if (this.cursor) return normalizeCursorConfig(mapped, this.cursorBooleanSelects)
     if (this.agy) return sanitizeAgyModelChoices(mapped)
