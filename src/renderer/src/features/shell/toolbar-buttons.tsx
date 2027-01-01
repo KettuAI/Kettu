@@ -441,7 +441,8 @@ const NO_ENTRIES: readonly PluginEntry[] = []
 
 /**
  * Overflow menu button rendered at the start of the right toolbar group whenever one or more
- * optional buttons do not fit on one row. Carries Activity's status dot while Activity is folded.
+ * optional buttons do not fit on one row. While Activity is folded, carries its status dot only for
+ * what waits for the user; the menu's own row shows the rest.
  */
 export function ToolbarMoreButton({ folded }: { folded: readonly ToolbarItem[] }) {
   if (folded.length === 0) return null
@@ -465,6 +466,8 @@ function ToolbarMoreButtonMenu({ folded }: { folded: readonly ToolbarItem[] }) {
 
   const activityFolded = folded.includes('activity')
   const activityTone = activityFolded ? activityButtonTone(counts) : null
+  const buttonTone =
+    activityTone === 'waiting' || activityTone === 'interrupted' ? activityTone : null
   const activitySummary = activityFolded ? activitySummaryText(ts, counts) : null
   const label = t('toolbar.more')
   const draw = useWindowAction()
@@ -483,7 +486,7 @@ function ToolbarMoreButtonMenu({ folded }: { folded: readonly ToolbarItem[] }) {
                     aria-label={label}
                     className={TITLE_BUTTON}
                   />,
-                  { id: 'more', place: 'right', label, mark: actionMark(activityTone) },
+                  { id: 'more', place: 'right', label, mark: actionMark(buttonTone) },
                   (size = 16) => <Icon icon={MoreHorizontalIcon} size={size} />,
                 ).button
               }
@@ -491,13 +494,13 @@ function ToolbarMoreButtonMenu({ folded }: { folded: readonly ToolbarItem[] }) {
           }
         >
           <Icon icon={MoreHorizontalIcon} size={16} />
-          {activityTone && (
+          {buttonTone && (
             <span
               aria-hidden
-              data-activity-dot={activityTone}
+              data-activity-dot={buttonTone}
               className={cn(
                 'pointer-events-none absolute top-1.25 right-1.25 size-1.5 rounded-full shadow-[0_0_0_1.5px_var(--bg-sidebar)]',
-                activityDotToneClass(activityTone),
+                activityDotToneClass(buttonTone),
               )}
             />
           )}

@@ -3,7 +3,7 @@ import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
-import { ToolbarItemButton } from '@renderer/features/shell/toolbar-buttons'
+import { ToolbarItemButton, ToolbarMoreButton } from '@renderer/features/shell/toolbar-buttons'
 import {
   activityButtonTone,
   activitySummaryText,
@@ -194,6 +194,23 @@ describe('Activity Completed header decoupling and toolbar unread sync (#12893)'
     expect(childCounts.unreadCompletedChildOnly).toBe(true)
     expect(activityButtonTone(childCounts)).toBe('completed')
     expect(activitySummaryText(t, childCounts)).toContain('2 unread (sub-sessions)')
+  })
+
+  it('marks the toolbar overflow button only for what waits for the user', async () => {
+    setSessions(
+      makeSummary('busy', { status: 'running', lastTurn: null }),
+      makeSummary('done', { attention: 'unread' }),
+    )
+    const { container } = await mountView(<ToolbarMoreButton folded={['activity']} />)
+    const dot = () => container.querySelector('[data-activity-dot]')
+    expect(dot()).toBeNull()
+    fireEvent.click(container.querySelector('[data-toolbar-more]')!)
+    await settle()
+    expect(screen.getByRole('menuitem', { name: /1 running.*1 unread/ })).toBeTruthy()
+
+    act(() => setSessions(makeSummary('asks', { status: 'running', attention: 'permission' })))
+    await settle()
+    expect(dot()?.getAttribute('data-activity-dot')).toBe('waiting')
   })
 })
 
