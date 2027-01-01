@@ -46,7 +46,7 @@ export interface PermissionRequest {
   /** The card shows all of `questions` at once, instead of one at a time. */
   questionsTogether?: true
   /**
-   * The user's own rules want this request asked, so no saved allow answers it and the card
+   * Only the user may answer this: no mode, scope or Bot does, no saved allow either, and the card
    * offers none.
    */
   mustAsk?: true
