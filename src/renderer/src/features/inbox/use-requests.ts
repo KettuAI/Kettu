@@ -17,7 +17,7 @@ import { useSessionsStore, waitingSessionSummaries } from '@renderer/stores/sess
 import { openTaskOn } from '@renderer/stores/task-absence'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { openSession } from '@renderer/stores/view'
+import { openSession, useViewStore } from '@renderer/stores/view'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import {
   entryToInboxItem,
@@ -450,6 +450,29 @@ export function resetInboxRequestsStore(): void {
   lastObserved.clear()
   mountSeq = 0
   useInboxRequestsStore.setState({ bySession: {}, versions: {}, answeredOptimistic: {} })
+}
+
+/** Folder questions show up in Waiting without counting as blocking requests. */
+export function openInboxSession(sessionId: string, projectPath: string): void {
+  openSession(sessionId, projectPath)
+  const { main } = useViewStore.getState()
+  if (main.kind !== 'session' || main.sessionId !== sessionId) return
+  if (useSessionsStore.getState().byId[sessionId]?.folderAsk !== 'here') return
+
+  // The card can be outside the loaded pages. Ask the host which one still waits.
+  void host('sessions.requests', { sessionId })
+    .then(({ entries }) => {
+      if (useViewStore.getState().main !== main) return
+      if (useSessionsStore.getState().byId[sessionId]?.folderAsk !== 'here') return
+      const card = entries.find((entry) => entry.kind === 'project_mcp' && isEntryWaiting(entry))
+      if (!card) return
+      const live = useThreadsStore.getState().replicas[sessionId]?.state?.byId[card.id]
+      if (live && !isEntryWaiting(live)) return
+      revealMessage({ sessionId, entryId: card.id, pos: null })
+    })
+    .catch(() => {
+      // Leave the session open if its host is unavailable.
+    })
 }
 
 /** Opens the session or task behind a blocking request and scrolls to its entry. */

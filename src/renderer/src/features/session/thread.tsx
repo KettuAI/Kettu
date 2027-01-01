@@ -493,7 +493,11 @@ function useShownFrom(
     }
     return items.length
   }, [from, order, items, defaultStart])
-  const showFrom = useCallback((index: number) => setFrom(entryFrom(items, index)), [items])
+  // A near-start frame from before a jump must not hide the new target.
+  const showFrom = useCallback(
+    (index: number) => setFrom((prev) => (prev === from ? entryFrom(items, index) : prev)),
+    [items, from],
+  )
   return { shownFrom, showFrom }
 }
 
@@ -1269,6 +1273,7 @@ export const Thread = memo(function Thread({
       setWindowState(null)
       return
     }
+    entrance.current?.cancel() // Let scroll anchoring hold the target as older rows mount.
     revealing.current = null
     waiting.resolve(itemKey)
   }, [
