@@ -350,6 +350,7 @@ async function createSwitchToolHarness(options?: {
     promptCalls,
     setConfigCalls,
     emitReply,
+    targets,
   }
 }
 
@@ -372,6 +373,50 @@ async function waitForStatus(
 }
 
 describe('SessionManager.switchAgentFromTool + switch_session_agent integration (#7573)', () => {
+  it.each(['given', 'agent', 'user'] as const)(
+    'preserves %s titles across handover (#14711)',
+    async (kind) => {
+      const h = await createSwitchToolHarness()
+      const parent = await h.sessions.create({
+        agentId: 'claude-code',
+        projectPath: h.repoDir,
+      })
+      const caller = { sessionId: parent.id, project: h.repoDir }
+      const started = await h.tools.call(caller, 'start_session', {
+        prompt: 'Investigate',
+        title: kind === 'agent' ? undefined : 'Worker',
+        agent: 'claude-code',
+      })
+      expect(started.isError).toBeUndefined()
+      const id = started.structuredContent!.id as string
+      await waitForStatus(h.sessions, id, 'ready')
+      const output = (title: string) => ({
+        patches: [{ op: 'session.update' as const, changes: { title } }],
+        effects: [{ kind: 'title' as const, title }],
+      })
+      const target = () => h.targets.get(h.sessions['live'].get(id)!.record.acpSessionId)!
+      if (kind === 'agent') target().apply(output('Worker'))
+      if (kind === 'user') h.sessions.rename(id, 'User title')
+      const expected = kind === 'user' ? 'User title' : 'Worker'
+      expect(h.sessions.sessionInfo(id)?.title).toBe(expected)
+      const switched = await h.tools.call(caller, 'switch_session_agent', {
+        id,
+        agent: 'codex',
+        text: 'Continue',
+      })
+      expect(switched.isError).toBeUndefined()
+      await waitForStatus(h.sessions, id, 'ready')
+      target().apply(output('Automatic title'))
+      expect(h.sessions.sessionInfo(id)?.title).toBe(expected)
+      const renamed = await h.tools.call(caller, 'rename_session', { id, title: 'Renamed' })
+      expect(renamed.isError).toBeUndefined()
+      expect(h.sessions.sessionInfo(id)?.title).toBe(kind === 'user' ? expected : 'Renamed')
+      expect(h.sessions['live'].get(id)!.record.customTitle).toBe(
+        kind === 'user' ? expected : undefined,
+      )
+    },
+  )
+
   it.each(['notice', 'takeover'] as const)(
     'persists a cleared legacy cost on reopen after %s (#13097)',
     async (kind) => {

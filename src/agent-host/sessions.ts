@@ -18068,9 +18068,9 @@ export class SessionManager {
         ...(Object.keys(fallbackValues).length > 0 ? { fallbackValues } : {}),
         ...(maxRank !== undefined ? { maxRank } : {}),
       }
-      // As a fork does: a title of its own, so one the new agent gives its session does not replace it.
+      // Keep the title over the new agent's automatic title without marking it as user-set.
       const title = record.customTitle ?? live.thread.session.title
-      if (title !== null && record.customTitle === undefined) record.customTitle = title
+      if (title !== null && record.customTitle === undefined) record.titleSource = 'given'
       delete record.cache
       delete record.model
       delete record.effort
