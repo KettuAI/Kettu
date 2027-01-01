@@ -13,6 +13,7 @@ import type { EnvironmentService } from '../shell-env'
 import type { EncodingChoice } from '../text-encoding/decode'
 import type { WorktreeManager } from '../worktrees/manager'
 import type { GitServiceApi } from './api'
+import type { RepositoryTarget } from './repositories'
 import type { GitRetains } from './retains'
 import type { FileWriteLock } from './revert-change'
 
@@ -81,15 +82,21 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
       }
       return gitCall((g) => g.status(canonical))
     },
-    'git.repositories': ({ projectPath }) =>
+    'git.repositories': ({ projectPath, repositories: named }) =>
       gitProjectCall(projectPath, async (g, canonical) => {
         await env.ready()
+        const read = (targets: readonly RepositoryTarget[]) =>
+          g.repositories(
+            targets.filter(
+              ({ root }) => !named || named.some((path) => samePath(path, root, platform)),
+            ),
+          )
         const taskFolder = sessions.worktreeByFolder(canonical)
         if (taskFolder?.worktree.repositories) {
           const owner =
             projects.find(taskFolder.record.projectOwner ?? taskFolder.record.projectPath) ?? null
           const projectRepos = owner ? await projects.repositoriesOf(owner) : []
-          return g.repositories(
+          return read(
             taskFolder.worktree.repositories.map((entry) => {
               const matched = projectRepos.find((r) => samePath(r.path, entry.repo, platform))
               return {
@@ -103,14 +110,14 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
         const record = projects.find(canonical) ?? (await projects.matchRepository(canonical))
         if (record) {
           const repositories = await projects.repositoriesOf(record)
-          return g.repositories(
+          return read(
             repositories
               .filter((repository) => repository.git && repository.missing !== true)
               .map(({ path, name, source }) => ({ root: path, name, source })),
           )
         }
         if (!(await isInRepository(canonical, platform))) return []
-        return g.repositories([
+        return read([
           {
             root: canonical,
             name: folderName(canonical, platform),

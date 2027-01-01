@@ -1,6 +1,6 @@
 import type { ChildProcess } from 'node:child_process'
-import { describe, expect, it } from 'vitest'
-import { CHILD_ENV, createExec } from './exec'
+import { describe, expect, it, vi } from 'vitest'
+import { CHILD_ENV, createExec, type ExecLane } from './exec'
 
 describe('CHILD_ENV', () => {
   it('uses GLAB_NO_PROMPT instead of deprecated NO_PROMPT', () => {
@@ -46,5 +46,37 @@ describe('createExec glab env handling', () => {
     expect(seen[0]?.env?.GLAB_NO_PROMPT).toBe('0')
     expect(seen[0]?.env?.NO_PROMPT).toBe('1')
     expect(seen[1]?.env?.NO_PROMPT).toBe('1')
+  })
+})
+
+describe('createExec queue', () => {
+  it('starts background commands last, unless their lane is raised while they wait', async () => {
+    const started: string[] = []
+    const finish: (() => void)[] = []
+    const { exec } = createExec(() => ({}), {
+      platform: 'linux',
+      maxConcurrency: 1,
+      runFile: (_command, args, _opts, cb) => {
+        started.push(args.at(-1)!)
+        finish.push(() => cb(null, '', ''))
+        return {} as ChildProcess
+      },
+    })
+    const run = (name: string, lane?: ExecLane) =>
+      exec('git', [name], { timeoutMs: 1000, ...(lane && { lane }) })
+    const background: ExecLane = { priority: 'low' }
+    const raised: ExecLane = { priority: 'low' }
+    const all = [run('first'), run('background', background), run('raised', raised), run('next')]
+    await vi.waitFor(() => expect(started).toEqual(['first']))
+    expect(raised.begun).toBeUndefined()
+
+    raised.priority = 'normal'
+    for (let done = 0; done < all.length; done++) {
+      await vi.waitFor(() => expect(finish.length).toBe(done + 1))
+      finish[done]!()
+    }
+    await Promise.all(all)
+    expect(started).toEqual(['first', 'raised', 'next', 'background'])
+    expect([raised.begun, background.begun]).toEqual([true, true])
   })
 })

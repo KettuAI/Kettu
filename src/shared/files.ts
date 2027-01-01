@@ -1881,6 +1881,7 @@ export interface GitStatusWorkingTreeSnapshot {
     readonly untracked: number
     readonly untrackedExact?: boolean
     readonly conflicted: number
+    readonly changed?: number
     readonly insertions: number
     readonly deletions: number
   }
@@ -1940,4 +1941,15 @@ export function shouldRefreshFilesForGitStatus(
     return true
   }
   return false
+}
+
+/** Whether the two say the same but for how many lines were added and removed. */
+export function onlyLineCountsChanged(
+  previous: GitStatusWorkingTreeSnapshot | undefined,
+  next: GitStatusWorkingTreeSnapshot,
+): boolean {
+  if (!previous || previous.changes.changed !== next.changes.changed) return false
+  const { insertions, deletions } = previous.changes
+  const changes = { ...next.changes, insertions, deletions }
+  return !shouldRefreshFilesForGitStatus(previous, { ...next, changes })
 }

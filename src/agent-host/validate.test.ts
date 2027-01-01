@@ -2239,7 +2239,12 @@ describe('createValidators', () => {
       projectPath: '/p',
       known: 'ab',
     })
+    expect(posix['files.list']({ projectPath: '/p', background: true })).toEqual({
+      projectPath: '/p',
+      background: true,
+    })
     rejects(() => posix['files.list']({ projectPath: '/p', known: 1 }))
+    rejects(() => posix['files.list']({ projectPath: '/p', background: 'yes' }))
     rejects(() => posix['files.list']({ projectPath: 'p' }))
 
     const listFolder = posix['files.listFolder']
@@ -3714,6 +3719,12 @@ describe('computer use requests', () => {
     expect(posix['git.repositories']({ projectPath: '/p', extra: 1 })).toEqual({
       projectPath: '/p',
     })
+    expect(
+      posix['git.repositories']({ projectPath: '/p', repositories: ['/p/a', '/b', '/b'] }),
+    ).toEqual({ projectPath: '/p', repositories: ['/p/a', '/b'] })
+    for (const repositories of [[], ['a'], [1], '/p/a', Array(129).fill('/p/a')]) {
+      rejects(() => posix['git.repositories']({ projectPath: '/p', repositories }))
+    }
     rejects(() => posix['git.repositories']({ projectPath: 'relative' }))
     rejects(() => posix['git.repositories']({}))
     rejects(() => windows['git.repositories']({ projectPath: '/posix' }))
