@@ -6,6 +6,7 @@
 // - Strict Fail-Closed: when P2P fails, `HostClient` NEVER falls back to any official relay and
 //   surfaces structured `restricted` + `p2pReason` diagnostics.
 
+import dgram from 'node:dgram'
 import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -43,6 +44,7 @@ import {
 } from '@shared/remote/relay'
 import { RelayHost } from '@shared/remote/relay-host'
 import type { RankedRegion } from '@shared/remote/relay-regions'
+import { STUN_BINDING_REQUEST, STUN_BINDING_RESPONSE, STUN_MAGIC_COOKIE } from '@shared/remote/stun'
 import type { Transport } from '@shared/remote/transport'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
 import type { RemoteDesktopLanePortMessage } from '../main/remote-desktop/host-service'
@@ -55,6 +57,7 @@ import { HostStore } from './hosts'
 import { PairingCodes } from './pairing'
 import { loadPeers } from './peers'
 import { RemoteServer, type AcceptVia } from './server'
+import { probeStunServers, StunPool } from './stun-probe'
 import { memoryPorts } from './testing/memory'
 
 const MAIN = 'https://relay.kettu.sh'
@@ -91,7 +94,12 @@ async function localPeerSystem(): Promise<PeerSystem & { peers: RtcPeerConnectio
   }
 }
 
-async function setupOfficialRelayP2pEnv(options: { hostP2p: boolean; clientP2p: boolean }) {
+async function setupOfficialRelayP2pEnv(options: {
+  hostP2p: boolean
+  clientP2p: boolean
+  clientP2pGate?: () => boolean
+  compareAfterMs?: number
+}) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-p2p-rd-'))
   const hostDir = path.join(dir, 'host')
   const clientDir = path.join(dir, 'client')
@@ -125,6 +133,18 @@ async function setupOfficialRelayP2pEnv(options: { hostP2p: boolean; clientP2p: 
 
   const router = new DataLaneRouter()
   const acceptedViaList: Array<'direct' | 'p2p' | 'relay'> = []
+  const fileTransferViaList: AcceptVia[] = []
+  router.registerCore('file-transfer', (ctx) => {
+    fileTransferViaList.push(ctx.acceptVia ?? 'direct')
+    const stream = ctx.accept()
+    stream.onData((chunk) => {
+      stream.consume(chunk.byteLength)
+      void stream.write(chunk).catch(() => {})
+    })
+    stream.onEnd(() => {
+      void stream.end().catch(() => {})
+    })
+  })
   const sampleFrame = encodeRemoteDesktopVideoFrame({
     kind: 'key',
     displayIndex: 0,
@@ -172,7 +192,16 @@ async function setupOfficialRelayP2pEnv(options: { hostP2p: boolean; clientP2p: 
     uploads: path.join(hostDir, 'uploads'),
     openAgentPort: async () => {
       const [remoteEnd, agentEnd] = memoryPorts()
-      agentEnd.onMessage(() => {})
+      agentEnd.onMessage((raw) => {
+        const msg = raw as { type?: string; id?: number; method?: string }
+        if (msg?.type === 'request' && typeof msg.id === 'number') {
+          agentEnd.send({
+            type: 'response',
+            id: msg.id,
+            result: { ok: true, method: msg.method },
+          })
+        }
+      })
       return remoteEnd
     },
     dataLaneRouter: router,
@@ -249,8 +278,9 @@ async function setupOfficialRelayP2pEnv(options: { hostP2p: boolean; clientP2p: 
       openSocket: relays.openSocket,
       regions,
     },
-    peers: () => clientPeers,
+    peers: () => ((options.clientP2pGate?.() ?? true) ? clientPeers : null),
     punched: (opened, reason) => punchEvents.push({ opened, ...(reason ? { reason } : {}) }),
+    ...(options.compareAfterMs !== undefined ? { compareAfterMs: options.compareAfterMs } : {}),
     connect: async () => {
       throw new Error('ECONNREFUSED')
     },
@@ -277,10 +307,14 @@ async function setupOfficialRelayP2pEnv(options: { hostP2p: boolean; clientP2p: 
 
   return {
     relays,
+    server,
     client,
     knownHost,
     acceptedViaList,
+    fileTransferViaList,
     punchEvents,
+    hostPeers,
+    clientPeers,
   }
 }
 
@@ -425,5 +459,314 @@ describe('Real WebRTC P2P DataChannel integration (node-datachannel)', () => {
     })
     expect(env.relays.relay(MAIN).sockets.length).toBe(mainSocketsBefore)
     expect(env.relays.relay(REGIONAL).sockets.length).toBe(regionalSocketsBefore)
+
+    // Non-Remote-Desktop Data Lanes (e.g. file-transfer) gracefully fall back to the relay!
+    const fallbackTransfer = await env.client.openDataStreamWithLane(env.knownHost.id, {
+      kind: 'core',
+      service: 'file-transfer',
+    })
+    expect(fallbackTransfer.lane.via).toMatchObject({ relay: REGIONAL })
+    await fallbackTransfer.stream.cancel()
   }, 15_000)
+
+  it('automatically upgrades Control Lane off relay to P2P with warm relay Standby and reuses the single PC for file-transfer Data Lane', async () => {
+    const env = await setupOfficialRelayP2pEnv({
+      hostP2p: true,
+      clientP2p: true,
+      compareAfterMs: 60,
+    })
+
+    // Background Control Lane upgrade migrates off official relay onto WebRTC P2P (`kettu`) while
+    // keeping the regional relay warm as Standby!
+    await vi.waitFor(
+      () => {
+        const info = env.client.hostRouteInfo(env.knownHost.id)
+        expect(info.online).toBe(true)
+        expect(info.routeKind).toBe('p2p')
+        expect(info.onOfficialRelay).toBe(false)
+      },
+      { timeout: 10_000 },
+    )
+
+    const status = env.client.list().find((h) => h.id === env.knownHost.id)!
+    expect(status.connection).toMatchObject({
+      state: 'online',
+      peer: true,
+      standbyRelay: REGIONAL,
+    })
+    expect(env.clientPeers!.peers).toHaveLength(1)
+    expect(env.hostPeers!.peers).toHaveLength(1)
+    expect(env.punchEvents).toEqual([{ opened: true }])
+
+    const mainSocketsBefore = env.relays.relay(MAIN).sockets.length
+    const regionalSocketsBefore = env.relays.relay(REGIONAL).sockets.length
+
+    // Open a non-Remote-Desktop Data Lane (`core:file-transfer`) -> reuses the EXACT same
+    // established RTCPeerConnection (`kettu-data`) with 0 extra ICE punches and 0 new relay sockets!
+    const openedTransfer = await env.client.openDataStreamWithLane(env.knownHost.id, {
+      kind: 'core',
+      service: 'file-transfer',
+    })
+    expect(openedTransfer.lane.via).toEqual({ peer: true })
+    expect(openedTransfer.lane.routeKind).toBe('p2p')
+    expect(openedTransfer.lane.viaOfficialRelay).toBe(false)
+    expect(env.fileTransferViaList).toEqual(['p2p'])
+    expect(env.clientPeers!.peers).toHaveLength(1)
+    expect(env.hostPeers!.peers).toHaveLength(1)
+    expect(env.punchEvents).toEqual([{ opened: true }])
+    expect(env.relays.relay(MAIN).sockets.length).toBe(mainSocketsBefore)
+    expect(env.relays.relay(REGIONAL).sockets.length).toBe(regionalSocketsBefore)
+
+    // Verify binary Data Lane payload echoes intact over P2P `kettu-data`!
+    const payload = new TextEncoder().encode('zero-turn-p2p-file-transfer-payload')
+    const echoed = new Promise<Uint8Array>((resolve) => {
+      const chunks: Uint8Array[] = []
+      let total = 0
+      openedTransfer.stream.onData((chunk) => {
+        openedTransfer.stream.consume(chunk.byteLength)
+        chunks.push(chunk.slice())
+        total += chunk.byteLength
+        if (total >= payload.byteLength) {
+          const out = new Uint8Array(total)
+          let offset = 0
+          for (const c of chunks) {
+            out.set(c, offset)
+            offset += c.byteLength
+          }
+          resolve(out)
+        }
+      })
+    })
+    await openedTransfer.stream.write(payload)
+    await openedTransfer.stream.end()
+    expect(new TextDecoder().decode(await echoed)).toBe('zero-turn-p2p-file-transfer-payload')
+
+    // Verify both server sessionReports() and client HostConnection report P2P connected status
+    // plus active/cumulative Data Lane traffic and route observability!
+    await vi.waitFor(() => {
+      const hostConn = env.client.list().find((h) => h.id === env.knownHost.id)!.connection
+      expect(hostConn).toMatchObject({
+        state: 'online',
+        peer: true,
+        p2p: { state: 'connected' },
+        dataLane: { via: 'p2p', streams: 1 },
+      })
+      if (hostConn.state === 'online') {
+        expect(hostConn.dataBytesIn ?? 0).toBeGreaterThanOrEqual(payload.byteLength)
+        expect(hostConn.dataBytesOut ?? 0).toBeGreaterThanOrEqual(payload.byteLength)
+        expect(hostConn.bytesIn ?? 0).toBeGreaterThanOrEqual(hostConn.dataBytesIn ?? 0)
+        expect(hostConn.bytesOut ?? 0).toBeGreaterThanOrEqual(hostConn.dataBytesOut ?? 0)
+      }
+      const [serverReport] = env.server.sessionReports()
+      expect(serverReport).toMatchObject({
+        via: 'p2p',
+        p2p: { state: 'connected' },
+        dataLane: { via: 'p2p' },
+      })
+      expect(serverReport!.dataBytesIn ?? 0).toBeGreaterThanOrEqual(payload.byteLength)
+      expect(serverReport!.dataBytesOut ?? 0).toBeGreaterThanOrEqual(payload.byteLength)
+      expect(serverReport!.bytesIn).toBeGreaterThanOrEqual(serverReport!.dataBytesIn ?? 0)
+      expect(serverReport!.bytesOut).toBeGreaterThanOrEqual(serverReport!.dataBytesOut ?? 0)
+    })
+  }, 20_000)
+
+  it('surfaces P2P failure diagnostics while relayed and upgrades immediately on one-click retryP2p', async () => {
+    let allowClientP2p = false
+    const env = await setupOfficialRelayP2pEnv({
+      hostP2p: true,
+      clientP2p: true,
+      clientP2pGate: () => allowClientP2p,
+      compareAfterMs: 40,
+    })
+
+    // Initial background P2P upgrade fails because client WebRTC is gated off -> connection stays on
+    // official relay and exposes `p2p: { state: 'failed', reason: 'unsupported' }` for Topology UI!
+    await vi.waitFor(() => {
+      const conn = env.client.list().find((h) => h.id === env.knownHost.id)!.connection
+      expect(conn).toMatchObject({
+        state: 'online',
+        relay: REGIONAL,
+        p2p: { state: 'failed', reason: 'unsupported' },
+      })
+    })
+
+    // Re-enable client P2P and invoke one-click `retryP2p`: bypasses backoff and upgrades to P2P!
+    allowClientP2p = true
+    env.client.retryP2p(env.knownHost.id)
+
+    await vi.waitFor(
+      () => {
+        const conn = env.client.list().find((h) => h.id === env.knownHost.id)!.connection
+        expect(conn).toMatchObject({
+          state: 'online',
+          peer: true,
+          standbyRelay: REGIONAL,
+          p2p: { state: 'connected' },
+        })
+      },
+      { timeout: 10_000 },
+    )
+  }, 20_000)
+})
+
+async function startLocalUdpStunServer(options: {
+  mode: 'echo' | 'drop'
+  mappedPort?: number
+  delayMs?: number
+}): Promise<{ port: number; requests: () => number }> {
+  const sock = dgram.createSocket('udp4')
+  let count = 0
+  sock.on('message', (msg, rinfo) => {
+    if (msg.byteLength < 20) return
+    const view = new DataView(msg.buffer, msg.byteOffset, msg.byteLength)
+    if (
+      view.getUint16(0, false) !== STUN_BINDING_REQUEST ||
+      view.getUint32(4, false) !== STUN_MAGIC_COOKIE
+    ) {
+      return
+    }
+    count++
+    if (options.mode === 'drop') return
+
+    const reply = Buffer.alloc(32)
+    reply.writeUInt16BE(STUN_BINDING_RESPONSE, 0)
+    reply.writeUInt16BE(12, 2)
+    reply.writeUInt32BE(STUN_MAGIC_COOKIE, 4)
+    msg.copy(reply, 8, 8, 20)
+    // XOR-MAPPED-ADDRESS (0x0020)
+    reply.writeUInt16BE(0x0020, 20)
+    reply.writeUInt16BE(8, 22)
+    reply[24] = 0
+    reply[25] = 0x01
+    const extPort = options.mappedPort ?? rinfo.port
+    reply.writeUInt16BE(extPort ^ (STUN_MAGIC_COOKIE >>> 16), 26)
+    const octets = rinfo.address.split('.').map((n) => Number(n) & 0xff)
+    for (let i = 0; i < 4; i++) {
+      reply[28 + i] = (octets[i] ?? 127) ^ reply[4 + i]!
+    }
+    const sendReply = (): void => {
+      try {
+        sock.send(reply, rinfo.port, rinfo.address)
+      } catch {
+        // Socket already closed.
+      }
+    }
+    if (options.delayMs && options.delayMs > 0) setTimeout(sendReply, options.delayMs)
+    else sendReply()
+  })
+
+  await new Promise<void>((resolve, reject) => {
+    sock.once('error', reject)
+    sock.bind(0, '127.0.0.1', () => resolve())
+  })
+  cleanups.push(
+    () =>
+      new Promise<void>((resolve) => {
+        try {
+          sock.close(() => resolve())
+        } catch {
+          resolve()
+        }
+      }),
+  )
+  const addr = sock.address()
+  return {
+    port: typeof addr === 'string' ? 0 : addr.port,
+    requests: () => count,
+  }
+}
+
+describe('Real UDP STUN RTT prober, NAT classifier, and zero-third-party StunPool', () => {
+  it('promotes the live STUN server ahead of a silent blackholed STUN server for libjuice', async () => {
+    const dead = await startLocalUdpStunServer({ mode: 'drop' })
+    const fast = await startLocalUdpStunServer({ mode: 'echo' })
+    const slow = await startLocalUdpStunServer({ mode: 'echo', delayMs: 45 })
+
+    const snapshot = await probeStunServers(
+      [`127.0.0.1:${dead.port}`, `127.0.0.1:${slow.port}`, `127.0.0.1:${fast.port}`],
+      { timeoutMs: 140, retryAfterMs: 60 },
+    )
+
+    expect(snapshot.nat).toBe('cone')
+    expect(snapshot.ranked[0]).toBe(`stun:127.0.0.1:${fast.port}`)
+    expect(snapshot.ranked[1]).toBe(`stun:127.0.0.1:${slow.port}`)
+    expect(snapshot.ranked[2]).toBe(`stun:127.0.0.1:${dead.port}`)
+    expect(dead.requests()).toBeGreaterThanOrEqual(1)
+  })
+
+  it('detects symmetric_nat when two STUN servers observe distinct mapped ports on one UDP socket', async () => {
+    const stunA = await startLocalUdpStunServer({ mode: 'echo', mappedPort: 41001 })
+    const stunB = await startLocalUdpStunServer({ mode: 'echo', mappedPort: 41002 })
+
+    const snapshot = await probeStunServers(
+      [`127.0.0.1:${stunA.port}`, `127.0.0.1:${stunB.port}`],
+      { timeoutMs: 250 },
+    )
+    expect(snapshot.nat).toBe('symmetric_nat')
+    expect(snapshot.samples).toHaveLength(2)
+  })
+
+  it('classifies udp_blocked when all STUN servers time out over UDP', async () => {
+    const deadA = await startLocalUdpStunServer({ mode: 'drop' })
+    const deadB = await startLocalUdpStunServer({ mode: 'drop' })
+
+    const snapshot = await probeStunServers(
+      [`127.0.0.1:${deadA.port}`, `127.0.0.1:${deadB.port}`],
+      { timeoutMs: 100, retryAfterMs: 40 },
+    )
+    expect(snapshot.nat).toBe('udp_blocked')
+    expect(snapshot.samples).toHaveLength(0)
+  })
+
+  it('enforces Local Mode privacy in StunPool while resolving own-relay :port STUN shorthands', async () => {
+    const ownStun = await startLocalUdpStunServer({ mode: 'echo' })
+    const cloudStun = await startLocalUdpStunServer({ mode: 'echo' })
+    const create = await loadPeers(log)
+    expect(create).not.toBeNull()
+
+    let cloudAllowed = false
+    const pool = new StunPool({
+      factory: () => create,
+      cloudAllowed: () => cloudAllowed,
+      ownRelays: () => [{ url: 'https://127.0.0.1:9443' }],
+      fetchOwnInfo: async () => ({
+        relay: 'kettu',
+        protocol: 1,
+        stun: [`:${ownStun.port}`],
+      }),
+      signedStun: () => [`127.0.0.1:${cloudStun.port}`],
+      envStun: () => [],
+      probeOptions: { timeoutMs: 200 },
+    })
+
+    const sys = pool.peerSystem()!
+    const preparedLocal = await sys.prepare!()
+    // In Local Mode (`cloudAllowed === false`), ONLY own-relay STUN is probed; cloud STUN gets 0 packets!
+    expect(preparedLocal.stun).toEqual([`stun:127.0.0.1:${ownStun.port}`])
+    expect(ownStun.requests()).toBeGreaterThanOrEqual(1)
+    expect(cloudStun.requests()).toBe(0)
+    // With a single STUN endpoint, UDP works (not udp_blocked) while cone vs symmetric awaits >=2 servers.
+    expect(pool.diagnostics()).toEqual({
+      available: true,
+      nat: 'unknown',
+      stunSources: ['own-relay'],
+      stunCount: 1,
+    })
+
+    // Turning cloud on includes both own-relay (priority 1) and verified cloud STUN (priority 2).
+    cloudAllowed = true
+    pool.invalidate()
+    await pool.probeNow()
+    expect(pool.diagnostics()).toEqual({
+      available: true,
+      nat: 'cone',
+      stunSources: ['own-relay', 'cloud'],
+      stunCount: 2,
+    })
+    const preparedCloud = await sys.prepare!()
+    expect(preparedCloud.stun).toContain(`stun:127.0.0.1:${ownStun.port}`)
+    expect(preparedCloud.stun).toContain(`stun:127.0.0.1:${cloudStun.port}`)
+    expect(preparedCloud.nat).toBe('cone')
+    expect(cloudStun.requests()).toBeGreaterThanOrEqual(1)
+  })
 })

@@ -323,6 +323,10 @@ export class HostPool {
       return opened ? { ok: true } : { ok: false, reason: 'ssh_unreachable' }
     },
     retry: async () => this.wake(),
+    retryP2p: async (id) => {
+      if (id) this.entries.get(id)?.link.retryP2p()
+      else for (const entry of this.entries.values()) if (!entry.disconnected) entry.link.retryP2p()
+    },
     measureRelays: () => this.options.measureRelays?.() ?? Promise.resolve(),
     // Pairing has a page of its own here, and the rest is about SSH, WSL and direct addresses,
     // none of which a browser reaches.
@@ -503,11 +507,17 @@ export class HostPool {
   private online(entry: Entry): HostConnection {
     const { state } = entry.link
     const features = state.kind === 'connected' ? state.welcome.features : []
+    const allowed = {
+      ...(entry.terminal ? { terminal: true as const } : {}),
+      ...(features.length > 0 ? { features: [...features] } : {}),
+    }
+    if (entry.link.currentRoute?.key === 'p2p') {
+      return { state: 'online', peer: true, ...allowed }
+    }
     return {
       state: 'online',
       ...this.relayOf(entry.link),
-      ...(entry.terminal ? { terminal: true as const } : {}),
-      ...(features.length > 0 ? { features: [...features] } : {}),
+      ...allowed,
     }
   }
 

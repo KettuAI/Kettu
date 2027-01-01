@@ -2,7 +2,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Channel } from './channel'
 import type { DeviceChannel } from './device-channel'
 import { generateKeyPair, Handshake } from './noise'
+import type { DataChannelLike } from './datachannel-transport'
 import { dialWebSocket, hello, HostLink, type LinkRoute, type LinkState, type Opened } from './link'
+import {
+  isP2pMessage,
+  P2P_DATA_FEATURE,
+  P2P_DATA_LABEL,
+  P2P_FEATURE,
+  P2P_LABEL,
+  parseP2p,
+  PeerAnswers,
+  type PeerSystem,
+  type RtcConfig,
+  type RtcIceCandidateInit,
+  type RtcPeerConnection,
+  type RtcSessionDescription,
+} from './p2p'
 import type { Welcome } from './protocol'
 import type { Transport } from './transport'
 
@@ -1440,5 +1455,320 @@ describe('dialWebSocket and HostLink bounded dial timeouts and stale connect sup
     expect(left).toBe(false)
     expect(altDials).toBe(2)
     link.stop()
+  })
+})
+
+describe('HostLink background Control Lane P2P upgrade and single-PC dual-channel reuse', () => {
+  const TEST_SDP = [
+    'v=0',
+    'o=- 1 2 IN IP4 127.0.0.1',
+    's=-',
+    't=0 0',
+    'm=application 9 UDP/DTLS/SCTP webrtc-datachannel',
+    'c=IN IP4 0.0.0.0',
+    'a=mid:0',
+  ].join('\r\n')
+
+  class LinkedFakeChannel implements DataChannelLike {
+    binaryType = 'arraybuffer'
+    readyState = 'connecting'
+    bufferedAmount = 0
+    bufferedAmountLowThreshold = 0
+    onopen: ((event: unknown) => void) | null = null
+    onmessage: ((event: { data: unknown }) => void) | null = null
+    onclose: ((event: unknown) => void) | null = null
+    onerror: ((event: unknown) => void) | null = null
+    onbufferedamountlow: ((event: unknown) => void) | null = null
+    peer: LinkedFakeChannel | null = null
+    closed = false
+
+    constructor(readonly label: string) {}
+
+    open(): void {
+      if (this.closed) return
+      this.readyState = 'open'
+      this.onopen?.(null)
+    }
+
+    send(data: Uint8Array): void {
+      if (this.closed || !this.peer || this.peer.closed) return
+      const copy = data.slice()
+      queueMicrotask(() => {
+        if (!this.peer?.closed) this.peer?.onmessage?.({ data: copy })
+      })
+    }
+
+    close(): void {
+      if (this.closed) return
+      this.closed = true
+      this.readyState = 'closed'
+      this.onclose?.(null)
+      const other = this.peer
+      if (other && !other.closed) {
+        queueMicrotask(() => other.close())
+      }
+    }
+  }
+
+  class LinkedFakePc implements RtcPeerConnection {
+    connectionState = 'new'
+    iceConnectionState = 'new'
+    localDescription: RtcSessionDescription | null = null
+    onicecandidate: ((event: { candidate: RtcIceCandidateInit | null }) => void) | null = null
+    ondatachannel: ((event: { channel: DataChannelLike }) => void) | null = null
+    onconnectionstatechange: ((event: unknown) => void) | null = null
+    oniceconnectionstatechange: ((event: unknown) => void) | null = null
+    remotePeer: LinkedFakePc | null = null
+    readonly pendingChannels: LinkedFakeChannel[] = []
+    closed = false
+
+    constructor(readonly config: RtcConfig) {}
+
+    createDataChannel(label: string): DataChannelLike {
+      const ch = new LinkedFakeChannel(label)
+      if (this.remotePeer && this.connectionState === 'connected') {
+        const remote = new LinkedFakeChannel(label)
+        ch.peer = remote
+        remote.peer = ch
+        const peer = this.remotePeer
+        queueMicrotask(() => {
+          peer.ondatachannel?.({ channel: remote })
+          ch.open()
+          remote.open()
+        })
+      } else {
+        this.pendingChannels.push(ch)
+      }
+      return ch
+    }
+
+    async createOffer(): Promise<RtcSessionDescription> {
+      return { type: 'offer', sdp: TEST_SDP }
+    }
+
+    async createAnswer(): Promise<RtcSessionDescription> {
+      return { type: 'answer', sdp: TEST_SDP }
+    }
+
+    async setLocalDescription(desc?: RtcSessionDescription): Promise<void> {
+      this.localDescription = desc ?? { type: 'offer', sdp: TEST_SDP }
+    }
+
+    async setRemoteDescription(): Promise<void> {}
+
+    async addIceCandidate(): Promise<void> {}
+
+    connectWith(other: LinkedFakePc): void {
+      this.remotePeer = other
+      other.remotePeer = this
+      this.connectionState = 'connected'
+      other.connectionState = 'connected'
+      this.onconnectionstatechange?.(null)
+      other.onconnectionstatechange?.(null)
+      for (const ch of this.pendingChannels.splice(0)) {
+        const remote = new LinkedFakeChannel(ch.label)
+        ch.peer = remote
+        remote.peer = ch
+        other.ondatachannel?.({ channel: remote })
+        ch.open()
+        remote.open()
+      }
+    }
+
+    close(): void {
+      if (this.closed) return
+      this.closed = true
+      this.connectionState = 'closed'
+    }
+  }
+
+  it('upgrades a relay Control Lane to P2P via resumeToken without losing RPCs and reuses one PC for Data Lane', async () => {
+    const hostKey = await generateKeyPair()
+    const deviceKey = await generateKeyPair()
+    const devicePeers: LinkedFakePc[] = []
+    const hostPeers: LinkedFakePc[] = []
+
+    const tryPairPeers = (): void => {
+      const d = devicePeers.find((p) => !p.remotePeer && !p.closed)
+      const h = hostPeers.find((p) => !p.remotePeer && !p.closed)
+      if (d && h) queueMicrotask(() => d.connectWith(h))
+    }
+
+    const deviceSys: PeerSystem = {
+      stun: () => [],
+      create: (cfg) => {
+        const pc = new LinkedFakePc(cfg)
+        devicePeers.push(pc)
+        tryPairPeers()
+        return pc
+      },
+    }
+    const hostSys: PeerSystem = {
+      stun: () => [],
+      create: (cfg) => {
+        const pc = new LinkedFakePc(cfg)
+        hostPeers.push(pc)
+        tryPairPeers()
+        return pc
+      },
+    }
+
+    let activeHostChannel: Channel | null = null
+    let lastRequestRead = 0
+    const acceptedLabels: string[] = []
+    const acceptedDataTransports: Transport[] = []
+
+    const hostAnswers = new PeerAnswers({
+      system: hostSys,
+      send: (msg) => {
+        void activeHostChannel?.send({ kind: 'json', value: msg })
+      },
+      accept: (transport, label) => {
+        acceptedLabels.push(label)
+        if (label === P2P_LABEL) {
+          attachHostResponder(transport)
+        } else {
+          acceptedDataTransports.push(transport)
+        }
+      },
+    })
+
+    const attachHostResponder = (transport: Transport): void => {
+      void (async () => {
+        const handshake = await Handshake.create({
+          role: 'responder',
+          pattern: 'IK',
+          staticKey: hostKey,
+          accept: () => true,
+        })
+        let channel: Channel | null = null
+        transport.onMessage((frame) => {
+          if (channel) return void channel.receive(frame)
+          void (async () => {
+            await handshake.readMessage(frame)
+            const reply = await handshake.writeMessage()
+            channel = new Channel(await handshake.split(), {
+              write: (out) => transport.send(out),
+              message: (msg) => {
+                if (msg.kind !== 'json') return
+                const val = msg.value as Record<string, unknown>
+                if (val.type === 'hello') {
+                  activeHostChannel = channel
+                  const resumed = val.resume ? { request: lastRequestRead } : undefined
+                  void channel?.send({
+                    kind: 'json',
+                    value: {
+                      ...makeWelcome(),
+                      protocol: 3,
+                      features: [P2P_FEATURE, P2P_DATA_FEATURE],
+                      resume: 'tok-p2p-resume',
+                      ...(resumed ? { resumed } : {}),
+                    },
+                  })
+                  return
+                }
+                if (isP2pMessage(val)) {
+                  const sig = parseP2p(val)
+                  if (sig) hostAnswers.signal(sig)
+                  return
+                }
+                if (val.type === 'request' && typeof val.id === 'number') {
+                  lastRequestRead = val.id
+                  void channel?.send({
+                    kind: 'json',
+                    value: {
+                      type: 'response',
+                      id: val.id,
+                      result: { echoed: val.method, onP2p: acceptedLabels.includes(P2P_LABEL) },
+                    },
+                  })
+                }
+              },
+              end: () => {},
+            })
+            transport.send(reply)
+          })()
+        })
+      })()
+    }
+
+    const makeRelayTransport = (): Promise<Transport> => {
+      let deviceIn: ((data: Uint8Array) => void) | null = null
+      let hostIn: ((data: Uint8Array) => void) | null = null
+      const hostSide: Transport = {
+        send: (f) => queueMicrotask(() => deviceIn?.(f)),
+        onMessage: (l) => {
+          hostIn = l
+        },
+        onClose: () => {},
+        close: () => {},
+        buffered: () => 0,
+        drained: async () => {},
+        pause: () => {},
+        resume: () => {},
+      }
+      const deviceSide: Transport = {
+        send: (f) => queueMicrotask(() => hostIn?.(f)),
+        onMessage: (l) => {
+          deviceIn = l
+        },
+        onClose: () => {},
+        close: () => {},
+        buffered: () => 0,
+        drained: async () => {},
+        pause: () => {},
+        resume: () => {},
+      }
+      attachHostResponder(hostSide)
+      return Promise.resolve(deviceSide)
+    }
+
+    const routeHistory: (string | null)[] = []
+    const punches: boolean[] = []
+    const relayRoute: LinkRoute = {
+      key: 'relay https://relay.example.test',
+      relay: true,
+      dial: () => makeRelayTransport(),
+    }
+
+    const link = new HostLink({
+      dial: relayRoute.dial,
+      routes: () => [relayRoute],
+      hostKey: hostKey.publicKey,
+      key: deviceKey,
+      hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'linux' }),
+      peers: deviceSys,
+      compareAfterMs: 30,
+      punched: (opened) => punches.push(opened),
+      onRoute: (r) => routeHistory.push(r?.key ?? null),
+    })
+
+    link.start()
+    // Connects on relay first, then automatically upgrades Control Lane in the background to P2P!
+    await expect.poll(() => link.currentRoute?.key, { timeout: 5_000 }).toBe('p2p')
+    expect(routeHistory).toEqual([relayRoute.key, 'p2p'])
+    expect(devicePeers).toHaveLength(1)
+    expect(punches).toEqual([true])
+
+    // Control Lane RPC works over the upgraded P2P session.
+    const rpcRes = await link.request('host.ping', {})
+    expect(rpcRes).toEqual({ echoed: 'host.ping', onP2p: true })
+
+    // Data Lane (`kettu-data`) reuses the EXACT same single RTCPeerConnection with 0 extra ICE offers!
+    const dataTransport = await link.openP2pDataTransport()
+    await expect.poll(() => acceptedLabels).toEqual([P2P_LABEL, P2P_DATA_LABEL])
+    expect(devicePeers).toHaveLength(1)
+    expect(hostPeers).toHaveLength(1)
+    expect(punches).toEqual([true])
+
+    const gotBytes = new Promise<Uint8Array>((resolve) => {
+      acceptedDataTransports[0]!.onMessage((b) => resolve(b))
+    })
+    dataTransport.send(Uint8Array.of(1, 2, 3, 4))
+    expect(Array.from(await gotBytes)).toEqual([1, 2, 3, 4])
+
+    dataTransport.close()
+    link.stop()
+    hostAnswers.close()
   })
 })

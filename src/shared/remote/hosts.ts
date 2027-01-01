@@ -22,6 +22,13 @@ import {
   serializeRelayPreference,
 } from './relay-regions'
 import { parseTranscript, type PairTranscript } from './discovery'
+import {
+  parseDataLaneReport,
+  parseP2pLinkStatus,
+  type DataLaneReport,
+  type P2pLinkStatus,
+  type P2pNodeDiagnostics,
+} from './sessions'
 
 /** How long pairing waits for a finished handshake before the host counts as unreachable. */
 export const PAIR_HOST_TIMEOUT_MS = 15_000
@@ -449,6 +456,18 @@ export interface PathTiming {
   rtt?: number
   /** The relay origin of the connection kept on standby beside the session, when it keeps one. */
   standbyRelay?: string
+  /** Cumulative bytes received on this session (Control + Data Lanes). */
+  bytesIn?: number
+  /** Cumulative bytes sent on this session (Control + Data Lanes). */
+  bytesOut?: number
+  /** Cumulative bytes received on companion Data Lanes for this host. */
+  dataBytesIn?: number
+  /** Cumulative bytes sent on companion Data Lanes for this host. */
+  dataBytesOut?: number
+  /** Currently open companion Data Lane (`role: 'data'`) to this host, when active. */
+  dataLane?: DataLaneReport
+  /** Per-link WebRTC P2P negotiation state and last failure reason. */
+  p2p?: P2pLinkStatus
 }
 
 export interface HostStatus extends KnownHost {
@@ -537,6 +556,8 @@ export interface HostsStatus {
   otherAccount?: number
   /** Client-side relay nodes, measured RTTs, live usage flags, and active preference. */
   relayNodes?: ClientRelayNodes
+  /** Local WebRTC P2P and zero-third-party STUN capability diagnostics. */
+  p2p?: P2pNodeDiagnostics
 }
 
 /** Why adding a machine over SSH added no host. */
@@ -1296,6 +1317,12 @@ function parseConnection(value: unknown): HostConnection | null {
     retrying,
     rtt,
     standbyRelay,
+    bytesIn,
+    bytesOut,
+    dataBytesIn,
+    dataBytesOut,
+    dataLane,
+    p2p,
   } = value as Record<string, unknown>
   if (state === 'connecting') return { state }
   if (state === 'offline') {
@@ -1322,11 +1349,19 @@ function parseConnection(value: unknown): HostConnection | null {
       typeof standbyRelay === 'string' && standbyRelay.length <= 300
         ? relayOrigin(standbyRelay)
         : null
+    const parsedDataLane = dataLane === undefined ? undefined : parseDataLaneReport(dataLane)
+    const parsedP2p = p2p === undefined ? undefined : parseP2pLinkStatus(p2p)
     const extra = {
       ...(terminal === true ? { terminal: true as const } : {}),
       ...(parsedFeatures ? { features: parsedFeatures } : {}),
       ...(isRtt(rtt) ? { rtt: Math.round(rtt) } : {}),
       ...(standbyOrigin ? { standbyRelay: standbyOrigin } : {}),
+      ...(isByteCount(bytesIn) ? { bytesIn } : {}),
+      ...(isByteCount(bytesOut) ? { bytesOut } : {}),
+      ...(isByteCount(dataBytesIn) && dataBytesIn > 0 ? { dataBytesIn } : {}),
+      ...(isByteCount(dataBytesOut) && dataBytesOut > 0 ? { dataBytesOut } : {}),
+      ...(parsedDataLane ? { dataLane: parsedDataLane } : {}),
+      ...(parsedP2p ? { p2p: parsedP2p } : {}),
     }
     if (peer === true) return { state, peer: true, ...extra }
     if (typeof relay === 'string') {
@@ -1359,6 +1394,9 @@ export function parseHostStatus(value: unknown): HostStatus | null {
 
 const isRtt = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 60_000
+
+const isByteCount = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 
 /** Client relay nodes snapshot as the remote host reports it, checked where it crosses a process. */
 export function parseClientRelayNodes(value: unknown): ClientRelayNodes | null {

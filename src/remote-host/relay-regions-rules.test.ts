@@ -117,10 +117,11 @@ function signedList(
     state: 'active' | 'probe'
     penaltyMs?: number
   }[],
+  stun: string[] = [],
 ) {
   const body = { v: 1, serial, issuedAt: 1763300000000, place: { country: 'CN', asn: 4134 } }
   const list = customRegions ?? [{ id: 'main', name: 'Global', url: MAIN, state: 'active' }]
-  const payload = Buffer.from(JSON.stringify({ ...body, regions: list, stun: [] })).toString(
+  const payload = Buffer.from(JSON.stringify({ ...body, regions: list, stun })).toString(
     'base64url',
   )
   const text = Buffer.from(`${vectors.regions.context}${payload}`)
@@ -1018,5 +1019,82 @@ describe('the remote host’s relay regions', () => {
           entry.message === `Device ${OTHER} sent a region list that does not verify`,
       ),
     ).toBe(true)
+  })
+
+  it('exposes verified STUN servers when relayOn is false, blocks them in Local Mode, and verifies peer-forwarded lists offline', async () => {
+    const stunServers = ['stun-a.kettu.sh:3478', 'stun-b.kettu.sh:3478']
+    const list30 = signedList(30, undefined, stunServers)
+    answers.features = ['regions', 'relay-tokens']
+    answers.signedList = list30
+
+    const dir1 = mkdtempSync(path.join(os.tmpdir(), 'kettu-region-stun-'))
+    cleanups.push(() => rmSync(dir1, { recursive: true, force: true }))
+    let cloudAllowed = true
+    const relayOffClient = await RemoteRegions.load({
+      userDataPath: dir1,
+      main: MAIN,
+      app: 'desktop',
+      keys: KEYS,
+      device: false,
+      cloudAllowed: () => cloudAllowed,
+      accessToken: () => 'access-token',
+      relayToken: () => 'relay-token',
+      relayOn: () => false,
+      plan: () => {},
+      hostChanged: () => {},
+      timesChanged: () => {},
+      log: () => {},
+    })
+    cleanups.push(() => relayOffClient.stop())
+    relayOffClient.update()
+
+    // Official relay is off (`relayOn === false`), yet cloud is allowed so verified STUNs are exposed.
+    await expect.poll(() => relayOffClient.stun()).toEqual(stunServers)
+    expect(relayOffClient.signedList()).toEqual(list30)
+
+    // Switching to Local Mode (`cloudAllowed === false`) immediately suppresses cloud STUNs and signedList.
+    cloudAllowed = false
+    relayOffClient.update()
+    expect(relayOffClient.stun()).toEqual([])
+    expect(relayOffClient.signedList()).toBeNull()
+    expect(await relayOffClient.ingestSignedList(signedList(31, undefined, stunServers))).toBe(
+      false,
+    )
+
+    // Cold unauthenticated daemon (`accessToken === null`, `relayToken === null`) makes zero cloud
+    // requests and verifies a peer-forwarded SignedRegionList offline via Ed25519.
+    answers.regionRequests.length = 0
+    const dir2 = mkdtempSync(path.join(os.tmpdir(), 'kettu-region-cold-'))
+    cleanups.push(() => rmSync(dir2, { recursive: true, force: true }))
+    const coldDaemon = await RemoteRegions.load({
+      userDataPath: dir2,
+      main: MAIN,
+      app: 'daemon',
+      keys: KEYS,
+      device: false,
+      cloudAllowed: () => true,
+      accessToken: () => null,
+      relayToken: () => null,
+      relayOn: () => false,
+      plan: () => {},
+      hostChanged: () => {},
+      timesChanged: () => {},
+      log: () => {},
+    })
+    cleanups.push(() => coldDaemon.stop())
+    coldDaemon.update()
+
+    expect(coldDaemon.stun()).toEqual([])
+    expect(answers.regionRequests).toHaveLength(0)
+
+    // Tampered signature is rejected offline.
+    const tampered = { ...list30, signature: 'A'.repeat(86) }
+    expect(await coldDaemon.ingestSignedList(tampered)).toBe(false)
+    expect(coldDaemon.stun()).toEqual([])
+
+    // Authentic signed list verifies offline and populates STUN servers with zero HTTP requests.
+    expect(await coldDaemon.ingestSignedList(list30)).toBe(true)
+    expect(coldDaemon.stun()).toEqual(stunServers)
+    expect(answers.regionRequests).toHaveLength(0)
   })
 })

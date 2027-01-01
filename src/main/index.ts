@@ -1990,7 +1990,7 @@ async function start(): Promise<void> {
       systemName: hostname(),
       devices: remoteHost.devices,
       online: status?.online ?? [],
-      ...withSessions(status?.sessions),
+      ...withSessions(status?.sessions, status?.p2p),
       plainTextKey: status?.plainTextKey ?? false,
       direct: status?.direct ?? { state: 'off' },
       relay: relayReport({
@@ -2040,7 +2040,7 @@ async function start(): Promise<void> {
     plainTextKey: remoteHost.plainTextDeviceKey,
     keyFailed: remoteHost.deviceKeyFailed,
     otherAccount: remoteHost.otherAccountHosts,
-    ...(remoteHost.relayNodes ? { relayNodes: remoteHost.relayNodes } : {}),
+    ...remoteHost.hostsExtras,
   })
   // What an agent's settings tools read beyond the file: counts, and the account as Settings shows
   // it. A secret goes only as whether it is set.

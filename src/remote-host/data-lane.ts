@@ -31,6 +31,14 @@ import {
   type ClosingReason,
   type Welcome,
 } from '@shared/remote/protocol'
+import { relayOrigin } from '@shared/remote/relay'
+import {
+  isRelayVia,
+  type DataLaneReport,
+  type DeviceSessionReport,
+  type P2pLinkStatus,
+  type SessionPath,
+} from '@shared/remote/sessions'
 import {
   StreamMux,
   TokenBucketRateLimiter,
@@ -243,6 +251,7 @@ export interface HostDataLaneOptions {
   device: PairedDevice
   via: 'direct' | 'relay'
   acceptVia?: AcceptVia
+  relay?: string | null
   viaOfficialRelay?: boolean
   viaCommunityRelay?: boolean
   viaMainRelay?: boolean
@@ -253,6 +262,8 @@ export interface HostDataLaneOptions {
   log: LogFn
   idleMs?: number
   keepalive?: KeepaliveTimings
+  peekBytes?: () => { in: number; out: number }
+  onStreamsChanged?: () => void
   onEnded: () => void
 }
 
@@ -264,6 +275,7 @@ export class HostDataLane {
   readonly device: PairedDevice
   readonly via: 'direct' | 'relay'
   readonly acceptVia: AcceptVia
+  readonly relayOrigin: string | null
   readonly viaOfficialRelay: boolean
   readonly viaCommunityRelay: boolean
   readonly viaMainRelay: boolean
@@ -275,6 +287,10 @@ export class HostDataLane {
   private readonly log: LogFn
   private readonly idleMs: number
   private readonly onEnded: () => void
+  private readonly peekWireBytes: (() => { in: number; out: number }) | null
+  private readonly onStreamsChanged: (() => void) | null
+  private payloadBytesIn = 0
+  private payloadBytesOut = 0
   private keepalive: Keepalive | null = null
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private closing: Promise<void> | null = null
@@ -299,20 +315,25 @@ export class HostDataLane {
             : options.via === 'relay'
               ? 'own-relay'
               : 'direct')
+    this.relayOrigin = options.relay ? relayOrigin(options.relay) : null
     this.channel = options.channel
     this.transport = options.transport
     this.router = options.router
     this.log = options.log
     this.idleMs = options.idleMs ?? DATA_LANE_IDLE_MS
     this.onEnded = options.onEnded
+    this.peekWireBytes = options.peekBytes ?? null
+    this.onStreamsChanged = options.onStreamsChanged ?? null
 
     this.mux = new StreamMux({
       role: 'responder',
       transport: {
         sendJson: (message: DataLaneControlMessage) =>
           this.channel.send({ kind: 'json', value: message }),
-        sendBytes: (stream: number, data: Uint8Array) =>
-          this.channel.send({ kind: 'bytes', stream, data }),
+        sendBytes: (stream: number, data: Uint8Array) => {
+          this.payloadBytesOut += data.byteLength
+          return this.channel.send({ kind: 'bytes', stream, data })
+        },
         buffered: () => this.transport.buffered(),
         drained: () => this.transport.drained(),
       },
@@ -348,11 +369,24 @@ export class HostDataLane {
     return this.closed
   }
 
+  path(): SessionPath {
+    return this.relayOrigin && isRelayVia(this.acceptVia)
+      ? { via: this.acceptVia, relay: this.relayOrigin }
+      : { via: this.acceptVia }
+  }
+
+  bytes(): { in: number; out: number } {
+    if (this.peekWireBytes) return this.peekWireBytes()
+    return { in: this.payloadBytesIn, out: this.payloadBytesOut }
+  }
+
   /** 接收一条来自已认证设备的加密通道消息。 */
   receive(message: ChannelMessage): void {
     if (this.closed) return
     this.keepalive?.heard()
-    if (message.kind === 'json') {
+    if (message.kind === 'bytes') {
+      this.payloadBytesIn += message.data.byteLength
+    } else {
       const pingPong = keepaliveMessage(message.value)
       if (pingPong === 'ping') this.sendKeepalive({ type: 'pong' } satisfies Pong)
       if (pingPong) return
@@ -410,6 +444,7 @@ export class HostDataLane {
     if (this.closed) return
     if (count > 0) this.clearIdleTimer()
     else this.armIdleTimer()
+    this.onStreamsChanged?.()
   }
 
   private armIdleTimer(): void {
@@ -435,6 +470,117 @@ export class HostDataLane {
   }
 }
 
+/**
+ * Aggregates live and historical companion Data Lane traffic & active stream counts per paired
+ * device so `RemoteServer.sessionReports()` reflects real `kettu-data` / `role: 'data'` activity.
+ */
+export class HostDataLaneTracker {
+  private readonly live = new Set<HostDataLane>()
+  private readonly settledBytes = new Map<string, { in: number; out: number }>()
+  private notifyTimer: ReturnType<typeof setTimeout> | null = null
+
+  constructor(private readonly onChanged: () => void) {}
+
+  added(lane: HostDataLane): void {
+    this.live.add(lane)
+    this.onChanged()
+  }
+
+  ended(lane: HostDataLane): void {
+    if (!this.live.delete(lane)) return
+    const last = lane.bytes()
+    const prev = this.settledBytes.get(lane.device.id) ?? { in: 0, out: 0 }
+    this.settledBytes.set(lane.device.id, {
+      in: prev.in + last.in,
+      out: prev.out + last.out,
+    })
+    this.onChanged()
+  }
+
+  changed(): void {
+    if (this.notifyTimer) return
+    this.notifyTimer = setTimeout(() => {
+      this.notifyTimer = null
+      this.onChanged()
+    }, 250)
+    this.notifyTimer.unref?.()
+  }
+
+  stop(): void {
+    if (this.notifyTimer) clearTimeout(this.notifyTimer)
+    this.notifyTimer = null
+    this.live.clear()
+  }
+
+  snapshot(deviceId: string): {
+    dataBytesIn: number
+    dataBytesOut: number
+    dataLane?: DataLaneReport
+  } {
+    const settled = this.settledBytes.get(deviceId) ?? { in: 0, out: 0 }
+    let bytesIn = settled.in
+    let bytesOut = settled.out
+    let primary: HostDataLane | null = null
+    let totalStreams = 0
+
+    for (const lane of this.live) {
+      if (lane.device.id !== deviceId || lane.isClosed) continue
+      const current = lane.bytes()
+      bytesIn += current.in
+      bytesOut += current.out
+      totalStreams += lane.activeStreams
+      if (!primary || lane.activeStreams >= primary.activeStreams) {
+        primary = lane
+      }
+    }
+
+    return {
+      dataBytesIn: bytesIn,
+      dataBytesOut: bytesOut,
+      ...(primary
+        ? {
+            dataLane: {
+              ...primary.path(),
+              streams: totalStreams,
+              bytesIn,
+              bytesOut,
+            },
+          }
+        : {}),
+    }
+  }
+
+  buildSessionReport(params: {
+    device: string
+    path: SessionPath
+    address?: string | null
+    rtt: number | null
+    since: number
+    controlIn: number
+    controlOut: number
+    p2p?: P2pLinkStatus
+    standby?: SessionPath
+  }): DeviceSessionReport {
+    const dl = this.snapshot(params.device)
+    const p2p =
+      params.p2p ?? (params.path.via === 'p2p' ? ({ state: 'connected' } as const) : undefined)
+    return {
+      device: params.device,
+      ...params.path,
+      ...(params.address ? { address: params.address } : {}),
+      rtt: params.rtt,
+      since: params.since,
+      bytesIn: params.controlIn + dl.dataBytesIn,
+      bytesOut: params.controlOut + dl.dataBytesOut,
+      ...(dl.dataBytesIn > 0 ? { dataBytesIn: dl.dataBytesIn } : {}),
+      ...(dl.dataBytesOut > 0 ? { dataBytesOut: dl.dataBytesOut } : {}),
+      ...(dl.dataLane ? { dataLane: dl.dataLane } : {}),
+      ...(p2p ? { p2p } : {}),
+      ...(params.standby ? { standby: params.standby } : {}),
+    }
+  }
+}
+
 export interface ClientDataLaneOptions {
   hostId: string
   channel: DeviceChannel
@@ -449,6 +595,7 @@ export interface ClientDataLaneOptions {
   log: LogFn
   idleMs?: number
   keepalive?: KeepaliveTimings
+  onStreamsChanged?: () => void
   onEnded: () => void
 }
 
@@ -470,7 +617,10 @@ export class ClientDataLane {
   private readonly channel: DeviceChannel
   private readonly log: LogFn
   private readonly idleMs: number
+  private readonly onStreamsChanged: (() => void) | null
   private readonly onEnded: () => void
+  private _bytesIn = 0
+  private _bytesOut = 0
   private keepalive: Keepalive | null = null
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private _draining = false
@@ -503,13 +653,17 @@ export class ClientDataLane {
     this.channel = options.channel
     this.log = options.log
     this.idleMs = options.idleMs ?? DATA_LANE_IDLE_MS
+    this.onStreamsChanged = options.onStreamsChanged ?? null
     this.onEnded = options.onEnded
 
     this.mux = new StreamMux({
       role: 'initiator',
       transport: {
         sendJson: (message: DataLaneControlMessage) => this.channel.send(message),
-        sendBytes: (stream: number, data: Uint8Array) => this.channel.sendBytes(stream, data),
+        sendBytes: (stream: number, data: Uint8Array) => {
+          this._bytesOut += data.byteLength
+          return this.channel.sendBytes(stream, data)
+        },
         buffered: () => this.channel.buffered(),
         drained: () => this.channel.drained(),
       },
@@ -538,6 +692,7 @@ export class ClientDataLane {
     this.channel.onMessage((value) => this.receiveJson(value))
     this.channel.onBytes((stream, data) => {
       if (this._closed) return
+      this._bytesIn += data.byteLength
       this.keepalive?.heard()
       this.mux.handleBytes(stream, data)
     })
@@ -556,6 +711,22 @@ export class ClientDataLane {
 
   get activeStreams(): number {
     return this.mux.activeCount
+  }
+
+  get bytesIn(): number {
+    return this._bytesIn
+  }
+
+  get bytesOut(): number {
+    return this._bytesOut
+  }
+
+  path(): SessionPath {
+    if ('relay' in this.via && isRelayVia(this.routeKind)) {
+      const origin = relayOrigin(this.via.relay)
+      return origin ? { via: this.routeKind, relay: origin } : { via: this.routeKind }
+    }
+    return { via: this.routeKind }
   }
 
   get closingReason(): ClosingReason | null {
@@ -611,6 +782,7 @@ export class ClientDataLane {
 
   private handleActiveCount(count: number): void {
     if (this._closed) return
+    this.onStreamsChanged?.()
     if (count > 0) {
       this.clearIdleTimer()
       return
@@ -718,6 +890,8 @@ export interface ClientDataLanePoolOptions {
   /** 非 `bulk` 中继回落路径上的保守发送速率上限（字节/秒）。 */
   fallbackRateBytesPerSec?: number
   now?: () => number
+  /** Fired (throttled on stream activity, immediate on lane open/close) for topology observability. */
+  onChanged?: () => void
 }
 
 interface PendingDial {
@@ -736,9 +910,64 @@ export class ClientDataLanePool {
   private readonly activeLanes = new Map<string, ClientDataLane>()
   private readonly drainingLanes = new Map<string, Set<ClientDataLane>>()
   private readonly pendingDials = new Map<string, PendingDial>()
+  private readonly settledBytes = new Map<string, { in: number; out: number }>()
+  private notifyTimer: ReturnType<typeof setTimeout> | null = null
   private closed = false
 
   constructor(private readonly options: ClientDataLanePoolOptions) {}
+
+  private scheduleNotify(): void {
+    if (!this.options.onChanged || this.notifyTimer) return
+    this.notifyTimer = setTimeout(() => {
+      this.notifyTimer = null
+      if (!this.closed) this.options.onChanged?.()
+    }, 250)
+    this.notifyTimer.unref?.()
+  }
+
+  /** Returns live Data Lane route, active stream count, and cumulative bytes for `hostId`. */
+  hostReport(hostId: string): {
+    dataBytesIn: number
+    dataBytesOut: number
+    dataLane?: DataLaneReport
+  } {
+    const settled = this.settledBytes.get(hostId) ?? { in: 0, out: 0 }
+    let bytesIn = settled.in
+    let bytesOut = settled.out
+    let totalStreams = 0
+    const active = this.getActiveLane(hostId)
+    if (active) {
+      bytesIn += active.bytesIn
+      bytesOut += active.bytesOut
+      totalStreams += active.activeStreams
+    }
+    const draining = this.drainingLanes.get(hostId)
+    let fallbackLane: ClientDataLane | null = null
+    if (draining) {
+      for (const lane of draining) {
+        if (lane.closed) continue
+        bytesIn += lane.bytesIn
+        bytesOut += lane.bytesOut
+        totalStreams += lane.activeStreams
+        fallbackLane ??= lane
+      }
+    }
+    const primary = active ?? fallbackLane
+    return {
+      dataBytesIn: bytesIn,
+      dataBytesOut: bytesOut,
+      ...(primary
+        ? {
+            dataLane: {
+              ...primary.path(),
+              streams: totalStreams,
+              bytesIn,
+              bytesOut,
+            },
+          }
+        : {}),
+    }
+  }
 
   /** 获取某主机当前活跃的客户端数据面连接（若尚未按需建立或已排空则返回 null）。 */
   getActiveLane(hostId: string): ClientDataLane | null {
@@ -833,6 +1062,8 @@ export class ClientDataLanePool {
   closeAll(): void {
     if (this.closed) return
     this.closed = true
+    if (this.notifyTimer) clearTimeout(this.notifyTimer)
+    this.notifyTimer = null
     const hostIds = new Set<string>([
       ...[...this.pendingDials.values()].map((pending) => pending.hostId),
       ...this.activeLanes.keys(),
@@ -928,9 +1159,15 @@ export class ClientDataLanePool {
       log: this.options.log,
       idleMs: this.options.idleMs,
       keepalive: this.options.keepalive,
+      onStreamsChanged: () => this.scheduleNotify(),
       onEnded: () => {
         unsubscribeDrain?.()
         unsubscribeDrain = null
+        const prev = this.settledBytes.get(hostId) ?? { in: 0, out: 0 }
+        this.settledBytes.set(hostId, {
+          in: prev.in + lane.bytesIn,
+          out: prev.out + lane.bytesOut,
+        })
         if (this.activeLanes.get(hostId) === lane) {
           this.activeLanes.delete(hostId)
         }
@@ -939,6 +1176,7 @@ export class ClientDataLanePool {
           set.delete(lane)
           if (set.size === 0) this.drainingLanes.delete(hostId)
         }
+        if (!this.closed) this.options.onChanged?.()
       },
     })
 
@@ -967,6 +1205,7 @@ export class ClientDataLanePool {
       })
     }
 
+    if (!this.closed) this.options.onChanged?.()
     return lane
   }
 

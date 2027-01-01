@@ -32,6 +32,7 @@ export const REFUSED_HOSTS: KettuApi['hosts'] = {
   remove: refuse,
   disconnect: refuse,
   retry: refuse,
+  retryP2p: refuse,
   measureRelays: refuse,
   updateSsh: refuse,
   changeSsh: refuse,

@@ -91,15 +91,13 @@ import type { KeyPair } from '@shared/remote/noise'
 import {
   isP2pMessage,
   P2P_DATA_FEATURE,
-  P2P_DATA_LABEL,
   P2P_FEATURE,
-  P2pBackoff,
   P2pPunchError,
   parseP2p,
-  PeerOffer,
   type P2pFailureReason,
   type PeerSystem,
 } from '@shared/remote/p2p'
+import { ClientLinkP2p } from './client-p2p'
 import type { Transport } from '@shared/remote/transport'
 import { pairingCode, type PairingPayload } from '@shared/remote/pairing'
 import {
@@ -917,12 +915,7 @@ class HostLink {
   private daemonAttachFailures = 0
   private daemonAttachNextAt = 0
   private daemonAttachTimer: ReturnType<typeof setTimeout> | null = null
-  /** Active P2P offers awaiting answers/candidates on this Control Lane session, keyed by offer id. */
-  private readonly p2pOffers = new Map<string, PeerOffer>()
-  /** Reusable established RTCPeerConnection for dual-channel (`kettu` / `kettu-data`) sharing. */
-  private activePeer: PeerOffer | null = null
-  /** Exponential backoff after failed P2P punches (reset on network wake or explicit retry). */
-  private readonly p2pBackoff: P2pBackoff
+  private readonly p2p: ClientLinkP2p
   /** Active keepalive / non-systemd daemon supervisor for a local WSL 2 host. */
   private wslKeepalive: WslKeepalive | null = null
   /** Previously stopped keepalive instances that still have exiting child processes. */
@@ -975,7 +968,25 @@ class HostLink {
       log: client.options.log,
     })
     this.times = new PathTimes(client.options.now)
-    this.p2pBackoff = new P2pBackoff(undefined, undefined, client.options.now ?? Date.now)
+    this.p2p = new ClientLinkP2p({
+      isClosed: () => this.closed,
+      currentSession: () => this.session,
+      isTaking: () => this.taking !== null,
+      canResume: () =>
+        this.resumable && this.resumeToken !== null && !this.host?.ssh && !this.host?.wsl,
+      comparingPromise: () => this.comparing,
+      hasDirectAddresses: () => Boolean(this.host?.addresses.length),
+      hostKey: () => (this.host ? publicKeyBytes(this.host.publicKey) : null),
+      deviceKey: () => client.options.key,
+      peers: () => client.options.peers?.() ?? null,
+      punched: (opened, reason) => client.options.punched?.(opened, reason),
+      times: () => this.times,
+      handshakeTimeoutMs: () => client.timeoutMs,
+      compareAfterMs: () => client.options.compareAfterMs ?? COMPARE_AFTER_MS,
+      now: client.options.now,
+      onStateChange: () => client.options.changed(),
+      moveToPeer: (channel) => this.move(channel, { peer: true }),
+    })
     this.sshIdle = new SshIdleMonitor({
       timeoutMs: () => this.sshIdleTimeoutMs(),
       isOnline: () => !this.closed && Boolean(this.host?.ssh) && this.session?.open === true,
@@ -1136,12 +1147,13 @@ class HostLink {
    * one that is are compared again, its connection pinged so one that went is noticed soon.
    */
   wake(): void {
-    this.p2pBackoff.reset()
+    this.p2p.resetBackoff()
     if (this.host?.wsl && (this.wslPause !== null || this.wslMaintaining)) return
     const session = this.session
     if (this.closed || !session?.open) return this.retry()
     session.pingNow()
     this.compareSoon(0)
+    if ('relay' in session.via) this.p2p.scheduleUpgrade(0)
   }
 
   /** Tries now, as after the computer woke, unless the host said not to. */
@@ -1584,6 +1596,7 @@ class HostLink {
 
   /** Ends the session without its end counting as the host's. */
   private drop(): void {
+    this.p2p.cancelUpgrade()
     const session = this.session
     this.session = null
     this.taking = null
@@ -2159,6 +2172,7 @@ class HostLink {
     const from = this.session
     const token = this.resumeToken
     if (!from?.open || token === null) return channel.close()
+    this.p2p.cancelUpgrade()
     const keep = this.standbys && 'relay' in from.via && !('relay' in via)
     this.forwards.dropConnections()
     this.acks.pause()
@@ -2176,10 +2190,9 @@ class HostLink {
       resume: { token, received: this.acks.received },
       ...(keep ? { standby: 'keep' as const } : {}),
     } satisfies Hello)
-    this.client.options.log(
-      'info',
-      `Moving to host ${this.id} over ${'relay' in via ? 'the relay' : 'a direct address'}`,
-    )
+    const viaLabel =
+      'relay' in via ? 'the relay' : 'peer' in via ? 'peer to peer' : 'a direct address'
+    this.client.options.log('info', `Moving to host ${this.id} over ${viaLabel}`)
   }
 
   /**
@@ -2482,18 +2495,24 @@ class HostLink {
     this.lastMoveAt = (now ?? Date.now)()
     this.clearFailbackTimer()
     if (moved) {
-      this.client.options.log(
-        'info',
-        `Host ${this.id}'s session is on ${'relay' in session.via ? 'the relay' : 'a direct address'}`,
-      )
+      const viaLabel =
+        'relay' in session.via
+          ? 'the relay'
+          : 'peer' in session.via
+            ? 'peer to peer'
+            : 'a direct address'
+      this.client.options.log('info', `Host ${this.id}'s session is on ${viaLabel}`)
     }
     this.settleAside(resumed)
     // A session on a path without a relay keeps one on standby; one on the relay tries the rest.
-    if (!('relay' in session.via)) void this.joinStandby(session)
-    else {
+    if (!('relay' in session.via)) {
+      this.p2p.cancelUpgrade()
+      void this.joinStandby(session)
+    } else {
       if (this.host?.addresses.length) {
         this.compareSoon(this.client.options.compareAfterMs ?? COMPARE_AFTER_MS)
       }
+      this.p2p.scheduleUpgrade()
       this.scheduleFailbackCheck()
     }
     // 对存量未登录且非纯自建中继的 daemon 执行后台静默补登，不阻塞也不踢掉既有连接。
@@ -2685,7 +2704,7 @@ class HostLink {
     if (typeof value !== 'object' || value === null) return
     if (isP2pMessage(value)) {
       const signal = parseP2p(value)
-      if (signal) this.p2pOffers.get(signal.id)?.signal(signal)
+      if (signal) this.p2p.signal(signal)
       return
     }
     const { type, allowed } = value as { type?: unknown; allowed?: unknown }
@@ -2816,6 +2835,7 @@ class HostLink {
     if (welcomed) hosts.online(this.id)
     if (reason === null) {
       this.times.failed(pathKey(session.via))
+      if ('peer' in session.via) this.p2p.onPeerSessionDropped()
       if (
         'relay' in session.via &&
         !(session.via.own !== undefined
@@ -2928,113 +2948,31 @@ class HostLink {
     }
   }
 
+  hasActivePeer(): boolean {
+    return this.p2p.hasActivePeer
+  }
+
+  canAttemptP2p(): boolean {
+    return this.p2p.canAttempt
+  }
+
   /**
    * Opens a WebRTC `kettu-data` DataChannel transport to this host using encrypted signaling over
    * the active Control Lane session. Reuses an established `RTCPeerConnection` when available
    * (single-PC dual-channel) and enforces client backoff unless `bypassBackoff` is set.
    */
-  async openP2pDataTransport(
+  openP2pDataTransport(
     signal: AbortSignal,
-    options?: { bypassBackoff?: boolean },
+    options?: { bypassBackoff?: boolean; timeoutMs?: number },
   ): Promise<{ transport: Transport; retryAfterMs?: number }> {
-    const session = this.session
-    if (this.closed || !session?.open || !session.welcome) {
-      throw new P2pPunchError('closed', 'Host Control Lane session is offline')
-    }
-    const features = session.welcome.features
-    if (!features.includes(P2P_DATA_FEATURE) && !features.includes(P2P_FEATURE)) {
-      throw new P2pPunchError('unsupported', 'Host does not support WebRTC P2P')
-    }
-    const system = this.client.options.peers?.() ?? null
-    if (!system) {
-      throw new P2pPunchError('unsupported', 'Local WebRTC backend is unavailable')
-    }
-    if (signal.aborted) {
-      const error = new Error('P2P dial aborted')
-      error.name = 'AbortError'
-      throw error
-    }
-
-    // Single RTCPeerConnection dual-channel fast path: reuse open PC with 0 extra ICE!
-    if (this.activePeer?.isReusable) {
-      try {
-        const transport = await this.activePeer.openChannel(P2P_DATA_LABEL)
-        if (signal.aborted) {
-          transport.close()
-          const error = new Error('P2P dial aborted')
-          error.name = 'AbortError'
-          throw error
-        }
-        this.p2pBackoff.recordSuccess()
-        this.client.options.punched?.(true)
-        return { transport }
-      } catch {
-        this.activePeer = null
-      }
-    }
-
-    if (options?.bypassBackoff) {
-      this.p2pBackoff.reset()
-    } else if (!this.p2pBackoff.canAttempt()) {
-      const waitMs = this.p2pBackoff.retryAfterMs()
-      const err = new P2pPunchError('rate_limited', `P2P punch cooling down (${waitMs}ms)`)
-      throw Object.assign(err, { retryAfterMs: waitMs })
-    }
-
-    const offer = new PeerOffer({
-      system,
-      label: P2P_DATA_LABEL,
-      send: (message) => {
-        if (this.session === session && session.open) {
-          session.send(message)
-        }
-      },
-    })
-    this.p2pOffers.set(offer.id, offer)
-    const onAbort = (): void => {
-      offer.close()
-    }
-    signal.addEventListener('abort', onAbort, { once: true })
-
-    try {
-      const transport = await offer.opened
-      if (signal.aborted) {
-        transport.close()
-        const error = new Error('P2P dial aborted')
-        error.name = 'AbortError'
-        throw error
-      }
-      this.activePeer = offer
-      this.p2pBackoff.recordSuccess()
-      this.client.options.punched?.(true)
-      return { transport }
-    } catch (error) {
-      if (signal.aborted) {
-        const abortErr = new Error('P2P dial aborted')
-        abortErr.name = 'AbortError'
-        throw abortErr
-      }
-      const reason: P2pFailureReason = error instanceof P2pPunchError ? error.reason : 'ice_failed'
-      this.p2pBackoff.recordFailure(reason)
-      this.client.options.punched?.(false, reason)
-      throw error instanceof P2pPunchError ? error : new P2pPunchError(reason)
-    } finally {
-      signal.removeEventListener('abort', onAbort)
-      this.p2pOffers.delete(offer.id)
-    }
-  }
-
-  private closeP2pOffers(): void {
-    for (const offer of [...this.p2pOffers.values()]) offer.close()
-    this.p2pOffers.clear()
-    this.activePeer = null
+    return this.p2p.openDataTransport(signal, options)
   }
 
   /** The host's session is gone, or no longer to be resumed: main's port for it closes. */
   private lose(): void {
     this.clearFailbackTimer()
     this.closeAsides()
-    this.closeP2pOffers()
+    this.p2p.closeAll()
     if (this.keptTimer) clearTimeout(this.keptTimer)
     this.keptTimer = null
     this.resumeToken = null
@@ -3172,18 +3110,21 @@ class HostLink {
   }
 
   /** The connection with what this side measured of its path: the round trip and the standby. */
+  retryP2p(): void {
+    this.p2p.retryNow()
+  }
+
   timedConnection(): HostConnection {
-    const connection = this.connection
-    if (connection.state !== 'online') return connection
-    const rtt = this.times.rtt(pathKey(viaOf(connection)))
-    const standby = this.standby?.via
-    const standbyRelay = standby && 'relay' in standby ? standby.relay : null
-    if (rtt === null && standbyRelay === null) return connection
-    return {
-      ...connection,
-      ...(rtt !== null ? { rtt: Math.round(rtt) } : {}),
-      ...(standbyRelay !== null ? { standbyRelay } : {}),
-    }
+    if (this.connection.state !== 'online') return this.connection
+    const via = viaOf(this.connection)
+    const sb = this.standby?.via
+    return this.p2p.decorateConnection(
+      this.connection,
+      via,
+      this.times.rtt(pathKey(via)),
+      sb && 'relay' in sb ? sb.relay : null,
+      this.client.dataLaneReport(this.id),
+    )
   }
 
   /** Online through `via`, naming the relay's region when the signed list names it. */
@@ -4664,6 +4605,7 @@ export class HostClient {
       keepalive: options.keepalive,
       fallbackRateBytesPerSec: options.dataLaneFallbackRateBytesPerSec,
       now: options.now,
+      onChanged: () => options.changed(),
     })
   }
 
@@ -5666,6 +5608,13 @@ export class HostClient {
     } else if (ownRelays.length > 0) {
       await this.options.relay?.regions?.measureOwnRelays?.(ownRelays, true)
     }
+    this.retryP2p(null)
+    this.options.changed()
+  }
+
+  retryP2p(hostId?: string | null): void {
+    if (hostId) this.links.get(hostId)?.retryP2p()
+    else for (const link of this.links.values()) link.retryP2p()
     this.options.changed()
   }
 
@@ -6844,6 +6793,10 @@ export class HostClient {
     return this.dataLanes.getActiveLane(hostId)
   }
 
+  dataLaneReport(hostId: string) {
+    return this.dataLanes.hostReport(hostId)
+  }
+
   /** 返回当前存活的客户端数据面连接总数（可按主机 ID 过滤）。 */
   dataLaneCount(hostId?: string): number {
     return this.dataLanes.laneCount(hostId)
@@ -7183,7 +7136,6 @@ export class HostClient {
     const canTryP2p =
       !route &&
       !wslRoute &&
-      isRemoteDesktopOrdered &&
       link !== null &&
       linkInfo !== null &&
       linkInfo.online &&
@@ -7260,7 +7212,7 @@ export class HostClient {
       }
     }
 
-    const tryP2pDataLane = async (): Promise<DialedDataLane> => {
+    const tryP2pDataLane = async (p2pTimeoutMs?: number): Promise<DialedDataLane> => {
       if (!link || !canTryP2p) {
         throw new PortRequestError({
           ...portError('restricted', 'remoteDesktop.officialRelayRestricted'),
@@ -7274,6 +7226,7 @@ export class HostClient {
       try {
         ;({ transport } = await link.openP2pDataTransport(signal, {
           bypassBackoff: dialOptions?.bypassP2pBackoff,
+          ...(p2pTimeoutMs !== undefined ? { timeoutMs: p2pTimeoutMs } : {}),
         }))
       } catch (error) {
         if (signal.aborted) {
@@ -7442,6 +7395,52 @@ export class HostClient {
       : wslRoute
         ? this.wslTimeoutMs
         : this.timeoutMs
+
+    const onDirectControl = linkInfo?.routeKind === 'lan-direct' || linkInfo?.routeKind === 'direct'
+    if (
+      canTryP2p &&
+      link &&
+      !onDirectControl &&
+      (link.hasActivePeer() || dialOptions?.bypassP2pBackoff || link.canAttemptP2p())
+    ) {
+      if (!link.hasActivePeer() && addresses.length > 0) {
+        const quickDirectMs = Math.min(
+          directTimeoutMs,
+          Math.max(250, this.options.dataLaneDirectHeadStartMs ?? DATA_LANE_DIRECT_HEAD_START_MS),
+        )
+        const quickDirect = await dial({
+          addresses,
+          connect: connectFn,
+          relay: null,
+          start: (transport) =>
+            startDeviceChannel({ transport, hostKey, key: this.options.key, hello: null }),
+          hello,
+          timeoutMs: quickDirectMs,
+          signal,
+        })
+        if (quickDirect.kind === 'aborted') {
+          const error = new Error('Data lane dial aborted')
+          error.name = 'AbortError'
+          throw error
+        }
+        if (quickDirect.kind === 'dropped') {
+          throw new PortRequestError({
+            code: 'forbidden',
+            message: `Host ${hostId} refused the data lane handshake`,
+          })
+        }
+        if (quickDirect.kind === 'open') {
+          return finishLane(quickDirect.channel, quickDirect.via)
+        }
+      }
+      try {
+        const p2pBudgetMs = relayFn ? Math.min(this.timeoutMs, 4_000) : undefined
+        return await tryP2pDataLane(p2pBudgetMs)
+      } catch (error) {
+        if (signal.aborted || (error as Error)?.name === 'AbortError') throw error
+        if (!relayFn && addresses.length === 0) throw error
+      }
+    }
 
     // When both direct addresses and relays exist, give direct a short head start.
     if (!route && !wslRoute && addresses.length > 0 && relayFn) {

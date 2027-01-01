@@ -91,7 +91,10 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
     ...(options.preferredRelay ? { preferredRelay: options.preferredRelay } : {}),
     onRoute: (route) => {
       options.onRoute?.(route)
-      if (route && pool) webHostMoved(pool.relayOf(link))
+      if (route) {
+        if (route.key === 'p2p') webHostMoved({ peer: true })
+        else if (pool) webHostMoved(pool.relayOf(link))
+      }
     },
     ...(options.onRouteFailed ? { onRouteFailed: options.onRouteFailed } : {}),
     hostKey: options.hostKey,

@@ -75,7 +75,7 @@ import {
   reduceWebHost,
   useWebHostStore,
   type WebHost,
-  type WebHostRelay,
+  type WebHostRoute,
 } from '@renderer/stores/web-host'
 import { devicePlatform, pageAddress } from './browser-env'
 import { exportAs } from './exports'
@@ -295,9 +295,9 @@ export function webHost(
   previous: WebHost,
   state: LinkState,
   now: number,
-  relay: WebHostRelay = { relay: relayUrl },
+  route: WebHostRoute = { relay: relayUrl },
 ): WebHost {
-  return reduceWebHost(previous, state, now, relay)
+  return reduceWebHost(previous, state, now, route)
 }
 
 function askPath(
@@ -411,8 +411,9 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     if (state.kind === 'connected') hostSystem = state.welcome.host.platform
     const { host } = useWebHostStore.getState()
     if (host) {
-      const relay = context.pool?.relayOf(link)
-      useWebHostStore.setState({ host: webHost(host, state, Date.now(), relay) })
+      const route =
+        link.currentRoute?.key === 'p2p' ? { peer: true as const } : context.pool?.relayOf(link)
+      useWebHostStore.setState({ host: webHost(host, state, Date.now(), route) })
     }
     if (state.kind === 'connected') {
       info = null

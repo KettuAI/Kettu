@@ -3,6 +3,8 @@
 // Runs across desktop, daemon, and browsers with zero Node.js imports and ZERO TURN servers.
 
 import { dataChannelTransport, type DataChannelLike } from './datachannel-transport'
+import { parseSignedRegionList, type SignedRegionList } from './relay-regions'
+import type { P2pLinkStatus } from './sessions'
 import type { Transport } from './transport'
 
 /** Welcome feature advertised by a host that answers P2P control-channel offers. */
@@ -23,7 +25,10 @@ export type P2pChannelLabel = typeof P2P_LABEL | typeof P2P_DATA_LABEL
 export const MAX_P2P_SDP = 16 * 1024
 
 /** Maximum ICE candidates accepted per peer attempt. */
-export const MAX_P2P_CANDIDATES = 32
+export const MAX_P2P_CANDIDATES = 64
+
+/** Outbound candidate slots reserved for server/peer-reflexive (`srflx` / `prflx`) candidates. */
+export const RESERVED_REFLEXIVE_CANDIDATES = 8
 
 /** Maximum byte/character length of a single ICE candidate string. */
 export const MAX_P2P_CANDIDATE = 512
@@ -121,15 +126,28 @@ export interface RtcPeerConnection {
 
 export type RtcFactory = (config: RtcConfig) => RtcPeerConnection
 
+export type PreProbedNatKind = 'cone' | 'symmetric_nat' | 'udp_blocked' | 'unknown'
+
+export interface PreparedPeerStun {
+  stun: readonly string[]
+  nat?: PreProbedNatKind
+}
+
 export interface PeerSystem {
   create: RtcFactory
-  /** Returns candidate STUN server URLs from the signed region list (NEVER TURN). */
+  /** Returns candidate STUN server URLs (NEVER TURN). */
   stun(): readonly string[]
+  /** Optional pre-flight UDP STUN probe returning RTT-ranked STUN URLs and NAT classification. */
+  prepare?(): Promise<PreparedPeerStun>
+  /** Optional verified Ed25519-signed region list forwarded to unauthenticated peers on offer. */
+  signedRegions?(): SignedRegionList | null
+  /** Optional hook allowing a responder host to verify & ingest a peer-forwarded region list. */
+  ingestSignedRegions?(regions: SignedRegionList): Promise<void>
 }
 
 /** Encrypted signaling messages exchanged on the Control Lane. */
 export type P2pMessage =
-  | { type: 'p2p.offer'; id: string; sdp: string }
+  | { type: 'p2p.offer'; id: string; sdp: string; regions?: SignedRegionList }
   | { type: 'p2p.answer'; id: string; sdp: string }
   | { type: 'p2p.candidate'; id: string; candidate: string; mid: string }
   | { type: 'p2p.close'; id: string; reason?: P2pFailureReason }
@@ -176,7 +194,15 @@ export function parseP2p(value: unknown): P2pMessage | null {
     return null
   }
   switch (type) {
-    case 'p2p.offer':
+    case 'p2p.offer': {
+      const { sdp } = record
+      if (typeof sdp !== 'string' || sdp.length === 0 || sdp.length > MAX_P2P_SDP) return null
+      if (!onlyDataSection(sdp)) return null
+      const regions =
+        record.regions !== undefined ? parseSignedRegionList(record.regions) : undefined
+      if (record.regions !== undefined && !regions) return null
+      return regions ? { type, id, sdp, regions } : { type, id, sdp }
+    }
     case 'p2p.answer': {
       const { sdp } = record
       if (typeof sdp !== 'string' || sdp.length === 0 || sdp.length > MAX_P2P_SDP) return null
@@ -357,38 +383,106 @@ const CANDIDATE_RE =
 // A UDP candidate can still show that STUN worked even if its mapping is unreadable.
 const UDP_CANDIDATE_TYPE = /\bcandidate:\S+\s+\S+\s+udp\s+(?:\S+\s+)*?typ\s+(\S+)/i
 
-function parseSrflxCandidate(line: string): ParsedSrflxCandidate | null {
+function parseIceCandidateHeader(
+  line: string,
+): { proto: string; address: string; port: number; type: string; tail: string } | null {
   const match = CANDIDATE_RE.exec(line.trim())
   if (!match) return null
-  const proto = match[1]!.toLowerCase()
-  if (proto !== 'udp') return null
-  const type = match[4]!.toLowerCase()
-  if (type !== 'srflx') return null
-  const ip = match[2]!.toLowerCase()
   const port = Number(match[3])
-  if (!Number.isInteger(port) || port <= 0) return null
-  const tail = match[5] ?? ''
-  const raddrMatch = /\braddr\s+(\S+)/i.exec(tail)
-  const rportMatch = /\brport\s+(\d+)/i.exec(tail)
-  const raddr = (raddrMatch?.[1] ?? '').toLowerCase()
-  const rport = rportMatch ? Number(rportMatch[1]) : 0
-  return { ip, port, raddr, rport }
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) return null
+  return {
+    proto: match[1]!.toLowerCase(),
+    address: match[2]!.toLowerCase(),
+    port,
+    type: match[4]!.toLowerCase(),
+    tail: match[5] ?? '',
+  }
+}
+
+/** True when a candidate line is server-reflexive or peer-reflexive (`srflx` / `prflx`). */
+export function isReflexiveIceCandidate(line: string): boolean {
+  const parsed = parseIceCandidateHeader(line)
+  return parsed !== null && (parsed.type === 'srflx' || parsed.type === 'prflx')
 }
 
 /**
- * Classifies a failed P2P attempt from the local ICE candidates gathered across multiple STUN
- * servers:
+ * Filters out unusable local ICE candidate addresses (unspecified, link-local, multicast, and
+ * transparent-proxy Fake-IP ranges `198.18.0.0/15` / `fdfe:dcba:9876::/48`) while preserving
+ * mDNS `.local` hostnames, loopback, private LAN, VPN, and public IPv4/IPv6 addresses.
+ */
+export function isUsableIceCandidate(line: string): boolean {
+  if (!line || line.length > MAX_P2P_CANDIDATE) return false
+  const parsed = parseIceCandidateHeader(line)
+  if (!parsed) return false
+  const addr = parsed.address.replace(/^\[|\]$/g, '').split('%', 1)[0]!
+  if (!addr) return false
+  if (addr.endsWith('.local')) return true
+
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(addr)) {
+    const parts = addr.split('.').map(Number)
+    if (parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false
+    const a = parts[0]!
+    const b = parts[1]!
+    if (a === 0 || a >= 224) return false
+    if (a === 169 && b === 254) return false
+    if (a === 198 && (b === 18 || b === 19)) return false
+    return true
+  }
+
+  if (addr.includes(':')) {
+    if (addr === '::') return false
+    if (addr.startsWith('fdfe:dcba:9876:')) return false
+    const firstGroup = addr.startsWith('::') ? 0 : parseInt(addr.split(':', 1)[0] || '0', 16)
+    if (Number.isNaN(firstGroup)) return false
+    if ((firstGroup & 0xffc0) === 0xfe80) return false
+    if ((firstGroup & 0xff00) === 0xff00) return false
+    return true
+  }
+
+  return true
+}
+
+function canEmitLocalCandidate(
+  candidateLine: string,
+  totalEmitted: number,
+  hostEmitted: number,
+): { allow: boolean; reflexive: boolean } {
+  if (!isUsableIceCandidate(candidateLine)) return { allow: false, reflexive: false }
+  if (totalEmitted >= MAX_P2P_CANDIDATES) return { allow: false, reflexive: false }
+  const reflexive = isReflexiveIceCandidate(candidateLine)
+  if (!reflexive && hostEmitted >= MAX_P2P_CANDIDATES - RESERVED_REFLEXIVE_CANDIDATES) {
+    return { allow: false, reflexive: false }
+  }
+  return { allow: true, reflexive }
+}
+
+function parseSrflxCandidate(line: string): ParsedSrflxCandidate | null {
+  const parsed = parseIceCandidateHeader(line)
+  if (!parsed || parsed.proto !== 'udp' || parsed.type !== 'srflx') return null
+  const raddrMatch = /\braddr\s+(\S+)/i.exec(parsed.tail)
+  const rportMatch = /\brport\s+(\d+)/i.exec(parsed.tail)
+  const raddr = (raddrMatch?.[1] ?? '').toLowerCase()
+  const rport = rportMatch ? Number(rportMatch[1]) : 0
+  return { ip: parsed.address, port: parsed.port, raddr, rport }
+}
+
+/**
+ * Classifies a failed P2P attempt from local ICE candidates gathered across multiple STUN
+ * servers and optional pre-flight UDP multi-STUN NAT diagnostics (`probedNat`):
  * - Multiple distinct external `(ip, port)` mappings for the same local `(raddr, rport)` base
- *   indicate Endpoint-Dependent Mapping (`'symmetric_nat'`).
- * - Zero UDP `srflx` candidates when STUN servers were configured indicates UDP egress is blocked
- *   (`'udp_blocked'`).
+ *   (or `probedNat === 'symmetric_nat'`) indicate Endpoint-Dependent Mapping (`'symmetric_nat'`).
+ * - Zero UDP `srflx` candidates when STUN servers were configured (or `probedNat === 'udp_blocked'`)
+ *   indicates UDP egress is blocked (`'udp_blocked'`).
  * - Otherwise returns the caller's transport fallback (`'timeout'` or `'ice_failed'`).
  */
 export function diagnoseNatFromCandidates(
   localCandidates: readonly string[],
   hadStunServers: boolean,
   fallback: 'timeout' | 'ice_failed',
+  probedNat?: PreProbedNatKind,
 ): P2pFailureReason {
+  if (probedNat === 'symmetric_nat') return 'symmetric_nat'
+
   const srflx: ParsedSrflxCandidate[] = []
   for (const line of localCandidates) {
     const parsed = parseSrflxCandidate(line)
@@ -399,7 +493,9 @@ export function diagnoseNatFromCandidates(
     const sawUdpSrflx = localCandidates.some(
       (line) => UDP_CANDIDATE_TYPE.exec(line)?.[1]?.toLowerCase() === 'srflx',
     )
-    return hadStunServers && !sawUdpSrflx ? 'udp_blocked' : fallback
+    return !sawUdpSrflx && (probedNat === 'udp_blocked' || hadStunServers)
+      ? 'udp_blocked'
+      : fallback
   }
 
   const mappedByBase = new Map<string, Set<string>>()
@@ -582,18 +678,21 @@ export class PeerOffer {
   readonly label: P2pChannelLabel
   readonly opened: Promise<Transport>
 
-  private readonly pc: RtcPeerConnection
-  private readonly initialChannel: DataChannelLike
-  private readonly hadStunServers: boolean
+  private pc: RtcPeerConnection | null = null
+  private initialChannel: DataChannelLike | null = null
+  private hadStunServers = false
+  private probedNat: PreProbedNatKind | undefined
   private readonly localCandidates: string[] = []
   private readonly pendingRemoteCandidates: RtcIceCandidateInit[] = []
   private readonly queuedLocalCandidates: P2pMessage[] = []
   private readonly timer: ReturnType<typeof setTimeout>
   private shared: SharedPeerConnection | null = null
+  private pendingAnswerSdp: string | null = null
   private offerSent = false
   private remoteSet = false
   private remoteCandidateCount = 0
   private localCandidateCount = 0
+  private localHostCandidateCount = 0
   private settled = false
   private resolveOpened!: (transport: Transport) => void
   private rejectOpened!: (error: Error) => void
@@ -601,8 +700,6 @@ export class PeerOffer {
   constructor(private readonly options: PeerOfferOptions) {
     this.id = randomAttemptId()
     this.label = options.label ?? P2P_LABEL
-    const iceServers = iceServersOf(options.system.stun())
-    this.hadStunServers = iceServers.length > 0
     this.opened = new Promise<Transport>((resolve, reject) => {
       this.resolveOpened = resolve
       this.rejectOpened = reject
@@ -610,17 +707,53 @@ export class PeerOffer {
     // Prevent unhandled rejection when caller aborts or does not immediately await.
     this.opened.catch(() => {})
 
-    this.pc = options.system.create({ iceServers })
-    this.initialChannel = this.pc.createDataChannel(this.label, { ordered: true })
-    this.initialChannel.binaryType = 'arraybuffer'
-
     const timeoutMs = options.timeoutMs ?? P2P_OPEN_TIMEOUT_MS
     this.timer = setTimeout(() => {
-      const reason = diagnoseNatFromCandidates(this.localCandidates, this.hadStunServers, 'timeout')
+      const reason = diagnoseNatFromCandidates(
+        this.localCandidates,
+        this.hadStunServers,
+        'timeout',
+        this.probedNat,
+      )
       this.fail(reason, true)
     }, timeoutMs)
 
-    this.pc.onicecandidate = (event) => {
+    if (options.system.prepare) {
+      void this.prepareAndStart()
+    } else {
+      this.initPeer(options.system.stun())
+      void this.startOffer()
+    }
+  }
+
+  private async prepareAndStart(): Promise<void> {
+    try {
+      const prepared = await this.options.system.prepare!()
+      if (this.settled) return
+      this.probedNat = prepared.nat
+      this.initPeer(prepared.stun)
+      if (this.settled) return
+      await this.startOffer()
+    } catch {
+      this.fail('ice_failed', false)
+    }
+  }
+
+  private initPeer(stunUrls: readonly string[]): void {
+    const iceServers = iceServersOf(stunUrls)
+    this.hadStunServers = iceServers.length > 0
+    let pc: RtcPeerConnection
+    try {
+      pc = this.options.system.create({ iceServers })
+    } catch {
+      this.fail('unsupported', false)
+      return
+    }
+    this.pc = pc
+
+    // Attach ICE & state listeners BEFORE createDataChannel so native engines that begin
+    // gathering on first channel creation never miss an early local candidate.
+    pc.onicecandidate = (event) => {
       if (this.settled) return
       const candidate = event.candidate
       if (
@@ -630,16 +763,23 @@ export class PeerOffer {
       ) {
         return
       }
-      if (candidate.candidate.length > MAX_P2P_CANDIDATE) return
-      if (this.localCandidateCount >= MAX_P2P_CANDIDATES) return
+      const check = canEmitLocalCandidate(
+        candidate.candidate,
+        this.localCandidateCount,
+        this.localHostCandidateCount,
+      )
+      if (!check.allow) return
       this.localCandidateCount++
+      if (!check.reflexive) this.localHostCandidateCount++
       this.localCandidates.push(candidate.candidate)
       const msg: P2pMessage = {
         type: 'p2p.candidate',
         id: this.id,
         candidate: candidate.candidate,
         mid:
-          typeof candidate.sdpMid === 'string' && candidate.sdpMid.length <= MAX_MID
+          typeof candidate.sdpMid === 'string' &&
+          candidate.sdpMid.length > 0 &&
+          candidate.sdpMid.length <= MAX_MID
             ? candidate.sdpMid
             : '0',
       }
@@ -648,53 +788,62 @@ export class PeerOffer {
     }
 
     const onStateChange = (): void => {
-      if (this.settled) return
+      if (this.settled || !this.pc) return
       if (isPeerFailedState(this.pc)) {
         const reason = diagnoseNatFromCandidates(
           this.localCandidates,
           this.hadStunServers,
           'ice_failed',
+          this.probedNat,
         )
         this.fail(reason, true)
       }
     }
-    this.pc.onconnectionstatechange = onStateChange
-    if ('oniceconnectionstatechange' in this.pc) {
-      this.pc.oniceconnectionstatechange = onStateChange
+    pc.onconnectionstatechange = onStateChange
+    if ('oniceconnectionstatechange' in pc) {
+      pc.oniceconnectionstatechange = onStateChange
     }
 
-    this.initialChannel.onopen = () => {
-      if (this.settled) return
+    const channel = pc.createDataChannel(this.label, { ordered: true })
+    channel.binaryType = 'arraybuffer'
+    this.initialChannel = channel
+
+    channel.onopen = () => {
+      if (this.settled || !this.pc) return
       this.settled = true
       clearTimeout(this.timer)
       this.pc.onicecandidate = null
-      this.initialChannel.onopen = null
-      this.initialChannel.onclose = null
-      this.initialChannel.onerror = null
+      channel.onopen = null
+      channel.onclose = null
+      channel.onerror = null
       this.shared = new SharedPeerConnection(this.pc)
-      const transport = this.shared.attach(this.initialChannel)
+      const transport = this.shared.attach(channel)
       this.resolveOpened(transport)
     }
-    this.initialChannel.onclose = () => {
+    channel.onclose = () => {
       if (!this.settled) this.fail('closed', true)
     }
-    this.initialChannel.onerror = () => {
+    channel.onerror = () => {
       if (!this.settled) {
         const reason = diagnoseNatFromCandidates(
           this.localCandidates,
           this.hadStunServers,
           'ice_failed',
+          this.probedNat,
         )
         this.fail(reason, true)
       }
     }
-
-    void this.startOffer()
   }
 
   /** True while an established RTCPeerConnection is open and ready to open secondary channels. */
   get isReusable(): boolean {
-    return this.shared !== null && !this.shared.isClosed && !isPeerFailedState(this.pc)
+    return (
+      this.pc !== null &&
+      this.shared !== null &&
+      !this.shared.isClosed &&
+      !isPeerFailedState(this.pc)
+    )
   }
 
   /** Handles an incoming `p2p.*` signaling message from the remote host. */
@@ -702,19 +851,21 @@ export class PeerOffer {
     if (message.id !== this.id || this.settled) return
     switch (message.type) {
       case 'p2p.answer':
-        void this.applyAnswer(message.sdp)
+        if (this.pc) void this.applyAnswer(message.sdp)
+        else this.pendingAnswerSdp = message.sdp
         break
       case 'p2p.candidate':
         if (this.remoteCandidateCount >= MAX_P2P_CANDIDATES) return
+        if (!isUsableIceCandidate(message.candidate)) return
         this.remoteCandidateCount++
-        if (this.remoteSet) {
+        if (this.remoteSet && this.pc) {
           void this.pc
-            .addIceCandidate({ candidate: message.candidate, sdpMid: message.mid })
+            .addIceCandidate({ candidate: message.candidate, sdpMid: message.mid || '0' })
             .catch(() => {})
         } else {
           this.pendingRemoteCandidates.push({
             candidate: message.candidate,
-            sdpMid: message.mid,
+            sdpMid: message.mid || '0',
           })
         }
         break
@@ -733,13 +884,14 @@ export class PeerOffer {
    */
   openChannel(label: P2pChannelLabel, timeoutMs = P2P_OPEN_TIMEOUT_MS): Promise<Transport> {
     const shared = this.shared
-    if (!shared || shared.isClosed || isPeerFailedState(this.pc)) {
+    const pc = this.pc
+    if (!pc || !shared || shared.isClosed || isPeerFailedState(pc)) {
       return Promise.reject(new P2pPunchError('closed', 'Peer connection is not open'))
     }
     return new Promise<Transport>((resolve, reject) => {
       let channel: DataChannelLike
       try {
-        channel = this.pc.createDataChannel(label, { ordered: true })
+        channel = pc.createDataChannel(label, { ordered: true })
         channel.binaryType = 'arraybuffer'
       } catch (error) {
         reject(
@@ -796,21 +948,33 @@ export class PeerOffer {
   }
 
   private async startOffer(): Promise<void> {
+    const pc = this.pc
+    if (!pc || this.settled) return
     try {
-      const offer = await this.pc.createOffer()
+      const offer = await pc.createOffer()
       if (this.settled) return
-      await this.pc.setLocalDescription(offer)
+      await pc.setLocalDescription(offer)
       if (this.settled) return
-      const sdp = this.pc.localDescription?.sdp ?? offer.sdp
+      const sdp = pc.localDescription?.sdp ?? offer.sdp
       if (!onlyDataSection(sdp)) {
         this.fail('ice_failed', false)
         return
       }
       this.offerSent = true
-      this.options.send({ type: 'p2p.offer', id: this.id, sdp })
+      const signed = this.options.system.signedRegions?.() ?? null
+      this.options.send(
+        signed
+          ? { type: 'p2p.offer', id: this.id, sdp, regions: signed }
+          : { type: 'p2p.offer', id: this.id, sdp },
+      )
       for (const candidate of this.queuedLocalCandidates.splice(0)) {
         if (this.settled) break
         this.options.send(candidate)
+      }
+      if (this.pendingAnswerSdp !== null && !this.settled) {
+        const answerSdp = this.pendingAnswerSdp
+        this.pendingAnswerSdp = null
+        await this.applyAnswer(answerSdp)
       }
     } catch {
       this.fail('ice_failed', false)
@@ -818,18 +982,19 @@ export class PeerOffer {
   }
 
   private async applyAnswer(sdp: string): Promise<void> {
-    if (this.settled || this.remoteSet) return
+    const pc = this.pc
+    if (!pc || this.settled || this.remoteSet) return
     if (!onlyDataSection(sdp)) {
       this.fail('closed', true)
       return
     }
     try {
-      await this.pc.setRemoteDescription({ type: 'answer', sdp })
+      await pc.setRemoteDescription({ type: 'answer', sdp })
       if (this.settled) return
       this.remoteSet = true
       for (const candidate of this.pendingRemoteCandidates.splice(0)) {
         if (this.settled) break
-        await this.pc.addIceCandidate(candidate).catch(() => {})
+        await pc.addIceCandidate(candidate).catch(() => {})
       }
     } catch {
       this.fail('ice_failed', true)
@@ -840,24 +1005,28 @@ export class PeerOffer {
     if (this.settled) return
     this.settled = true
     clearTimeout(this.timer)
-    this.pc.onicecandidate = null
-    this.pc.onconnectionstatechange = null
-    if ('oniceconnectionstatechange' in this.pc) {
-      this.pc.oniceconnectionstatechange = null
+    if (this.pc) {
+      this.pc.onicecandidate = null
+      this.pc.onconnectionstatechange = null
+      if ('oniceconnectionstatechange' in this.pc) {
+        this.pc.oniceconnectionstatechange = null
+      }
     }
-    this.initialChannel.onopen = null
-    this.initialChannel.onclose = null
-    this.initialChannel.onerror = null
+    if (this.initialChannel) {
+      this.initialChannel.onopen = null
+      this.initialChannel.onclose = null
+      this.initialChannel.onerror = null
+    }
     if (notifyPeer && this.offerSent) {
       this.options.send({ type: 'p2p.close', id: this.id, reason })
     }
     try {
-      this.initialChannel.close()
+      this.initialChannel?.close()
     } catch {
       // Ignore already-closed channel.
     }
     try {
-      this.pc.close()
+      this.pc?.close()
     } catch {
       // Ignore already-closed peer connection.
     }
@@ -878,18 +1047,24 @@ export interface PeerAnswersOptions {
   rateLimitWindowMs?: number
   /** Clock for rate limiting (defaults to `Date.now`). */
   now?: () => number
+  /** Notifies when inbound P2P negotiation state changes (`punching`, `connected`, `failed`). */
+  onStateChange?: () => void
 }
 
 interface PendingHostAttempt {
   readonly id: string
-  readonly pc: RtcPeerConnection
+  pc: RtcPeerConnection | null
   readonly timer: ReturnType<typeof setTimeout>
   readonly pendingCandidates: RtcIceCandidateInit[]
   readonly queuedLocalCandidates: P2pMessage[]
+  readonly localCandidates: string[]
+  hadStunServers: boolean
+  probedNat: PreProbedNatKind | undefined
   remoteSet: boolean
   answerSent: boolean
   remoteCandidateCount: number
   localCandidateCount: number
+  localHostCandidateCount: number
   opened: boolean
   closed: boolean
   shared: SharedPeerConnection | null
@@ -902,6 +1077,8 @@ interface PendingHostAttempt {
  */
 export class PeerAnswers {
   private pending: PendingHostAttempt | null = null
+  private activeShared: SharedPeerConnection | null = null
+  private lastFailure: P2pFailureReason | null = null
   private readonly offerTimestamps: number[] = []
   private readonly now: () => number
   private readonly maxOffersPerWindow: number
@@ -914,24 +1091,42 @@ export class PeerAnswers {
     this.rateLimitWindowMs = options.rateLimitWindowMs ?? P2P_RATE_LIMIT_WINDOW_MS
   }
 
+  /** Reports current inbound WebRTC P2P negotiation state for topology observability. */
+  status(onPeerControl: boolean): P2pLinkStatus {
+    if (onPeerControl || (this.activeShared !== null && !this.activeShared.isClosed)) {
+      return { state: 'connected' }
+    }
+    if (this.pending !== null && !this.pending.closed) {
+      return { state: 'punching' }
+    }
+    if (this.lastFailure !== null) {
+      return { state: 'failed', reason: this.lastFailure }
+    }
+    return { state: 'idle' }
+  }
+
   /** Processes an authenticated device's `p2p.*` signaling message. */
   signal(message: P2pMessage): void {
     if (this.closed) return
     switch (message.type) {
       case 'p2p.offer':
-        this.handleOffer(message.id, message.sdp)
+        this.handleOffer(message.id, message.sdp, message.regions)
         break
       case 'p2p.candidate': {
         const current = this.pending
         if (!current || current.id !== message.id || current.closed || current.opened) return
         if (current.remoteCandidateCount >= MAX_P2P_CANDIDATES) return
+        if (!isUsableIceCandidate(message.candidate)) return
         current.remoteCandidateCount++
-        if (current.remoteSet) {
+        if (current.remoteSet && current.pc) {
           void current.pc
-            .addIceCandidate({ candidate: message.candidate, sdpMid: message.mid })
+            .addIceCandidate({ candidate: message.candidate, sdpMid: message.mid || '0' })
             .catch(() => {})
         } else {
-          current.pendingCandidates.push({ candidate: message.candidate, sdpMid: message.mid })
+          current.pendingCandidates.push({
+            candidate: message.candidate,
+            sdpMid: message.mid || '0',
+          })
         }
         break
       }
@@ -970,13 +1165,15 @@ export class PeerAnswers {
     return true
   }
 
-  private handleOffer(id: string, sdp: string): void {
+  private handleOffer(id: string, sdp: string, forwardedRegions?: SignedRegionList): void {
     if (!onlyDataSection(sdp)) {
       this.options.send({ type: 'p2p.close', id, reason: 'closed' })
       return
     }
     if (!this.allowOfferNow()) {
+      this.lastFailure = 'rate_limited'
       this.options.send({ type: 'p2p.close', id, reason: 'rate_limited' })
+      this.options.onStateChange?.()
       return
     }
     // Replace any earlier un-opened pending attempt (established peers stay independent).
@@ -984,33 +1181,87 @@ export class PeerAnswers {
       this.dropPending(this.pending, null)
     }
 
-    const iceServers = iceServersOf(this.options.system.stun())
-    let pc: RtcPeerConnection
-    try {
-      pc = this.options.system.create({ iceServers })
-    } catch {
-      this.options.send({ type: 'p2p.close', id, reason: 'unsupported' })
-      return
-    }
-
     const timeoutMs = this.options.timeoutMs ?? P2P_OPEN_TIMEOUT_MS
     const attempt: PendingHostAttempt = {
       id,
-      pc,
+      pc: null,
       timer: setTimeout(() => {
-        if (!attempt.opened) this.dropPending(attempt, 'timeout')
+        if (!attempt.opened) {
+          const reason = diagnoseNatFromCandidates(
+            attempt.localCandidates,
+            attempt.hadStunServers,
+            'timeout',
+            attempt.probedNat,
+          )
+          this.dropPending(attempt, reason)
+        }
       }, timeoutMs),
       pendingCandidates: [],
       queuedLocalCandidates: [],
+      localCandidates: [],
+      hadStunServers: false,
+      probedNat: undefined,
       remoteSet: false,
       answerSent: false,
       remoteCandidateCount: 0,
       localCandidateCount: 0,
+      localHostCandidateCount: 0,
       opened: false,
       closed: false,
       shared: null,
     }
     this.pending = attempt
+    this.options.onStateChange?.()
+
+    const needsAsyncPrep =
+      (forwardedRegions !== undefined && Boolean(this.options.system.ingestSignedRegions)) ||
+      Boolean(this.options.system.prepare)
+
+    if (needsAsyncPrep) {
+      void this.prepareAndAnswer(attempt, sdp, forwardedRegions)
+    } else {
+      if (!this.attachHostPeer(attempt, this.options.system.stun())) return
+      void this.answer(attempt, sdp)
+    }
+  }
+
+  private async prepareAndAnswer(
+    attempt: PendingHostAttempt,
+    sdp: string,
+    forwardedRegions?: SignedRegionList,
+  ): Promise<void> {
+    try {
+      if (forwardedRegions && this.options.system.ingestSignedRegions) {
+        await this.options.system.ingestSignedRegions(forwardedRegions).catch(() => {})
+      }
+      if (attempt.closed) return
+      let stunUrls: readonly string[]
+      if (this.options.system.prepare) {
+        const prepared = await this.options.system.prepare()
+        if (attempt.closed) return
+        attempt.probedNat = prepared.nat
+        stunUrls = prepared.stun
+      } else {
+        stunUrls = this.options.system.stun()
+      }
+      if (!this.attachHostPeer(attempt, stunUrls)) return
+      await this.answer(attempt, sdp)
+    } catch {
+      this.dropPending(attempt, 'ice_failed')
+    }
+  }
+
+  private attachHostPeer(attempt: PendingHostAttempt, stunUrls: readonly string[]): boolean {
+    const iceServers = iceServersOf(stunUrls)
+    attempt.hadStunServers = iceServers.length > 0
+    let pc: RtcPeerConnection
+    try {
+      pc = this.options.system.create({ iceServers })
+    } catch {
+      this.dropPending(attempt, 'unsupported')
+      return false
+    }
+    attempt.pc = pc
 
     pc.onicecandidate = (event) => {
       if (attempt.closed || attempt.opened) return
@@ -1022,15 +1273,23 @@ export class PeerAnswers {
       ) {
         return
       }
-      if (candidate.candidate.length > MAX_P2P_CANDIDATE) return
-      if (attempt.localCandidateCount >= MAX_P2P_CANDIDATES) return
+      const check = canEmitLocalCandidate(
+        candidate.candidate,
+        attempt.localCandidateCount,
+        attempt.localHostCandidateCount,
+      )
+      if (!check.allow) return
       attempt.localCandidateCount++
+      if (!check.reflexive) attempt.localHostCandidateCount++
+      attempt.localCandidates.push(candidate.candidate)
       const msg: P2pMessage = {
         type: 'p2p.candidate',
-        id,
+        id: attempt.id,
         candidate: candidate.candidate,
         mid:
-          typeof candidate.sdpMid === 'string' && candidate.sdpMid.length <= MAX_MID
+          typeof candidate.sdpMid === 'string' &&
+          candidate.sdpMid.length > 0 &&
+          candidate.sdpMid.length <= MAX_MID
             ? candidate.sdpMid
             : '0',
       }
@@ -1040,7 +1299,15 @@ export class PeerAnswers {
 
     const onStateChange = (): void => {
       if (attempt.closed || attempt.opened) return
-      if (isPeerFailedState(pc)) this.dropPending(attempt, 'ice_failed')
+      if (isPeerFailedState(pc)) {
+        const reason = diagnoseNatFromCandidates(
+          attempt.localCandidates,
+          attempt.hadStunServers,
+          'ice_failed',
+          attempt.probedNat,
+        )
+        this.dropPending(attempt, reason)
+      }
     }
     pc.onconnectionstatechange = onStateChange
     if ('oniceconnectionstatechange' in pc) {
@@ -1061,7 +1328,15 @@ export class PeerAnswers {
         clearTimeout(attempt.timer)
         pc.onicecandidate = null
         if (this.pending === attempt) this.pending = null
-        attempt.shared = new SharedPeerConnection(pc)
+        attempt.shared = new SharedPeerConnection(pc, () => {
+          if (this.activeShared === attempt.shared) {
+            this.activeShared = null
+            this.options.onStateChange?.()
+          }
+        })
+        this.activeShared = attempt.shared
+        this.lastFailure = null
+        this.options.onStateChange?.()
       }
       if (!attempt.shared || attempt.shared.isClosed) {
         try {
@@ -1107,24 +1382,25 @@ export class PeerAnswers {
         channel.onerror = null
       }
     }
-
-    void this.answer(attempt, sdp)
+    return true
   }
 
   private async answer(attempt: PendingHostAttempt, sdp: string): Promise<void> {
+    const pc = attempt.pc
+    if (!pc || attempt.closed) return
     try {
-      await attempt.pc.setRemoteDescription({ type: 'offer', sdp })
+      await pc.setRemoteDescription({ type: 'offer', sdp })
       if (attempt.closed) return
       attempt.remoteSet = true
       for (const candidate of attempt.pendingCandidates.splice(0)) {
         if (attempt.closed) return
-        await attempt.pc.addIceCandidate(candidate).catch(() => {})
+        await pc.addIceCandidate(candidate).catch(() => {})
       }
-      const answer = await attempt.pc.createAnswer()
+      const answer = await pc.createAnswer()
       if (attempt.closed) return
-      await attempt.pc.setLocalDescription(answer)
+      await pc.setLocalDescription(answer)
       if (attempt.closed) return
-      const localSdp = attempt.pc.localDescription?.sdp ?? answer.sdp
+      const localSdp = pc.localDescription?.sdp ?? answer.sdp
       if (!onlyDataSection(localSdp)) {
         this.dropPending(attempt, 'ice_failed')
         return
@@ -1146,17 +1422,21 @@ export class PeerAnswers {
     attempt.closed = true
     clearTimeout(attempt.timer)
     if (this.pending === attempt) this.pending = null
-    attempt.pc.onicecandidate = null
-    attempt.pc.ondatachannel = null
-    attempt.pc.onconnectionstatechange = null
-    if ('oniceconnectionstatechange' in attempt.pc) {
-      attempt.pc.oniceconnectionstatechange = null
+    if (attempt.pc) {
+      attempt.pc.onicecandidate = null
+      attempt.pc.ondatachannel = null
+      attempt.pc.onconnectionstatechange = null
+      if ('oniceconnectionstatechange' in attempt.pc) {
+        attempt.pc.oniceconnectionstatechange = null
+      }
     }
     if (reason) {
+      this.lastFailure = reason
       this.options.send({ type: 'p2p.close', id: attempt.id, reason })
     }
+    this.options.onStateChange?.()
     try {
-      attempt.pc.close()
+      attempt.pc?.close()
     } catch {
       // Ignore already-closed peer connection.
     }

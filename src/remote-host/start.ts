@@ -35,7 +35,7 @@ import type { MuxStream } from '@shared/remote/stream-mux'
 import { isHostAdminEvent, type HostAdminMethod } from '@shared/remote/host-admin'
 import { isAccountId, type WelcomeDaemonClientInfo } from '@shared/remote/protocol'
 import { importKeyPair } from '@shared/remote/noise'
-import { selectStunServers, type PeerSystem, type RtcFactory } from '@shared/remote/p2p'
+import type { PeerSystem, RtcFactory } from '@shared/remote/p2p'
 import {
   isHostRelayRoute,
   isWslStartupMode,
@@ -60,6 +60,7 @@ import { isAccessKey, ownRelayProblem } from '@shared/remote/own-relay'
 import {
   MAX_ENABLED_OWN_RELAYS,
   WEB_FEATURE,
+  hostOwnRelays,
   hostProfile,
   importRelayKey,
   isOwnRelayId,
@@ -142,6 +143,7 @@ import { jsonOf, openRelaySocket, readRelayInfo, relayRequest } from './relay-ne
 import { RemoteRegions } from './relay-regions'
 import { RelaySwitch } from './relay-switch'
 import { RemoteServer } from './server'
+import { StunPool } from './stun-probe'
 import {
   SyncRelayService,
   type SyncKeyHandoffConfirmRequest,
@@ -403,13 +405,32 @@ export function startRemoteHost(
   const peersReady = loadPeers(log).then((factory) => {
     rtcFactory = factory
   })
-  const peerSystem = (): PeerSystem | null =>
-    rtcFactory
-      ? {
-          create: rtcFactory,
-          stun: () => selectStunServers(regions?.stun() ?? []),
+  let cloudAllowed = true
+  const stunPool = new StunPool({
+    factory: () => rtcFactory,
+    cloudAllowed: () => cloudAllowed,
+    ownRelays: () => {
+      const refs = ownRelays.map((entry) => ({ url: entry.url, pin: entry.pin }))
+      if (client && relayUrl) {
+        for (const host of client.list()) {
+          if (!host.relay) continue
+          for (const own of hostOwnRelays(host.relay, relayUrl)) {
+            refs.push({ url: own.url, pin: own.pin ?? null })
+          }
         }
-      : null
+      }
+      return refs
+    },
+    fetchOwnInfo: (url, pin) => readRelayInfo(url, pin),
+    signedStun: () => regions?.stun() ?? [],
+    signedList: () => regions?.signedList() ?? null,
+    ingestSignedList: async (list) => (regions ? regions.ingestSignedList(list) : false),
+    onChanged: () => {
+      live?.server.options.changed()
+      client?.relayNodesChanged()
+    },
+  })
+  const peerSystem = (): PeerSystem | null => stunPool.peerSystem()
   const dataLaneRouter = new DataLaneRouter()
   const windowEvents = new DirectWindowEvents({
     forwardRequest: (hostId, message) => client?.sendDirectRequest(hostId, message) ?? false,
@@ -1079,6 +1100,7 @@ export function startRemoteHost(
         sessions: server.sessionReports(),
         refused: server.refused,
         direct: direct.status,
+        p2p: stunPool.diagnostics(),
         ...(loopback ? { sshPort: loopback.port } : {}),
         relays: combinedRelays,
         officialRelays,
@@ -1580,6 +1602,7 @@ export function startRemoteHost(
         web: info.features.includes(WEB_FEATURE),
         features: info.features,
       })
+      stunPool.seedOwnRelay(own.url, own.pin, info.stun)
       changed()
     } catch {
       // Read again when the relay is next chosen; the connection says whether it is reached.
@@ -1639,6 +1662,16 @@ export function startRemoteHost(
     const ownDeviceId = await deviceId(key.publicKey)
     const hosts = await HostStore.load(userDataPath, log)
     let ready = false
+    const emitHosts = (): void => {
+      const relayNodes = started.relayNodes()
+      lastRelayNodesKey = JSON.stringify(relayNodes)
+      send({
+        type: 'remote-host:hosts',
+        hosts: started.list(),
+        relayNodes,
+        p2p: stunPool.diagnostics(),
+      })
+    }
     const started: HostClient = new HostClient({
       key,
       hosts,
@@ -1670,15 +1703,7 @@ export function startRemoteHost(
           }
         : {}),
       changed: () => {
-        if (ready) {
-          const relayNodes = started.relayNodes()
-          lastRelayNodesKey = JSON.stringify(relayNodes)
-          send({
-            type: 'remote-host:hosts',
-            hosts: started.list(),
-            relayNodes,
-          })
-        }
+        if (ready) emitHosts()
       },
       pairing: (pairId, pairing) => send({ type: 'remote-host:host-pairing', pairId, pairing }),
       onWslPid: (pid, alive) => send({ type: 'remote-host:wsl-pid', pid, alive }),
@@ -1720,13 +1745,7 @@ export function startRemoteHost(
     started.start()
     const report = (): void => {
       ready = true
-      const relayNodes = started.relayNodes()
-      lastRelayNodesKey = JSON.stringify(relayNodes)
-      send({
-        type: 'remote-host:hosts',
-        hosts: started.list(),
-        relayNodes,
-      })
+      emitHosts()
     }
     return { client: started, deviceId: ownDeviceId, report }
   }
@@ -1777,6 +1796,7 @@ export function startRemoteHost(
     }
     if (message.relay && typeof message.relay.url === 'string') {
       relayUrl = message.relay.url
+      cloudAllowed = message.relay.cloud !== false
       ownRelays = parseOwnRelayList(message.relay.owns, message.relay.own)
       const hasExplicitPools =
         message.relay.officialEnabled !== undefined || message.relay.communityEnabled !== undefined
@@ -1841,6 +1861,7 @@ export function startRemoteHost(
         accessToken: () => relayToken,
         relayToken: () => relayOnlyToken,
         relayOn: () => anyCloudEnabled(),
+        cloudAllowed: () => cloudAllowed,
         plan: () => {},
         planOfficial: (plan) => live?.officialSwitch.current?.setPlan(plan),
         planCommunity: (plan) => live?.communitySwitch.current?.setPlan(plan),
@@ -1991,6 +2012,10 @@ export function startRemoteHost(
         withServing(({ direct }) => direct.apply(message.direct))
         break
       case 'remote-host:relay': {
+        if (typeof message.cloud === 'boolean' && message.cloud !== cloudAllowed) {
+          cloudAllowed = message.cloud
+          stunPool.invalidate()
+        }
         const prevOwnTargets = ownTargets()
         if (message.owns !== undefined || message.own !== undefined) {
           ownRelays = parseOwnRelayList(message.owns, message.own)
@@ -2148,7 +2173,7 @@ export function startRemoteHost(
         withServing(({ server: s }) => s.probeSessions())
         const started = withRunning(async () => {
           try {
-            await regions?.measureNow()
+            await Promise.all([regions?.measureNow(), stunPool.probeNow()])
             notifyRelayNodes(true)
           } finally {
             done()
@@ -2172,6 +2197,7 @@ export function startRemoteHost(
         const done = (): void => send({ type: 'remote-host:relay-measured', requestId })
         const started = withRunning(async () => {
           try {
+            await stunPool.probeNow()
             if (client) await client.measureRelays()
             else await regions?.measureClientRelays()
           } finally {
@@ -2590,7 +2616,14 @@ export function startRemoteHost(
         })
         break
       }
+      case 'remote-host:hosts-retry-p2p':
+        withRunning(async () => {
+          await stunPool.probeNow()
+          client?.retryP2p(message.id)
+        })
+        break
       case 'remote-host:resume':
+        stunPool.invalidate()
         withServing(({ direct, officialSwitch, communitySwitch, ownSwitches }) => {
           direct.checkAddresses()
           officialSwitch.current?.resume()

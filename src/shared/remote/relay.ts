@@ -297,6 +297,8 @@ export interface RelayInfo {
   features: string[]
   /** The relay program's version, which a relay the owner runs says; null when it says none. */
   version: string | null
+  /** Optional STUN endpoints (`host:port`, `stun:host:port`, or `:port`) offered by this relay. */
+  stun?: string[]
 }
 
 function toBase64Url(bytes: Uint8Array): string {
@@ -427,10 +429,37 @@ export function relayList(main: string, regions: readonly RelayRegion[]): RelayR
 
 const REGION_ID = /^[a-z0-9][a-z0-9-]{0,31}$/
 
+const RELAY_STUN_HOST_PORT_RE = /^(?:[a-z0-9.-]{1,253}|\[[0-9a-fA-F:.]{2,45}\]|):(\d{1,5})$/
+
+function parseRelayInfoStunEntry(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (trimmed.length === 0 || trimmed.length > 256 || /\s/.test(trimmed) || trimmed.includes('@')) {
+    return null
+  }
+  let body = trimmed
+  let prefix = ''
+  if (/^stuns?:/i.test(trimmed)) {
+    const idx = trimmed.indexOf(':') + 1
+    prefix = trimmed.slice(0, idx).toLowerCase()
+    body = trimmed.slice(idx).split(/[/?#]/, 1)[0] ?? ''
+  } else if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) && !RELAY_STUN_HOST_PORT_RE.test(trimmed)) {
+    // Strictly reject TURN (`turn:`, `turns:`) and non-STUN schemes.
+    return null
+  }
+  const match = RELAY_STUN_HOST_PORT_RE.exec(body)
+  if (!match) return null
+  // Bare `:port` cannot carry a `stun:` scheme prefix until resolved against the relay hostname.
+  if (prefix && body.startsWith(':')) return null
+  const port = Number(match[1])
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null
+  return `${prefix}${body}`
+}
+
 /** What `GET /v1` answered, or null when it is not a Kettu relay of this protocol. */
 export function parseRelayInfo(value: unknown): RelayInfo | null {
   if (typeof value !== 'object' || value === null) return null
-  const { relay, protocol, regions, features } = value as Record<string, unknown>
+  const { relay, protocol, regions, features, stun } = value as Record<string, unknown>
   // A relay the owner runs has no regions, and may leave the list out.
   if (relay !== 'kettu' || protocol !== RELAY_PROTOCOL) return null
   if (regions !== undefined && !Array.isArray(regions)) return null
@@ -449,10 +478,24 @@ export function parseRelayInfo(value: unknown): RelayInfo | null {
             typeof feature === 'string' && feature.length > 0 && feature.length <= MAX_FEATURE,
         )
     : []
+  const stunEntries: string[] = []
+  if (Array.isArray(stun)) {
+    for (const entry of stun.slice(0, MAX_REGIONS)) {
+      const parsed = parseRelayInfoStunEntry(entry)
+      if (parsed && !stunEntries.includes(parsed)) stunEntries.push(parsed)
+    }
+  }
   const { version } = value as Record<string, unknown>
   const said =
     typeof version === 'string' && /^[0-9A-Za-z.+-]{1,32}$/.test(version) ? version : null
-  return { relay, protocol, regions: kept, features: offered, version: said }
+  return {
+    relay,
+    protocol,
+    regions: kept,
+    features: offered,
+    version: said,
+    ...(stunEntries.length > 0 ? { stun: stunEntries } : {}),
+  }
 }
 
 const isProfileName = (value: unknown): value is string =>

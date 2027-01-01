@@ -30,6 +30,7 @@ import { pushedAttention } from '@shared/attention'
 import type { BrowserForward } from '@shared/browser'
 import type { DeviceActivity } from '@shared/remote/activity'
 import { isDirectStatus } from '@shared/remote/address'
+import { parseP2pNodeDiagnostics, type P2pNodeDiagnostics } from '@shared/remote/sessions'
 import {
   parseDiscoveredHosts,
   parseDiscoveryEvent,
@@ -134,6 +135,7 @@ export interface RemoteHostDeps {
    * The relays to sign in to, as the settings and per-ID access keys are now.
    */
   relay(): {
+    cloud?: boolean
     enabled: boolean
     officialEnabled?: boolean
     communityEnabled?: boolean
@@ -366,6 +368,7 @@ export class RemoteHost {
   /** The hosts the user disconnected, told to the process when it starts again. */
   private disconnectedHosts: string[] = []
   private relayNodesState: ClientRelayNodes | undefined = undefined
+  private p2pState: P2pNodeDiagnostics | undefined = undefined
   /**
    * True after a fresh process starts while a retained relay snapshot exists, until that process
    * reports a measured RTT or an explicit client speed test finishes.
@@ -484,6 +487,15 @@ export class RemoteHost {
   /** Latest client-side relay selection snapshot from the remote host, retained while idle. */
   get relayNodes(): ClientRelayNodes | undefined {
     return this.relayNodesState
+  }
+
+  /** Optional client relay nodes and P2P/STUN diagnostics attached to `HostsStatus`. */
+  get hostsExtras(): { relayNodes?: ClientRelayNodes; p2p?: P2pNodeDiagnostics } {
+    const p2p = this.latest?.p2p ?? this.p2pState
+    return {
+      ...(this.relayNodesState ? { relayNodes: this.relayNodesState } : {}),
+      ...(p2p ? { p2p } : {}),
+    }
   }
 
   /** The device key is kept in a file only the user can read, without the system's encryption. */
@@ -838,6 +850,7 @@ export class RemoteHost {
     if (
       this.host?.post({
         type: 'remote-host:relay',
+        ...(relay.cloud !== undefined ? { cloud: relay.cloud } : {}),
         enabled: relay.enabled,
         ...(relay.officialEnabled !== undefined ? { officialEnabled: relay.officialEnabled } : {}),
         ...(relay.communityEnabled !== undefined
@@ -1096,6 +1109,11 @@ export class RemoteHost {
   retryDirect(): void {
     const direct = this.deps.direct()
     if (this.toServer({ type: 'remote-host:direct', direct })) this.direct = JSON.stringify(direct)
+  }
+
+  /** Re-probes STUN and immediately retries WebRTC P2P upgrade for `id` (or all relay hosts). */
+  retryP2p(id?: string | null): void {
+    this.host?.post({ type: 'remote-host:hosts-retry-p2p', id: id ?? null })
   }
 
   /** The computer woke from sleep: the host reads its addresses again and tries its hosts. */
@@ -1847,6 +1865,7 @@ export class RemoteHost {
     const key = serving ? this.relayIdentity?.privateKey : undefined
     return {
       url: this.deps.relayUrl,
+      ...(relay.cloud !== undefined ? { cloud: relay.cloud } : {}),
       enabled: relay.enabled,
       ...(relay.officialEnabled !== undefined ? { officialEnabled: relay.officialEnabled } : {}),
       ...(relay.communityEnabled !== undefined ? { communityEnabled: relay.communityEnabled } : {}),
@@ -2228,6 +2247,10 @@ export class RemoteHost {
         if (message.relayNodes !== undefined) {
           const parsedNodes = parseClientRelayNodes(message.relayNodes)
           if (parsedNodes) this.applyRelayNodes(parsedNodes)
+        }
+        if (message.p2p !== undefined) {
+          const parsedP2p = parseP2pNodeDiagnostics(message.p2p)
+          if (parsedP2p) this.p2pState = parsedP2p
         }
         this.hostList = hosts as HostStatus[]
         this.disconnectedHosts = this.hostList

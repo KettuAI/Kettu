@@ -155,7 +155,7 @@ import {
 import type { Transport } from '@shared/remote/transport'
 import type { LogFn } from '../agent-host/storage'
 import type { ActivityLog } from './activity'
-import { DataLaneRouter, HostDataLane } from './data-lane'
+import { DataLaneRouter, HostDataLane, HostDataLaneTracker } from './data-lane'
 import { DeviceDevices, isDeviceMethod } from './device-devices'
 import { DeviceRemoteDesktop, isRemoteDesktopRpcMethod } from './device-remote-desktop'
 import type { DiscoveryRequests, DiscoverySlot } from './discovery'
@@ -407,6 +407,7 @@ export class RemoteServer {
   private readonly sessions = new Set<DeviceSession>()
   /** 已完成认证并运行独立 Data Lane 协议的数据面连接，与控制面会话物理隔离。 */
   private readonly dataLanes = new Set<HostDataLane>()
+  readonly dataLaneStats: HostDataLaneTracker
   /** 数据面流路由器，供插件总线、受控端口转发与文件收件箱模块注册流处理器。 */
   readonly dataLaneRouter: DataLaneRouter
   /** Each session's token for its device's next hello to resume it, used once. */
@@ -434,6 +435,7 @@ export class RemoteServer {
     this.now = options.now ?? Date.now
     this.uploads = new UploadCounts(MAX_UPLOADS, options.maxUnwritten)
     this.dataLaneRouter = options.dataLaneRouter ?? new DataLaneRouter()
+    this.dataLaneStats = new HostDataLaneTracker(() => this.options.changed())
     // 已配对设备默认始终允许使用终端，保留该字段以兼容握手协议与旧版客户端
     this.terminalAllowed = options.terminal ?? true
   }
@@ -773,6 +775,7 @@ export class RemoteServer {
   async reset(): Promise<void> {
     this.options.pairing.stop()
     this.options.discovery?.stop()
+    this.dataLaneStats.stop()
     for (const device of this.options.devices.list()) await this.removeDevice(device.id, 'reset')
     await this.options.devices.clearRemoved()
     await Promise.all([this.options.devices.flush(), this.options.activity.flush()])
@@ -791,6 +794,7 @@ export class RemoteServer {
     this.timedTimer = null
     this.options.pairing.stop()
     this.options.discovery?.stop()
+    this.dataLaneStats.stop()
     await Promise.all([
       ...[...this.connections].map((connection) => connection.close(reason)),
       ...[...this.sessions].map((session) => session.close(reason)),
@@ -866,12 +870,14 @@ export class RemoteServer {
   startedDataLane(connection: DeviceConnection, lane: HostDataLane): void {
     this.connections.delete(connection)
     this.dataLanes.add(lane)
+    this.dataLaneStats.added(lane)
     this.options.devices.connected(lane.device.id)
   }
 
   /** 数据面连接结束：从活跃集合移除并更新设备最近活跃时间。 */
   dataLaneEnded(lane: HostDataLane): void {
     if (!this.dataLanes.delete(lane)) return
+    this.dataLaneStats.ended(lane)
     this.options.devices.connected(lane.device.id)
   }
 
@@ -1346,6 +1352,7 @@ class DeviceConnection {
         device: this.device,
         via: this.viaRelay ? 'relay' : 'direct',
         acceptVia: this.acceptVia,
+        relay: this.relay,
         viaOfficialRelay: this.viaOfficialRelay,
         viaCommunityRelay: this.viaCommunityRelay,
         viaMainRelay: this.viaMainRelay,
@@ -1356,6 +1363,8 @@ class DeviceConnection {
         log: this.server.options.log,
         idleMs: this.server.options.dataLaneIdleMs,
         keepalive: this.server.options.keepalive,
+        peekBytes: () => this.peekBytes(),
+        onStreamsChanged: () => this.server.dataLaneStats.changed(),
         onEnded: () => this.end(),
       })
       this.dataLane = lane
@@ -1756,19 +1765,20 @@ class DeviceSession {
 
   /** The session as its owner's report shows it, while it runs on a connection. */
   report(): DeviceSessionReport | null {
-    const connection = this.connection
-    if (!connection || this.state !== 'open') return null
-    const live = connection.peekBytes()
-    return {
+    const c = this.connection
+    if (!c || this.state !== 'open') return null
+    const live = c.peekBytes()
+    return this.server.dataLaneStats.buildSessionReport({
       device: this.device.id,
-      ...connection.path(),
-      ...(connection.address ? { address: connection.address } : {}),
-      rtt: connection.rtt,
+      path: c.path(),
+      address: c.address,
+      rtt: c.rtt,
       since: this.openedAt,
-      bytesIn: this.moved.in + live.in,
-      bytesOut: this.moved.out + live.out,
-      ...(this.standby ? { standby: this.standby.path() } : {}),
-    }
+      controlIn: this.moved.in + live.in,
+      controlOut: this.moved.out + live.out,
+      p2p: this.p2p?.status(c.acceptVia === 'p2p'),
+      standby: this.standby?.path(),
+    })
   }
 
   /** Times a round trip on the session's connection, and its standby's. */
@@ -2316,6 +2326,7 @@ class DeviceSession {
       send: (answer) => this.send(answer),
       accept: (transport) => this.server.accept(transport, 'p2p'),
       now: this.now,
+      onStateChange: () => this.server.options.changed(),
     })
     this.p2p.signal(message)
   }

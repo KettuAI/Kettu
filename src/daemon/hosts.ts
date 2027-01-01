@@ -763,7 +763,7 @@ export class Hosts {
       systemName: this.options.hostName,
       devices: status?.devices ?? [],
       online: status?.online ?? [],
-      ...withSessions(status?.sessions),
+      ...withSessions(status?.sessions, status?.p2p),
       plainTextKey: true,
       service: true,
       direct: status?.direct ?? { state: 'off' },

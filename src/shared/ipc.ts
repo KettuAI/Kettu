@@ -993,6 +993,8 @@ export interface IpcInvokeContract
   'hosts:disconnect': { args: [id: string]; result: 'unknown_host' | null }
   // Tries the hosts not connected now, without waiting for the next try.
   'hosts:retry': { args: []; result: void }
+  // Re-probes STUN and retries WebRTC P2P upgrade immediately for one host (or all relay hosts).
+  'hosts:retry-p2p': { args: [id: string | null]; result: void }
   // Measures latency to all official relay regions and known hosts' own relays on demand.
   'hosts:measure-relays': { args: []; result: void }
   // A host added over SSH, from its page, over SSH: installs this computer's version there,
@@ -1764,6 +1766,8 @@ export interface KettuApi
     disconnect(id: string): Promise<'unknown_host' | null>
     /** Tries the hosts not connected now, without waiting for the next try. */
     retry(): Promise<void>
+    /** Re-probes STUN and retries WebRTC P2P upgrade immediately for one host (or all relay hosts). */
+    retryP2p(id?: string): Promise<void>
     /** Measures latency to all official relay regions and known hosts' own relays. */
     measureRelays(): Promise<void>
     /** Installs this computer's version on a host added over SSH, then connects to it again. */
