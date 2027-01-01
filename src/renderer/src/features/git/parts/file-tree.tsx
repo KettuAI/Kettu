@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type CSSProperties,
   type KeyboardEvent,
   type MouseEvent,
@@ -18,9 +19,11 @@ import { changeEntryKey, type ChangedFile } from '@shared/git'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import { DropdownMenu, DropdownMenuContent } from '@renderer/components/ui/dropdown-menu'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
+import { foldersAbove } from '@renderer/features/files/paths'
 import { VirtualRows } from '@renderer/features/files/virtual-rows'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { isMod } from '@renderer/lib/platform'
+import { useUiScale } from '@renderer/lib/ui-scale'
 import { cn } from '@renderer/lib/utils'
 import { GitSection } from './bar'
 import { focusListRowIfFree } from './context-menu-anchor'
@@ -30,6 +33,7 @@ import {
   buildVisibleRows,
   defaultCanTick,
   folderCheckState,
+  folderKey,
   type CheckState,
   type GitFileTreeSection,
   type GitVisibleRow,
@@ -110,6 +114,15 @@ function resolveSelectedFiles(
   return out
 }
 
+/** Read the live viewport only when switching into a virtual list, never on each render. */
+function VirtualTreeRows({
+  getInitialScroll,
+  ...props
+}: Omit<ComponentProps<typeof VirtualRows>, 'initialScroll'> & { getInitialScroll: () => number }) {
+  const [initialScroll] = useState(getInitialScroll)
+  return <VirtualRows {...props} initialScroll={initialScroll} />
+}
+
 /**
  * Reusable Git file tree / flat list shared across the Changes page, PR changed files, and
  * maximized views. Checkboxes are optional and always controlled externally via `selection`.
@@ -125,6 +138,7 @@ export function GitFileTree({
   onSelectionStateChange,
   selectedKey = null,
   selectedFilePath = null,
+  revealFile,
   onSelectKey,
   onOpenFile,
   onToggleInline,
@@ -157,6 +171,8 @@ export function GitFileTree({
   selectedKey?: string | null
   /** Fallback file path highlighted when `selectedKey` is null (e.g. active diff tab). */
   selectedFilePath?: string | null
+  /** Changes restores the explicit file, not the old viewport coordinates. */
+  revealFile?: ChangedFile | null
   onSelectKey?: (key: string, file: ChangedFile | null) => void
   onOpenFile?: (file: ChangedFile, options: { preview: boolean }) => void
   /** Optional inline-diff toggle (e.g. Alt+click on a file row). */
@@ -182,7 +198,15 @@ export function GitFileTree({
   const [overrideState, setOverrideState] = useState<{
     resetKey: string
     map: ReadonlyMap<string, boolean>
-  }>(() => ({ resetKey, map: EMPTY_OVERRIDES }))
+  }>(() => {
+    // Seed only the owning section. Later folder toggles remain entirely user-controlled.
+    const section = revealFile && sections.find((item) => item.files.includes(revealFile))
+    if (!section || !revealFile) return { resetKey, map: EMPTY_OVERRIDES }
+    const map = new Map(
+      foldersAbove(revealFile.path).map((path) => [folderKey(section.id, path), false]),
+    )
+    return { resetKey, map }
+  })
   const collapsedOverrides =
     overrideState.resetKey === resetKey ? overrideState.map : EMPTY_OVERRIDES
 
@@ -208,9 +232,13 @@ export function GitFileTree({
   )
   const fallbackAnchorKey = useMemo<string | null>(() => {
     if (!multiSelect || selectedFilePath === null) return null
-    const match = rows.find((row) => row.kind === 'file' && row.file.path === selectedFilePath)
+    const match = rows.find(
+      (row) =>
+        row.kind === 'file' &&
+        (revealFile ? row.file === revealFile : row.file.path === selectedFilePath),
+    )
     return match?.key ?? null
-  }, [multiSelect, rows, selectedFilePath])
+  }, [multiSelect, rows, selectedFilePath, revealFile])
 
   const [menuState, setMenuState] = useState<{
     rowKey: string
@@ -229,24 +257,72 @@ export function GitFileTree({
 
   const rootRef = useRef<HTMLDivElement>(null)
   const plainListRef = useRef<HTMLDivElement>(null)
-  const scrollTopRef = useRef(0)
-  const [savedScrollState, setSavedScrollState] = useState<{ resetKey: string; top: number }>(
-    () => ({ resetKey, top: 0 }),
-  )
-  const savedScroll = savedScrollState.resetKey === resetKey ? savedScrollState.top : 0
   const revealSeqRef = useRef(0)
   const [reveal, setReveal] = useState<{ index: number; seq: number } | null>(null)
   const pendingFocusIndexRef = useRef<number | null>(null)
+  const rowHeight = GIT_ROW_HEIGHT * useUiScale()
+  // Only a picked file present at mount can request restoration. The default preview never does.
+  const initialKey = revealFile && !prunedSelection.focus ? fallbackAnchorKey : null
+  const pendingRestore = useRef(initialKey)
+  const scroll = useRef({
+    resetKey,
+    top: useVirtual && initialKey ? (keyToIndex.get(initialKey) ?? 0) * rowHeight : 0,
+  })
+  const getScroll = useCallback(
+    () => (scroll.current.resetKey === resetKey ? scroll.current.top : 0),
+    [resetKey],
+  )
+  const saveScroll = useCallback(
+    (top: number) => {
+      scroll.current = { resetKey, top }
+    },
+    [resetKey],
+  )
+  // Keyboard requests belong to the current virtual list, not a later remount.
+  if (!useVirtual && reveal) setReveal(null)
 
   useLayoutEffect(() => {
-    scrollTopRef.current = 0
-  }, [resetKey])
+    if (scroll.current.resetKey !== resetKey) scroll.current = { resetKey, top: 0 }
+    const list = plainListRef.current
+    if (list) list.scrollTop = getScroll()
+  }, [getScroll, resetKey, useVirtual])
 
   useLayoutEffect(() => {
-    if (!useVirtual && plainListRef.current && scrollTopRef.current > 0) {
-      plainListRef.current.scrollTop = scrollTopRef.current
+    const key = pendingRestore.current
+    if (!key) return
+    const list = rootRef.current?.firstElementChild
+    const index = keyToIndex.get(key)
+    if (!list || index === undefined || key !== initialKey) {
+      pendingRestore.current = null
+      return
     }
-  }, [useVirtual])
+    const show = (): void => {
+      pendingRestore.current = null
+      if (useVirtual) list.scrollTo?.({ top: index * rowHeight })
+      else list.querySelector(`[data-tree-index="${index}"]`)?.scrollIntoView({ block: 'nearest' })
+      saveScroll(list.scrollTop)
+    }
+    if (list.clientHeight) return show()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      if (!list.clientHeight) return
+      observer.disconnect()
+      show()
+    })
+    observer.observe(list)
+    return () => observer.disconnect()
+  }, [initialKey, keyToIndex, rowHeight, saveScroll, useVirtual])
+
+  const hadPick = useRef(false)
+  useLayoutEffect(() => {
+    // A removed pick falls back once, independently of mount restoration and keyboard navigation.
+    const lostPick = hadPick.current && revealFile === null
+    hadPick.current = !!revealFile
+    if (lostPick && fallbackAnchorKey && !prunedSelection.focus) {
+      saveScroll(0)
+      rootRef.current?.firstElementChild?.scrollTo?.({ top: 0 })
+    }
+  }, [revealFile, fallbackAnchorKey, prunedSelection.focus, saveScroll])
 
   const focusRowByIndex = useCallback(
     (index: number): boolean => {
@@ -277,17 +353,15 @@ export function GitFileTree({
     }
   }, [])
 
-  const handleVirtualScroll = useCallback((top: number) => {
-    scrollTopRef.current = top
-  }, [])
-
-  const handlePlainScroll = useCallback((event: UIEvent<HTMLDivElement>) => {
-    scrollTopRef.current = event.currentTarget.scrollTop
-  }, [])
+  const handlePlainScroll = useCallback(
+    (event: UIEvent<HTMLDivElement>) => {
+      saveScroll(event.currentTarget.scrollTop)
+    },
+    [saveScroll],
+  )
 
   const toggleFolder = useCallback(
     (key: string, nextCollapsed: boolean) => {
-      setSavedScrollState({ resetKey, top: scrollTopRef.current })
       setOverrideState((prev) => {
         const base = prev.resetKey === resetKey ? prev.map : EMPTY_OVERRIDES
         const next = new Map(base)
@@ -688,7 +762,7 @@ export function GitFileTree({
     if (!row || row.kind === 'section') return false
     if (multiSelect && selectionState) {
       if (prunedSelection.selected.size > 0) return prunedSelection.selected.has(row.key)
-      return row.kind === 'file' && selectedFilePath !== null && selectedFilePath === row.file.path
+      return row.key === fallbackAnchorKey
     }
     if (selectedKey !== null) return selectedKey === row.key
     return row.kind === 'file' && selectedFilePath !== null && selectedFilePath === row.file.path
@@ -786,19 +860,19 @@ export function GitFileTree({
       className={cn('kg-list kg-tree flex min-h-0 flex-1 flex-col', className)}
     >
       {useVirtual ? (
-        <VirtualRows
+        <VirtualTreeRows
           key={resetKey}
           count={rows.length}
           rowHeight={GIT_ROW_HEIGHT}
           scrollTo={reveal?.index ?? null}
           scrollKey={reveal?.seq ?? null}
-          initialScroll={savedScroll}
-          onScrollTop={handleVirtualScroll}
+          getInitialScroll={getScroll}
+          onScrollTop={saveScroll}
           glide={gitVirtualRowsGlide}
           className="flex-1 px-1.5 py-1"
         >
           {(index) => renderRow(rows[index]!, index, true)}
-        </VirtualRows>
+        </VirtualTreeRows>
       ) : (
         <div
           ref={setPlainList}
