@@ -1,5 +1,6 @@
 import { useEffect, type ReactNode } from 'react'
 import { loadSiteIcons } from '@renderer/stores/site-icons'
+import { openReferenceTab } from '@renderer/features/git/open-reference'
 import { openSessionLink } from '../open-link'
 
 /**
@@ -14,6 +15,8 @@ export function useLinkOpener(sessionId: string | null | undefined): {
   // Whether a site was opened before reads the icons Kettu's browser recorded.
   useEffect(loadSiteIcons, [])
   const open = (url: string) => {
+    // An issue or pull request opens beside the session, as a reply's link to one does.
+    if (openReferenceTab(url, session)) return
     openSessionLink(url, session)
   }
   return { open, dialog: null }

@@ -115,6 +115,8 @@
     "comments_other": "{{count}} 评论",
     "dragHint": "点击在浏览器打开 · 拖拽至对话框光标后引用，或拖到垃圾桶解除关联",
     "openExternal": "在浏览器打开 {{ref}}",
+    "open": "打开 {{ref}}",
+    "dragHintTab": "点击打开 · 拖拽至对话框光标后引用，或拖到垃圾桶解除关联",
     "autofix": {
       "enable": "开启当前 PR 的 AutoFix 自动修复",
       "toggleOff": "关闭 AutoFix 监听",

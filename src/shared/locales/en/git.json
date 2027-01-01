@@ -426,7 +426,8 @@
       "verdict": {
         "pending": "Waiting for review",
         "approved": "Approved",
-        "changes_requested": "Changes requested"
+        "changes_requested": "Changes requested",
+        "commented": "Commented"
       },
       "blocker": {
         "draft": "Draft pull request",
@@ -452,6 +453,7 @@
         "loadFailed": "Couldn’t load discussions",
         "resolvedSection": "Resolved discussions",
         "resolvedTag": "Resolved",
+        "draftTag": "Draft",
         "outdated": "Outdated",
         "general": "General discussion",
         "unknownAuthor": "Reviewer",
@@ -464,7 +466,9 @@
         "reopen": "Reopen",
         "letAgentHandle": "Let the agent handle it",
         "handAllToAgent": "Hand all to the agent",
-        "truncated": "Showing the first 100 discussions."
+        "truncated": "Showing the first 100 discussions.",
+        "moreReplies": "More replies are on GitHub.",
+        "openOnGitHub": "Open the thread"
       },
       "noChangedFiles": "No changed files",
       "filesLoadFailed": "Couldn’t load changed files",
@@ -1279,5 +1283,152 @@
       "mergeCommit": "Last commit is a merge commit",
       "pushed": "Last commit is already pushed"
     }
+  },
+  "thread": {
+    "refresh": "Refresh",
+    "refreshFailed": "Couldn't refresh: {{error}}",
+    "openOnGitHub": "Open on GitHub",
+    "more": "More",
+    "copyLink": "Copy link",
+    "copyReference": "Copy reference",
+    "openInGit": "Open changes and checks in Git",
+    "detach": "Remove from this session",
+    "detached": "Removed {{ref}} from this session",
+    "detachFailed": "Couldn't remove it: {{error}}",
+    "opened": "opened {{time}}",
+    "noDescription": "No description provided.",
+    "activity": "Activity",
+    "threadsLoading": "Loading the review threads",
+    "threadsFailed": "Couldn't load the review threads",
+    "empty": "No comments yet.",
+    "loadOlder": "Load earlier comments",
+    "olderFailed": "Couldn't load earlier comments: {{error}}",
+    "hidden": "Hidden comment",
+    "showHidden": "Show",
+    "permalink": "Open this comment on GitHub",
+    "edited": "edited",
+    "unknownAuthor": "Someone",
+    "review": {
+      "approved": "approved these changes",
+      "changes_requested": "requested changes",
+      "commented": "reviewed",
+      "dismissed": "left a dismissed review",
+      "lineComments_one": "{{count}} comment on lines",
+      "lineComments_other": "{{count}} comments on lines"
+    },
+    "composer": {
+      "label": "Add a comment",
+      "placeholder": "Leave a comment",
+      "post": "Comment",
+      "posting": "Posting comment",
+      "hint": "{{shortcut}} to post",
+      "locked": "This conversation is locked. Only collaborators can comment.",
+      "tooLong": "{{count}} characters over GitHub's limit",
+      "unconfirmed": "It may have gone up already. Check the conversation before posting it again.",
+      "check": "Check"
+    },
+    "failed": {
+      "title": "Couldn't load this conversation",
+      "retry": "Retry"
+    },
+    "view": {
+      "label": "Pull request views",
+      "conversation": "Conversation",
+      "files": "Files",
+      "checks": "Checks"
+    },
+    "files": {
+      "threads_one": "{{count}} thread",
+      "threads_other": "{{count}} threads",
+      "empty": "No files changed.",
+      "more": "Showing {{shown}} of {{total}} files. The rest are on GitHub.",
+      "noPatch": "This diff isn't shown here, as for a binary or very large file. It's on GitHub.",
+      "elsewhere": "Conversations outside the diff",
+      "offDiff_one": "{{count}} conversation on a line this diff doesn't show",
+      "offDiff_other": "{{count}} conversations on lines this diff doesn't show",
+      "threadsMore": "More review threads are on GitHub.",
+      "jumpMissed": "Couldn't find that conversation in the diff here.",
+      "failed": "Couldn't load the changed files",
+      "files_one": "{{count}} file",
+      "files_other": "{{count}} files",
+      "viewedProgress": "{{viewed}} / {{total}} viewed",
+      "expandAll": "Expand all",
+      "collapseAll": "Collapse all",
+      "markViewed": "Mark as viewed",
+      "markUnviewed": "Viewed. Mark as not viewed",
+      "changedSince": "Changed since you viewed it. Mark as viewed again",
+      "viewed": "Viewed",
+      "changed": "Changed",
+      "list": "Changed files",
+      "resize": "Resize the file list",
+      "threadsFailed": "Couldn't load the review threads: {{error}}"
+    },
+    "checks": {
+      "title": "Checks",
+      "passing": "All checks passed",
+      "failing_one": "{{count}} check failing",
+      "failing_other": "{{count}} checks failing",
+      "pending_one": "{{count}} check running",
+      "pending_other": "{{count}} checks running",
+      "total_one": "{{count}} check",
+      "total_other": "{{count}} checks",
+      "none": "No checks ran on the latest commit.",
+      "more": "More checks ran than are shown here.",
+      "failed": "Couldn't load the checks",
+      "noneShort": "No checks",
+      "approval_one": "{{count}} workflow awaiting approval",
+      "approval_other": "{{count}} workflows awaiting approval",
+      "queuedCount_one": "{{count}} check queued",
+      "queuedCount_other": "{{count}} checks queued",
+      "failingUnlisted": "Some checks failing",
+      "pendingUnlisted": "Some checks still running",
+      "group": {
+        "failed": "Failed",
+        "approval": "Awaiting approval",
+        "running": "Running",
+        "queued": "Queued",
+        "passed": "Passed",
+        "done": "Passed and skipped",
+        "skipped": "Skipped"
+      },
+      "status": {
+        "approval": "Awaiting approval",
+        "running": "Running",
+        "queued": "Queued",
+        "skipped": "Skipped"
+      },
+      "approvalHint": "A maintainer approves these on GitHub before they run.",
+      "live": "Updating",
+      "runsUnread": "Couldn't read the workflow runs, so some may be missing.",
+      "incomplete": "Some checks may be missing",
+      "passingSoFar": "Checks listed passed; some may be missing",
+      "runsMore": "More workflow runs ran than are read here.",
+      "runId": "run {{id}}"
+    },
+    "pull": {
+      "ghMissing": "Install the GitHub CLI to read this pull request.",
+      "signedOut": "Sign in to the GitHub CLI with gh auth login to read this pull request."
+    },
+    "reviewers": "Reviewers",
+    "lineComment": "commented on a line",
+    "showInDiff": "Show in the diff",
+    "foldThread": "Hide this thread",
+    "unfoldThread": "Show this thread",
+    "replies_one": "{{count}} reply",
+    "replies_other": "{{count}} replies",
+    "activityOrder": {
+      "label": "Change the order of the activity",
+      "oldest": "Oldest first",
+      "newest": "Newest first"
+    },
+    "clamp": {
+      "more": "Show more",
+      "less": "Show less"
+    },
+    "meta": {
+      "branches": "Merges {{head}} into {{base}}",
+      "copyCheckout": "Copy “{{command}}”"
+    },
+    "accountUnknown": "Kettu doesn't know which GitHub account gh uses yet, so nothing was sent. Check gh's sign-in and try again"
   }
 }

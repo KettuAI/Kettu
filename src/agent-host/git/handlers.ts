@@ -315,6 +315,26 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
       }),
     'git.issue': ({ url, fresh }) => gitCall((g) => g.issue(url, fresh)),
     'git.stack': ({ url, fresh }) => gitCall((g) => g.stack(url, fresh)),
+    'git.referenceThread': ({ url, fresh }) => gitCall((g) => g.referenceThread(url, fresh)),
+    'git.referenceThreadPage': ({ url, before }) =>
+      gitCall((g) => g.referenceThreadPage(url, before)),
+    'git.referencePullFiles': ({ url, fresh }) => gitCall((g) => g.referencePullFiles(url, fresh)),
+    'git.referencePullThreads': ({ url, fresh }) =>
+      gitCall((g) => g.referencePullThreads(url, fresh)),
+    'git.referencePullChecks': ({ url, fresh }) =>
+      gitCall((g) => g.referencePullChecks(url, fresh)),
+    'git.commentOnReference': ({ url, body, account }, { portId }) => {
+      if (!isUserPort(portId)) {
+        throw new HostError('forbidden', t('git.thread.notUser'))
+      }
+      return gitCall((g) => g.commentOnReference(url, body, account))
+    },
+    'git.replyToReferenceThread': ({ url, threadId, body, account }, { portId }) => {
+      if (!isUserPort(portId)) {
+        throw new HostError('forbidden', t('git.thread.notUser'))
+      }
+      return gitCall((g) => g.replyToReferenceThread(url, threadId, body, account))
+    },
     'git.searchReferences': ({ owner, repo, query }) =>
       gitCall((g) => g.searchReferences(owner, repo, query)),
     // Its first sweep probes gh, so it waits for the environment as every other git call does.

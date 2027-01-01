@@ -41,6 +41,8 @@ export interface PullRequestDiscussionThread {
   canResolve: boolean
   canUnresolve: boolean
   comments: PullRequestDiscussionComment[]
+  /** More replies were written than were read. */
+  moreComments?: boolean
 }
 
 export interface PullRequestDiscussions {

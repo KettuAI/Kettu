@@ -414,7 +414,8 @@
       "verdict": {
         "pending": "等待审查",
         "approved": "已批准",
-        "changes_requested": "要求修改"
+        "changes_requested": "要求修改",
+        "commented": "已评论"
       },
       "blocker": {
         "draft": "PR 还是草稿",
@@ -440,6 +441,7 @@
         "loadFailed": "无法读取讨论",
         "resolvedSection": "已解决的讨论",
         "resolvedTag": "已解决",
+        "draftTag": "草稿",
         "outdated": "已过时",
         "general": "常规讨论",
         "unknownAuthor": "审查者",
@@ -451,7 +453,9 @@
         "reopen": "重新打开",
         "letAgentHandle": "让智能体处理",
         "handAllToAgent": "全部交给智能体",
-        "truncated": "仅显示前 100 条讨论。"
+        "truncated": "仅显示前 100 条讨论。",
+        "moreReplies": "更多回复在 GitHub 上。",
+        "openOnGitHub": "打开这个讨论"
       },
       "noChangedFiles": "没有改动的文件",
       "filesLoadFailed": "无法读取改动的文件",
@@ -1213,5 +1217,142 @@
       "mergeCommit": "上一次是合并提交",
       "pushed": "上一次提交已推送到远端"
     }
+  },
+  "thread": {
+    "refresh": "刷新",
+    "refreshFailed": "刷新失败：{{error}}",
+    "openOnGitHub": "在 GitHub 上打开",
+    "more": "更多",
+    "copyLink": "复制链接",
+    "copyReference": "复制引用",
+    "openInGit": "在 Git 面板查看改动与检查",
+    "detach": "从此会话移除",
+    "detached": "已从此会话移除 {{ref}}",
+    "detachFailed": "移除失败：{{error}}",
+    "opened": "创建于{{time}}",
+    "noDescription": "没有描述。",
+    "activity": "动态",
+    "threadsLoading": "正在加载审阅讨论",
+    "threadsFailed": "没能加载审阅讨论",
+    "empty": "还没有评论。",
+    "loadOlder": "加载更早的评论",
+    "olderFailed": "没能加载更早的评论：{{error}}",
+    "hidden": "已隐藏的评论",
+    "showHidden": "显示",
+    "permalink": "在 GitHub 上打开这条评论",
+    "edited": "已编辑",
+    "unknownAuthor": "某人",
+    "review": {
+      "approved": "批准了这些改动",
+      "changes_requested": "要求修改",
+      "commented": "做了审阅",
+      "dismissed": "留下了一条已撤销的审阅",
+      "lineComments_other": "{{count}} 条行内评论"
+    },
+    "composer": {
+      "label": "添加评论",
+      "placeholder": "写下评论",
+      "post": "评论",
+      "posting": "正在发表评论",
+      "hint": "{{shortcut}} 发表",
+      "locked": "对话已锁定，只有协作者可以评论。",
+      "tooLong": "超出 GitHub 上限 {{count}} 个字符",
+      "unconfirmed": "评论可能已经发出。请先核实对话，再决定是否重发。",
+      "check": "核实"
+    },
+    "failed": {
+      "title": "没能加载这段对话",
+      "retry": "重试"
+    },
+    "view": {
+      "label": "PR 视图",
+      "conversation": "对话",
+      "files": "文件",
+      "checks": "检查"
+    },
+    "files": {
+      "threads_other": "{{count}} 个讨论",
+      "empty": "没有改动文件。",
+      "more": "这里显示了 {{total}} 个文件中的 {{shown}} 个，其余请在 GitHub 上查看。",
+      "noPatch": "这个文件的差异无法在这里显示（例如二进制或过大的文件），请在 GitHub 上查看。",
+      "elsewhere": "不在当前差异中的对话",
+      "offDiff_other": "{{count}} 个对话所在的行不在这段差异中",
+      "threadsMore": "GitHub 上还有更多审阅讨论。",
+      "jumpMissed": "在这里的差异中找不到那条讨论。",
+      "failed": "没能加载改动的文件",
+      "files_other": "{{count}} 个文件",
+      "viewedProgress": "{{viewed}} / {{total}} 已查看",
+      "expandAll": "全部展开",
+      "collapseAll": "全部收起",
+      "markViewed": "标记为已查看",
+      "markUnviewed": "已查看，点按取消",
+      "changedSince": "查看后又有改动，点按重新标记为已查看",
+      "viewed": "已查看",
+      "changed": "有新改动",
+      "list": "改动的文件",
+      "resize": "调整文件列表宽度",
+      "threadsFailed": "没能加载审阅讨论：{{error}}"
+    },
+    "checks": {
+      "title": "检查",
+      "passing": "全部检查已通过",
+      "failing_other": "{{count}} 项检查失败",
+      "pending_other": "{{count}} 项检查进行中",
+      "total_other": "共 {{count}} 项",
+      "none": "最新提交没有运行检查。",
+      "more": "运行的检查比这里显示的更多。",
+      "failed": "没能加载检查",
+      "noneShort": "没有检查",
+      "approval_other": "{{count}} 个工作流等待批准",
+      "queuedCount_other": "{{count}} 项检查排队中",
+      "failingUnlisted": "有检查失败",
+      "pendingUnlisted": "仍有检查进行中",
+      "group": {
+        "failed": "失败",
+        "approval": "等待批准",
+        "running": "进行中",
+        "queued": "排队中",
+        "passed": "已通过",
+        "done": "已通过和已跳过",
+        "skipped": "已跳过"
+      },
+      "status": {
+        "approval": "等待批准",
+        "running": "进行中",
+        "queued": "排队中",
+        "skipped": "已跳过"
+      },
+      "approvalHint": "这些工作流需要维护者在 GitHub 上批准后才会运行。",
+      "live": "自动更新中",
+      "runsUnread": "没能读取工作流运行记录，可能有遗漏。",
+      "incomplete": "检查可能不完整",
+      "passingSoFar": "已列出的检查均已通过，可能有遗漏",
+      "runsMore": "运行的工作流比这里读到的更多。",
+      "runId": "运行 {{id}}"
+    },
+    "pull": {
+      "ghMissing": "安装 GitHub CLI 后即可读取这个 PR。",
+      "signedOut": "用 gh auth login 登录 GitHub CLI 后即可读取这个 PR。"
+    },
+    "reviewers": "审查者",
+    "lineComment": "在代码行上评论",
+    "showInDiff": "在差异中查看",
+    "foldThread": "收起这个讨论",
+    "unfoldThread": "展开这个讨论",
+    "replies_other": "{{count}} 条回复",
+    "activityOrder": {
+      "label": "切换动态的排列顺序",
+      "oldest": "最早的在前",
+      "newest": "最新的在前"
+    },
+    "clamp": {
+      "more": "展开全文",
+      "less": "收起"
+    },
+    "meta": {
+      "branches": "将 {{head}} 合并到 {{base}}",
+      "copyCheckout": "复制“{{command}}”"
+    },
+    "accountUnknown": "暂时不知道 gh 使用哪个 GitHub 账号，内容没有发出。请检查 gh 的登录状态后重试"
   }
 }

@@ -2,6 +2,8 @@
 // store and the side panel's tab strip.
 
 import { create } from 'zustand'
+import { githubReferenceOf } from '@shared/git'
+import { MAX_REFERENCE_NUMBER } from '@shared/git-thread'
 import { PLUGIN_ID } from '@shared/plugins'
 import { PLUGIN_VIEW_ID, type PluginViewParams } from '@shared/plugin-views'
 import type { AgentId } from '@shared/thread'
@@ -26,14 +28,15 @@ export type SidePane =
   | 'artifact'
   | 'plugin'
   | 'side'
+  | 'ref'
   | 'board'
   | 'swarm'
 
 /**
- * The kinds opened as individual tabs stored in `sideDocs`: files, diffs, artifacts, plugin panes
- * and side chats.
+ * The kinds opened as individual tabs stored in `sideDocs`: files, diffs, artifacts, plugin panes,
+ * side chats and GitHub issues or pull requests.
  */
-export type DocKind = 'file' | 'diff' | 'artifact' | 'plugin' | 'side'
+export type DocKind = 'file' | 'diff' | 'artifact' | 'plugin' | 'side' | 'ref'
 
 /** The kinds a session has one tab of. */
 export type SingleTab = Exclude<SidePane, 'terminal' | 'browser' | 'devices' | 'surfaces' | DocKind>
@@ -88,6 +91,11 @@ export type DocTarget =
       kind: 'side'
       id: string
     }
+  | {
+      // A github.com issue or pull request, by its address as `githubReferenceOf` gives it.
+      kind: 'ref'
+      id: string
+    }
 
 /** A tab of those kinds; the preview tab is the one the next single click replaces. */
 export type DocTab = DocTarget & { preview: boolean }
@@ -95,7 +103,7 @@ export type DocTab = DocTarget & { preview: boolean }
 export type FileDocTab = Extract<DocTab, { kind: 'file' }>
 export type SideDocTab = Extract<DocTab, { kind: 'side' }>
 
-const DOC_KINDS: readonly SidePane[] = ['file', 'diff', 'artifact', 'plugin', 'side']
+const DOC_KINDS: readonly SidePane[] = ['file', 'diff', 'artifact', 'plugin', 'side', 'ref']
 
 export function isDocKind(pane: SidePane | null | undefined): pane is DocKind {
   return !!pane && DOC_KINDS.includes(pane)
@@ -168,6 +176,15 @@ export function validDocTab(value: unknown): value is DocTab {
   }
   if (tab.kind === 'side') {
     return tab.id.length > 0
+  }
+  if (tab.kind === 'ref') {
+    const ref = githubReferenceOf(tab.id)
+    return (
+      ref !== null &&
+      ref.kind !== 'stack' &&
+      ref.number <= MAX_REFERENCE_NUMBER &&
+      ref.url === tab.id
+    )
   }
   if (tab.kind !== 'plugin') return true
   return (

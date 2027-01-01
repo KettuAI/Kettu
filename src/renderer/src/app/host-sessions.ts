@@ -36,6 +36,7 @@ import { receiveBotGroups } from '@renderer/stores/bot-groups'
 import { forgetHostBotCommands } from '@renderer/stores/bot-commands'
 import { clearHostFileClipboard } from '@renderer/stores/files'
 import { forgetHostGit } from '@renderer/stores/git'
+import { forgetReferenceHost } from '@renderer/stores/reference-threads'
 import {
   applyHostSessionsSnapshot,
   fetchHostSessions,
@@ -168,6 +169,7 @@ function forget(hostId: string): void {
   receiveBotGroups(hostId, undefined)
   forgetHostBotPrepared(hostId)
   forgetHostGit(hostId)
+  forgetReferenceHost(hostId)
   clearHostSessionBrowserTabs(hostId)
   clearHostFileClipboard(hostId)
   markHostsDirty([hostId])

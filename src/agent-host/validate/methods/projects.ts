@@ -62,6 +62,10 @@ import {
   mergeUrl,
   discussionThreadId,
   discussionReplyBody,
+  referenceThreadUrl,
+  referencePullParams,
+  referenceCursor,
+  referenceCommentBody,
   gitPaths,
   gitPath,
   gitChangeEntries,
@@ -102,6 +106,7 @@ import {
   GITHUB_LOGIN,
   type BranchGraphFilter,
 } from '@shared/git'
+import { REFERENCE_NODE_ID } from '@shared/git-thread'
 import { ATTACHMENT_BYTES } from '@shared/attachments'
 import {
   isValidDiffChangeRef,
@@ -1318,6 +1323,42 @@ export function projectsValidators(
         throw invalidParams('fresh must be a boolean')
       }
       return o.fresh === undefined ? { url } : { url, fresh: o.fresh }
+    },
+    'git.referenceThread': (params) => {
+      const o = fields(params)
+      const url = referenceThreadUrl(o, 'url')
+      if (o.fresh !== undefined && typeof o.fresh !== 'boolean') {
+        throw invalidParams('fresh must be a boolean')
+      }
+      return o.fresh === undefined ? { url } : { url, fresh: o.fresh }
+    },
+    'git.referencePullFiles': (params) => referencePullParams(params),
+    'git.referencePullThreads': (params) => referencePullParams(params),
+    'git.referencePullChecks': (params) => referencePullParams(params),
+    'git.referenceThreadPage': (params) => {
+      const o = fields(params)
+      return { url: referenceThreadUrl(o, 'url'), before: referenceCursor(o, 'before') }
+    },
+    'git.commentOnReference': (params) => {
+      const o = fields(params)
+      const url = referenceThreadUrl(o, 'url')
+      const body = referenceCommentBody(o, 'body')
+      if (typeof o.account !== 'string' || !GITHUB_LOGIN.test(o.account)) {
+        throw invalidParams('account is not a GitHub login')
+      }
+      return { url, body, account: o.account }
+    },
+    'git.replyToReferenceThread': (params) => {
+      const o = fields(params)
+      const { url } = referencePullParams({ url: o.url })
+      if (typeof o.threadId !== 'string' || !REFERENCE_NODE_ID.test(o.threadId)) {
+        throw invalidParams('threadId is not a GitHub node id')
+      }
+      const body = referenceCommentBody(o, 'body')
+      if (typeof o.account !== 'string' || !GITHUB_LOGIN.test(o.account)) {
+        throw invalidParams('account is not a GitHub login')
+      }
+      return { url, threadId: o.threadId, body, account: o.account }
     },
     'git.stack': (params) => {
       const o = fields(params)

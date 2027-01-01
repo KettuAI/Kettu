@@ -4564,6 +4564,108 @@ describe('computer use requests', () => {
     rejects(() => posix['git.issue']({ url: `${url}\n` }))
   })
 
+  it('reads and comments on conversations only at github.com issue and pull addresses', () => {
+    const issue = 'https://github.com/KettuAI/Kettu/issues/546'
+    const pull = 'https://github.com/KettuAI/Kettu/pull/546'
+    expect(posix['git.referenceThread']({ url: issue })).toEqual({ url: issue })
+    expect(posix['git.referenceThread']({ url: pull, fresh: true })).toEqual({
+      url: pull,
+      fresh: true,
+    })
+    expect(posix['git.referenceThread']({ url: pull, extra: 1 })).toEqual({ url: pull })
+    rejects(() => posix['git.referenceThread']({ url: pull, fresh: 'yes' }))
+    const bad = [
+      undefined,
+      'https://github.com/KettuAI/Kettu/stacks/42',
+      'http://github.com/KettuAI/Kettu/issues/546',
+      'https://github.example.com/a/b/issues/1',
+      'https://github.com/a/b/issues/1?x=--repo',
+      'https://github.com/a/b/pull/1/files',
+      'https://github.com/a/b/issues/1/../../x',
+      'https://github.com/-a/b/issues/1',
+      'https://github.com/a/../issues/1',
+      'https://github.com/a/b/issues/0',
+      'https://github.com/a/b/issues/2147483648',
+      `${issue}\n`,
+    ]
+    for (const url of bad) {
+      rejects(() => posix['git.referenceThread']({ url }))
+      rejects(() => posix['git.referenceThreadPage']({ url, before: 'Y3Vyc29yOjE=' }))
+      rejects(() => posix['git.commentOnReference']({ url, body: 'Thanks', account: 'me' }))
+      rejects(() => posix['git.referencePullFiles']({ url }))
+      rejects(() => posix['git.referencePullThreads']({ url }))
+      rejects(() => posix['git.referencePullChecks']({ url }))
+    }
+    // A pull request's files and checks are read only at its own address.
+    expect(posix['git.referencePullFiles']({ url: pull, fresh: true })).toEqual({
+      url: pull,
+      fresh: true,
+    })
+    expect(posix['git.referencePullChecks']({ url: pull, x: 1 })).toEqual({ url: pull })
+    rejects(() => posix['git.referencePullFiles']({ url: issue }))
+    rejects(() => posix['git.referencePullThreads']({ url: issue }))
+    expect(posix['git.referencePullThreads']({ url: pull })).toEqual({ url: pull })
+    rejects(() => posix['git.referencePullChecks']({ url: issue }))
+    rejects(() => posix['git.referencePullFiles']({ url: pull, fresh: 1 }))
+    expect(
+      posix['git.referenceThread']({ url: 'https://github.com/a/b/issues/2147483647' }),
+    ).toEqual({ url: 'https://github.com/a/b/issues/2147483647' })
+
+    expect(posix['git.referenceThreadPage']({ url: pull, before: 'Y3Vyc29yOjE=' })).toEqual({
+      url: pull,
+      before: 'Y3Vyc29yOjE=',
+    })
+    for (const before of [undefined, '', 'a b', '--jq', `${'a'.repeat(201)}`, 'x\ny', 7]) {
+      rejects(() => posix['git.referenceThreadPage']({ url: pull, before }))
+    }
+
+    const a = { account: 'octo-cat' }
+    expect(posix['git.commentOnReference']({ url: issue, body: 'Looks good', x: 1, ...a })).toEqual(
+      { url: issue, body: 'Looks good', ...a },
+    )
+    expect(
+      posix['git.commentOnReference']({ url: issue, body: '--body-file=/etc/passwd', ...a }),
+    ).toEqual({ url: issue, body: '--body-file=/etc/passwd', ...a })
+    for (const body of [undefined, '', '   \n\t', 'a\u0000b', 'a'.repeat(65_537), 3]) {
+      rejects(() => posix['git.commentOnReference']({ url: issue, body, ...a }))
+    }
+    expect(posix['git.commentOnReference']({ url: issue, body: 'a'.repeat(65_536), ...a })).toEqual(
+      { url: issue, body: 'a'.repeat(65_536), ...a },
+    )
+    // A comment always names the account it must go up as, a GitHub login that no flag can be.
+    for (const account of [undefined, '', '-x', '--hostname', 'a b', '../x', 'a'.repeat(101), 3]) {
+      rejects(() => posix['git.commentOnReference']({ url: issue, body: 'Hi', account }))
+    }
+
+    // A reply goes only to a thread id at a pull request's own address, as a named account.
+    const reply = { url: pull, threadId: 'PRRT_kwDOAbc-12_3', body: 'On it', account: 'octo-cat' }
+    expect(posix['git.replyToReferenceThread']({ ...reply, x: 1, fresh: true })).toEqual(reply)
+    expect(
+      posix['git.replyToReferenceThread']({ ...reply, body: '--body-file=/etc/passwd' }),
+    ).toEqual({ ...reply, body: '--body-file=/etc/passwd' })
+    for (const url of [...bad, issue]) {
+      rejects(() => posix['git.replyToReferenceThread']({ ...reply, url }))
+    }
+    for (const threadId of [
+      undefined,
+      '',
+      '-x',
+      '--input=/etc/passwd',
+      'a b',
+      'a\nb',
+      'a'.repeat(201),
+      3,
+    ]) {
+      rejects(() => posix['git.replyToReferenceThread']({ ...reply, threadId }))
+    }
+    for (const body of [undefined, '', '   \n\t', 'a\u0000b', 'a'.repeat(65_537), 3]) {
+      rejects(() => posix['git.replyToReferenceThread']({ ...reply, body }))
+    }
+    for (const account of [undefined, '', '-x', '--hostname', 'a b', 3]) {
+      rejects(() => posix['git.replyToReferenceThread']({ ...reply, account }))
+    }
+  })
+
   it('reads pull request stacks only from github.com stack addresses', () => {
     const url = 'https://github.com/KettuAI/Kettu/stacks/42'
     expect(posix['git.stack']({ url })).toEqual({ url })

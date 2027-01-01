@@ -22,6 +22,7 @@ import {
   MAX_TAG_NAME_LENGTH,
   DEFAULT_WORKTREE_SETTINGS,
   GITHUB_PULL_REQUEST_URL,
+  githubReferenceOf,
   MERGE_METHODS,
   SETUP_MINUTES,
   type ChangeSelection,
@@ -34,6 +35,11 @@ import {
 import type { Platform } from '@shared/platform'
 import type { TaskWorktreeChoice } from '@shared/workflow'
 import { baseRefProblem, MAX_BASE_REF_LENGTH } from '@shared/branch-name'
+import {
+  MAX_REFERENCE_COMMENT_CHARS,
+  MAX_REFERENCE_NUMBER,
+  REFERENCE_CURSOR,
+} from '@shared/git-thread'
 import { invalidParams } from '../errors'
 import { parseMergeRequestUrl } from '../git/gitlab'
 import { t } from '../i18n'
@@ -122,6 +128,45 @@ export function discussionThreadId(o: Fields, key: string): string {
 /** A non-blank reply body for a PR/MR review discussion, without NUL bytes. */
 export function discussionReplyBody(o: Fields, key: string): string {
   const value = string(o, key, MAX_DISCUSSION_REPLY_BODY_CHARS)
+  if (value.includes('\0')) throw invalidParams(`${key} contains a NUL character`)
+  if (value.trim() === '') throw invalidParams(`${key} must not be blank`)
+  return value
+}
+
+/**
+ * A github.com issue's or pull request's address as `githubReferenceOf` reads it, whose number
+ * GraphQL can take.
+ */
+export function referenceThreadUrl(o: Fields, key: string): string {
+  const value = string(o, key, URL_CHARS)
+  const ref = githubReferenceOf(value)
+  if (!ref || ref.kind === 'stack' || ref.number > MAX_REFERENCE_NUMBER) {
+    throw invalidParams(`${key} is not a GitHub issue or pull request`)
+  }
+  return value
+}
+
+/** The `{ url, fresh? }` of a read of a github.com pull request's files or checks. */
+export function referencePullParams(params: unknown): { url: string; fresh?: boolean } {
+  const o = fields(params)
+  const url = referenceThreadUrl(o, 'url')
+  if (githubReferenceOf(url)?.kind !== 'pull') throw invalidParams('url is not a pull request')
+  if (o.fresh !== undefined && typeof o.fresh !== 'boolean') {
+    throw invalidParams('fresh must be a boolean')
+  }
+  return o.fresh === undefined ? { url } : { url, fresh: o.fresh }
+}
+
+/** A cursor GitHub gave for the comments ahead of a page. */
+export function referenceCursor(o: Fields, key: string): string {
+  const value = string(o, key, 200)
+  if (!REFERENCE_CURSOR.test(value)) throw invalidParams(`${key} is not a cursor`)
+  return value
+}
+
+/** A comment's text: not blank, without NUL, no longer than GitHub takes. */
+export function referenceCommentBody(o: Fields, key: string): string {
+  const value = string(o, key, MAX_REFERENCE_COMMENT_CHARS)
   if (value.includes('\0')) throw invalidParams(`${key} contains a NUL character`)
   if (value.trim() === '') throw invalidParams(`${key} must not be blank`)
   return value

@@ -9,6 +9,7 @@ import {
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { useHeaderChip } from '@renderer/features/session/header-chip'
 import { sessionLinkProps, useLinkSessionId } from '@renderer/features/session/open-link'
+import { handleReferenceClick } from './open-reference'
 import { longAgo } from '@renderer/lib/format'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
@@ -58,6 +59,7 @@ export function PrBarChip({
   const chip = draw(
     <a
       {...sessionLinkProps(pr.url, resolvedSessionId)}
+      onClick={(event) => void handleReferenceClick(event, pr.url, resolvedSessionId)}
       aria-label={label}
       className="ks-chip ks-pr-chip app-region-no-drag"
     >
@@ -123,6 +125,7 @@ function MergeRequestHoverCard({
         </div>
         <a
           {...sessionLinkProps(pr.url, sessionId)}
+          onClick={(event) => void handleReferenceClick(event, pr.url, sessionId)}
           title={pr.title}
           className="mt-1.5 block rounded-sm text-control leading-snug font-medium text-primary outline-none hover:underline focus:underline"
         >

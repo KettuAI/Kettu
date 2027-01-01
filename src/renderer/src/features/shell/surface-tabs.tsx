@@ -21,6 +21,7 @@ import {
   CancelCircleIcon,
   Chatting01Icon,
   GitCompareIcon,
+  GitPullRequestIcon,
   Layout2ColumnIcon,
   LayoutBottomIcon,
   MessageAdd01Icon,
@@ -28,6 +29,7 @@ import {
   PictureInPictureOnIcon,
   PinIcon,
   PlusSignIcon,
+  RadioButtonIcon,
   ShapesIcon,
   SidebarRightIcon,
   Tick02Icon,
@@ -176,6 +178,17 @@ import {
   type DocTab,
 } from '@renderer/stores/view'
 import { useNewTabStore } from '@renderer/stores/view-side-tabs'
+import {
+  referenceHostOf,
+  releaseReferenceThread,
+  shownThreadOf,
+  threadKeyOf,
+  useReferenceThreadsStore,
+} from '@renderer/stores/reference-threads'
+import type { ReferenceThread } from '@shared/git-thread'
+import { githubReferenceOf } from '@shared/git'
+import { RepositoryReferenceIcon } from '@renderer/features/git/gh-reference'
+import { forgetReferenceReading } from '@renderer/features/git/ref-pane/use-reference-reading'
 import { currentComposerTarget } from '@renderer/features/files/mention-lines'
 import { useCaptioned, useCornered } from './corner'
 import { useNarrowWindow, usePhoneWindow } from './narrow'
@@ -260,6 +273,12 @@ interface SurfaceKinds {
   devices: boolean
 }
 
+/** Where an issue or pull request tab's address points. */
+function referenceTabPlace(url: string): { owner: string; repo: string; number: number } | null {
+  const ref = githubReferenceOf(url)
+  return ref && ref.kind !== 'stack' ? ref : null
+}
+
 function panelHostId(panel: string, projectPath: string | null): string | null {
   return projectPath !== null
     ? hostOfPath(projectPath)
@@ -317,6 +336,17 @@ function useDocItems(panel: string, hostId: string | null): SurfaceItem[] {
       return out
     }),
   )
+  // The host the pane reads with, so a tab never shows what another account can see.
+  const refHost = hostId ?? referenceHostOf(panel, null)
+  const refThreads = useReferenceThreadsStore(
+    useShallow((s) => {
+      const out: Record<string, ReferenceThread | null> = {}
+      for (const tab of docs) {
+        if (tab.kind === 'ref') out[tab.id] = shownThreadOf(s, refHost, tab.id)
+      }
+      return out
+    }),
+  )
   const editingSessions = useSessionsStore(
     useShallow((s) => {
       const out: Record<string, (typeof s.byId)[string] | undefined> = {}
@@ -340,9 +370,13 @@ function useDocItems(panel: string, hostId: string | null): SurfaceItem[] {
     // Two tabs of one kind and one name tell themselves apart by their folder.
     const names = new Map<string, number>()
     for (const tab of surfaceDocs) {
-      if (tab.kind !== 'diff') continue
-      const name = `diff:${nameOf(tab.path)}`
-      names.set(name, (names.get(name) ?? 0) + 1)
+      const name =
+        tab.kind === 'diff'
+          ? `diff:${nameOf(tab.path)}`
+          : tab.kind === 'ref'
+            ? `ref:${(refThreads[tab.id] ?? referenceTabPlace(tab.id))?.number ?? tab.id}`
+            : null
+      if (name) names.set(name, (names.get(name) ?? 0) + 1)
     }
     return surfaceDocs.map((tab): SurfaceItem => {
       const key = docKey(tab)
@@ -435,6 +469,32 @@ function useDocItems(panel: string, hostId: string | null): SurfaceItem[] {
           dot,
         }
       }
+      if (tab.kind === 'ref') {
+        const thread = refThreads[tab.id] ?? null
+        const place = thread ?? referenceTabPlace(tab.id)
+        const name = place ? `#${place.number}` : tab.id
+        const repo = place ? `${place.owner}/${place.repo}` : ''
+        const state = thread
+          ? thread.kind === 'pull'
+            ? thread.pullState && { kind: 'pull' as const, state: thread.pullState }
+            : thread.issueState && { kind: 'issue' as const, state: thread.issueState }
+          : null
+        return {
+          ...item,
+          name,
+          note: names.get(`ref:${place?.number ?? tab.id}`)! > 1 ? repo : '',
+          title: [`${repo} ${name}`.trim(), thread?.title].filter(Boolean).join(' \u00b7 '),
+          icon: state ? (
+            <RepositoryReferenceIcon item={state} size={14} />
+          ) : (
+            <PaneIcon
+              icon={tab.id.includes('/pull/') ? GitPullRequestIcon : RadioButtonIcon}
+              size={14}
+            />
+          ),
+          dot: null,
+        }
+      }
       const path = tab.path
       const name = nameOf(path)
       const note = names.get(`diff:${name}`)! > 1 ? nameOf(folderOf(path)) : ''
@@ -461,6 +521,7 @@ function useDocItems(panel: string, hostId: string | null): SurfaceItem[] {
     hostId,
     sideSessions,
     editingSessions,
+    refThreads,
   ])
 }
 
@@ -1050,9 +1111,22 @@ export function SurfaceTabs({
       } else if (
         item.doc?.kind === 'artifact' ||
         item.doc?.kind === 'plugin' ||
-        item.doc?.kind === 'side'
+        item.doc?.kind === 'side' ||
+        item.doc?.kind === 'ref'
       ) {
         closeDoc(panel, item.key)
+        if (item.doc.kind === 'ref') {
+          forgetReferenceReading(panel, item.doc.id)
+          // Another panel's tab of the same conversation keeps it, at either of its addresses
+          // (`/issues/12` and `/pull/12` are one) and whatever host that panel reads with:
+          // keeping one read too many costs less than dropping one still shown.
+          const shown = threadKeyOf(null, item.doc.id)
+          releaseReferenceThread(referenceHostOf(panel, projectPath), item.doc.id, () =>
+            Object.values(useViewStore.getState().sideDocs).some((tabs) =>
+              tabs.some((tab) => tab.kind === 'ref' && threadKeyOf(null, tab.id) === shown),
+            ),
+          )
+        }
       } else if (item.doc) {
         if (projectPath) closeFileDoc(panel, projectPath, item.doc)
         else closeDoc(panel, item.key)
@@ -1443,6 +1517,7 @@ function SurfaceTab({
       role="tab"
       aria-selected={item.selected}
       title={item.title}
+      aria-label={item.doc?.kind === 'ref' ? item.title : undefined}
       data-opens={item.selected ? undefined : `pane:${item.kind}`}
       onClick={onSelect}
       onDoubleClick={() => {

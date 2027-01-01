@@ -64,6 +64,12 @@ export interface ExecOptions {
   stdin?: Buffer | string
   /** Optional abort signal respected while queued and while running. */
   signal?: AbortSignal
+  /**
+   * When the command must have ended, in `Date.now()` milliseconds. Its wait for the environment,
+   * for its command and for its turn all count against it, and it never starts with less than
+   * `timeoutMs` left, so a command that may not be cut short is never started at the edge.
+   */
+  deadlineMs?: number
 }
 
 /** Never rejects: every outcome is in the result. */
@@ -362,6 +368,9 @@ export function createExec(
     if (stopped) return failed('killed', 'The git service was disposed')
     if (options.signal?.aborted) return failed('killed', 'The command was aborted')
     const poolKind = classifyExecPool(file, args)
+    const late = (): boolean =>
+      options.deadlineMs !== undefined && options.deadlineMs - Date.now() < options.timeoutMs
+    if (late()) return failed('timeout', 'No time was left to run the command')
     if (ready && (poolKind === 'network' || poolKind === 'gh')) await ready(poolKind)
     const startedAt = Date.now()
     const baseEnv = { ...getEnv(), ...CHILD_ENV, ...options.env }
@@ -381,13 +390,19 @@ export function createExec(
     // (or explicit `queueTimeoutMs`) so queued bursts do not consume their execution budget.
     const separateQueueTimeout =
       poolKind === 'gh' || poolKind === 'status' || options.queueTimeoutMs !== undefined
-    const queueTimeoutMs =
+    const queueLimitMs =
       options.queueTimeoutMs ??
       (poolKind === 'gh'
         ? options.timeoutMs * GH_QUEUE_TIMEOUT_MULTIPLIER
         : poolKind === 'status'
           ? options.timeoutMs * STATUS_QUEUE_TIMEOUT_MULTIPLIER
           : options.timeoutMs)
+    // The wait for a turn ends in time for a whole run before the deadline.
+    const queueTimeoutMs =
+      options.deadlineMs === undefined
+        ? queueLimitMs
+        : Math.min(queueLimitMs, options.deadlineMs - options.timeoutMs - Date.now())
+    if (queueTimeoutMs <= 0) return failed('timeout', 'No time was left to run the command')
     const queueDeadline = (separateQueueTimeout ? Date.now() : startedAt) + queueTimeoutMs
     const pool = pools[poolKind]
     const lane: ExecLane = options.lane ?? { priority: options.priority ?? 'normal' }
@@ -403,6 +418,7 @@ export function createExec(
     try {
       if (stopped) return failed('killed', 'The git service was disposed')
       if (options.signal?.aborted) return failed('killed', 'The command was aborted')
+      if (late()) return failed('timeout', 'No time was left to run the command')
       let execTimeoutMs: number
       if (separateQueueTimeout) {
         execTimeoutMs = options.timeoutMs

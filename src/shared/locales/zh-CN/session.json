@@ -2211,6 +2211,7 @@
     "sessionHintGeneric": "会话的智能体可以查看和操作",
     "writtenBy": "由 {{agent}} 写在 <title>{{title}}</title> 中",
     "openIn": "在 {{browser}} 中打开",
+    "openBeside": "在会话旁打开",
     "openInSession": "在会话浏览器中打开",
     "opensIn": "{{url}} · 将在 {{browser}} 中打开",
     "opensInSession": "{{url}} · 将在会话浏览器中打开",

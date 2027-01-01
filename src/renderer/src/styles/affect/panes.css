@@ -1064,6 +1064,49 @@
   .kp-stab__badge {
   display: block;
 }
+/* An issue's or pull request's tab keeps its number whole, however many tabs share the row: only
+   the repository after it is cut, and in the tight row it keeps the number beside its icon. The
+   row scrolls, and its count lists every tab, when even that leaves too little room. */
+.kp-stabs:not([data-measuring]) .kp-stab[data-kind='ref'] {
+  min-width: min-content;
+}
+.kp-stab[data-kind='ref'] .kp-stab__name {
+  display: inline-flex;
+  align-items: center;
+  min-width: min-content;
+}
+/* Breakable anywhere, so the repository never widens the least the tab can be, and cut to one
+   line with an ellipsis. */
+.kp-stab[data-kind='ref'] .kp-stab__note {
+  display: -webkit-box;
+  min-width: 0;
+  margin-left: 0.3em;
+  overflow: hidden;
+  word-break: break-all;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+}
+.kp-stabs[data-tight]:not([data-measuring])
+  .kp-stab[data-kind='ref']:not([data-selected], [data-editing]) {
+  min-width: min-content;
+  max-width: none;
+}
+.kp-stabs[data-tight]:not([data-measuring])
+  .kp-stab[data-kind='ref']:not([data-selected], [data-editing])
+  .kp-stab__btn {
+  justify-content: flex-start;
+  padding-inline: 6px 8px;
+}
+.kp-stabs[data-tight]:not([data-measuring])
+  .kp-stab[data-kind='ref']:not([data-selected], [data-editing])
+  .kp-stab__name {
+  display: inline-flex;
+}
+.kp-stabs[data-tight]:not([data-measuring])
+  .kp-stab[data-kind='ref']:not([data-selected], [data-editing])
+  .kp-stab__note {
+  display: none;
+}
 /* The selected or renaming tab keeps its name, cut short only when even the icons leave it too
    little room. */
 .kp-stabs[data-tight]:not([data-measuring]) .kp-stab:is([data-selected], [data-editing]) {

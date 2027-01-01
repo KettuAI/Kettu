@@ -118,6 +118,7 @@ import { readUnpushedTags } from './push-tags'
 import { readStashes, stashApply, stashDrop, stashPop, stashPush } from './stash'
 import { createCommitActions, resolveCommitOid } from './commit-actions'
 import { createReferenceStore, isLivePullRequest } from './reference-store'
+import { createReferenceThreads, ghEnvTokens, threadMethods } from './reference-thread'
 import {
   RevertUndoStore,
   revertDiffChange as revertWorkingTreeChange,
@@ -412,6 +413,10 @@ export function createGitService(
   let toolsInFlight: Promise<GitTools> | null = null
   let currentTools: GitTools | null = null
   let toolsTransient = false
+  // Each probe's place in the order they started, and the latest whose answer was taken: one that
+  // ends after a later one has answered looked earlier, so it changes nothing.
+  let probeSeq = 0
+  let probeTaken = 0
   let toolsProbedAt = 0
 
   const changed = createEmitter<[GitStatus]>(reportListenerError)
@@ -431,15 +436,8 @@ export function createGitService(
     return !deps.followsPullRequests?.()
   }
 
-  const references = createReferenceStore({
-    exec,
-    now,
-    isDisposed: () => disposed,
-    isResting,
-    isUnseen: () => viewers.size > 0 && [...viewers.keys()].every(isResting),
-    track,
-    getTools,
-    currentTools: () => currentTools,
+  // What the references and the conversations read with gh tell of it as they find it.
+  const ghMarks = {
     markGhMissing() {
       if (currentTools?.gh.state === 'ready') {
         setTools({ ...currentTools, gh: { state: 'not-installed', version: null, account: null } })
@@ -449,6 +447,17 @@ export function createGitService(
       toolsTransient = true
       toolsProbedAt = 0
     },
+  }
+  const references = createReferenceStore({
+    exec,
+    now,
+    isDisposed: () => disposed,
+    isResting,
+    isUnseen: () => viewers.size > 0 && [...viewers.keys()].every(isResting),
+    track,
+    getTools,
+    currentTools: () => currentTools,
+    ...ghMarks,
     invalidateTransientTools() {
       if (toolsTransient) toolsProbedAt = 0
     },
@@ -476,6 +485,17 @@ export function createGitService(
       }
       return snapshots
     },
+  })
+  const threads = createReferenceThreads({
+    exec,
+    now,
+    getTools,
+    ...ghMarks,
+    confirmTools,
+    toolsConfirmed: () => currentTools !== null && !toolsTransient,
+    envTokens: () => ghEnvTokens(env),
+    onCommented: ({ kind, url }) =>
+      kind === 'pull' ? references.pullRequest(url, true) : references.issue(url, true),
   })
 
   const autoFixWatches = createAutoFixWatches({
@@ -880,12 +900,15 @@ export function createGitService(
             glab: { state: currentTools.glab.state, version: currentTools.glab.version },
           }
         : currentTools
+    const seq = ++probeSeq
     const probe = track(probeToolsDetailed(exec, homedir(), previous))
       .then(({ tools, transient }) => {
-        // A probe outdated by a newer reload or environment change keeps out of its way.
-        if (generation === toolsGeneration && !disposed) {
+        // A probe outdated by a newer reload, environment change or later probe keeps out of its way.
+        if (generation === toolsGeneration && !disposed && seq > probeTaken) {
+          probeTaken = seq
           const hadTools = currentTools !== null
           const differs = !hadTools || !sameJson(currentTools, tools)
+          forgetOtherAccount(currentTools, tools)
           currentTools = tools
           toolsTransient = transient
           toolsProbedAt = now()
@@ -902,16 +925,36 @@ export function createGitService(
     return probe
   }
 
+  // Looks at gh again, joining a look under way unless `own`. Only an answer gh gave in full that
+  // was taken, with no reload, environment change or later look overtaking it, confirms the
+  // account; a timed-out or overtaken one says only what is known now.
+  async function confirmTools(own = false): Promise<{ tools: GitTools; confirmed: boolean }> {
+    const generation = toolsGeneration
+    const tools = await (own ? runToolsProbe(false) : (toolsInFlight ?? runToolsProbe(false)))
+    const taken = tools === currentTools && generation === toolsGeneration
+    if (!taken) return { tools: currentTools ?? tools, confirmed: false }
+    return { tools, confirmed: !toolsTransient }
+  }
+
   function getTools(fresh = false): Promise<GitTools> {
     if (toolsInFlight) return toolsInFlight
     if (hasFreshToolsCache(fresh)) return Promise.resolve(currentTools!)
     return runToolsProbe(false)
   }
 
+  // Conversations read with another gh account, or before it signed out, are not this one's.
+  function forgetOtherAccount(before: GitTools | null, after: GitTools): void {
+    if (!before) return
+    if (before.gh.state !== after.gh.state || before.gh.account !== after.gh.account) {
+      threads.clear()
+    }
+  }
+
   function setTools(tools: GitTools, transient = false): void {
     toolsGeneration += 1
     toolsInFlight = null
     const differs = currentTools === null || !sameJson(currentTools, tools)
+    forgetOtherAccount(currentTools, tools)
     currentTools = tools
     toolsTransient = transient
     toolsProbedAt = now()
@@ -2891,6 +2934,7 @@ export function createGitService(
     pullRequest: references.pullRequest,
     issue: references.issue,
     stack: references.stack,
+    ...threadMethods(threads, track),
     searchReferences: references.searchReferences,
     knownPullRequest: references.knownPullRequest,
     avatarUrl: references.avatarUrl,
@@ -2948,6 +2992,7 @@ export function createGitService(
       const tools = await runToolsProbe(true, { resetGlabHosts: true })
       if (!disposed && generation === toolsGeneration) {
         references.clearGhUnavailableCaches()
+        threads.clear()
         for (const state of uniqueStates()) {
           if (!isLive(state)) continue
           if (state.status?.remote && !state.status.remote.github && !state.status.remote.gitlab) {

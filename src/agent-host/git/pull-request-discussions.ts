@@ -158,6 +158,7 @@ const GITHUB_DISCUSSIONS_QUERY = `query($owner: String!, $repo: String!, $number
           viewerCanResolve
           viewerCanUnresolve
           comments(first: ${MAX_DISCUSSION_COMMENTS_PER_THREAD}) {
+            pageInfo { hasNextPage }
             nodes {
               id
               body
@@ -345,6 +346,9 @@ export function mapGithubDiscussions(raw: unknown, expectedUrl: string): PullReq
       text(node.diffSide).toUpperCase() === 'LEFT' ? 'LEFT' : 'RIGHT'
     const resolved = node.isResolved === true
     const outdated = node.isOutdated === true
+    const commentsInfo = commentsBox && isObject(commentsBox.pageInfo) ? commentsBox.pageInfo : null
+    const moreComments =
+      commentsInfo?.hasNextPage === true || rawComments.length > MAX_DISCUSSION_COMMENTS_PER_THREAD
 
     threads.push({
       id,
@@ -360,6 +364,7 @@ export function mapGithubDiscussions(raw: unknown, expectedUrl: string): PullReq
       canResolve: node.viewerCanResolve !== false,
       canUnresolve: node.viewerCanUnresolve !== false,
       comments,
+      ...(moreComments ? { moreComments: true } : {}),
     })
   }
 

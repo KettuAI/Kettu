@@ -12,7 +12,7 @@ import {
   type ReactNode,
   type UIEvent,
 } from 'react'
-import { ArrowDown01Icon, ArrowRight01Icon } from '@hugeicons/core-free-icons'
+import { ArrowDown01Icon, ArrowRight01Icon, Comment01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { changeEntryKey, type ChangedFile } from '@shared/git'
 import { Checkbox } from '@renderer/components/ui/checkbox'
@@ -135,6 +135,8 @@ export function GitFileTree({
   renderFileContextMenu,
   renderMultiContextMenu,
   showLineCounts = true,
+  fileMuted,
+  fileComments,
   resetKey = '',
   className,
   'aria-label': ariaLabel,
@@ -169,6 +171,10 @@ export function GitFileTree({
   /** Context menu rendered when right-clicking a multi-file selection (or multi-file folder). */
   renderMultiContextMenu?: (files: readonly ChangedFile[], close: () => void) => ReactNode
   showLineCounts?: boolean
+  /** Files drawn quieter, such as those already read. */
+  fileMuted?: (file: ChangedFile) => boolean
+  /** How many review conversations a file has, shown before its line counts when there are any. */
+  fileComments?: (file: ChangedFile) => number
   /** Resets folder collapse overrides and scroll position when the underlying repo/list changes. */
   resetKey?: string
   className?: string
@@ -770,6 +776,8 @@ export function GitFileTree({
         renderInlineDiff={renderInlineDiff}
         renderActions={renderFileActions}
         actionSlots={fileActionSlots}
+        muted={fileMuted?.(row.file) ?? false}
+        comments={fileComments?.(row.file) ?? 0}
         deferPaint={!virtualized}
       />
     )
@@ -955,6 +963,8 @@ const FileRow = memo(function FileRow({
   renderInlineDiff,
   renderActions,
   actionSlots,
+  muted,
+  comments,
   deferPaint,
 }: {
   row: Extract<GitVisibleRow, { kind: 'file' }>
@@ -984,6 +994,8 @@ const FileRow = memo(function FileRow({
   renderInlineDiff?: (file: ChangedFile, panelId: string) => ReactNode
   renderActions?: (file: ChangedFile) => ReactNode
   actionSlots: 0 | 1 | 2 | 3
+  muted: boolean
+  comments: number
   deferPaint: boolean
 }) {
   const { t } = useTranslation('git')
@@ -1005,6 +1017,7 @@ const FileRow = memo(function FileRow({
       data-tree-index={rowIndex}
       data-file-entry={file.path}
       data-expanded={expanded || undefined}
+      data-muted={muted || undefined}
       className={cn(
         'shrink-0',
         deferPaint &&
@@ -1057,13 +1070,24 @@ const FileRow = memo(function FileRow({
         >
           <GitFileLabel path={file.path} status={file.status} showFolder={row.showFolder} />
         </GitRowMain>
-        {(row.showCounts || (actionSlots > 0 && renderActions)) && (
+        {(row.showCounts || comments > 0 || (actionSlots > 0 && renderActions)) && (
           <GitRowEnd
             slots={actionSlots}
             counts={
-              row.showCounts && (
-                <LineCounts insertions={file.insertions} deletions={file.deletions} columns />
-              )
+              <>
+                {comments > 0 && (
+                  <span
+                    className="kg-row__comments"
+                    title={t('thread.files.threads', { count: comments })}
+                  >
+                    <Glyph icon={Comment01Icon} size={12} />
+                    {comments}
+                  </span>
+                )}
+                {row.showCounts && (
+                  <LineCounts insertions={file.insertions} deletions={file.deletions} columns />
+                )}
+              </>
             }
             actions={actionsMounted && renderActions ? renderActions(file) : null}
           />

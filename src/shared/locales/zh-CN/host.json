@@ -955,6 +955,17 @@
       "running": "这个 PR 正在合并",
       "notUser": "只有你本人能在 Kettu 窗口或已配对的设备上合并 PR"
     },
+    "thread": {
+      "notUser": "只有你本人能在 Kettu 窗口或已配对的设备上发表评论",
+      "failed": "评论没能发出：{{reason}}",
+      "unconfirmed": "没有收到回应，无法确认评论是否已发出。请先刷新再决定是否重发",
+      "accountChanged": "gh 使用的 GitHub 账号已切换，内容没有发出。请确认账号后重试",
+      "accountUnconfirmed": "无法确认 gh 当前使用的 GitHub 账号，内容没有发出。请稍后重试",
+      "accountUnpinned": "当前 gh 无法把评论固定到一个 GitHub 账号，内容没有发出。发表评论需要 gh 2.40 或更高版本",
+      "debugLogging": "NODE_DEBUG 正在记录子进程，日志会暴露 GitHub token，因此暂停发表评论。内容没有发出",
+      "tooSlow": "gh 准备太久，内容没有发出。请重试",
+      "replyRefused": "这条讨论不在当前 PR 上，或 GitHub 不允许这个账号回复它。内容没有发出"
+    },
     "discussions": {
       "notUser": "只有你本人能在 Kettu 窗口或已配对的设备上回复或解决讨论",
       "notFound": "这条讨论不属于当前 PR",
@@ -1046,7 +1057,8 @@
       "mergeRequestList": "glab 的输出不符合预期：不是 MR 列表",
       "revList": "rev-list 的计数输出不符合预期：{{output}}",
       "show": "git show 对 {{oid}} 的输出不符合预期"
-    }
+    },
+    "accountChanged": "读取期间 gh 使用的 GitHub 账号已切换。请刷新，以当前账号重新读取"
   },
   "files": {
     "projectMissing": "项目文件夹不存在",

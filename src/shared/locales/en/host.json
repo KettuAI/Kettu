@@ -971,6 +971,17 @@
       "running": "This pull request is already being merged",
       "notUser": "Only you can merge a pull request, from a Kettu window or a paired device"
     },
+    "thread": {
+      "notUser": "Only you can comment on an issue or pull request, from a Kettu window or a paired device",
+      "failed": "Could not post the comment: {{reason}}",
+      "unconfirmed": "No answer arrived, so the comment isn't confirmed. Refresh before posting it again",
+      "accountChanged": "The GitHub account gh uses changed, so nothing was sent. Check the account and try again",
+      "accountUnconfirmed": "Could not confirm which GitHub account gh uses, so nothing was sent. Try again in a moment",
+      "accountUnpinned": "This gh can't hold a comment to one GitHub account, so nothing was sent. Commenting needs gh 2.40 or later",
+      "debugLogging": "Commenting is off while NODE_DEBUG logs child processes, since that log would show the GitHub token. Nothing was sent",
+      "tooSlow": "gh took too long to get ready, so nothing was sent. Try again",
+      "replyRefused": "That thread isn't on this pull request, or GitHub doesn't let this account reply to it. Nothing was sent"
+    },
     "discussions": {
       "notUser": "Only you can reply to or resolve a pull request discussion, from a Kettu window or a paired device",
       "notFound": "That discussion does not belong to this pull request",
@@ -1062,7 +1073,8 @@
       "mergeRequestList": "Unexpected glab output: not a merge request list",
       "revList": "Unexpected rev-list count output: {{output}}",
       "show": "Unexpected git show output for {{oid}}"
-    }
+    },
+    "accountChanged": "The GitHub account gh uses changed while this was read. Refresh to read it as the account now"
   },
   "files": {
     "projectMissing": "The project folder does not exist",

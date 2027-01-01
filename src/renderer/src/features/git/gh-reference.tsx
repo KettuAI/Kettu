@@ -62,6 +62,7 @@ import {
   useAutoFixStore,
 } from '@renderer/stores/autofix'
 import { CopyButton } from './copy-button'
+import { handleReferenceClick } from './open-reference'
 import {
   referenceTitleOf,
   shortReference,
@@ -332,6 +333,20 @@ export function Pill({ tone, children }: { tone: keyof typeof PILL; children: Re
   )
 }
 
+/** Where GitHub says the pull request lives, when it answered for the one the link names. */
+function canonicalPull(
+  reference: GitHubReference,
+  data: ReferenceData | null,
+): { owner: string; repo: string; number: number } | null {
+  if (data?.kind !== 'pull' || data.pr.number !== reference.number) return null
+  const answered = githubReferenceOf(data.pr.url)
+  if (!answered) return null
+  const same =
+    answered.owner.toLowerCase() === reference.owner.toLowerCase() &&
+    answered.repo.toLowerCase() === reference.repo.toLowerCase()
+  return same ? { owner: answered.owner, repo: answered.repo, number: reference.number } : null
+}
+
 function Head({
   reference,
   data,
@@ -343,8 +358,9 @@ function Head({
   pill: ReactNode
   when: string | null
 }) {
-  // A transferred issue is named by where it lives now, not by the link that led to it.
-  const place = data?.kind === 'issue' ? data.issue : reference
+  // A transferred issue is named by where it lives now, not by the link that led to it, and a
+  // pull request by GitHub's own spelling of its repository rather than the link's.
+  const place = data?.kind === 'issue' ? data.issue : (canonicalPull(reference, data) ?? reference)
   return (
     <div className="flex min-w-0 items-center gap-2">
       {pill ?? (
@@ -379,6 +395,7 @@ export function Title({
   return (
     <a
       {...sessionLinkProps(url, resolvedSessionId)}
+      onClick={(event) => void handleReferenceClick(event, url, resolvedSessionId)}
       title={title}
       className="line-clamp-3 rounded-sm font-heading text-subheading leading-snug font-medium text-primary no-underline underline-offset-2 focus-ring hover:underline"
     >
@@ -587,6 +604,7 @@ function IssueDetails({
           {t('ref.closedBy')}
           <a
             {...sessionLinkProps(closedBy.url, sessionId)}
+            onClick={(event) => void handleReferenceClick(event, closedBy.url, sessionId)}
             className="inline-flex items-center gap-1 rounded-sm font-medium text-primary no-underline focus-ring hover:underline"
           >
             <PrIcon state={issue.closedBy.state} size={12} />

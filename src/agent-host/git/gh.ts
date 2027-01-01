@@ -81,10 +81,11 @@ function failure(result: ExecResult): GhOutcome<never> {
   }
 }
 
-type GraphQlReferencePayloadClass = 'gh-signed-out' | 'not-found' | 'repository-not-found' | null
+export type GraphQlReferencePayloadClass =
+  'gh-signed-out' | 'not-found' | 'repository-not-found' | null
 
 /** 解析 GraphQL 响应中的 `errors` 或空节点，区分编号不存在、仓库不可见与认证失效。 */
-function classifyGraphQlReferencePayload(raw: unknown): GraphQlReferencePayloadClass {
+export function classifyGraphQlReferencePayload(raw: unknown): GraphQlReferencePayloadClass {
   if (!isPlainObject(raw)) return null
   if (Array.isArray(raw.errors) && raw.errors.length > 0) {
     let hasReferenceNotFound = false
@@ -148,7 +149,7 @@ export function classifyReferenceFailure(result: ExecResult): ReferenceErrorKind
   return fromText
 }
 
-function referenceFailure(result: ExecResult): GhReferenceOutcome<never> {
+export function referenceFailure(result: ExecResult): GhReferenceOutcome<never> {
   return {
     ok: false,
     kind: classifyReferenceFailure(result),
@@ -248,6 +249,8 @@ const TRANSIENT_GH_RETRY_ERROR =
 export interface ReferenceQueryOptions {
   /** Overrides the short backoff before retrying a transient timeout/connection error, for tests. */
   retryDelayMs?: number
+  /** Room for a larger answer, such as a whole conversation. */
+  maxBuffer?: number
 }
 
 function delay(ms: number): Promise<void> {
@@ -266,16 +269,22 @@ function isRetryableReferenceFailure(result: ExecResult): boolean {
   return TRANSIENT_GH_RETRY_ERROR.test(detail)
 }
 
-async function execReferenceWithRetry(
+export async function execReferenceWithRetry(
   exec: Exec,
   args: readonly string[],
   cwd: string,
   options?: ReferenceQueryOptions,
 ): Promise<ExecResult> {
-  const first = await exec('gh', args, { cwd, timeoutMs: GH_TIMEOUT_MS })
+  const run = () =>
+    exec('gh', args, {
+      cwd,
+      timeoutMs: GH_TIMEOUT_MS,
+      ...(options?.maxBuffer ? { maxBuffer: options.maxBuffer } : {}),
+    })
+  const first = await run()
   if (!isRetryableReferenceFailure(first)) return first
   await delay(options?.retryDelayMs ?? REFERENCE_RETRY_DELAY_MS)
-  return exec('gh', args, { cwd, timeoutMs: GH_TIMEOUT_MS })
+  return run()
 }
 
 /** Details of the pull request at `url`, which the caller has matched against GITHUB_PULL_REQUEST_URL. */

@@ -14,6 +14,7 @@ import {
   Globe02Icon,
   Link01Icon,
   LinkSquare02Icon,
+  SidebarRightIcon,
   Tag01Icon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -40,6 +41,12 @@ import {
   ReferenceCard,
   ReferenceText,
 } from '@renderer/features/git/gh-reference'
+import {
+  canOpenReferenceTab,
+  openReferenceTab,
+  referenceTabUrl,
+  wantsLinkItself,
+} from '@renderer/features/git/open-reference'
 import { useNoHover } from '@renderer/hooks/use-no-hover'
 import { formatShortcut, isMod, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
@@ -409,6 +416,8 @@ function OuterWebLink({
   const openFromClick = (other: boolean) =>
     withSiteDomains(() => run(planLinkOpen(url, prefs(), context, known(), other)))
   const copy = (text: string) => void copyOrTell(text)
+  const tabUrl = referenceTabUrl(url)
+  const tabbable = canOpenReferenceTab(url, sessionId)
 
   // Mod+Enter in the menu takes the other place, as a Mod-click does.
   const onMenuKey = (event: KeyboardEvent) => {
@@ -437,12 +446,17 @@ function OuterWebLink({
           data-icon-gap-end={iconGapEnd}
           onClick={(event) => {
             event.preventDefault()
-            openFromClick(isMod(event))
+            // An issue or pull request opens beside the session; a modified click takes the
+            // place links open in.
+            if (tabbable && !wantsLinkItself(event) && openReferenceTab(url, sessionId)) return
+            if (tabbable) openTo('browser')
+            else openFromClick(isMod(event))
           }}
           onAuxClick={(event) => {
             if (event.button !== 1) return
             event.preventDefault()
-            openFromClick(false)
+            if (tabbable) openTo('browser')
+            else openFromClick(false)
           }}
           className={cn(
             'thread-link rounded-xs outline-none focus-ring',
@@ -543,6 +557,15 @@ function OuterWebLink({
             pluginFailure={pluginFailure}
             webPreview={webPreview}
           />
+          {tabUrl && (
+            <ContextMenuItem
+              disabled={!tabbable}
+              onClick={() => void openReferenceTab(url, sessionId)}
+            >
+              <HugeiconsIcon icon={SidebarRightIcon} strokeWidth={1.9} aria-hidden />
+              {t('link.openBeside')}
+            </ContextMenuItem>
+          )}
           <ContextMenuItem onClick={() => openTo('browser')}>
             <BrowserIcon browser={browser} className="size-3.75" />
             {t('link.openIn', { browser: browserName })}

@@ -1,10 +1,13 @@
 import { isValidElement, useMemo, type ComponentProps, type ReactNode } from 'react'
+import { Image01Icon } from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
 import type { Components, ExtraProps, StreamdownProps } from 'streamdown'
 import { ProjectPathContext } from '@renderer/features/files/file-refs'
 import { Markdown } from '@renderer/features/session/markdown'
 import { CodeFrame } from '@renderer/features/session/markdown/code-frame'
 import { SessionIdContext } from '@renderer/features/session/media/grants'
 import { sessionLinkProps, useLinkSessionId } from '@renderer/features/session/open-link'
+import { Glyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
 
 interface MdastNode {
@@ -57,6 +60,15 @@ function isHttpUrl(url: string): boolean {
   return !!parsed && (parsed.protocol === 'http:' || parsed.protocol === 'https:')
 }
 
+// An image this small, with no words for it, only decorates the text: an icon or a badge.
+const DECORATIVE_PX = 32
+
+function decorative(props: ComponentProps<'img'>, alt: string): boolean {
+  if (alt) return false
+  const size = Math.min(Number(props.width) || Infinity, Number(props.height) || Infinity)
+  return size <= DECORATIVE_PX
+}
+
 function codeText(children: ReactNode): string {
   if (typeof children === 'string') return children
   if (isValidElement<{ children?: ReactNode }>(children)) return codeText(children.props.children)
@@ -64,7 +76,11 @@ function codeText(children: ReactNode): string {
   return ''
 }
 
-function createSafeComponents(sessionId: string | null, linkClassName?: string): Components {
+function createSafeComponents(
+  sessionId: string | null,
+  imageLabel: string,
+  linkClassName?: string,
+): Components {
   return {
     a(props: ComponentProps<'a'> & ExtraProps) {
       const href = typeof props.href === 'string' ? props.href : ''
@@ -78,15 +94,28 @@ function createSafeComponents(sessionId: string | null, linkClassName?: string):
     img(props: ComponentProps<'img'> & ExtraProps) {
       const src = typeof props.src === 'string' ? props.src : ''
       const alt = typeof props.alt === 'string' ? props.alt.trim() : ''
+      // No image is fetched: one that only decorates goes, any other is a quiet mark with its
+      // words, which opens it in the browser when it has an address there.
+      if (decorative(props, alt)) return null
+      const mark = (
+        <>
+          <Glyph icon={Image01Icon} size={12} className="shrink-0" />
+          <span className="min-w-0 truncate">{alt || imageLabel}</span>
+        </>
+      )
       if (isHttpUrl(src)) {
-        const label = alt || URL.parse(src)?.host || src
         return (
-          <a {...sessionLinkProps(src, sessionId)} className={linkClassName} data-streamdown="link">
-            {label}
+          <a
+            {...sessionLinkProps(src, sessionId)}
+            title={URL.parse(src)?.host ?? undefined}
+            className="md-image-mark"
+            data-streamdown="link"
+          >
+            {mark}
           </a>
         )
       }
-      return alt ? <span>{alt}</span> : null
+      return alt ? <span className="md-image-mark">{mark}</span> : null
     },
     source() {
       return null
@@ -141,10 +170,12 @@ export function SafeMarkdown({
   dir?: 'auto' | 'ltr' | 'rtl'
   selectable?: boolean
 }) {
+  const { t } = useTranslation('common')
   const sessionId = useLinkSessionId(explicitSessionId)
+  const imageLabel = t('markdown.image')
   const components = useMemo(
-    () => createSafeComponents(sessionId, linkClassName),
-    [sessionId, linkClassName],
+    () => createSafeComponents(sessionId, imageLabel, linkClassName),
+    [sessionId, imageLabel, linkClassName],
   )
   return (
     <ProjectPathContext value={null}>
