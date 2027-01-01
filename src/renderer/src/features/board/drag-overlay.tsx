@@ -4,6 +4,7 @@ import { Delete02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { emitAppEvent } from '@renderer/app/events'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
+import { queryShown } from '@renderer/lib/covered'
 import { cn } from '@renderer/lib/utils'
 import {
   dismissSessionReference,
@@ -78,8 +79,8 @@ interface DiscardingDrop {
 
 function findComposerElement(sessionId: string): HTMLElement | null {
   return (
-    document.querySelector<HTMLElement>(`[data-composer-session="${CSS.escape(sessionId)}"]`) ??
-    document.querySelector<HTMLElement>('[data-composer]')
+    queryShown(`[data-composer-session="${CSS.escape(sessionId)}"]`) ??
+    queryShown('[data-composer]')
   )
 }
 
@@ -89,7 +90,7 @@ function findComposerRect(sessionId: string): DOMRect | null {
 }
 
 function findThreadBodyRect(sessionId: string): DOMRect | null {
-  const exact = document.querySelector<HTMLElement>(`[data-thread-body="${CSS.escape(sessionId)}"]`)
+  const exact = queryShown(`[data-thread-body="${CSS.escape(sessionId)}"]`)
   const node =
     exact ??
     [...document.querySelectorAll<HTMLElement>('[data-thread-body]')].find((body) =>

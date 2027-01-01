@@ -850,9 +850,13 @@ function SessionBody({
             />
           )}
         </VisitPresence>
-        <EachVisit>
-          <Announcer summary={summary} name={name} />
-        </EachVisit>
+        {/* In a box of its own: an element that comes or goes right in the session's can have the
+            browser restyle the whole session. */}
+        <div className="contents">
+          <EachVisit>
+            <Announcer summary={summary} name={name} />
+          </EachVisit>
+        </div>
         <PausedTitle pause={waitingPause.keys} />
         {sides && <SideChats sessionId={sessionId} connected={!away} />}
       </div>

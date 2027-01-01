@@ -1,4 +1,4 @@
-import { memo, useState } from 'react'
+import { memo, useContext, useState } from 'react'
 import { NewSessionView } from '@renderer/features/session/new-session'
 import { PendingSessionView } from '@renderer/features/session/pending-session'
 import { ColumnScroller, HostAway, ThreadSkeleton } from '@renderer/features/session/session-states'
@@ -19,7 +19,7 @@ import { KeptSessions } from './kept-sessions'
 import { keptSessionCap } from './kept-views'
 import { allPanes, findPane, type PaneView } from './layout'
 import { newSessionFolder, newSessionProject } from './new-session-project'
-import { usePane } from './pane-context'
+import { SplitRestingContext, usePane } from './pane-context'
 
 /** What a pane shows: a session, a session being created, or New session. */
 export const PaneContent = memo(function PaneContent({
@@ -45,17 +45,20 @@ export const PaneContent = memo(function PaneContent({
   const view = passedView ?? storeView
   const panes = passedPanes ?? storePanes
   const listed = useSessionsStore((s) => view?.kind === 'session' && !!s.byId[view.sessionId])
+  const resting = useContext(SplitRestingContext)
   if (!view) return null
   const waitsFor = view.kind === 'session' && !listed ? hostOfPath(view.projectPath) : null
   return (
     <>
       <KeptSessions
         paneId={paneId}
-        sessionId={view.kind === 'session' && waitsFor === null ? view.sessionId : null}
+        sessionId={view.kind === 'session' && waitsFor === null && !resting ? view.sessionId : null}
         keep={keptSessionCap({ isWeb, panes })}
       />
-      {waitsFor !== null && <WaitingForHost hostId={waitsFor} />}
-      {view.kind === 'new' && <NewContent paneId={paneId} view={view} selected={passedSelected} />}
+      {waitsFor !== null && !resting && <WaitingForHost hostId={waitsFor} />}
+      {view.kind === 'new' && !resting && (
+        <NewContent paneId={paneId} view={view} selected={passedSelected} />
+      )}
     </>
   )
 })

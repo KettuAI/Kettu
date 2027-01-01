@@ -34,6 +34,7 @@ import {
 } from './layout'
 import { Pane as PaneFrame } from './pane'
 import { PaneContent } from './pane-content'
+import { SplitRestingContext } from './pane-context'
 import { DropHint } from './session-drag'
 import { registerSplitBox } from './session-drag-model'
 
@@ -66,15 +67,18 @@ export const SplitView = memo(function SplitView({
   const split = isSplit(layout)
   const paneCount = allPanes(layout).length
 
+  // Behind a page it takes no drops, and its size says nothing.
+  const resting = useContext(SplitRestingContext)
   useEffect(() => {
+    if (resting) return
     registerSplitBox(box.current)
     return () => registerSplitBox(null)
-  }, [])
+  }, [resting])
 
   // The split measures its own box, which lies beside the side panel when that is open.
   useLayoutEffect(() => {
     const element = box.current
-    if (!element) return
+    if (!element || resting) return
     const apply = (width: number, height: number) => {
       if (width <= 0 || height <= 0) return
       const next: Size = { width, height }
@@ -106,7 +110,7 @@ export const SplitView = memo(function SplitView({
       resizeDefer.dispose()
       observer.disconnect()
     }
-  }, [])
+  }, [resting])
 
   // 单窗格缩放期间跳过 setSize 重渲；当布局切换或扩展为多分屏时，同步最新的容器实测尺寸。
   useLayoutEffect(() => {
@@ -139,8 +143,8 @@ export const SplitView = memo(function SplitView({
   const visible = useMemo(() => shownLayout(layout, new Set(shown.split(','))), [layout, shown])
 
   useEffect(() => {
-    setVisiblePanes(shown.split(','))
-  }, [shown])
+    if (!resting) setVisiblePanes(shown.split(','))
+  }, [shown, resting])
 
   const parts = useMemo(
     () => (
@@ -184,6 +188,7 @@ function Part({
   selected?: string | null
 }) {
   const end = useContext(RowEndContext)
+  const resting = useContext(SplitRestingContext)
   if (node.kind === 'pane') {
     return (
       <Frame
@@ -214,6 +219,7 @@ function Part({
           {index > 0 && (
             <ResizableHandle
               withHandle
+              inert={resting}
               // The handle lies on the desk, which drags the window. The handle's own height for a
               // stacked split is set under the same variant.
               className={`app-region-no-drag ${row ? 'w-(--sheet-gap)' : 'aria-[orientation=horizontal]:h-(--sheet-gap)'}`}

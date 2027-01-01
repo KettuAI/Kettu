@@ -33,6 +33,7 @@ import {
   newSessionAt,
   newSessionPanel,
   openNewSession,
+  openRoutines,
   openSession,
   showCreatedSession,
   THIS_COMPUTER,
@@ -216,13 +217,13 @@ describe('KeptSessions slot isolation, eviction, and deferred switching', () => 
       container.querySelector('[data-kept-slot="active"] [data-thread-body="slot-a"]'),
     ).toBeTruthy()
 
-    // Switch to slot-b: slot-a moves into a hidden inert kept slot.
+    // Switch to slot-b: slot-a moves into a hidden kept slot at rest.
     act(() => openSession('slot-b', PROJECT))
     await settle()
 
     const hiddenSlotA = container.querySelector<HTMLElement>('[data-kept-slot="hidden"]')
     expect(hiddenSlotA).toBeTruthy()
-    expect(hiddenSlotA?.hasAttribute('inert')).toBe(true)
+    expect(hiddenSlotA?.hasAttribute('data-at-rest')).toBe(true)
     expect(hiddenSlotA?.querySelector('[data-thread-body="slot-a"]')).toBeTruthy()
     expect(
       container.querySelector('[data-kept-slot="active"] [data-thread-body="slot-b"]'),
@@ -252,6 +253,55 @@ describe('KeptSessions slot isolation, eviction, and deferred switching', () => 
     const composerAfter = container.querySelector<HTMLElement>('[data-composer-session="slot-a"]')
     expect(composerAfter).toBe(composerBefore)
     expect(composerAfter?.textContent).toContain('keep my draft intact')
+  })
+
+  it('keeps a session at rest behind a page, lets go of it when it is archived, and ends New session', async () => {
+    seedSession('behind-a', PROJECT)
+    seedSession('behind-b', PROJECT)
+    act(() => openSession('behind-a', PROJECT))
+    const { container } = render(
+      <TooltipProvider>
+        <MainArea />
+      </TooltipProvider>,
+    )
+    await settle()
+    const threadOf = (id: string) => container.querySelector(`[data-thread-body="${id}"]`)
+    const before = threadOf('behind-a')
+    expect(before).toBeTruthy()
+
+    act(() => openRoutines())
+    await settle()
+    expect(threadOf('behind-a')).toBe(before)
+    expect(container.querySelector('[data-kept-slot="active"]')).toBeNull()
+    expect(before?.closest('[data-split-root]')?.closest('[data-at-rest]')).toBeTruthy()
+
+    act(() => openSession('behind-a', PROJECT))
+    await settle()
+    expect(threadOf('behind-a')).toBe(before)
+    expect(before?.closest('[data-at-rest]')).toBeNull()
+
+    act(() => openSession('behind-b', PROJECT))
+    await settle()
+    act(() => openRoutines())
+    await settle()
+    act(() => {
+      const { byId, upsertMany } = useSessionsStore.getState()
+      upsertMany([{ ...byId['behind-a']!, archivedAt: Date.now() }])
+    })
+    await settle()
+    expect(threadOf('behind-a')).toBeNull()
+    expect(threadOf('behind-b')).toBeTruthy()
+
+    act(() => openNewSession(PROJECT, null))
+    await settle()
+    const newSessionShown = (): boolean =>
+      [...container.querySelectorAll('[data-split-root] [data-composer]')].some(
+        (composer) => !composer.closest('[data-kept-slot]'),
+      )
+    expect(newSessionShown()).toBe(true)
+    act(() => openRoutines())
+    await settle()
+    expect(newSessionShown()).toBe(false)
   })
 
   it('evicts hidden kept slots on LRU overflow, deletion, archive, project archive, and host filter switch', async () => {
