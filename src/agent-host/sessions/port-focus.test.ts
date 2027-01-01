@@ -162,5 +162,22 @@ describe('PortFocus (#14144)', () => {
     const capturedEpoch2 = focus.captureEpoch('remote-2', 's-steer')
     expect(focus.activateSession('remote-2', 's-steer', capturedEpoch2)).toBe(capturedEpoch2)
     expect(focus.canReadSession('remote-2', 's-steer')).toBe(true)
+
+    // Legacy `0.2.1` remote client that passively restored or blurred a chat-backed Bot (`modern = true`,
+    // `bot = false`) can still switch to a different unread chatless Bot (`sessions.show([])` without
+    // `focused`/`opened` + `bots.show({ botId: 'bot-2', opened: false })`), while `sameBot: true`
+    // retains the `state.bot === false` guard against late loads after blur.
+    remotePorts.add('legacy-021')
+    hasLocal = false
+    focus.delete('legacy-021')
+    shown.set('legacy-021', new Set(['c-1']))
+    focus.syncSessions('legacy-021', new Set(['c-1']), true, [])
+    expect(focus.showBot('legacy-021', false, false, 'c-1', 'bot-1')).toBe(false)
+    expect(focus.isBotInFront('legacy-021')).toBe(false)
+    shown.set('legacy-021', new Set())
+    focus.syncSessions('legacy-021', new Set())
+    expect(focus.showBot('legacy-021', false, true, null, 'bot-1')).toBe(false)
+    expect(focus.showBot('legacy-021', false, false, null, 'bot-2')).toBe(true)
+    expect(focus.isBotInFront('legacy-021')).toBe(true)
   })
 })

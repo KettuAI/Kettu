@@ -1112,14 +1112,20 @@ export function showFront(again = false): void {
         params.botId !== null
           ? sessionIds.filter((id) => resolveSessionHost(id) === targetHost)
           : []
-      const focusPromise =
-        params.botId !== null && (hostSessionIds.length === 0 || !sentSessions)
-          ? hostAt(targetHost, 'sessions.show', {
-              sessionIds: hostSessionIds,
-              ...(hostSessionIds.length > 0 ? { reminders: true, opened: [] } : {}),
-              focused,
-            })
-          : null
+      const hasUnprobedBare =
+        targetHost === null && sessionIds.some((id) => resolveSessionHost(id) === undefined)
+      const needFocusSync =
+        params.botId !== null &&
+        (targetHost === null
+          ? !sentSessions && !hasUnprobedBare
+          : hostSessionIds.length === 0 || !sentSessions)
+      const focusPromise = needFocusSync
+        ? hostAt(targetHost, 'sessions.show', {
+            sessionIds: hostSessionIds,
+            ...(hostSessionIds.length > 0 ? { reminders: true, opened: [] } : {}),
+            focused,
+          })
+        : null
       const openSeq =
         params.botId !== null && botOpen && pendingBotOpen?.botId === params.botId
           ? ++botOpenSeq

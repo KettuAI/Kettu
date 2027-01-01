@@ -48,6 +48,7 @@ function mergeOpened(
       if (shownSet.has(id)) merged.add(id)
     }
   }
+  if (opened === undefined && merged.size === 0) return undefined
   return [...merged]
 }
 

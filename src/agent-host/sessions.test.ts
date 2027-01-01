@@ -40544,7 +40544,6 @@ describe('multi-device inFront() unread protection (#5160)', () => {
       s1.id,
       [{ type: 'text', text: 'Remote sender unread turn' }],
       'phone-port',
-      undefined,
       { id: 'phone-1', name: 'iPhone' } as never,
     )
     sessions.portClosed('phone-port')
@@ -40687,7 +40686,6 @@ describe('multi-device inFront() unread protection (#5160)', () => {
       s1.id,
       [{ type: 'text', text: 'Prompt after passive restore' }],
       'phone-port',
-      undefined,
       { id: 'phone-1', name: 'iPhone' } as never,
     )
     expect(sessions.inFrontForUnread(s1.id)).toBe(true)
@@ -40714,7 +40712,6 @@ describe('multi-device inFront() unread protection (#5160)', () => {
       s1.id,
       [{ type: 'text', text: 'Phone turn before phone queues and drops' }],
       'phone-port',
-      undefined,
       { id: 'phone-1', name: 'iPhone' } as never,
     )
     sessions.show([s1.id], 'phone-port', true, [s1.id])
@@ -40764,7 +40761,6 @@ describe('multi-device inFront() unread protection (#5160)', () => {
       s1.id,
       [{ type: 'text', text: 'Phone turn before transient hide without portClosed' }],
       'phone-port',
-      undefined,
       { id: 'phone-1', name: 'iPhone' } as never,
     )
     const intactDrainQueued = await sessions.queue(
@@ -40815,7 +40811,6 @@ describe('multi-device inFront() unread protection (#5160)', () => {
       s1.id,
       [{ type: 'text', text: 'Phone turn ending mid-steer' }],
       'phone-port',
-      undefined,
       { id: 'phone-1', name: 'iPhone' } as never,
     )
     const promptReqQueued = await sessions.queue(
@@ -40851,7 +40846,6 @@ describe('multi-device inFront() unread protection (#5160)', () => {
       s1.id,
       [{ type: 'text', text: 'Non-steering turn before Send now' }],
       'phone-port',
-      undefined,
       { id: 'phone-1', name: 'iPhone' } as never,
     )
     const nonSteerQueued = await sessions.queue(
@@ -40881,7 +40875,6 @@ describe('multi-device inFront() unread protection (#5160)', () => {
       s1.id,
       [{ type: 'text', text: 'Turn before mid-steer passive restore' }],
       'phone-port',
-      undefined,
       { id: 'phone-1', name: 'iPhone' } as never,
     )
     await vi.waitFor(() => expect(finishTurn.has(acpId)).toBe(true))
@@ -40916,7 +40909,6 @@ describe('multi-device inFront() unread protection (#5160)', () => {
       s1.id,
       [{ type: 'text', text: 'Turn before joining automatic steer' }],
       'phone-port',
-      undefined,
       { id: 'phone-1', name: 'iPhone' } as never,
     )
     await vi.waitFor(() => expect(finishTurn.has(acpId)).toBe(true))

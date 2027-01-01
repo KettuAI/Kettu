@@ -190,7 +190,10 @@ export function createPortFocus(
       const hasActiveChat = !!(chatSessionId && state.on.has(chatSessionId))
       const modernActive = !!(state.bot && sameBot) || hasActiveChat
       state.bot =
-        isLocal(portId) || open || woke || (state.modern ? modernActive : state.bot !== false)
+        isLocal(portId) ||
+        open ||
+        woke ||
+        (state.modern ? modernActive : !sameBot || state.bot !== false)
       pruneEpochs(portId, state, shown?.get(portId), false)
       return state.bot
     },

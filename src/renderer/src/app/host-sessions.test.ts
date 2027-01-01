@@ -1538,4 +1538,101 @@ describe('web page-visibility focus guards and bootstrap Bot focus sync (#14144)
       })
     })
   })
+
+  it('does not overwrite an unprobed local Bot chat with an empty sessions.show when paired remote hosts exist', async () => {
+    vi.resetModules()
+    const storage = createQuotaStorage()
+    vi.stubGlobal('localStorage', storage)
+    let releaseProbe!: (value: { summary: { id: string } }) => void
+    const probeGate = new Promise<{ summary: { id: string } }>((resolve) => {
+      releaseProbe = resolve
+    })
+    const localCalls: Array<{ method: string; params: unknown }> = []
+    vi.stubGlobal('window', {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      kettu: {
+        client: 'desktop',
+        agents: {
+          request: vi.fn(async (method: string, params?: unknown) => {
+            localCalls.push({ method, params })
+            if (method === 'sessions.summary') return probeGate
+            return undefined
+          }),
+        },
+        hosts: {
+          request: vi.fn(async () => undefined),
+        },
+      },
+    })
+    vi.stubGlobal('document', {
+      hidden: false,
+      activeElement: null,
+      hasFocus: () => true,
+      documentElement: {
+        dataset: {},
+        hasAttribute: () => false,
+        toggleAttribute: () => false,
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })
+
+    const [{ showFront }, { followPairedRemoteHosts }, { useBotsStore }, { useViewStore }] =
+      await Promise.all([
+        import('@renderer/app/bootstrap'),
+        import('@renderer/lib/host'),
+        import('@renderer/stores/bots'),
+        import('@renderer/stores/view'),
+      ])
+
+    followPairedRemoteHosts(() => true)
+    useBotsStore.setState({
+      byId: {
+        'bot-local': {
+          id: 'bot-local',
+          name: 'Local Bot',
+          handle: 'bot-local',
+          mainSessionId: 'unprobed-bot-chat',
+          unread: true,
+        } as never,
+      },
+      homes: { 'bot-local': null },
+      chatShown: {},
+    })
+    useViewStore.setState({ main: { kind: 'bot', botId: 'bot-local' } as never })
+
+    showFront()
+    await vi.waitFor(() => {
+      expect(localCalls).toContainEqual({
+        method: 'sessions.summary',
+        params: { sessionId: 'unprobed-bot-chat' },
+      })
+    })
+    // A second non-forced sync while the bare session probe is still in flight (`!sentSessions`)
+    // must not queue an empty/truncated `sessions.show([])` either.
+    useBotsStore.setState((s) => ({
+      byId: {
+        ...s.byId,
+        'bot-local': { ...s.byId['bot-local']!, unread: false } as never,
+      },
+    }))
+    showFront()
+
+    releaseProbe({ summary: { id: 'unprobed-bot-chat' } })
+    await vi.waitFor(() => {
+      expect(localCalls).toContainEqual({
+        method: 'sessions.show',
+        params: {
+          sessionIds: ['unprobed-bot-chat'],
+          reminders: true,
+          focused: true,
+          opened: ['unprobed-bot-chat'],
+        },
+      })
+    })
+    const showCalls = localCalls.filter((c) => c.method === 'sessions.show')
+    expect(showCalls).toHaveLength(1)
+    expect(showCalls[0]!.params).toMatchObject({ sessionIds: ['unprobed-bot-chat'] })
+  })
 })

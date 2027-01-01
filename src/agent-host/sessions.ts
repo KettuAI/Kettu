@@ -18860,6 +18860,14 @@ export class SessionManager {
         heldLive.promptSubmitHolds += 1
       }
       const isAutoReport = kettu === true && from?.ended !== undefined
+      const sameSessionEpoch =
+        entryPortEpoch === undefined
+          ? undefined
+          : live.id === sessionId
+            ? entryPortEpoch
+            : entryPortEpoch === 0
+              ? 0
+              : undefined
       const { status, queue, queuePaused } = live.thread.session
       // A prompt queued in a session being archived, closed or deleted would be lost with it.
       this.refuseIfClosing(sessionId)
@@ -18891,7 +18899,7 @@ export class SessionManager {
           channel,
           undefined,
           options?.commentBatch,
-          live.id === sessionId && entryPortEpoch !== undefined ? entryPortEpoch : true,
+          sameSessionEpoch ?? true,
         )
         return { itemId: null }
       }
@@ -18930,14 +18938,6 @@ export class SessionManager {
         comments,
         workflowStepActive: this.deps.workflowStepActive,
       })
-      const sameSessionEpoch =
-        entryPortEpoch === undefined
-          ? undefined
-          : live.id === sessionId
-            ? entryPortEpoch
-            : entryPortEpoch === 0
-              ? 0
-              : undefined
       // While the agent is idle waiting on background work, steer the follow-up straight in instead
       // of flashing it in the queue bar or trapping it behind a prompt held open by background tasks.
       if (!stepStop && queue.length === 0 && !queuePaused && this.canAutoSteer(live)) {

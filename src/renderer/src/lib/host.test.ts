@@ -4683,6 +4683,43 @@ describe('strict session host resolution and no silent local fallback (#11158)',
           },
         ])
 
+        // Unrelated retained `pendingOpened` IDs must not synthesize `opened: []` when a caller omits `opened`.
+        let releaseStaleOpen!: () => void
+        const staleOpenGate = new Promise<void>((resolve) => {
+          releaseStaleOpen = resolve
+        })
+        let stallNextA = true
+        remoteReq.mockImplementation(async (hostId: string, method: string, params?: unknown) => {
+          if (hostId === HOST_A) {
+            if (stallNextA) {
+              stallNextA = false
+              await staleOpenGate
+            }
+            payloadsA.push({ method, params })
+          }
+          return { ok: true }
+        })
+        const stalledOpenA = hostAt(HOST_A, 'sessions.show', {
+          sessionIds: ['stale-open-id'],
+          focused: true,
+          opened: ['stale-open-id'],
+        })
+        const blurClearStaleA = hostAt(HOST_A, 'sessions.show', {
+          sessionIds: [],
+          focused: false,
+        })
+        await blurClearStaleA
+        const omittedOpenedA = hostAt(HOST_A, 'sessions.show', {
+          sessionIds: ['other-shown-id'],
+          focused: true,
+        })
+        releaseStaleOpen()
+        await Promise.all([stalledOpenA, omittedOpenedA])
+        expect(payloadsA.at(-1)).toEqual({
+          method: 'sessions.show',
+          params: { sessionIds: ['other-shown-id'], focused: true },
+        })
+
         // Blurring while `sendLocal` is mid-`probeLocalSession` preempts the in-flight foreground
         // report so its late probe completion does not send stale `focused: true` after the blur.
         payloadsLocal.length = 0
