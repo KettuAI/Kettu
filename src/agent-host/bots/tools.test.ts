@@ -32,6 +32,7 @@ import {
   MAX_OPEN_BOT_CHATS_PER_TURN,
   OPEN_BOT_CHAT,
   OPEN_BOT_CHAT_BRIEF_CHARS,
+  READ_BOT_WORK,
   REQUEST_BOT_TARGET_ACCESS,
   SEND_BOT_CHANNEL_MESSAGE,
   UNREGISTER_PROJECT,
@@ -815,6 +816,58 @@ describe('Bot peer handoff and on-request Bot creation (#3905)', () => {
     expect(res.isError).toBe(true)
     expect(resultText(res)).toContain('cannot hand off work to itself')
     expect(handoffSpy).not.toHaveBeenCalled()
+  })
+
+  it('guides the calling Bot without reading the receiving Bot’s ledger (#14989)', async () => {
+    const { tools, deps, caller, getBot } = createHarness()
+    const job = { bot: getBot().id, text: 'Check the sample' }
+    const started = {
+      botSessionId: 'work-beta',
+      entryId: 'entry-1',
+      requestId: 'req-beta',
+      status: 'running' as const,
+    }
+    deps.botIdOfSession = () => 'bot-alpha'
+    deps.handoff = async () => started
+    deps.workOf = vi.fn(async () => [])
+
+    const receipt = await tools.call(caller, HANDOFF_TO_BOT, job)
+    expect(receipt.structuredContent).toMatchObject({
+      ...started,
+      guidance: expect.stringContaining(READ_BOT_WORK),
+    })
+    const guidance = receipt.structuredContent?.guidance
+    expect(guidance).toContain('send_message')
+    expect(guidance).toContain(HANDOFF_TO_BOT)
+    expect(resultText(receipt)).toContain(guidance)
+
+    const { requestId } = started
+    for (const args of [{ requestId }, { requestId, botId: job.bot }]) {
+      const refused = await tools.call(caller, READ_BOT_WORK, args)
+      expect(refused.isError).toBe(true)
+      expect(refused.structuredContent).toMatchObject({
+        code: 'refused',
+        message: expect.stringContaining(HANDOFF_TO_BOT),
+      })
+    }
+    expect(deps.workOf).toHaveBeenCalledExactlyOnceWith('bot-alpha', requestId)
+  })
+
+  it('keeps external and queued handoff receipts unchanged (#14989)', async () => {
+    const { tools, deps, caller } = createHarness()
+    const job = { bot: '@dev', text: 'Check the sample' }
+    const started = { botSessionId: 'work-beta', entryId: 'entry-1', requestId: 'req-beta' }
+    deps.handoff = async () => started
+    const external = { starterId: 'client', label: 'Test', transport: 'http' as const }
+    const sent = await tools.call({ ...caller, external }, HANDOFF_TO_BOT, job)
+    expect(sent.structuredContent).toEqual(started)
+    expect(resultText(sent)).toContain(READ_BOT_WORK)
+
+    const queued = { ...started, botSessionId: null, status: 'queued' as const }
+    deps.botIdOfSession = () => 'bot-alpha'
+    deps.handoff = async () => queued
+    const waiting = await tools.call(caller, HANDOFF_TO_BOT, job)
+    expect(waiting.structuredContent).toEqual(queued)
   })
 
   it('forwards optional mode in handoff_to_bot and rejects malformed mode inputs (#6722)', async () => {
