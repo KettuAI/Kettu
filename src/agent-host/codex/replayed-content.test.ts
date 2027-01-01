@@ -81,3 +81,15 @@ it('keeps prose after a raw-space URI', () => {
     { text: after },
   ])
 })
+
+it.each(['plain.txt', 'guide(2).txt', 'a((1)).txt'])(
+  'keeps prose next to an aliased link to %s',
+  (file) => {
+    const uri = `file:///repo/${file}`
+    const text = `[@alias](${uri})(note)`
+    expect(parseReplayedText(text, 'u', [], { patches: [], effects: [] })).toMatchObject([
+      { ref: { attachment: { name: 'alias', uri, sent: 'linked' } } },
+      { text: '(note)' },
+    ])
+  },
+)

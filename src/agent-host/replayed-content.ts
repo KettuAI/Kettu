@@ -26,7 +26,6 @@ export function appendContent(
 const LINK_LABEL = /(?:[^[\]\r\n]|\[[^[\]\r\n]*\])*|[^\]\r\n]*/
 const FILE_LINK = new RegExp(String.raw`\[@(${LINK_LABEL.source})\]\(([^)\r\n]+)\)`, 'g')
 const EMBEDDED_URI = /^((?:(?!\[@)[^\r\n])+?)\)(?=\s*<context ref="\1">)/
-const PAIRED_URI = /^((?:[^()\r\n]|\([^()\r\n]*\))+)\)/
 const CONTEXT_AFTER = /^\s*<context ref="([^"]*)">[\s\S]*?<\/context>/
 const CONTEXT_ONLY = /^\s*<context ref="([^"]*)">[\s\S]*?<\/context>\s*$/
 const DATA_IMAGE = /^data:([^;,]+);base64,([\s\S]+)$/
@@ -39,6 +38,19 @@ function safeDecode(value: string): string {
   }
 }
 
+function pairedUri(rest: string): string | undefined {
+  let depth = 0
+  for (let i = 0; i < rest.length; i++) {
+    const char = rest[i]
+    if (char === '\r' || char === '\n' || rest.startsWith('[@', i)) return
+    if (char === '(') depth++
+    if (char === ')') {
+      if (depth === 0) return rest.slice(0, i)
+      depth--
+    }
+  }
+}
+
 // A matching context identifies the exact URI. In prose, a matching filename also
 // distinguishes an unmatched opening parenthesis from a pair followed by the link end.
 function fileUri(rest: string, atStart: boolean, label: string, first: string): string {
@@ -46,9 +58,12 @@ function fileUri(rest: string, atStart: boolean, label: string, first: string): 
   if (embedded) return embedded[1]!
   const name = safeDecode(label)
   if (fileBaseName(first) === name) return first
-  const standalone = atStart && rest.endsWith(')') && !/[\r\n]|\[@/.test(rest)
-  const candidate = standalone ? rest.slice(0, -1) : PAIRED_URI.exec(rest)?.[1]
-  if (!candidate || candidate.includes('[@')) return first
+  if (atStart && rest.endsWith(')') && !/[\r\n]|\[@/.test(rest)) {
+    const standalone = rest.slice(0, -1)
+    if (fileBaseName(standalone) === name) return standalone
+  }
+  const candidate = pairedUri(rest)
+  if (!candidate) return first
   // Raw spaces are valid in paths, but after a possible link end they can start prose.
   if (/\s|\[/.test(candidate.slice(first.length)) && fileBaseName(candidate) !== name) return first
   return candidate
