@@ -28,6 +28,7 @@ import { noteCodeRead } from './host/startup'
 import { because } from './spawn-counts'
 import { nodeThreadWorker } from './threads/store'
 import { coreUsageWorkers } from './usage/core-worker'
+import { CoreProgram } from './core/program'
 import { nodeUsageWorker, type UsageWorkerFactory } from './usage/store'
 
 export interface StartedAgentHost {
@@ -105,6 +106,9 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
     userDataPath = message.userDataPath
     const usageWorker: UsageWorkerFactory = (file) =>
       nodeUsageWorker(new Worker(message.usageWorkerPath, { workerData: { file } }))
+    const core = message.corePath
+      ? new CoreProgram(message.corePath, (level, text) => writeLog(level, 'host', text))
+      : null
     host = AgentHost.start({
       userDataPath: message.userDataPath,
       appVersion: message.appVersion,
@@ -142,11 +146,8 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       mirrorTraffic: !message.isPackaged && process.env.KETTU_ACP_LOG === '1',
       threadWorker: (data) =>
         nodeThreadWorker(new Worker(message.threadWorkerPath, { workerData: data })),
-      usageWorker: message.corePath
-        ? coreUsageWorkers(message.corePath, usageWorker, (level, text) =>
-            writeLog(level, 'host', text),
-          )
-        : usageWorker,
+      usageWorker: core ? coreUsageWorkers(core, usageWorker) : usageWorker,
+      ...(core ? { core } : {}),
     })
     host.then(
       () => {

@@ -312,6 +312,7 @@ import { HostError, invalidParams, notFound } from './errors'
 import { setLocale, t, tSettings, tSettingsEnglish } from './i18n'
 import { answerFileList, FilesService } from './files'
 import { statOutsidePath } from './outside-path'
+import { CoreFiles } from './files/core-files'
 import { FilesWatches } from './files-watch'
 import { HostFsService } from './host-fs'
 import { HtmlPreviews } from './html-preview'
@@ -835,6 +836,7 @@ export class AgentHost {
   private readonly hostFs: HostFsService
   /** The projects whose folders ports watch for the Files pane. */
   private readonly fileWatches: FilesWatches
+  private readonly coreFiles: CoreFiles | null
   private readonly agentFiles: AgentFiles
   private readonly sessionFiles: SessionFiles
   /** Grants for the media a thread names and the Files pane opens, which main serves. */
@@ -1574,8 +1576,16 @@ export class AgentHost {
       describeMedia: (real, info) => this.media.describe(real, info, true),
       trash: (paths) => this.trash(paths),
     })
+    this.coreFiles = options.core
+      ? new CoreFiles(options.core, {
+          platform,
+          env: () => this.env.agentEnv() as NodeJS.ProcessEnv,
+          log: (level, message) => writeLog(level, 'host', message),
+        })
+      : null
     this.fileWatches = new FilesWatches({
       platform,
+      core: this.coreFiles,
       changed: (portId, projectPath) =>
         this.hub.send([portId], { type: 'files.changed', projectPath }),
       log: (level, message) => writeLog(level, 'host', message),
@@ -10609,12 +10619,14 @@ export class AgentHost {
       this.artifacts.stop()
       this.mcpDiscovery.stop()
       this.fileWatches.stop()
+      const coreFilesStopped = this.coreFiles?.stop()
       for (const unsubscribe of this.gitUnsubscribe) unsubscribe()
       // Nothing of these waits for the databases, and auto-fix waits for the git it runs.
       const execStopped = this.execRunner.killAll()
       const gitStopped = this.git?.dispose()
       // Their stages wait for them later; until then a failure must not count as unhandled.
-      for (const early of [execStopped, pluginPartsStopped, gitStopped]) early?.catch(() => {})
+      for (const early of [execStopped, pluginPartsStopped, gitStopped, coreFilesStopped])
+        early?.catch(() => {})
       await runQuitStage(
         [
           ['saving routines', () => routinesSaved],
@@ -10659,6 +10671,7 @@ export class AgentHost {
       await runQuitStage(
         [
           ['stopping commands', () => Promise.all([execStopped, pluginPartsStopped])],
+          ['stopping file lists', () => coreFilesStopped],
           ['stopping git', () => gitStopped],
           ['stopping agents', () => this.agents.stopAll()],
           ['stopping the protocol bridge', () => this.protocolBridge.stop()],
@@ -12660,6 +12673,8 @@ export class AgentHost {
       'attachments.held': ({ ids }) => this.attachments.held(ids),
       'files.list': ({ projectPath, known, background }) =>
         this.filesCall(projectPath, async (root) => {
+          const made = await this.coreFiles?.list(root, known, background)
+          if (made) return made
           const list = await this.files.list(root, background)
           this.fileWatches.listed(root, list)
           return answerFileList(list, known)

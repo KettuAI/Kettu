@@ -66,7 +66,7 @@ jobs:
           else
             echo "bridge=false" >> "$GITHUB_OUTPUT"
           fi
-          if grep -qE '^(native/core/|src/agent-host/(usage|acp|pi)/|src/agent-host/testing/usage|tools/testing/core)' <<< "$changed"; then
+          if grep -qE '^(native/core/|src/agent-host/(usage|acp|pi|core|files)/|src/agent-host/files[.-]|src/agent-host/testing/(usage|files-core|core-script)|tools/testing/core)' <<< "$changed"; then
             echo "core=true" >> "$GITHUB_OUTPUT"
           else
             echo "core=false" >> "$GITHUB_OUTPUT"
@@ -230,8 +230,8 @@ jobs:
         working-directory: native/bridge
         run: go test -race ./...
 
-  # The log readers are written twice while kettu-core is tried out, so what one learns the other
-  # must too: the tests of the TypeScript ones run against the program as well.
+  # The log readers and file lists are written twice while kettu-core is tried out, so what one
+  # learns the other must too: the tests of the TypeScript ones run against the program as well.
   core:
     name: Core program
     needs: prepare
@@ -258,7 +258,7 @@ jobs:
       - name: Check the list of its licenses
         run: node native/core/licenses.mjs --check
       - run: pnpm install --frozen-lockfile --ignore-scripts --prefer-offline
-      - name: Run the usage tests with it
+      - name: Run the tests of its parts with it
         run: pnpm test:core
 
   # Type checks and unit tests never render the interface, so a page that crashes as it opens

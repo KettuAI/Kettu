@@ -5,6 +5,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { AgentId } from '@shared/thread'
+import { CoreProgram } from '../core/program'
 import { coreUsageWorkers } from '../usage/core-worker'
 import type { FileCursor, LogReader, ScanContext, SessionTotals, UsageRow } from '../usage/model'
 import type { UsageWorker } from '../usage/store'
@@ -166,5 +167,7 @@ export function coreInUsageWorker(
     if (level !== 'info') console.warn(message)
   }
   const names = readers.map((reader) => reader.agentId)
-  return coreUsageWorkers(file('kettu-core'), fail, log, { readers: names })(database)
+  return coreUsageWorkers(new CoreProgram(file('kettu-core'), log), fail, { readers: names })(
+    database,
+  )
 }
