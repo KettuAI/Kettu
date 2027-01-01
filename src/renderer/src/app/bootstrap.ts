@@ -146,7 +146,7 @@ import {
   rewatchGit,
   syncReferences,
 } from '@renderer/stores/git'
-import { projectTurnEnded } from '@renderer/stores/turn-repositories'
+import { foldersOfTurn, projectTurnEnded } from '@renderer/stores/turn-repositories'
 import { needsRepositorySummaries } from '@renderer/stores/project-repos'
 import { notifyProjectConfigConsentsChanged } from '@renderer/stores/project-config-events'
 import { loadGitHubStar, receiveGitHubStar } from '@renderer/stores/github-star'
@@ -403,7 +403,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
           }
           roots.delete('')
           const followed = Boolean(useThreadsStore.getState().replicas[summary.id]?.state)
-          sessionTurnEnded(summary.id, roots, followed)
+          sessionTurnEnded(summary.id, roots, followed, foldersOfTurn(summary, roots))
         },
         (summary) => useSessionsStore.getState().upsert(summary),
         (id) => useSessionsStore.getState().byId[id],
