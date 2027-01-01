@@ -566,14 +566,14 @@
   border-radius: 14px;
   box-shadow: 0 0 0 1px var(--border-subtle);
 }
-.mkt-use > div:last-child h3 {
+.mkt-use > div:last-child > h3 {
   margin-top: 10px;
   font-size: calc(18px * var(--ui-scale));
   font-weight: 600;
   line-height: calc(24px * var(--ui-scale));
   color: var(--ink);
 }
-.mkt-use > div:last-child p {
+.mkt-use > div:last-child > p {
   margin-top: 4px;
   font-size: calc(13px * var(--ui-scale));
   line-height: calc(19px * var(--ui-scale));

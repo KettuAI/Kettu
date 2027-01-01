@@ -1191,12 +1191,15 @@ html[data-window-translucent] .ui-as-side {
   /* The component marks the trailing chunk with data-chunk-last (markdown-impl.tsx) so appending
      chunks never triggers structural :last-child invalidation across settled chunks and avoids
      allocating Blink container query evaluators for every streamed block. */
-  & > .markdown-chunk[data-chunk-last] > :nth-last-child(1 of :not([data-media-block]:empty)),
-  &
-    > .markdown-chunk[data-chunk-last]
-    > :nth-last-child(1 of :not([data-media-block]:empty))
-    > :last-child {
+  & > .markdown-chunk[data-chunk-last] > :last-child,
+  & > .markdown-chunk[data-chunk-last] > :last-child > :last-child {
     margin-bottom: 0;
+  }
+  /* Empty media at the end takes back the margin of the paragraph above it, which is then the last
+     block to see. :nth-last-child(1 of ...) would find that one, but with it every block added
+     restyles the whole chunk. */
+  & > .markdown-chunk[data-chunk-last] > p + [data-media-block]:empty:last-child {
+    margin-top: -0.8em;
   }
   /* Media a block's file references name, under it (markdown-impl.tsx). Its captions and
      buttons are interface, so they keep its face. */

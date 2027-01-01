@@ -614,7 +614,8 @@ async function walkSessionWindow() {
   let own
   await step('session window: open', async () => {
     await row.click({ button: 'right' })
-    await page.locator('[role="menu"]:visible').first().waitFor()
+    // The menu shows a moment before it takes the keyboard.
+    await page.locator('[role="menu"]:focus-within').first().waitFor()
     await page.keyboard.press('w')
     const until = Date.now() + 15_000
     while (!own && Date.now() < until) {
