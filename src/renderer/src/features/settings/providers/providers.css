@@ -719,8 +719,11 @@
   gap: var(--space-1);
   margin: 0 -8px;
 }
-.kmp-empty-page .kmp-cat-ads {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+@container ui-as-main (max-width: 600px) {
+  .kmp-empty-page .kmp-cat-ads,
+  .kmp-empty-page .kmp-cat-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 @media (max-width: 600px) {
   .kmp-cat-ads {
