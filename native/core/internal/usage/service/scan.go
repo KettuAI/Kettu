@@ -12,6 +12,8 @@ const largeRead = 32 << 20
 
 const settleFailed = "Working out what the logs leave out failed: "
 
+// scanRequest leaves out the host's `changed`, which says where to look instead of walking all log
+// folders: a scan here walks them, which stores the same.
 type scanRequest struct {
 	Agents []string `json:"agents"`
 	// Envs holds each agent's own environment, with the configuration folder picked for it.
@@ -99,6 +101,8 @@ func (s *Service) scan(request *scanRequest) (*scanOutcome, error) {
 	s.now.progress = &progress{}
 	s.now.Unlock()
 	s.progress.call()
+	// Right after another scan too: the menu bar panel reads its figures again when one ends.
+	s.progress.flush()
 	defer func() {
 		s.now.Lock()
 		read := s.now.progress.DoneBytes
