@@ -310,6 +310,8 @@ Tabs, terminals, simulators, control of the desktop and SSH connections the scri
 | `check_plugin`               | a plugin does not change what plugins may do                                       |
 | `create_plugin`              | a plugin does not change what plugins may do                                       |
 | `escalate_work_request`      | it only does something for the agent of a session, in its own turn or conversation |
+| `link_issue`                 | it only does something for the agent of a session, in its own turn or conversation |
+| `link_pull_request`          | it only does something for the agent of a session, in its own turn or conversation |
 | `list_bot_channel_targets`   | it only does something for the agent of a session, in its own turn or conversation |
 | `list_skills`                | it only does something for the agent of a session, in its own turn or conversation |
 | `manage_task`                | it only does something for the agent of a session, in its own turn or conversation |
@@ -337,6 +339,8 @@ Tabs, terminals, simulators, control of the desktop and SSH connections the scri
 | `ssh_request_access`         | it is the user’s own answer to whether something may happen                        |
 | `suggest_next_message`       | it only does something for the agent of a session, in its own turn or conversation |
 | `suggest_workflow`           | it only does something for the agent of a session, in its own turn or conversation |
+| `unlink_issue`               | it only does something for the agent of a session, in its own turn or conversation |
+| `unlink_pull_request`        | it only does something for the agent of a session, in its own turn or conversation |
 | `unregister_project`         | it only does something for the agent of a session, in its own turn or conversation |
 
 <!-- tools:end -->

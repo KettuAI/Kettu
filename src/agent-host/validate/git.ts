@@ -137,9 +137,6 @@ export function gitPath(o: Fields, key: string): string {
   return value
 }
 
-// The pull requests and issues one window shows, at most as many as a request should carry.
-export const WATCHED_REFERENCES = 100
-
 // An agent's pinned models, each a value its model option takes, in their order.
 export function modelValues(o: Fields, key: string): string[] {
   const value = o[key]

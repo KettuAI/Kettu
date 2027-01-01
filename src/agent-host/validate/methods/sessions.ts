@@ -32,6 +32,7 @@ import {
   validateAgentInboxTitle,
 } from '@shared/agent-inbox'
 import { parseBotToolSet } from '@shared/bot-tools'
+import { sessionLinkReferenceOf } from '@shared/session-links'
 import type { AutoArchiveSummaryPayload } from '@shared/session-auto-archive'
 import {
   type HostParams,
@@ -1580,6 +1581,12 @@ export function sessionsValidators(
       const ref = githubReferenceOf(url)
       if (!ref) throw invalidParams('url is not a GitHub reference')
       return { sessionId: sessionId(o), url: ref.url }
+    },
+    'sessions.linkReference': (params) => {
+      const o = fields(params)
+      const ref = sessionLinkReferenceOf(string(o, 'url', 500))
+      if (!ref) throw invalidParams('url is not a GitHub issue or pull request')
+      return { sessionId: sessionId(o), url: ref.url, linked: flag(o, 'linked') }
     },
     'sessions.delete': session,
     'sessions.takeReturned': (params) => {

@@ -3040,6 +3040,8 @@ export class AgentHost {
       sessions: {
         info: (sessionId) => this.sessions.sessionInfo(sessionId),
         looksOnly: (sessionId) => this.sessions.sides.ofId(sessionId)?.access === 'read',
+        link: (sessionId, url, linked) =>
+          this.sessions.setReferenceLink(sessionId, url, linked, 'agent'),
         list: (projectPath) => this.sessions.toolSessions(projectPath),
         listAll: () => this.sessions.allToolSessions(),
         lastReply: (sessionId) => this.sessions.lastReply(sessionId),
@@ -12119,6 +12121,10 @@ export class AgentHost {
       'sessions.dismissReference': ({ sessionId, url }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.dismissReference(sessionId, url)
+      },
+      'sessions.linkReference': ({ sessionId, url, linked }) => {
+        sessions.assertUserWritable(sessionId)
+        sessions.setReferenceLink(sessionId, url, linked, 'user')
       },
       'sessions.reportDrafts': ({ sessionIds }, { device }) =>
         sessions.noteDrafts(sessionIds, device?.id ?? null),

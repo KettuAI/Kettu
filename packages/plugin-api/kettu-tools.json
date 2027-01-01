@@ -314,6 +314,14 @@
       "group": "marketplace",
       "permission": "extensions.register"
     },
+    "link_issue": {
+      "group": "sessions",
+      "closed": "it only does something for the agent of a session, in its own turn or conversation"
+    },
+    "link_pull_request": {
+      "group": "sessions",
+      "closed": "it only does something for the agent of a session, in its own turn or conversation"
+    },
     "list_agents": {
       "group": "sessions",
       "permission": "sessions.start"
@@ -642,6 +650,14 @@
     "unarchive_session": {
       "group": "sessions",
       "permission": "sessions.control"
+    },
+    "unlink_issue": {
+      "group": "sessions",
+      "closed": "it only does something for the agent of a session, in its own turn or conversation"
+    },
+    "unlink_pull_request": {
+      "group": "sessions",
+      "closed": "it only does something for the agent of a session, in its own turn or conversation"
     },
     "unregister_project": {
       "group": "bots",

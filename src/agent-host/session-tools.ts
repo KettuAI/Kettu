@@ -48,6 +48,7 @@ import {
 import type { AgentId, FromBot, FromSession, SessionUsage } from '@shared/thread'
 import { cutText } from '@shared/whole-text'
 import { folded, type Caller } from './artifacts/tools'
+import { callLinkTool, isLinkTool } from './session-tools/links'
 import { formatHistoryTurn, HISTORY_TOOL } from './carried-context'
 import { allowsBypassPermissions as allowsClaudeBypass } from './claude/config'
 import { HostError } from './errors'
@@ -512,6 +513,7 @@ export class SessionTools {
       case HISTORY_TOOL:
         return this.history(caller, args(input, ['id', 'host', 'before_turn', 'limit']))
       default:
+        if (isLinkTool(name)) return Promise.resolve(callLinkTool(this.deps, caller, name, input))
         throw new Error(`Unknown tool ${name}`)
     }
   }

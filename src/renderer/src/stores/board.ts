@@ -6,7 +6,9 @@ import {
   type BoardSectionId,
   type BoardStatusTone,
 } from '@shared/board'
+import type { SessionSummary } from '@shared/agent-host'
 import { githubReferenceOf } from '@shared/git'
+import { sessionLinkKey, sessionLinkReferenceOf } from '@shared/session-links'
 import { host } from '@renderer/lib/host'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { invalidateSessionOutputs } from '@renderer/features/sidebar/use-outputs'
@@ -74,6 +76,8 @@ interface BoardStore {
   historyOpen: Record<string, Partial<Record<BoardSectionId, boolean>>>
   /** One-shot request from sidebar overflow links to reveal and focus a board section. */
   focusRequest: BoardFocusRequest | null
+  /** The session whose Link issue or pull request dialog is open, or null. */
+  linkDialog: string | null
   /** Active desktop HTML5 drag of a status reference (shows the external Trash drop zone). */
   desktopDrag: BoardDraggedReference | null
   /** Active mobile touch long-press drag of a status reference (shows 3-zone overlay). */
@@ -107,6 +111,7 @@ export const useBoardStore = create<BoardStore>(() => ({
   sectionOpen: readSectionOpen(),
   historyOpen: {},
   focusRequest: null,
+  linkDialog: null,
   desktopDrag: null,
   mobileDrag: null,
 }))
@@ -201,6 +206,11 @@ export function focusBoardSection(
   })
 }
 
+/** Opens the dialog that links an issue or pull request to `sessionId`, or closes it with null. */
+export function setLinkDialog(sessionId: string | null): void {
+  useBoardStore.setState({ linkDialog: sessionId })
+}
+
 export function clearBoardFocusRequest(seq: number): void {
   useBoardStore.setState((s) => (s.focusRequest?.seq === seq ? { focusRequest: null } : s))
 }
@@ -235,6 +245,58 @@ function referenceKey(url: string): string | null {
   return `${ref.kind === 'stack' ? 'stack:' : ''}${ref.owner}/${ref.repo}#${ref.number}`.toLowerCase()
 }
 
+/** `list` with its entry for one reference as `before` had it, at the place it had there. */
+function putBack<T>(
+  list: readonly T[] | undefined,
+  before: readonly T[] | undefined,
+  mine: (item: T) => boolean,
+): T[] | undefined {
+  const kept = (list ?? []).filter((item) => !mine(item))
+  const index = before?.findIndex(mine) ?? -1
+  if (index >= 0) kept.splice(Math.min(index, kept.length), 0, before![index]!)
+  return kept.length > 0 ? kept : undefined
+}
+
+// The latest change asked for each reference of a session, so a refused one puts back only what
+// no later change has replaced.
+const referenceChanges = new Map<string, number>()
+let referenceChangeSeq = 0
+
+function beginReferenceChange(sessionId: string, key: string): () => boolean {
+  const id = `${sessionId}\0${key}`
+  const seq = ++referenceChangeSeq
+  referenceChanges.set(id, seq)
+  return () => {
+    const latest = referenceChanges.get(id) === seq
+    if (latest) referenceChanges.delete(id)
+    return latest
+  }
+}
+
+/**
+ * Puts back what a refused change did to one reference, from the summary as it was before it, and
+ * leaves every other reference as it is now: another window or the agent may have changed those
+ * meanwhile.
+ */
+function restoreReference(sessionId: string, key: string, before: SessionSummary): void {
+  const store = useSessionsStore.getState()
+  const now = store.byId[sessionId]
+  if (!now) return
+  const mine = (url: string) => referenceKey(url) === key
+  const prs =
+    !now.prs?.some((item) => mine(item.url)) && before.prs?.some((item) => mine(item.url))
+      ? putBack(now.prs, before.prs, (item) => mine(item.url))
+      : now.prs
+  const pr = !now.pr && before.pr && mine(before.pr.url) ? before.pr : now.pr
+  store.upsert({
+    ...now,
+    links: putBack(now.links, before.links, (item) => mine(item.url)),
+    dismissedReferences: putBack(now.dismissedReferences, before.dismissedReferences, mine),
+    pr,
+    prs: prs ?? (now.prs ? [] : undefined),
+  })
+}
+
 /**
  * Detaches a GitHub reference from `sessionId` immediately via an optimistic summary update and
  * persists the change on the host, rolling back if the host request fails.
@@ -245,6 +307,7 @@ export async function dismissSessionReference(sessionId: string, url: string): P
   const key = referenceKey(canonicalUrl)
   const store = useSessionsStore.getState()
   const prev = store.byId[sessionId]
+  const latest = key ? beginReferenceChange(sessionId, key) : () => false
 
   if (prev && key) {
     const existing = prev.dismissedReferences ?? []
@@ -253,21 +316,75 @@ export async function dismissSessionReference(sessionId: string, url: string): P
       : [...existing, canonicalUrl]
     const dropMainPr = prev.pr ? referenceKey(prev.pr.url) === key : false
     const nextPrs = prev.prs?.filter((item) => referenceKey(item.url) !== key)
+    const nextLinks = prev.links?.filter((link) => referenceKey(link.url) !== key)
     store.upsert({
       ...prev,
       dismissedReferences: nextDismissed,
       pr: dropMainPr ? null : prev.pr,
       ...(nextPrs ? { prs: nextPrs } : {}),
+      ...(nextLinks ? { links: nextLinks } : {}),
     })
     invalidateSessionOutputs(sessionId)
   }
 
   try {
     await host('sessions.dismissReference', { sessionId, url: canonicalUrl })
+    latest()
     invalidateSessionOutputs(sessionId)
   } catch (error) {
-    if (prev) useSessionsStore.getState().upsert(prev)
+    if (latest() && prev && key) restoreReference(sessionId, key, prev)
     invalidateSessionOutputs(sessionId)
     throw error
+  }
+}
+
+/**
+ * Links an issue or pull request to `sessionId`, or unlinks it, at once on its summary, and asks
+ * the host to keep it, putting the summary back if the host refuses. Unlinking also hides it from
+ * what the session finds by itself, as the host does.
+ */
+export async function setSessionReferenceLink(
+  sessionId: string,
+  url: string,
+  linked: boolean,
+): Promise<void> {
+  const ref = sessionLinkReferenceOf(url)
+  if (!ref) throw new Error('Not a GitHub issue or pull request')
+  const key = sessionLinkKey(ref)
+  const store = useSessionsStore.getState()
+  const prev = store.byId[sessionId]
+  const latest = beginReferenceChange(sessionId, key)
+  if (prev) {
+    const links = (prev.links ?? []).filter((link) => referenceKey(link.url) !== key)
+    const was = links.length !== (prev.links ?? []).length
+    const dismissed = (prev.dismissedReferences ?? []).filter((item) => referenceKey(item) !== key)
+    if (linked) {
+      // A link of the other kind for the same number is corrected, as the host does.
+      const kept = was
+        ? prev.links!.map((link) =>
+            referenceKey(link.url) === key ? { ...link, url: ref.url } : link,
+          )
+        : [...links, { url: ref.url, at: Date.now(), by: 'user' as const }]
+      store.upsert({ ...prev, links: kept, dismissedReferences: dismissed })
+    } else if (was) {
+      const prs = prev.prs?.filter((item) => referenceKey(item.url) !== key)
+      store.upsert({
+        ...prev,
+        pr: prev.pr && referenceKey(prev.pr.url) === key ? null : prev.pr,
+        links,
+        dismissedReferences: [...dismissed, ref.url],
+        ...(prs ? { prs } : {}),
+      })
+    }
+    invalidateSessionOutputs(sessionId)
+  }
+  try {
+    await host('sessions.linkReference', { sessionId, url: ref.url, linked })
+    latest()
+  } catch (error) {
+    if (latest() && prev) restoreReference(sessionId, key, prev)
+    throw error
+  } finally {
+    invalidateSessionOutputs(sessionId)
   }
 }

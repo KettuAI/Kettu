@@ -151,6 +151,7 @@ const SettingsPage = lazyPart(() => import('@renderer/features/settings/settings
 // dialog; loaded once first asked for.
 const HostPathDialog = lazyPart(() => import('@renderer/web/host-path-dialog'))
 const ChangeFolderDialog = lazyPart(() => import('@renderer/features/sidebar/change-folder'))
+const LinkReferenceDialog = lazyPart(() => import('@renderer/features/board/link-reference-dialog'))
 // The first run on a fresh install, over the whole window until it is done.
 const Onboarding = lazyPart(() => import('@renderer/features/onboarding/onboarding'))
 // What an install of a harness brings, shown before it runs; loaded once an Install first opens it.
@@ -344,6 +345,7 @@ export function App() {
   const sshSignInMounted = useMountedOnce(useSshSignInStore((s) => s.requests.length > 0))
   const pathPicker = useMountedOnce(usePathRequest((s) => s.asked !== null))
   const changeFolderMounted = useMountedOnce(useProjectFolderStore((s) => s.dialog !== null))
+  const linkDialogMounted = useMountedOnce(useBoardStore((s) => s.linkDialog !== null))
   const installMounted = useInstallWindow((s) => s.mounted)
   const inspecting = useInspectingStore((s) => s.on)
   const updateDialogMounted = useMountedOnce(useUpdatesStore((s) => s.dialogOpen))
@@ -636,6 +638,11 @@ export function App() {
         {changeFolderMounted && (
           <PartBoundary>
             <ChangeFolderDialog />
+          </PartBoundary>
+        )}
+        {linkDialogMounted && (
+          <PartBoundary>
+            <LinkReferenceDialog />
           </PartBoundary>
         )}
         {gitDialogsMounted && (

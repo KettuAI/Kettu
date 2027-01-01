@@ -15,6 +15,8 @@ import type { SessionOutputs, SessionPullRequest, SessionSummary } from '@shared
 import {
   BOARD_STATUS_DEFAULT_LIMIT,
   STATUS_PRIORITY_TIER,
+  clampBoardStatusLimit,
+  compareBoardStatusItems,
   partitionBoardStatusItems,
   type BoardStatusExtension,
   type BoardStatusTone,
@@ -71,6 +73,8 @@ export interface BoardStatusEntry {
   classified: ClassifiedStatus
   priorityTier: StatusPriorityTier
   updatedAt: number
+  /** Linked to the session on purpose, rather than found in what was said or on its branch. */
+  linked: boolean
   /** Reserved extension contract for AutoFix trailing triggers and plugin subother lines. */
   extension?: BoardStatusExtension
 }
@@ -342,6 +346,14 @@ export function collectBoardStatus({
     seen.set(key, { ref, summaryPr, order: seq++ })
   }
 
+  const linkedKeys = new Set<string>()
+  for (const link of [...(summary?.links ?? [])].reverse()) {
+    const ref = githubReferenceOf(link.url)
+    if (!ref) continue
+    linkedKeys.add(boardReferenceKey(ref))
+    const summaryPr = summary?.prs?.find((pr) => pr.url === link.url) ?? null
+    add(link.url, summaryPr)
+  }
   for (const pr of summary?.prs ?? []) add(pr.url, pr)
   if (summary?.pr) {
     const ref = githubReferenceOf(summary.pr.url)
@@ -409,10 +421,23 @@ export function collectBoardStatus({
       classified,
       priorityTier: classified.priorityTier,
       updatedAt,
+      linked: linkedKeys.has(key),
     })
   }
 
-  const { visible, folded } = partitionBoardStatusItems(entries, limit)
+  // Linked ones come first, settled or not, as their own group; what the session only found
+  // fills the room they leave.
+  const cap = clampBoardStatusLimit(limit)
+  const linked = entries.filter((item) => item.linked).sort(compareBoardStatusItems)
+  const pinned = linked.slice(0, cap)
+  // The partition never takes fewer than its least room, so what overflows the room is cut here.
+  const rest = partitionBoardStatusItems(
+    entries.filter((item) => !item.linked),
+    cap,
+  )
+  const room = cap - pinned.length
+  const visible = [...pinned, ...rest.visible.slice(0, room)]
+  const folded = [...linked.slice(cap), ...rest.visible.slice(room), ...rest.folded]
   let liveCount = 0
   let attentionCount = 0
   let backlogCount = 0

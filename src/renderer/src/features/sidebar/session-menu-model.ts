@@ -10,6 +10,7 @@ import {
   rootSessionIds,
 } from '@shared/session-archive'
 import { sessionPinScope, supportsProjectPin } from '@shared/session-pin'
+import { linkedIssues } from './row-badges'
 import type { WorkAtStake } from './running-work'
 
 export {
@@ -48,7 +49,8 @@ export type SessionMenuItem =
   | 'putBack'
   | 'pinWindow'
   | 'closeWindow'
-  | 'pullRequest'
+  | 'linkReference'
+  | 'referencesMenu'
   | 'openInEditor'
   | 'showInFolder'
   | 'openTerminal'
@@ -168,6 +170,8 @@ export interface SessionMenuContext {
   remind?: boolean
   /** A window of its own: it can move to one, has one, or this is it. Left out where none is. */
   ownWindow?: 'none' | 'open' | 'this'
+  /** The user may link issues and pull requests to it; true when left out. */
+  link?: boolean
 }
 
 /**
@@ -176,7 +180,7 @@ export interface SessionMenuContext {
  * not hold.
  */
 export function sessionMenuGroups(
-  summary: Pick<SessionSummary, 'status' | 'parentId' | 'origin' | 'pr' | 'prs'> & {
+  summary: Pick<SessionSummary, 'status' | 'parentId' | 'origin' | 'pr' | 'prs' | 'links'> & {
     archivedAt?: number | null
     pinnedAt?: number | null
     pinScope?: SessionPinScope
@@ -206,9 +210,16 @@ export function sessionMenuGroups(
     scripts = false,
     remind = false,
     ownWindow,
+    link = true,
   }: SessionMenuContext,
 ): SessionMenuItem[][] {
   const running = isRunning(summary)
+  // Its pull requests and linked issues share one submenu, which also links another; with none,
+  // linking is a row of its own.
+  const linked = (summary.prs?.length ?? (summary.pr ? 1 : 0)) + linkedIssues(summary).length
+  const references: SessionMenuItem[] =
+    linked > 0 ? ['referencesMenu'] : link ? ['linkReference'] : []
+  const linkItem: SessionMenuItem[] = link ? ['linkReference'] : []
   const restartItem: SessionMenuItem[] = restart ? ['restart'] : []
   const remindItem: SessionMenuItem[] = remind ? ['remindMenu'] : []
   const windowItems: SessionMenuItem[] =
@@ -258,7 +269,7 @@ export function sessionMenuGroups(
       place === 'more'
         ? [
             [...remindItem, ...editItems, ...visibilityItem, ...restartItem],
-            ['openInEditor', 'showInFolder'],
+            [...linkItem, 'openInEditor', 'showInFolder'],
             ['copyMenu'],
             windowItems,
             ending,
@@ -269,9 +280,7 @@ export function sessionMenuGroups(
               ...(projectVisible && !current ? (['referenceInConversation'] as const) : []),
               ...(shown ? [] : (['openInSplit'] as const)),
               ...windowItems,
-              ...((summary.prs?.length ?? (summary.pr ? 1 : 0)) > 0
-                ? (['pullRequest'] as const)
-                : []),
+              ...references,
               'showInFolder',
               'copyMenu',
             ],
@@ -332,7 +341,7 @@ export function sessionMenuGroups(
         ...(summary.origin === 'user' && !current ? (['referenceInConversation'] as const) : []),
         ...(shown ? [] : (['openInSplit'] as const)),
         ...windowItems,
-        ...((summary.prs?.length ?? (summary.pr ? 1 : 0)) > 0 ? (['pullRequest'] as const) : []),
+        ...references,
         'showInFolder',
       ],
       [
@@ -367,6 +376,7 @@ export function sessionMenuGroups(
             ...newInWorktreeItems,
           ],
           [
+            ...linkItem,
             'openInEditor',
             'showInFolder',
             'openTerminal',
@@ -391,9 +401,7 @@ export function sessionMenuGroups(
               ? (['referenceInConversation'] as const)
               : []),
             ...(shown ? [] : (['openInSplit'] as const)),
-            ...((summary.prs?.length ?? (summary.pr ? 1 : 0)) > 0
-              ? (['pullRequest'] as const)
-              : []),
+            ...references,
             'copyResume',
             'copySessionId',
             'showInFolder',

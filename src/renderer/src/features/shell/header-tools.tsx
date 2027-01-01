@@ -53,6 +53,7 @@ import { isMac } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { ownSession } from '@renderer/lib/window-role'
 import { cn } from '@renderer/lib/utils'
+import { useBoardStore } from '@renderer/stores/board'
 import { useDevicesStore } from '@renderer/stores/devices'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
@@ -570,7 +571,10 @@ export function SessionMoreMenu({
         <DropdownMenuContent
           align="start"
           className={summary.task ? 'min-w-68' : 'w-68'}
-          finalFocus={menu?.finalFocus}
+          // The link dialog takes the focus it opens with, which the menu must not take back.
+          finalFocus={() =>
+            useBoardStore.getState().linkDialog === null && (menu?.finalFocus() ?? true)
+          }
           onKeyDown={(event) => runSessionMenuAccelerator(event, isMac)}
         >
           <PartBoundary>

@@ -21,20 +21,30 @@ export function dismissedReferenceKeys(
   return keys
 }
 
-/** A row's pull requests: the ones it opened, newest first, then its branch's if not among them. */
+/**
+ * A row's pull requests: the ones linked to it, the latest link first, then the ones it opened,
+ * newest first. Its branch's comes last, and only while none is linked: a branch several sessions
+ * share names no session's work, which a link does.
+ */
 export function sessionPullRequests(
   record: SessionRecord,
   branchUrl: string | null,
   git: GitServiceApi | null,
 ): SessionPullRequest[] {
   const dismissed = dismissedReferenceKeys(record)
-  const urls = [...(record.pullRequests ?? [])].reverse()
-  if (branchUrl && !urls.includes(branchUrl)) urls.push(branchUrl)
+  const linked = (record.links ?? [])
+    .map((link) => link.url)
+    .filter((url) => githubReferenceOf(url)?.kind === 'pull')
+    .reverse()
+  const urls = [...linked, ...[...(record.pullRequests ?? [])].reverse()]
+  if (branchUrl && linked.length === 0) urls.push(branchUrl)
+  const seen = new Set<string>()
   return urls.flatMap((url) => {
     const ref = githubReferenceOf(url)
     if (ref?.kind !== 'pull') return []
     const key = githubReferenceKey(url)
-    if (key && dismissed.has(key)) return []
+    if (key && (dismissed.has(key) || seen.has(key))) return []
+    if (key) seen.add(key)
     const known = git?.knownPullRequest(url) ?? null
     return [
       {

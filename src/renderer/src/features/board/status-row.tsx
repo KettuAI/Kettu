@@ -23,10 +23,17 @@ export interface StatusRowProps {
   subtitle?: ReactNode
   /** Row 2 Right: icon-only action buttons (hidden/omitted when undefined). */
   trailing?: ReactNode
-  /** Reveals `trailing` only on hover/focus (used by native agent/terminal quick icons). */
-  trailingOnHover?: boolean
   /** Row 3 Col 2 ONLY: optional plugin single-line summary; never rendered when empty. */
   subother?: ReactNode
+  /**
+   * A reference row's time. It shares one cell at Row 2's end with `trailing`, which then shows
+   * only on hover or focus and takes the time's place whole, so the two never overlap.
+   */
+  timeSlot?: ReactNode
+  /** With `timeSlot`, actions that always show, in a cell of their own after it. */
+  pinnedTrailing?: ReactNode
+  /** With `timeSlot`, what Row 1's `subinfo` shows at Row 2's start when the row is narrow. */
+  narrowSubinfo?: ReactNode
   /** Optional overlay hit target button/link placed underneath interactive trailing actions. */
   hitTarget?: ReactNode
   className?: string
@@ -50,8 +57,10 @@ export function StatusRow({
   labelTone = 'info',
   subtitle,
   trailing,
-  trailingOnHover = false,
   subother,
+  timeSlot,
+  pinnedTrailing,
+  narrowSubinfo,
   hitTarget,
   className,
 }: StatusRowProps) {
@@ -59,7 +68,7 @@ export function StatusRow({
     (metric !== undefined && metric !== null) || (label !== undefined && label !== null)
   const hasSubtitle = subtitle !== undefined && subtitle !== null
   const hasTrailing = trailing !== undefined && trailing !== null
-  const hoverOverlayTrailing = hasSubtitle && hasTrailing && trailingOnHover
+  const slotted = timeSlot !== undefined
 
   return (
     <div className={cn('kb-status-row', className)}>
@@ -94,14 +103,27 @@ export function StatusRow({
             </div>
           )}
         </div>
-        {(hasSubtitle || hasTrailing) && (
-          <div className={cn('kb-st-row2', hoverOverlayTrailing && 'kb-st-row2--hover-trail')}>
+        {slotted && (
+          <div className="kb-st-row2 kb-ref-row2">
+            <div className="kb-st-subtitle">
+              {narrowSubinfo && (
+                <span className="kb-ref-narrow-subinfo" aria-hidden>
+                  {narrowSubinfo}
+                </span>
+              )}
+              {subtitle}
+            </div>
+            <div className="kb-ref-slot">
+              {timeSlot !== null && <span className="kb-ref-slot__time">{timeSlot}</span>}
+              {hasTrailing && <div className="kb-ref-slot__actions">{trailing}</div>}
+            </div>
+            {pinnedTrailing && <div className="kb-st-trailing">{pinnedTrailing}</div>}
+          </div>
+        )}
+        {!slotted && (hasSubtitle || hasTrailing) && (
+          <div className="kb-st-row2">
             {hasSubtitle && <div className="kb-st-subtitle">{subtitle}</div>}
-            {hasTrailing && (
-              <div className={cn('kb-st-trailing', trailingOnHover && 'kb-st-trailing--hover')}>
-                {trailing}
-              </div>
-            )}
+            {hasTrailing && <div className="kb-st-trailing">{trailing}</div>}
           </div>
         )}
         {subother !== undefined && subother !== null && subother !== '' && (

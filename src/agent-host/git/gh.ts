@@ -431,7 +431,7 @@ export function classifyReferenceSearchFailure(
 // GitHub returns exit code 1 with partial `data` when an exact `issueOrPullRequest(number:)`
 // lookup does not exist even though `search.nodes` succeeded. Accept partial payloads only when
 // every GraphQL error is a NOT_FOUND on that single field.
-function isOnlyMissingNumberLookup(raw: unknown): boolean {
+export function isOnlyMissingNumberLookup(raw: unknown): boolean {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return false
   const record = raw as Record<string, unknown>
   if (typeof record.data !== 'object' || record.data === null || Array.isArray(record.data)) {

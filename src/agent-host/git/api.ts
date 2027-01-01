@@ -31,6 +31,7 @@ import type {
   PullRequestState,
   PushTag,
   ReferenceLookup,
+  RepositoryReferenceSearchParams,
   RepositoryReferenceSearchResult,
   RepositorySummary,
   RepositoryVisibility,
@@ -57,6 +58,9 @@ import type {
 import type { StarCheck } from './star'
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
+
+/** How `searchReferences` reads: only the issue or PR a number names, and past the cache. */
+export type ReferenceSearchOptions = Pick<RepositoryReferenceSearchParams, 'exact' | 'fresh'>
 
 /** A git event for a session's thread; the session gives it its `g:<n>` id and `after`. */
 export type GitEventDraft = DistributiveOmit<GitEntry, 'id' | 'after'>
@@ -347,11 +351,15 @@ export interface GitServiceApi {
   issue(url: string, fresh?: boolean): Promise<IssueLookup>
   /** Details for a pull request stack reference; `url` matches GITHUB_STACK_URL. */
   stack(url: string, fresh?: boolean): Promise<PullRequestStackLookup>
-  /** Lists recent issues/PRs of `owner/repo` or searches them by number or title. */
+  /**
+   * Lists recent issues/PRs of `owner/repo` or searches them by number or title; `exact` reads
+   * only the one numbered `query`, and `fresh` skips the cache.
+   */
   searchReferences(
     owner: string,
     repo: string,
     query: string,
+    options?: ReferenceSearchOptions,
   ): Promise<RepositoryReferenceSearchResult>
   /** What is known of a session row's pull request without asking gh; asks in the background. */
   knownPullRequest(url: string): { state: PullRequestState; failing: boolean } | null

@@ -373,6 +373,44 @@ const STOPPED_SESSION: Record<string, Schema> = {
 
 export const LIST_TARGETS_TOOL = 'list_targets'
 
+/** The tools that link an issue or pull request to the caller's own session, or unlink it. */
+export const LINK_TOOL_NAMES = [
+  'link_issue',
+  'unlink_issue',
+  'link_pull_request',
+  'unlink_pull_request',
+] as const
+
+export type LinkToolName = (typeof LINK_TOOL_NAMES)[number]
+
+function linkTool(name: LinkToolName): Tool {
+  const pull = name.endsWith('pull_request')
+  const linking = name.startsWith('link')
+  const what = pull ? 'pull request' : 'issue'
+  const flag = linking ? 'already_linked' : 'was_linked'
+  return {
+    name,
+    title: `${linking ? 'Link' : 'Unlink'} ${what}`,
+    description: linking
+      ? `Links a GitHub ${what} to your session, so Kettu shows it on the session's row and board. ` +
+        `Link each ${what} you file, open, or take on here.`
+      : `Unlinks a GitHub ${what} from your session and hides it there. The ${what} itself is unchanged.`,
+    inputSchema: object(
+      {
+        url: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 500,
+          description: `The ${what}'s github.com URL, or owner/repo#number.`,
+        },
+      },
+      ['url'],
+    ),
+    outputSchema: output({ url: { type: 'string' }, [flag]: { type: 'boolean' } }),
+    annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }
+}
+
 export const SESSION_TOOLS: Tool[] = [
   {
     name: LIST_TARGETS_TOOL,
@@ -962,6 +1000,7 @@ export const SESSION_TOOLS: Tool[] = [
     ),
     annotations: { destructiveHint: false, openWorldHint: true },
   },
+  ...LINK_TOOL_NAMES.map(linkTool),
 ]
 
 const TOOL_NAMES = new Set(SESSION_TOOLS.map((tool) => tool.name))
@@ -1050,6 +1089,7 @@ const CHILD_SESSION_TOOL_NAMES: ReadonlySet<string> = new Set([
   'rename_session',
   'archive_session',
   'list_sessions',
+  ...LINK_TOOL_NAMES,
 ])
 
 /**

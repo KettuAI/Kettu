@@ -513,6 +513,14 @@
     "openedPinned": "“{{project}}” is in “{{group}}”, and shows under Pinned until you unpin it",
     "unsupported": "That computer does not support project groups; update Kettu on it"
   },
+  "issues": {
+    "count_one": "{{count}} linked issue",
+    "count_other": "{{count}} linked issues",
+    "title_one": "{{count}} linked issue",
+    "title_other": "{{count}} linked issues",
+    "more_one": "{{count}} more",
+    "more_other": "{{count}} more"
+  },
   "prs": {
     "count_one": "{{count}} pull request",
     "count_other": "{{count}} pull requests",
@@ -559,7 +567,9 @@
     },
     "fork": "Fork as new session",
     "openPullRequest": "Open pull request #{{number}}",
+    "linkReference": "Link issue or pull request…",
     "pullRequests": "Pull requests",
+    "references": "Issues and pull requests",
     "showIn": "Show in {{name}}",
     "showInProject": "Show in project",
     "moveToBotPrivate": "Move back to Bot private",

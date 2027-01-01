@@ -1,0 +1,107 @@
+/* A reference row of the board's Status section: its time and its hover buttons share one cell
+   at Row 2's end, so a button never lies over the time. Other board rows keep board.css alone. */
+
+.kb-ref-item {
+  container: kb-ref / inline-size;
+}
+
+.kb-st-row2.kb-ref-row2 {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-auto-flow: column;
+  grid-auto-columns: auto;
+}
+
+/* The cell is as wide as the wider of the two, so swapping them never moves the row. */
+.kb-ref-slot {
+  display: grid;
+  align-items: center;
+  justify-items: end;
+}
+
+.kb-ref-slot > * {
+  grid-area: 1 / 1;
+}
+
+.kb-ref-slot__time {
+  display: inline-flex;
+  align-items: center;
+  font-size: var(--text-caption);
+  line-height: calc(20px * var(--ui-scale));
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+/* At rest the buttons keep their place and stay in the Tab order, only unseen. */
+.kb-ref-slot__actions {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(3px * var(--spacing-scale));
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Under the pointer, with the keyboard's focus or while a link is on its way, the whole time
+   gives way at once and the buttons show: nothing fades across the other. */
+.kb-item:hover .kb-ref-slot__actions,
+.kb-item:focus-within .kb-ref-slot__actions,
+.kb-ref-slot:has([aria-busy='true']) .kb-ref-slot__actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.kb-item:hover .kb-ref-slot:has(.kb-ref-slot__actions) .kb-ref-slot__time,
+.kb-item:focus-within .kb-ref-slot:has(.kb-ref-slot__actions) .kb-ref-slot__time,
+.kb-ref-slot:has([aria-busy='true']) .kb-ref-slot__time {
+  visibility: hidden;
+}
+
+.kb-ref-narrow-subinfo {
+  display: none;
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+}
+
+/* A narrow card keeps Row 1 for the title and its state: the number moves to Row 2's start and
+   the line counts to the preview, where the row's name also says them. */
+@container kb-ref (inline-size < 320px) {
+  .kb-ref-item .kb-st-subinfo,
+  .kb-ref-item .kb-st-metric {
+    display: none;
+  }
+
+  .kb-ref-narrow-subinfo {
+    display: inline;
+  }
+
+  /* The source branch is what tells pull requests apart, so it keeps the most room: the gaps
+     and pills tighten, and a long target branch gives way first. */
+  .kb-ref-item .kb-ref-row2 .kb-st-subtitle {
+    gap: calc(4px * var(--spacing-scale));
+  }
+
+  .kb-ref-item .kb-branch-pair {
+    gap: calc(2px * var(--spacing-scale));
+  }
+
+  .kb-ref-item .kb-branch-pair .kb-sub-code {
+    padding: 0 3px;
+  }
+
+  .kb-ref-item .kb-sub-code--head {
+    flex: 1 1 auto;
+    min-width: min(11ch, 100%);
+  }
+
+  .kb-ref-item .kb-sub-code--base {
+    flex: 0 4 auto;
+    min-width: 3ch;
+    max-width: 8ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}

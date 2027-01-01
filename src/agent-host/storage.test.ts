@@ -893,6 +893,55 @@ describe('the host files', () => {
     })
   })
 
+  it('keeps whole session links, drops broken or repeated ones, and lets a link win a dismissal', () => {
+    const issue = 'https://github.com/KettuAI/Kettu/issues/11770'
+    const pull = 'https://github.com/KettuAI/android/pull/504'
+    const links = [
+      { url: issue, at: 5, by: 'user' },
+      { url: pull, at: 6, by: 'agent' },
+    ]
+    expect(parseSessionsFile({ sessions: [{ ...session, links }] })).toEqual({
+      version: 1,
+      sessions: [{ ...session, links }],
+    })
+    expect(
+      parseSessionsFile({
+        sessions: [
+          {
+            ...session,
+            links: [
+              ...links,
+              { url: 'https://github.com/kettuai/kettu/pull/11770', at: 7, by: 'user' },
+              { url: 'https://github.com/KettuAI/Kettu/stacks/12', at: 7, by: 'user' },
+              { url: 'https://github.com/KettuAI/Kettu/issues/011', at: 7, by: 'user' },
+              { url: 'https://example.com/KettuAI/Kettu/issues/1', at: 7, by: 'user' },
+              { url: 'https://github.com/KettuAI/Kettu/issues/2', at: 7, by: 'plugin' },
+              { url: 'https://github.com/KettuAI/Kettu/issues/3', at: -1, by: 'user' },
+              'https://github.com/KettuAI/Kettu/issues/4',
+            ],
+            dismissedReferences: [
+              'https://github.com/kettuai/kettu/issues/504',
+              'https://github.com/KettuAI/android/issues/504',
+            ],
+          },
+        ],
+      }),
+    ).toEqual({
+      version: 1,
+      sessions: [
+        {
+          ...session,
+          links,
+          dismissedReferences: ['https://github.com/kettuai/kettu/issues/504'],
+        },
+      ],
+    })
+    expect(parseSessionsFile({ sessions: [{ ...session, links: 'x' }] })).toEqual({
+      version: 1,
+      sessions: [session],
+    })
+  })
+
   it('keeps the sub-sessions a session archived alone left in the list', () => {
     const archived: SessionRecord = { ...session, archivedAt: 3, leftSubSessions: ['c1', 'c2'] }
     expect(parseSessionsFile({ sessions: [archived] })).toEqual({

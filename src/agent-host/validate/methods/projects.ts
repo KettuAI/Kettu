@@ -72,7 +72,6 @@ import {
   tagName,
   optionalTagMessage,
   optionalResumableOperation,
-  WATCHED_REFERENCES,
 } from '../git'
 import { isTextEncoding } from '@shared/text-encoding'
 import { isCompletablePath } from '../../path-completion'
@@ -84,6 +83,7 @@ import {
 import { MAX_BRANCH_LENGTH } from '@shared/branch-name'
 import { switchBranchNameProblem } from '@shared/git-switch'
 import {
+  isExactReferenceNumber,
   isRepositoryName,
   isValidGraphFilterValue,
   isValidGraphRef,
@@ -100,6 +100,7 @@ import {
   GITHUB_PULL_REQUEST_URL,
   githubReferenceOf,
   GITHUB_LOGIN,
+  WATCHED_REFERENCES,
   type BranchGraphFilter,
 } from '@shared/git'
 import { ATTACHMENT_BYTES } from '@shared/attachments'
@@ -1340,7 +1341,22 @@ export function projectsValidators(
       if (typeof query !== 'string') throw invalidParams('query must be a string')
       if (query.length > 120) throw invalidParams(t('validate.tooLong', { key: 'query', max: 120 }))
       if (query.includes('\0')) throw invalidParams('query contains a NUL character')
-      return { owner, repo, query }
+      if (o.exact !== undefined && typeof o.exact !== 'boolean') {
+        throw invalidParams('exact must be a boolean')
+      }
+      if (o.fresh !== undefined && typeof o.fresh !== 'boolean') {
+        throw invalidParams('fresh must be a boolean')
+      }
+      if (o.exact === true && !isExactReferenceNumber(query)) {
+        throw invalidParams('an exact query must be a positive issue or pull request number')
+      }
+      return {
+        owner,
+        repo,
+        query,
+        ...(o.exact === true ? { exact: true } : {}),
+        ...(o.fresh === true ? { fresh: true } : {}),
+      }
     },
     'git.watchReferences': (params) => {
       const o = fields(params)

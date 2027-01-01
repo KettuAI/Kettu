@@ -51,6 +51,7 @@ import {
   withReadSummaries,
 } from './project-repos'
 import { applyFetchedStatusesToSummaries, isNoRemoteFetchError } from './board-git'
+import { watchedReferences } from './watched-references'
 
 export type GitOperationKind =
   | 'fetch'
@@ -1501,15 +1502,7 @@ function scheduleReferenceSync(): void {
 function syncHostReferences(hostId: string | null, again: boolean): void {
   const visible = typeof document === 'undefined' || document.visibilityState === 'visible'
   const shown = shownReferencesByHost.get(hostId)
-  // 排序后再序列化去重键，避免集合插入顺序变化引发无意义的重复 git.watchReferences。
-  const urls = visible && shown ? [...shown.keys()].sort() : []
-  const boardUrls =
-    visible && shown
-      ? [...shown]
-          .filter(([, counts]) => counts.board > 0)
-          .map(([url]) => url)
-          .sort()
-      : []
+  const { urls, boardUrls } = watchedReferences(visible ? shown : undefined)
   const key = boardUrls.length > 0 ? `${urls.join('\n')}\0${boardUrls.join('\n')}` : urls.join('\n')
   const sent = sentReferencesByHost.get(hostId) ?? ''
   if (key === sent && (!again || key === '')) return

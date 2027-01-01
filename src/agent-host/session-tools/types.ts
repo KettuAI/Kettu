@@ -132,6 +132,11 @@ export interface SessionToolsDeps {
   info(sessionId: string): ToolSession | null
   /** Whether it may change nothing: a side chat that only looks, or a subagent of one. */
   looksOnly?(sessionId: string): boolean
+  /**
+   * Links an issue or pull request, by its canonical URL, to a session the caller works in, or
+   * unlinks it; whether it was linked before.
+   */
+  link?(sessionId: string, url: string, linked: boolean): boolean
   /** The project's top-level sessions and their sub-sessions, newest first. */
   list(projectPath: string): ToolSession[]
   /** Ordinary sessions of every local project, for list_sessions across projects. */

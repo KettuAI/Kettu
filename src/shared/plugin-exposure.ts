@@ -680,6 +680,7 @@ export const HOST_METHODS_CLOSED = {
     'sessions.botWorkDelivery',
     'sessions.dismissRestartHint',
     'sessions.dismissReference',
+    'sessions.linkReference',
     'sessions.reportDrafts',
     'sessions.unreadable',
     'sessions.takeReturned',

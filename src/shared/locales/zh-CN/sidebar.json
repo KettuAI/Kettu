@@ -469,6 +469,11 @@
     "openedPinned": "「{{project}}」已在分组「{{group}}」中，取消置顶前显示在「置顶」里",
     "unsupported": "那台电脑不支持项目分组，请先更新它的 Kettu"
   },
+  "issues": {
+    "count_other": "已绑定 {{count}} 个 Issue",
+    "title_other": "已绑定 {{count}} 个 Issue",
+    "more_other": "还有 {{count}} 个"
+  },
   "prs": {
     "count_other": "{{count}} 个 PR",
     "all": "全部{{state}}",
@@ -509,7 +514,9 @@
     },
     "fork": "复制为新会话",
     "openPullRequest": "打开 PR #{{number}}",
+    "linkReference": "绑定 Issue 或 PR…",
     "pullRequests": "PR",
+    "references": "Issue 与 PR",
     "showIn": "在{{name}}中显示",
     "showInProject": "移到项目列表",
     "moveToBotPrivate": "收回到仅 Bot 可见",

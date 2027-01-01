@@ -131,6 +131,9 @@ export const GIT_CHANGES_LIMIT = 500
 /** Cap on recent branch commits returned inside `GitStatus['commits']`. */
 export const GIT_STATUS_COMMIT_LIMIT = 20
 
+/** The pull requests and issues one window may ask a host to watch in one request. */
+export const WATCHED_REFERENCES = 100
+
 export interface GitStatus {
   projectPath: string
   repo: { root: string; gitDir: string } | null // null: not a repository
@@ -1086,11 +1089,40 @@ export type RepositoryReferenceItem =
 
 /** Why listing or searching repository issues/PRs degraded cleanly without blocking typing. */
 export type RepositoryReferenceUnavailableReason =
-  'gh-missing' | 'gh-signed-out' | 'timeout' | 'failed'
+  | 'gh-missing'
+  | 'gh-signed-out'
+  | 'timeout'
+  | 'failed'
+  // Only an exact number lookup tells these apart; a search reports them as `failed`.
+  | 'repo-not-found'
+  | 'forbidden'
+  | 'rate-limited'
+  | 'network'
+
+/** True for a query an exact lookup takes: a positive integer GraphQL's `Int` holds. */
+export function isExactReferenceNumber(query: string): boolean {
+  return /^[1-9]\d{0,9}$/.test(query) && Number(query) <= 2_147_483_647
+}
+
+/** What `git.searchReferences` is asked: recent issues and PRs, or a search by number or title. */
+export interface RepositoryReferenceSearchParams {
+  owner: string
+  repo: string
+  query: string
+  /** Reads only the issue or PR numbered `query`, which must be a positive integer. */
+  exact?: boolean
+  /** Skips what was cached, for a retry. */
+  fresh?: boolean
+}
 
 /** Read-only repository issue/PR search outcome for the composer `#` picker. */
 export type RepositoryReferenceSearchResult =
-  | { kind: 'ok'; items: RepositoryReferenceItem[] }
+  | {
+      kind: 'ok'
+      items: RepositoryReferenceItem[]
+      /** The repository as GitHub spells it, from an exact lookup on a host that reads it. */
+      repository?: GitHubRepository
+    }
   | { kind: 'unavailable'; reason: RepositoryReferenceUnavailableReason; message?: string }
 
 /** A pull request, issue, or pull request stack a reply names, by its canonical URL. */

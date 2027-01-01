@@ -147,6 +147,36 @@ describe('SessionIndexes', () => {
     indexes.remove('s1')
     expect(indexes.unarchivedListedIds()).toEqual(['s2'])
   })
+
+  it('finds the sessions an issue or pull request is linked to, in any case of its name', () => {
+    const indexes = new SessionIndexes('darwin')
+    const issue = 'https://github.com/Org/Repo/issues/7'
+    const pull = 'https://github.com/org/repo/pull/8'
+    const listed = { listed: true, inRecords: true, prepared: false }
+    indexes.upsert(makeRecord({ id: 'a', links: [{ url: issue, at: 1, by: 'user' }] }), listed)
+    indexes.upsert(
+      makeRecord({
+        id: 'b',
+        links: [
+          { url: issue, at: 1, by: 'agent' },
+          { url: pull, at: 2, by: 'agent' },
+        ],
+      }),
+      listed,
+    )
+
+    expect(indexes.sessionsLinkedTo('https://github.com/org/repo/issues/7').sort()).toEqual([
+      'a',
+      'b',
+    ])
+    expect(indexes.sessionsMatchingPrUrl(pull, null)).toEqual(['b'])
+
+    indexes.upsert(makeRecord({ id: 'b', links: [{ url: pull, at: 2, by: 'agent' }] }), listed)
+    expect(indexes.sessionsLinkedTo(issue)).toEqual(['a'])
+    indexes.remove('a')
+    expect(indexes.sessionsLinkedTo(issue)).toEqual([])
+    expect(indexes.sessionsLinkedTo('https://example.com/x')).toEqual([])
+  })
 })
 
 describe('Projects.list + SessionManager.projectActivitySnapshot integration', () => {

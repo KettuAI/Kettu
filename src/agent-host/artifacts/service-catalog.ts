@@ -40,7 +40,7 @@ import { PLAN_TOOL, PLAN_TOOLS } from '../plan-tool'
 import { CARD_TOOL_NAMES } from '../reply-cards/tools'
 import { REPORT_TOOL, REPORT_TOOLS } from '../report-tool'
 import { ROUTINE_ASKING_TOOLS, ROUTINE_TOOL_NAMES } from '../routines/tools'
-import { SESSION_TOOLS } from '../session-tools/schema'
+import { LINK_TOOL_NAMES, SESSION_TOOLS } from '../session-tools/schema'
 import { CHANGE_SETTINGS, SETTINGS_TOOL_NAMES } from '../settings/tools'
 import {
   SSH_EXEC,
@@ -174,6 +174,7 @@ export const EXTERNAL_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
   SSH_FORWARD_PORT,
   SSH_STOP_FORWARD,
   ...COMPUTER_TOOLS.map((tool) => tool.name),
+  ...LINK_TOOL_NAMES,
 ])
 
 /** Concise capability and boundary instructions for external MCP initialize responses. */
