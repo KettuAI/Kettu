@@ -1587,6 +1587,7 @@ export class AgentOptionsStore {
   private saveFile(): void {
     this.deps.file.save({
       version: 1,
+      qoderEffortFixed: true,
       agents: Object.fromEntries(this.byAgent),
       ...(this.fingerprints.size > 0
         ? { configFingerprints: Object.fromEntries(this.fingerprints) }
@@ -1819,6 +1820,7 @@ export function withFreshModels(
 // A cache of what the agents offered: an entry that does not parse is dropped, not the file.
 export function parseAgentOptionsFile(data: Record<string, unknown>): AgentOptionsFile | string {
   return parseAgentOptionsFileWith(data, (rawEntry) => {
+    if (rawEntry.agentId === 'qoder' && data.qoderEffortFixed !== true) delete rawEntry.noLevels
     const config = normalizeQoderConfig(rawEntry.config, rawEntry.agentId)
     if (config.some((o, i) => o !== rawEntry.config[i])) {
       rawEntry = withModelLevels({ ...rawEntry, config }, config)

@@ -18,6 +18,7 @@ export interface CachedAgentCommands {
 
 export interface AgentOptionsFile {
   version: 1
+  qoderEffortFixed?: true
   agents: Partial<Record<AgentId, AgentOptions>>
   /** Last observed external config fingerprint per agent (host-only, never broadcast). */
   configFingerprints?: Partial<Record<AgentId, string>>

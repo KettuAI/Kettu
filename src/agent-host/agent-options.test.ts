@@ -59,11 +59,11 @@ const AGY_EFFORT_OPTION: ConfigOption = {
 it('repairs miscategorized effort in Qoder caches', () => {
   const agentId = 'qoder'
   const config = [
-    { ...AGY_MODEL_OPTION, value: 'dfmodel', choices: [{ value: 'dfmodel', name: 'DF' }] },
+    AGY_MODEL_OPTION,
     { ...AGY_EFFORT_OPTION, id: 'reasoning_effort', category: 'model' as const },
   ]
   const model = String(config[0]!.value)
-  const entry = { agentId, config, levels: {}, noLevels: [model], remembered: {}, observedAt: 1 }
+  const entry = { config, levels: {}, noLevels: [model, 'gemini-4-hydrogen'], remembered: {} }
   const parsed = parseAgentOptionsFile({ agents: { [agentId]: entry, grok: { ...entry } } })
   if (typeof parsed === 'string') throw new Error(parsed)
   const cached = parsed.agents[agentId]!
