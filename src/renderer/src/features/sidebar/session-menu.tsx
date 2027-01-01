@@ -14,6 +14,7 @@ import {
   Delete02Icon,
   Download04Icon,
   FolderOpenIcon,
+  FolderTransferIcon,
   GitBranchIcon,
   Layout2ColumnIcon,
   LinkSquare02Icon,
@@ -165,6 +166,7 @@ import {
   useViewStore,
 } from '@renderer/stores/view'
 import { askRestart, cancelRestart, continueInNewSession, useRestartOption } from './restart-model'
+import { askMoveSession, moveBlockOf, moveBlockReason, offersMove } from './move-session-model'
 import {
   ACCELERATORS,
   canArchiveSession,
@@ -1065,6 +1067,34 @@ export function SessionMenuItems({
             {t('row.showInProject')}
           </DropdownMenuItem>
         )
+      case 'moveToProject': {
+        const block = moveBlockOf(summary)
+        return (
+          <DropdownMenuItem
+            key={name}
+            {...props}
+            data-reason={block ? '' : undefined}
+            disabled={block !== null}
+            title={block ? moveBlockReason(block) : undefined}
+            className={cn(block && 'h-auto items-start py-1.5')}
+            onClick={() => askMoveSession(id)}
+          >
+            <Glyph
+              icon={FolderTransferIcon}
+              size={15}
+              className={cn('shrink-0 text-icon', block && 'mt-0.5')}
+            />
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate">{t('move.menu')}</span>
+              {block && (
+                <span className="mt-0.5 text-caption leading-snug text-tertiary">
+                  {moveBlockReason(block)}
+                </span>
+              )}
+            </span>
+          </DropdownMenuItem>
+        )
+      }
       case 'moveToBotPrivate':
         return (
           <DropdownMenuItem
@@ -1107,6 +1137,7 @@ export function SessionMenuItems({
     restart: restart !== null,
     scripts: place === 'more' && scripts !== undefined,
     remind,
+    move: offersMove(summary),
     ownWindow: !window.kettu.sessionWindows
       ? undefined
       : own

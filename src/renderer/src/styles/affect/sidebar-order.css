@@ -212,6 +212,16 @@ body[data-sidebar-sorting]
   box-shadow: inset 0 0 0 1px var(--shell-accent);
   color: var(--ink);
 }
+/* A session held over a project it can move to, or over its own project to unpin it: the folder
+   lights up, without the line a drop between rows draws. */
+.ui-as.ui-as .ui-as-chat-folder-row[data-drop='into']::after {
+  content: none;
+}
+.ui-as.ui-as .ui-as-chat-folder-row[data-drop='into'] .ui-as-chat-folder {
+  background: var(--hover);
+  box-shadow: inset 0 0 0 1px var(--shell-accent);
+  color: var(--ink);
+}
 .kettu-pg-head__arrow {
   display: grid;
   flex: none;

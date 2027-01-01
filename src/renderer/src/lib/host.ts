@@ -626,6 +626,7 @@ export function toHost(method: string, params: unknown, depth: number): unknown 
       typeof value === 'string' &&
       (key === 'projectPath' ||
         key === 'projectOwner' ||
+        (key === 'expectedProjectPath' && method === 'sessions.moveToProject') ||
         (key === 'overrideCwd' &&
           (method === 'sessions.import' || method === 'sessions.importBatch')) ||
         (key === 'cwd' && method === 'sessions.previewImportable') ||
@@ -1302,6 +1303,7 @@ function qualifyProjects(hostId: string, value: unknown): void {
       path?: unknown
       folders?: unknown
       missingFolders?: unknown
+      aliases?: unknown
       repositories?: unknown
       worktreeRepositories?: unknown
       suggestedFolders?: unknown
@@ -1309,13 +1311,10 @@ function qualifyProjects(hostId: string, value: unknown): void {
     if (typeof record?.path === 'string' && hostOfPath(record.path) === null) {
       record.path = onHost(hostId, record.path)
     }
-    if (Array.isArray(record?.folders)) {
-      record.folders = record.folders.map((folder) =>
-        typeof folder === 'string' && hostOfPath(folder) === null ? onHost(hostId, folder) : folder,
-      )
-    }
-    if (Array.isArray(record?.missingFolders)) {
-      record.missingFolders = record.missingFolders.map((folder) =>
+    for (const field of ['folders', 'missingFolders', 'aliases'] as const) {
+      const folders = record?.[field]
+      if (!record || !Array.isArray(folders)) continue
+      record[field] = folders.map((folder) =>
         typeof folder === 'string' && hostOfPath(folder) === null ? onHost(hostId, folder) : folder,
       )
     }

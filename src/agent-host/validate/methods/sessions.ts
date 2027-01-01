@@ -1050,6 +1050,15 @@ export function sessionsValidators(
         ...optionalRequestId(o),
       }
     },
+    'sessions.moveToProject': (params) => {
+      const o = fields(params)
+      return {
+        sessionId: sessionId(o),
+        projectPath: o.projectPath === null ? null : absolutePath(o, 'projectPath', platform),
+        ...projectOwner(o, platform),
+        expectedProjectPath: absolutePath(o, 'expectedProjectPath', platform),
+      }
+    },
     'sessions.delegateAgents': session,
     'sessions.delegate': (params) => {
       const o = fields(params)

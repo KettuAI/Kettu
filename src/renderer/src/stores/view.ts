@@ -1368,6 +1368,21 @@ function withLayout(s: ViewStore, layout: Layout, show = false): Partial<ViewSto
   return changes
 }
 
+/** Points the panes showing a session in the folder it moved from, side panels too, at the new one. */
+export function followSessionFolder(sessionId: string, from: string, to: string): void {
+  useViewStore.setState((s) => {
+    let changed = false
+    const layout = mapPanes(s.layout, (pane) => {
+      const { view } = pane
+      if (view.kind !== 'session' || view.sessionId !== sessionId) return pane
+      if (view.projectPath !== from) return pane
+      changed = true
+      return { ...pane, view: { ...view, projectPath: to } }
+    })
+    return changed ? withLayout(s, layout) : {}
+  })
+}
+
 /**
  * The folder a pane's side panel works in: a session's project, a sub-session's parent project,
  * or New session's chosen project (falling back to the selected or first project on its host).

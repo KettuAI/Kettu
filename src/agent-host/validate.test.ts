@@ -165,6 +165,18 @@ describe('createValidators', () => {
     rejects(() => archive({ sessionId: 's', subSessions: 'false' }))
   })
 
+  it('moves a session to an absolute project folder or to No project, from the one it was in', () => {
+    const move = posix['sessions.moveToProject']
+    const base = { sessionId: 's', projectPath: '/b', expectedProjectPath: '/a' }
+    expect(move({ ...base, extra: 1 })).toEqual(base)
+    expect(move({ ...base, projectPath: null })).toEqual({ ...base, projectPath: null })
+    rejects(() => move({ ...base, projectPath: 'b' }))
+    rejects(() => move({ ...base, projectPath: undefined }))
+    rejects(() => move({ sessionId: 's', projectPath: '/b' }))
+    rejects(() => move({ ...base, expectedProjectPath: 'a' }))
+    rejects(() => move({ ...base, sessionId: '' }))
+  })
+
   it('takes the raw handle each request reader gives, unchanged', async () => {
     const lines = (...records: Record<string, unknown>[]) =>
       records.map((record, i) => ({ record, start: i * 100, end: i * 100 + 99 }))

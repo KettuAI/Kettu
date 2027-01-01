@@ -849,6 +849,12 @@ import { assertHeldToRead, assertReadHold, assertRunHold } from './sessions/read
 import { SessionImports, type TitledImportParams } from './sessions/imports'
 import { MovedBotChats, refuseMovedChat, type LeavingBotChats } from './sessions/moved-bot-chats'
 import {
+  NO_EXTRAS,
+  SessionMoves,
+  type MovedTo,
+  type MoveToProjectParams,
+} from './sessions/move-project'
+import {
   buildAutoArchiveFinishedForSession,
   emitAutoArchiveOutcomeAttention,
   runArchiveByAgent,
@@ -1356,6 +1362,7 @@ export class SessionManager {
   readonly worktrees: SessionWorktrees
   /** The chats kept here for Bots that live on another computer now. */
   readonly movedChats: MovedBotChats
+  readonly moves: SessionMoves
   private readonly requestCards: RequestCards
   private readonly genUiCards: GenUiCards
   private readonly threadPages: ThreadPages
@@ -1490,6 +1497,42 @@ export class SessionManager {
       saveIndex: (dirtyIds) => this.saveIndex(dirtyIds),
       touch: (sessionId) => this.touch(sessionId),
       update: (live, changes) => this.update(live, changes),
+    })
+    this.moves = new SessionMoves({
+      deps: this.deps,
+      recordOf: (id) => this.recordOf(id),
+      hasSubSessions: (id) => this.children(id).length > 0,
+      isArchived: (record) => this.isArchived(record),
+      isScratchRecord: (record) => this.isScratchRecord(record),
+      allRecords: () => this.allRecords(),
+      projectOf: (folder) => this.findProjectByPath(folder),
+      projectOwnerOf: (path, asked) => this.projectOwnerOf(path, asked),
+      sessionFoldersOf: (path, owner) => this.sessionFoldersOf(path, owner),
+      settled: (id) => this.settled(id),
+      revive: (id) => this.reviveForSend(id),
+      ensureWhole: (live) => this.ensureWhole(live),
+      moveHold: (live) =>
+        (!this.isLiveCurrent(live.id, live) && 'gone') ||
+        this.teardownOver(live.id) ||
+        this.idleHolds.holdReason(live) ||
+        ((this.waitingCountOf(live) > 0 || live.applyingPendingSwitch) && 'waiting') ||
+        null,
+      beginHandoff: (live) => this.beginHandoff(live),
+      isHandoffOwned: (live, h) => this.isHandoffOwned(live, h.token, h.generation),
+      handOver: (live, h, moved) =>
+        this.handOver(live, live.record.agentId, {}, false, undefined, h, ...NO_EXTRAS, moved),
+      letGo: (live) => this.letGo(live),
+      leaveProject: (id) => this.projectGate.forget(id),
+      clearPromptPrefix: (record) => this.frozenPrefixes.clearPromptPrefix(record),
+      commit: (live, changes) => (this.update(live, changes), this.save(live), this.touch(live.id)),
+      flushed: (live) => this.checkpoints.flushed(live),
+      saveRecords: (ids) => this.saveIndex(ids),
+      endHandoff: (live, h) => {
+        if (live.handoff === h.token) live.handoff = null
+        if (!this.isLiveCurrent(live.id, live)) return
+        this.refreshRelease(live)
+        this.resumeDeferredDispatch(live)
+      },
     })
     this.worktrees = new SessionWorktrees({
       deps: this.deps,
@@ -3480,6 +3523,7 @@ export class SessionManager {
     this.delegation = new Delegation({
       recordOf: (sessionId) => this.recordOf(sessionId),
       live: this.live,
+      isMoving: (sessionId) => this.moves.isMoving(sessionId),
       isArchived: (record) => this.isArchived(record),
       isTeardownPending: (sessionId) => this.isTeardownPending(sessionId),
       isProjectArchived: (record) => this.isProjectArchived(record),
@@ -17631,6 +17675,12 @@ export class SessionManager {
     )
   }
 
+  /** Moves the session to another project, its agent starting again there with the conversation. */
+  moveToProject(params: MoveToProjectParams): ReturnType<SessionMoves['move']> {
+    this.refuseWhileHeld()
+    return this.userActions.during(params.sessionId, () => this.moves.move(params))
+  }
+
   /**
    * Hands the session to another agent between turns and sends `content` as its first turn: the
    * current agent lets its own session go, and the new one starts a session of its own, or resumes
@@ -17775,6 +17825,7 @@ export class SessionManager {
     roleTransition?: { kind: 'set'; role: FoundRole } | { kind: 'clear'; previousTitle: string },
     maxRank?: ModeRank,
     atLimit?: AtLimitTakeoverDetails,
+    moved?: MovedTo,
   ): Promise<void> {
     this.noteOwnerWidened(live)
     const ownsLock = handoff === undefined
@@ -17807,7 +17858,7 @@ export class SessionManager {
       assertOwned()
       const from = record.agentId
       const isProviderHandoff = provider !== undefined
-      const isRoleHandoff = roleTransition !== undefined
+      const startsAfresh = roleTransition !== undefined || moved !== undefined
       const prevConfig = live.thread.session.config
       const prevRecordConfig = record.config
       const { effectiveValues: initialEffectiveValues, skipRemember: carrySkipRemember } =
@@ -17865,7 +17916,7 @@ export class SessionManager {
           ? pending.entryId
           : this.nextId(live)
       const earlier: EarlierAgent[] = (record.earlier ?? []).map((item) =>
-        isRoleHandoff ? { ...item, acpSessionId: '' } : item,
+        startsAfresh ? { ...item, acpSessionId: '' } : item,
       )
       // An agent taken back whose turn never went is listed still, with what it saw.
       const listed = earlier.some(
@@ -17874,9 +17925,9 @@ export class SessionManager {
       if (record.acpSessionId !== '' && !listed && !danglingSourceProvider) {
         earlier.push({
           agentId: from,
-          // Role changes invalidate every prior native session's system prompt, so none may resume.
-          acpSessionId: isRoleHandoff ? '' : record.acpSessionId,
-          ...(record.configDir && !isRoleHandoff ? { configDir: record.configDir } : {}),
+          // A role change invalidates every native session's system prompt, and a move its folder.
+          acpSessionId: startsAfresh ? '' : record.acpSessionId,
+          ...(record.configDir && !startsAfresh ? { configDir: record.configDir } : {}),
           provider: record.provider ? { ...record.provider } : null,
           ...this.sides.snapshotRead(record),
           endedAt: entryId,
@@ -17937,7 +17988,7 @@ export class SessionManager {
       }
       const targetProviderId = nextProvider?.providerId ?? null
       const defaultProviderId =
-        isProviderHandoff || isRoleHandoff
+        isProviderHandoff || startsAfresh
           ? null
           : (this.providerPins.resolveInitialProvider(agentId, undefined).provider?.providerId ??
             null)
@@ -17945,7 +17996,7 @@ export class SessionManager {
       // An earlier native session may only resume when it ran under the same provider; legacy
       // entries without a recorded provider resume only when the target is the agent's default.
       const back =
-        isProviderHandoff || isRoleHandoff || (danglingSourceProvider && from === agentId)
+        isProviderHandoff || startsAfresh || (danglingSourceProvider && from === agentId)
           ? undefined
           : earlier.findLast(
               (item) =>
@@ -18001,6 +18052,7 @@ export class SessionManager {
         else delete record.explicitOfficial
       }
       applySwitchedSuggestRoute(record, this.suggestions.wantsPromptSuggestions(record))
+      moved?.rebind(record)
       this.sides.onHandOver(live, agentId)
       live.costFromTurns = true
       if (earlier.length > 0) record.earlier = earlier
@@ -18048,6 +18100,7 @@ export class SessionManager {
                 roleTitle,
                 clearedRoleTitle,
                 ...(atLimit ? { atLimit } : {}),
+                ...(moved ? { movedTo: { project: moved.project } } : {}),
                 ...runsOn,
               },
             }
@@ -18064,6 +18117,7 @@ export class SessionManager {
                 ...(roleTitle !== undefined ? { roleTitle } : {}),
                 ...(clearedRoleTitle !== undefined ? { clearedRoleTitle } : {}),
                 ...(atLimit ? { atLimit } : {}),
+                ...(moved ? { movedTo: { project: moved.project } } : {}),
                 ...runsOn,
                 after: agentEntryBefore(live.thread),
               },
@@ -18083,6 +18137,7 @@ export class SessionManager {
       this.update(live, {
         agentId,
         acpSessionId: record.acpSessionId,
+        ...(moved ? { projectPath: record.projectPath } : {}),
         role: record.role ? { name: record.role.name, title: record.role.title } : null,
         provider: record.provider ? { ...record.provider } : null,
         config: this.takeoverConfig.previewTakeoverConfig(agentId, cached, record.carry),

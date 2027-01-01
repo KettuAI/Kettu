@@ -28,7 +28,6 @@ import {
   normalizeReorderedGroups,
   parseProjectGroups,
   projectGroupCollapseKey,
-  sanitizeProjectGroupId,
   validateProjectGroupName,
   type ProjectGroup,
 } from '@shared/project-groups'
@@ -76,7 +75,8 @@ import {
 import { detectProjectIcons, prepareProjectIconImage, ProjectIconCache } from './project-icons'
 import { MISSING_FOLDER_STAT_TIMEOUT_MS, MissingFolderRefresher } from './projects-missing'
 import { moveClientPath } from '@shared/client-moves'
-import { KeyedTurns, mergeDuplicateProjects } from './project-duplicates'
+import { KeyedTurns, mergeDuplicateProjects, tidyRecord } from './project-duplicates'
+import { FolderIdentity } from './project-identity'
 import { folderGone } from './project-move/gone'
 import { newMoves, type ProjectFolderMove } from '@shared/project-move'
 import type { JsonFile, ProjectRecord, ProjectsFile } from './storage'
@@ -145,6 +145,7 @@ export class Projects {
   /** Whether the Bots' own folders listed by mistake were looked for. */
   botWorkspacesSorted = false
   private missing = new Map<string, boolean>()
+  private readonly identity: FolderIdentity
   private listeners = new Set<
     (projects: Project[], noProject: NoProject, projectGroups: ProjectGroup[]) => void
   >()
@@ -196,6 +197,12 @@ export class Projects {
     this.now = deps.now ?? Date.now
     this.realpath = deps.realpath ?? ((value) => fsRealpath(value))
     this.isDirectory = deps.isDirectory ?? isDirectory
+    const timeoutMs = deps.missingCheckTimeoutMs ?? MISSING_FOLDER_STAT_TIMEOUT_MS
+    this.identity = new FolderIdentity({
+      platform: deps.platform,
+      realpath: this.realpath,
+      timeoutMs,
+    })
     this.missingRefresher = new MissingFolderRefresher<ProjectRecord>({
       entries: () =>
         this.records.flatMap((record) =>
@@ -204,9 +211,10 @@ export class Projects {
       isMissing: (key) => this.missing.get(key) ?? false,
       setMissing: (key, missing) => this.missing.set(key, missing),
       isDirectory: this.isDirectory,
-      timeoutMs: deps.missingCheckTimeoutMs ?? MISSING_FOLDER_STAT_TIMEOUT_MS,
+      timeoutMs,
       onChanged: () => this.notify(),
       onRecovered: (records) => {
+        void this.identity.learn(records.flatMap((record) => this.foldersOf(record)))
         for (const record of records) {
           void this.repositories
             .rescan(record.path, this.scanRequest(record))
@@ -243,69 +251,14 @@ export class Projects {
     const file = await this.deps.file.load()
     this.groups = parseProjectGroups(file.projectGroups)
     const validGroupIds = new Set(this.groups.map((group) => group.id))
-    const single = mergeDuplicateProjects(file.projects, (value) => this.key(value))
+    // Before anything is matched, so a folder stored under two spellings is one project.
+    await this.identity.read(file.projects.flatMap((r) => [r.path, ...(r.folders ?? [])]))
+    const folder = (value: string): string => this.folderKey(value)
+    const single = mergeDuplicateProjects(file.projects, folder)
     const merge = single.length < file.projects.length && (await this.deps.file.keepCopy('merge'))
-    this.records = (merge ? single : file.projects).map((record) => {
-      const seen = new Set<string>([this.key(record.path)])
-      const folders = (record.folders ?? []).filter((folder) => {
-        const key = this.key(folder)
-        if (seen.has(key)) return false
-        seen.add(key)
-        return true
-      })
-      const seenIgnore = new Set<string>()
-      const ignoreRepositories = (record.ignoreRepositories ?? []).flatMap((raw) => {
-        if (typeof raw !== 'string') return []
-        const normalized = normalizeRepositoryPath(raw)
-        if (normalized === null) return []
-        const key = this.deps.platform === 'win32' ? normalized.toLowerCase() : normalized
-        if (seenIgnore.has(key)) return []
-        seenIgnore.add(key)
-        return [normalized]
-      })
-      const seenRemembered = new Set<string>()
-      const rememberedRepositories = (record.rememberedRepositories ?? [])
-        .flatMap((raw) => {
-          if (typeof raw !== 'string') return []
-          const normalized = normalizeRepositoryPath(raw)
-          if (normalized !== null) {
-            const key = `rel:${this.deps.platform === 'win32' ? normalized.toLowerCase() : normalized}`
-            if (seenRemembered.has(key)) return []
-            seenRemembered.add(key)
-            return [normalized]
-          }
-          if (
-            isAbsolutePath(raw, this.deps.platform) &&
-            folders.some((folder) => isInside(raw, folder, this.deps.platform))
-          ) {
-            const key = `abs:${this.key(raw)}`
-            if (seenRemembered.has(key)) return []
-            seenRemembered.add(key)
-            return [raw]
-          }
-          return []
-        })
-        .slice(0, MAX_REMEMBERED_REPOSITORIES)
-      const groupId = sanitizeProjectGroupId(record.groupId, validGroupIds)
-      const nextRecord: ProjectRecord = {
-        ...record,
-        ...(folders.length > 0 ? { folders } : {}),
-        ...(ignoreRepositories.length > 0 ? { ignoreRepositories } : {}),
-        ...(rememberedRepositories.length > 0 ? { rememberedRepositories } : {}),
-      }
-      if (groupId) nextRecord.groupId = groupId
-      else delete nextRecord.groupId
-      return nextRecord
-    })
-    for (const record of this.records) {
-      if (record.folders && record.folders.length === 0) delete record.folders
-      if (record.ignoreRepositories && record.ignoreRepositories.length === 0) {
-        delete record.ignoreRepositories
-      }
-      if (record.rememberedRepositories && record.rememberedRepositories.length === 0) {
-        delete record.rememberedRepositories
-      }
-    }
+    this.identity.noteMerged(file.projects, merge ? single : [])
+    const tidy = { platform: this.deps.platform, folder, validGroupIds }
+    this.records = (merge ? single : file.projects).map((record) => tidyRecord(record, tidy))
     this.noProjectPinnedAt = file.noProjectPinnedAt
     this.noProjectPinScope =
       file.noProjectPinnedAt !== undefined && file.noProjectPinScope === 'sidebar'
@@ -363,6 +316,26 @@ export class Projects {
     return pathKey(value, this.deps.platform)
   }
 
+  /** A key equal for every spelling of one folder that was read, and the path's own otherwise. */
+  private folderKey(value: string): string {
+    return this.identity.of(value)
+  }
+
+  /**
+   * The spelling the project stores the folder `value` under: in the project whose own folder is
+   * `owner`, or in the one that has it. Undefined when no project has that folder.
+   */
+  spellingOf(value: string, owner?: string): string | undefined {
+    const record = owner === undefined ? this.find(value) : this.findPrimary(owner)
+    const id = this.folderKey(value)
+    return record && this.foldersOf(record).find((folder) => this.folderKey(folder) === id)
+  }
+
+  /** For each project merged into another at load, its folder's key and the spelling kept. */
+  mergedSpellings(): ReadonlyMap<string, string> {
+    return this.identity.mergedSpellings()
+  }
+
   private toProject(record: ProjectRecord, snapshot?: ProjectActivitySnapshot): Project {
     const extra = record.folders ?? []
     const all = [record.path, ...extra]
@@ -382,6 +355,7 @@ export class Projects {
     }
     const effectiveSnapshot = snapshot ?? this.activityLookup?.()
     const key = this.key(record.path)
+    const aliases = this.identity.aliasesOf(record.path)
     const lastActivityAt = effectiveSnapshot?.byProject.get(key) ?? 0
     if (effectiveSnapshot) this.lastEmittedActivity.set(key, lastActivityAt)
     return {
@@ -391,6 +365,7 @@ export class Projects {
       ...(icon ? { icon } : {}),
       ...(extra.length > 0 ? { folders: all } : {}),
       ...(missingFolders.length > 0 ? { missingFolders } : {}),
+      ...(aliases.length > 0 ? { aliases } : {}),
       missing: this.missing.get(key) ?? false,
       lastOpenedAt: record.lastOpenedAt,
       ...(lastActivityAt > 0 ? { lastActivityAt } : {}),
@@ -1025,17 +1000,18 @@ export class Projects {
 
   /** Matches a project strictly by its primary path. */
   findPrimary(value: string): ProjectRecord | undefined {
-    const key = this.key(value)
-    return this.records.find((record) => this.key(record.path) === key)
+    const key = this.folderKey(value)
+    return this.records.find((record) => this.folderKey(record.path) === key)
   }
 
   /** Matches a project by its primary path, mapped drive path, or associated source folders. */
   find(value: string): ProjectRecord | undefined {
-    const key = this.key(value)
+    const key = this.folderKey(value)
     return (
       this.records.find(
-        (r) => this.key(r.path) === key || (!!r.drivePath && this.key(r.drivePath) === key),
-      ) ?? this.records.find((record) => record.folders?.some((folder) => this.key(folder) === key))
+        (r) => this.folderKey(r.path) === key || (!!r.drivePath && this.key(r.drivePath) === key),
+      ) ??
+      this.records.find((record) => record.folders?.some((item) => this.folderKey(item) === key))
     )
   }
 
@@ -1072,8 +1048,10 @@ export class Projects {
   /** The projects that have the folder as an extra one, when no project has it as its own. */
   private extraOwners(canonical: string): ProjectRecord[] {
     if (this.findPrimary(canonical)) return []
-    const key = this.key(canonical)
-    return this.records.filter((record) => record.folders?.some((item) => this.key(item) === key))
+    const key = this.folderKey(canonical)
+    return this.records.filter((record) =>
+      record.folders?.some((item) => this.folderKey(item) === key),
+    )
   }
 
   /**
@@ -1091,8 +1069,8 @@ export class Projects {
   /** The project whose own folder is `own`, when it has the canonical folder too. */
   private projectWithin(own: string | undefined, canonical: string): ProjectRecord | undefined {
     const record = own === undefined ? undefined : this.findPrimary(own)
-    const key = this.key(canonical)
-    return record && this.foldersOf(record).some((folder) => this.key(folder) === key)
+    const key = this.folderKey(canonical)
+    return record && this.foldersOf(record).some((folder) => this.folderKey(folder) === key)
       ? record
       : undefined
   }

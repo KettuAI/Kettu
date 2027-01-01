@@ -5372,6 +5372,8 @@ export class AgentHost {
         agentInbox: () => host.agentInbox.load(),
       })
     host.sessionsLoaded = true
+    // Both are read by now: the sessions of a project merged into another follow its folder.
+    host.sessions.moves.followSpellings(host.projects.mergedSpellings())
     const { userDataPath, platform } = options
     await startup.run(
       'bot-workspaces',
@@ -12093,6 +12095,10 @@ export class AgentHost {
       'sessions.close': ({ sessionId }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.close(sessionId)
+      },
+      'sessions.moveToProject': (params) => {
+        sessions.assertUserWritable(params.sessionId)
+        return sessions.moveToProject(params)
       },
       'sessions.pin': ({ sessionId, pinned, scope }) => {
         sessions.assertUserWritable(sessionId)

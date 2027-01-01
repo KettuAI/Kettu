@@ -116,7 +116,7 @@ export type {
 import type { DiagramEmbedContract, DiagramExportPictures } from './diagram-embed'
 import type { DshHarnessDiagnostics } from './dsh-diagnostics'
 export type * from './dsh-diagnostics'
-import type { SessionChangeOutcome } from './session-change'
+import type { ProjectAliases, SessionChangeOutcome, SessionChangeContract } from './session-change'
 import type { SessionFailureReason } from './session-failure'
 import type {
   DiscoverImportableParams,
@@ -1648,7 +1648,7 @@ import type {
 } from './pin-types'
 export * from './pin-types'
 
-export interface Project {
+export interface Project extends ProjectAliases {
   path: string
   name: string
   /** True when `name` is a user-defined display name rather than the folder basename. */
@@ -2372,7 +2372,8 @@ export interface HostContract
     AvatarPackContract,
     CardContract,
     TemplateContract,
-    BotRemoteHandoffContract {
+    BotRemoteHandoffContract,
+    SessionChangeContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
@@ -4296,12 +4297,10 @@ export interface HostContract
       skipped: Array<{ id: string; title: string; reason: string }>
     }
   }
-  'sessions.unarchive': { params: { sessionId: string }; result: SessionChangeOutcome | undefined }
   // unread false: seen, as showing it would mark it.
   'sessions.markUnread': { params: { sessionId: string; unread: boolean }; result: void }
   // Detaches a GitHub PR, issue or stack URL from the session's board and sidebar references.
   'sessions.dismissReference': { params: { sessionId: string; url: string }; result: void }
-  'sessions.delete': { params: { sessionId: string }; result: SessionChangeOutcome | undefined }
   // Once per index: the sessions left with no message go, except `keep`, those with a draft.
   'sessions.removeEmpty': { params: { keep: string[] }; result: void }
   // The sessions this client holds an unsent draft for, all of them, which are not archived on
@@ -5562,6 +5561,7 @@ export const HOST_METHODS = [
   'worktrees.setupLog',
   'worktrees.addRepository',
   'sessions.switchAgent',
+  'sessions.moveToProject',
   'sessions.delegateAgents',
   'sessions.delegate',
   'sessions.recordRemoteDelegation',

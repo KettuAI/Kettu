@@ -65,6 +65,7 @@ import { WindowBottom } from '@renderer/features/theme-components/window-bottom'
 import { useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
 import { useArchiveQuestion } from '@renderer/features/sidebar/archive-confirm-model'
 import { useRestartQuestion } from '@renderer/features/sidebar/restart-model'
+import { useMoveSessionStore } from '@renderer/features/sidebar/move-session-model'
 import { useCloseAllTerminalsQuestion } from '@renderer/features/terminal/close-all-terminals-model'
 import { useWorktreeRemoval } from '@renderer/features/worktrees/remove-worktree-model'
 import { useProjectSettings } from '@renderer/features/project-settings/project-settings-model'
@@ -229,6 +230,11 @@ const ArchiveConfirmDialog = lazyPart(() =>
 const RestartDialog = lazyPart(() =>
   import('@renderer/features/sidebar/restart-dialog').then((m) => ({ default: m.RestartDialog })),
 )
+const MoveSessionDialog = lazyPart(() =>
+  import('@renderer/features/sidebar/move-session-dialog').then((m) => ({
+    default: m.MoveSessionDialog,
+  })),
+)
 const ReminderLayer = lazyPart(() =>
   import('@renderer/features/reminders/reminder-layer').then((m) => ({ default: m.ReminderLayer })),
 )
@@ -363,6 +369,7 @@ export function App() {
   const archiveConfirmMounted = useMountedOnce(useArchiveQuestion((s) => s.question !== null))
   const remindersMounted = useMountedOnce(useTimeAsk((s) => s.menu !== null || s.custom !== null))
   const restartMounted = useMountedOnce(useRestartQuestion((s) => s.question !== null))
+  const moveSessionMounted = useMountedOnce(useMoveSessionStore((s) => s.request !== null))
   const closeTerminalsMounted = useMountedOnce(
     useCloseAllTerminalsQuestion((s) => s.question !== null),
   )
@@ -584,6 +591,11 @@ export function App() {
         {restartMounted && (
           <PartBoundary>
             <RestartDialog />
+          </PartBoundary>
+        )}
+        {moveSessionMounted && (
+          <PartBoundary>
+            <MoveSessionDialog />
           </PartBoundary>
         )}
         {closeTerminalsMounted && (

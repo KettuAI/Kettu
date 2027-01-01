@@ -129,6 +129,7 @@ import {
 } from '@renderer/stores/artifacts'
 import { useConnectionStore } from '@renderer/stores/connection'
 import {
+  closeFileTabsBatch,
   filesChanged,
   refreshWatchedFiles,
   rewatchFiles,
@@ -328,6 +329,8 @@ import {
   shownLayoutSessions,
   shownTaskId,
   THIS_COMPUTER,
+  fileDocsOf,
+  followSessionFolder,
   updateMigratedLastSessionId,
   useViewStore,
 } from '@renderer/stores/view'
@@ -1248,6 +1251,24 @@ export function bootstrap(): Promise<unknown> {
     const visibleIds = visibleFrontSessionIds()
     if (visibleIds.some((id) => unreadByItself(state.byId[id]) && !unreadByItself(prev.byId[id]))) {
       showFront()
+    }
+  })
+  // A session moved to another project takes the panes that show it along. Its file tabs name
+  // files of the old folder: they close, saving what was edited there.
+  useSessionsStore.subscribe((state, prev) => {
+    if (state.byId === prev.byId) return
+    const view = useViewStore.getState()
+    const shown = new Set(Object.keys(view.sideDocs))
+    for (const pane of allPanes(view.layout)) {
+      if (pane.view.kind === 'session') shown.add(pane.view.sessionId)
+    }
+    for (const id of shown) {
+      const before = prev.byId[id]?.projectPath
+      const after = state.byId[id]?.projectPath
+      if (before === undefined || after === undefined || before === after) continue
+      const files = fileDocsOf(view, id).map((tab) => tab.id)
+      if (files.length > 0) void closeFileTabsBatch(id, before, files)
+      followSessionFolder(id, before, after)
     }
   })
   useBotsStore.subscribe((state, prev) => {

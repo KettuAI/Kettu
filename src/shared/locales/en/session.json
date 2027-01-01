@@ -1997,6 +1997,9 @@
     "omittedShort_other": "{{count}} turns omitted",
     "whole": "What it was given.",
     "summarize": "Asked to summarize the conversation before carrying on",
+    "moved": "Moved to {{project}}",
+    "movedCarried_one": "Moved to {{project}} · with the earlier turn",
+    "movedCarried_other": "Moved to {{project}} · with {{count}} earlier turns",
     "atLimit": {
       "headline": "{{agent}} took over",
       "why": {

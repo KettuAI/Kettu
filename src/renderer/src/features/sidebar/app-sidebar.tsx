@@ -176,6 +176,7 @@ import { useBotGroupsStore } from '@renderer/stores/bot-groups'
 import { FoldedHostStatus, HostPinnedGroup } from './host-pinned-group'
 import { PinnedSection } from './pinned-section'
 import { usePinDragStore } from './pin-drag-drop'
+import { useMoveDragStore } from './move-drag-drop'
 import { GroupRow } from './group-row'
 import { HostEmpty, HostHeading, NoMatches } from './host-groups'
 import { HostHover } from './host-hover'
@@ -1797,6 +1798,7 @@ export const ProjectGroup = memo(function ProjectGroup({
   const dupHost =
     hover && (hover.flat || hover.inPins || inPins) ? hover.dupHosts.get(key) : undefined
   const unpinDropHot = usePinDragStore((s) => s.overOwnProjectKey === key)
+  const moveDropHot = useMoveDragStore((s) => s.overKey === key)
   const allProjects = useProjectsStore((s) => s.projects)
   const remoteHost = useOtherHost(hostId)
   // 多机置顶项目与置顶会话保持一致：本机免标，仅远端展示 OS 图标轻胶囊。
@@ -2309,7 +2311,7 @@ export const ProjectGroup = memo(function ProjectGroup({
         data-project-row={key}
         data-has-tools=""
         data-sticky={showingAllRows ? '' : undefined}
-        data-drop={unpinDropHot ? 'into' : undefined}
+        data-drop={unpinDropHot || moveDropHot ? 'into' : undefined}
         data-menu={moreOpen || menuOpen || undefined}
       >
         <ContextMenu

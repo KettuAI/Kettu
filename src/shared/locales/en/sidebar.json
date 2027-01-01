@@ -1559,6 +1559,27 @@
       "backgroundOnly": "background work"
     }
   },
+  "move": {
+    "menu": "Move to project…",
+    "title": "Move to project",
+    "current": "Current project · {{project}}",
+    "search": "Search projects",
+    "note": "The agent restarts in the chosen project's folder and carries this conversation. Files stay where they are.",
+    "empty": "No other project on this computer",
+    "noMatch": "No project matches “{{query}}”",
+    "missing": "Folder not found",
+    "done": "Moved to {{project}}",
+    "blocked": {
+      "notUser": "Only sessions you started can move",
+      "subSession": "A sub-session stays with its parent",
+      "hasSubSessions": "A session with sub-sessions cannot move",
+      "sideChat": "A side chat stays with its session",
+      "archived": "Unarchive the session to move it",
+      "prepared": "The session has not started yet",
+      "worktree": "A session in a worktree cannot move",
+      "busy": "The session can move once it is idle"
+    }
+  },
   "remind": {
     "menu": "Remind me later",
     "preset": {

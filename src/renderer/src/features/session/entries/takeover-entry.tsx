@@ -3,6 +3,7 @@ import {
   ArrowDataTransferHorizontalIcon,
   ArrowRight01Icon,
   ArrowRight02Icon,
+  FolderTransferIcon,
   TextCheckIcon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -373,21 +374,27 @@ export const TakeoverEntry = memo(function TakeoverEntry({ sessionId, entryId }:
       />
     )
   }
-  const took = entry.roleTitle
-    ? entry.turns > 0
-      ? t('takeover.roleCarried', { agent: name, role: entry.roleTitle, count: entry.turns })
-      : t('takeover.roleTitle', { agent: name, role: entry.roleTitle })
-    : entry.clearedRoleTitle
+  const movedTo = entry.movedTo ? (entry.movedTo.project ?? t('newSession.noProject')) : null
+  const took =
+    movedTo !== null
       ? entry.turns > 0
-        ? t('takeover.roleClearedCarried', {
-            agent: name,
-            role: entry.clearedRoleTitle,
-            count: entry.turns,
-          })
-        : t('takeover.roleClearedTitle', { agent: name, role: entry.clearedRoleTitle })
-      : entry.turns > 0
-        ? t('takeover.carried', { agent: name, count: entry.turns })
-        : t('takeover.title', { agent: name })
+        ? t('takeover.movedCarried', { project: movedTo, count: entry.turns })
+        : t('takeover.moved', { project: movedTo })
+      : entry.roleTitle
+        ? entry.turns > 0
+          ? t('takeover.roleCarried', { agent: name, role: entry.roleTitle, count: entry.turns })
+          : t('takeover.roleTitle', { agent: name, role: entry.roleTitle })
+        : entry.clearedRoleTitle
+          ? entry.turns > 0
+            ? t('takeover.roleClearedCarried', {
+                agent: name,
+                role: entry.clearedRoleTitle,
+                count: entry.turns,
+              })
+            : t('takeover.roleClearedTitle', { agent: name, role: entry.clearedRoleTitle })
+          : entry.turns > 0
+            ? t('takeover.carried', { agent: name, count: entry.turns })
+            : t('takeover.title', { agent: name })
   const baseText =
     entry.provider === undefined
       ? took
@@ -398,7 +405,7 @@ export const TakeoverEntry = memo(function TakeoverEntry({ sessionId, entryId }:
       : baseText
   const icon = (
     <HugeiconsIcon
-      icon={ArrowDataTransferHorizontalIcon}
+      icon={entry.movedTo ? FolderTransferIcon : ArrowDataTransferHorizontalIcon}
       strokeWidth={1.9}
       aria-hidden
       className="size-3.5"

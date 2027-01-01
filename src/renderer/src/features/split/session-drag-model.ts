@@ -45,10 +45,17 @@ import {
   type SidebarLiftedRowSnapshot,
 } from './sidebar-reorder'
 import {
+  clearPinDragHover,
   finishPinDrag,
   startSessionOrTaskPinDrag,
   updatePinDragPointer,
 } from '@renderer/features/sidebar/pin-drag-drop'
+import {
+  finishMoveDrag,
+  startSessionMoveDrag,
+  updateMoveDragPointer,
+  useMoveDragStore,
+} from '@renderer/features/sidebar/move-drag-drop'
 
 // Dragging a session into the split or reordering a row within its sidebar group:
 // sidebar rows carry both a session (for split view) and a group/row identity (for in-group
@@ -443,7 +450,11 @@ let activeComposerElement: HTMLElement | null = null
 function updateDragPointer(data: SessionDragData, point: { x: number; y: number }): void {
   lastPointer = point
   reportSidebarDragPointerY(point.y)
-  if (!data.paneId) updatePinDragPointer(point)
+  if (!data.paneId) {
+    updatePinDragPointer(point)
+    // A project row in Pinned is a place to move to, not the zone that pins.
+    if (updateMoveDragPointer(point)) clearPinDragHover()
+  }
   const draggableId = data.draggableId ?? ''
 
   // Sidebar session drags check mounted composers first: over a composer, the composer always
@@ -533,12 +544,16 @@ function updateDragPointer(data: SessionDragData, point: { x: number; y: number 
       : isPointOverSidebarElement(activeSidebarSnapshot?.sidebarElement ?? null, point)
     if (overSidebar) {
       if (data.groupKey && data.rowId) {
-        const { target, shifts } = reorderTargetUnderPointer(
-          data.groupKey,
-          data.rowId,
-          point,
-          activeSidebarSnapshot?.shiftStepPx ?? SIDEBAR_ROW_SHIFT_PX,
-        )
+        // Over a project the session can move to, its own list holds still.
+        const { target, shifts } =
+          useMoveDragStore.getState().overKey !== null
+            ? { target: null, shifts: undefined }
+            : reorderTargetUnderPointer(
+                data.groupKey,
+                data.rowId,
+                point,
+                activeSidebarSnapshot?.shiftStepPx ?? SIDEBAR_ROW_SHIFT_PX,
+              )
         setSidebarReorderState(
           { groupKey: data.groupKey, rowId: data.rowId, draggableId },
           target,
@@ -574,7 +589,10 @@ export function dragStarted(
   sourceElement?: HTMLElement | null,
 ): void {
   cancelSidebarSettle()
-  if (!data.paneId) startSessionOrTaskPinDrag(data.sessionId, data.rowId)
+  if (!data.paneId) {
+    startSessionOrTaskPinDrag(data.sessionId, data.rowId)
+    startSessionMoveDrag(data.sessionId, resolveDraggedSessions(data).ids.length)
+  }
   activeSidebarSnapshot =
     !data.paneId && data.draggableId
       ? captureSidebarLiftedRow({
@@ -609,6 +627,12 @@ export function dragEnded(canceled: boolean): { data: SessionDragData; place: Pl
     : 0
   const composerEl = activeComposerElement
   activeComposerElement = null
+  // Read before the composer's drop, which wins over a project row it covers.
+  const movedOnProject = finishMoveDrag(
+    canceled || !dragging || !!composerDrop || !!composerBlocked,
+  )
+  // Let go on a project to move to, the session is not pinned as well.
+  if (movedOnProject) finishPinDrag(true)
   activeSidebarSnapshot = null
   useOverlayStore.getState().set(DRAG_LAYER, false)
   if (typeof document !== 'undefined') {
@@ -671,6 +695,11 @@ export function dragEnded(canceled: boolean): { data: SessionDragData; place: Pl
   }
 
   if (dragging && !dragging.paneId && finishPinDrag(canceled)) {
+    clearSidebarReorderState()
+    return null
+  }
+
+  if (movedOnProject) {
     clearSidebarReorderState()
     return null
   }

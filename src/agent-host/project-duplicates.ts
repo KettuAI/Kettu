@@ -1,6 +1,10 @@
 // One project for one folder: what adds the same folder at once waits its turn, and the copies an
 // earlier version stored become one.
 
+import { sanitizeProjectGroupId } from '@shared/project-groups'
+import type { Platform } from '@shared/platform'
+import { isAbsolutePath, isInside, pathKey } from './paths'
+import { MAX_REMEMBERED_REPOSITORIES, normalizeRepositoryPath } from './project-repositories'
 import type { ProjectRecord } from './storage'
 
 /** Runs what has the same key one after another; what fails does not hold up the next. */
@@ -57,4 +61,69 @@ function merged(same: readonly ProjectRecord[]): ProjectRecord {
     if (items.length > 0) all[list] = items
   }
   return all
+}
+
+export interface TidyOptions {
+  platform: Platform
+  /** The key of the folder a path is, equal for two spellings of one folder. */
+  folder: (value: string) => string
+  validGroupIds: ReadonlySet<string>
+}
+
+/**
+ * A loaded record without what it names twice: an extra folder that is its own one or another's
+ * spelling, repeated repositories, and a group that is gone.
+ */
+export function tidyRecord(record: ProjectRecord, options: TidyOptions): ProjectRecord {
+  const { platform, folder, validGroupIds } = options
+  const seen = new Set<string>([folder(record.path)])
+  const folders = (record.folders ?? []).filter((item) => {
+    const id = folder(item)
+    if (seen.has(id)) return false
+    seen.add(id)
+    return true
+  })
+  const seenIgnore = new Set<string>()
+  const ignoreRepositories = (record.ignoreRepositories ?? []).flatMap((raw) => {
+    if (typeof raw !== 'string') return []
+    const normalized = normalizeRepositoryPath(raw)
+    if (normalized === null) return []
+    const id = platform === 'win32' ? normalized.toLowerCase() : normalized
+    if (seenIgnore.has(id)) return []
+    seenIgnore.add(id)
+    return [normalized]
+  })
+  const seenRemembered = new Set<string>()
+  const rememberedRepositories = (record.rememberedRepositories ?? [])
+    .flatMap((raw) => {
+      if (typeof raw !== 'string') return []
+      const normalized = normalizeRepositoryPath(raw)
+      if (normalized !== null) {
+        const id = `rel:${platform === 'win32' ? normalized.toLowerCase() : normalized}`
+        if (seenRemembered.has(id)) return []
+        seenRemembered.add(id)
+        return [normalized]
+      }
+      if (isAbsolutePath(raw, platform) && folders.some((item) => isInside(raw, item, platform))) {
+        const id = `abs:${pathKey(raw, platform)}`
+        if (seenRemembered.has(id)) return []
+        seenRemembered.add(id)
+        return [raw]
+      }
+      return []
+    })
+    .slice(0, MAX_REMEMBERED_REPOSITORIES)
+  const groupId = sanitizeProjectGroupId(record.groupId, validGroupIds)
+  const next: ProjectRecord = {
+    ...record,
+    ...(folders.length > 0 ? { folders } : {}),
+    ...(ignoreRepositories.length > 0 ? { ignoreRepositories } : {}),
+    ...(rememberedRepositories.length > 0 ? { rememberedRepositories } : {}),
+  }
+  if (groupId) next.groupId = groupId
+  else delete next.groupId
+  if (next.folders?.length === 0) delete next.folders
+  if (next.ignoreRepositories?.length === 0) delete next.ignoreRepositories
+  if (next.rememberedRepositories?.length === 0) delete next.rememberedRepositories
+  return next
 }

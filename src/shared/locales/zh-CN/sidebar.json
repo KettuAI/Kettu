@@ -1388,6 +1388,27 @@
       "backgroundOnly": "后台任务"
     }
   },
+  "move": {
+    "menu": "移动到项目…",
+    "title": "移动到项目",
+    "current": "当前项目 · {{project}}",
+    "search": "搜索项目",
+    "note": "智能体会在所选项目的文件夹中重新启动，并带上这段对话。文件不会移动。",
+    "empty": "这台电脑上没有其他项目",
+    "noMatch": "没有与“{{query}}”匹配的项目",
+    "missing": "找不到文件夹",
+    "done": "已移动到 {{project}}",
+    "blocked": {
+      "notUser": "只有你发起的会话可以移动",
+      "subSession": "子会话随父会话，不能单独移动",
+      "hasSubSessions": "带有子会话的会话不能移动",
+      "sideChat": "侧聊随所属会话，不能单独移动",
+      "archived": "取消归档后才能移动",
+      "prepared": "会话还没有开始",
+      "worktree": "工作树中的会话不能移动",
+      "busy": "会话空闲后才能移动"
+    }
+  },
   "remind": {
     "menu": "稍后提醒",
     "preset": {

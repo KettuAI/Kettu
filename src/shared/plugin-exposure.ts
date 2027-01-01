@@ -804,6 +804,7 @@ export const HOST_METHODS_CLOSED = {
   trust: [
     'market.people',
     'projects.changeFolder',
+    'sessions.moveToProject',
     'projects.cancelFolderChange',
     'market.answerMcpChange',
     'market.undoMcpChange',

@@ -412,6 +412,18 @@ export class ProjectGate {
     if (!this.host.records.has(live.id)) this.withdraw(live.id)
   }
 
+  /**
+   * The session moved to another folder: what this one asked and showed it is behind it, the notice
+   * of what it skipped too, which the new folder's next start shows again if it skips anything.
+   */
+  forget(sessionId: string): void {
+    this.withdraw(sessionId)
+    this.projectNotices.delete(sessionId)
+    this.projectUsed.delete(sessionId)
+    const live = this.host.live.get(sessionId)
+    if (live) this.setProjectConfigSkipped(live, null)
+  }
+
   /** The session's card goes unanswered, as when it is archived: the folder's next start asks. */
   withdraw(sessionId: string): void {
     const question = this.host.folderQuestions.get(sessionId)
@@ -634,6 +646,10 @@ export class ProjectGate {
     const record = this.host.recordOf(sessionId)
     const cwd = workDir(record)
     const folder = await this.folderKey(cwd)
+    // The notice the user answered names the folder it was shown for, which allows no other one.
+    const shown = this.host.live.get(sessionId)?.thread.session.projectConfigSkipped
+    if (shown && shown.folder !== folder)
+      throw new HostError('restricted', t('session.move.changed'))
     const answers = this.host.deps.projectMcp
     const hooks = this.host.deps.projectHooks
 
