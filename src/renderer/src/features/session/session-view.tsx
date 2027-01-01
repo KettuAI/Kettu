@@ -48,7 +48,12 @@ import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { useMissingCopy } from '@renderer/features/settings/harness-install'
 import { agentName, agentsOn, isAgentRemoved, useAgentsStore } from '@renderer/stores/agents'
 import { openBotSwarm } from '@renderer/stores/bot-panel'
-import { ensureFiles, ensureFreshFiles, keepFilesFresh, refreshFiles } from '@renderer/stores/files'
+import {
+  ensureFiles,
+  ensureFreshFiles,
+  keepFilesFresh,
+  retryFileLists,
+} from '@renderer/stores/files'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import {
   findProjectForSession,
@@ -368,16 +373,13 @@ function SessionBody({
     }
   }, [workspaceRootsKey])
 
-  const wasRunningRef = useRef(false)
+  // The end of a turn refreshes them by itself, whether the session shows or not.
+  const rootsBefore = useRef(workspaceRootsKey)
   useEffect(() => {
     const roots = workspaceRootsKey.split('\0').filter(Boolean)
-    const turnEnded = wasRunningRef.current && !running
-    wasRunningRef.current = running
+    if (rootsBefore.current !== workspaceRootsKey) retryFileLists(roots)
+    rootsBefore.current = workspaceRootsKey
     if (roots.length === 0) return
-    if (turnEnded) {
-      for (const root of roots) refreshFiles(root)
-      return
-    }
     return scheduleAfterPaintIdle(() => {
       for (const root of roots) {
         if (running) ensureFiles(root)

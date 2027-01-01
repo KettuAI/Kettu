@@ -89,6 +89,7 @@ import {
   clearArtifactVersionReadsCache,
 } from '@renderer/features/session/entries/artifact-changes'
 import { invalidateFilePreviewCache } from '@renderer/features/files/file-hover-cache'
+import { sessionWorkspaceRoots } from '@renderer/features/files/multi-root'
 import { forgetSessionMedia } from '@renderer/features/session/media/grants'
 import {
   botPreparedHostRestarted,
@@ -385,16 +386,15 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
         (summary) => {
           if (hostId === null) noteCause('turn')
           // 回合结束时刷新非实时仓库摘要、项目文件树以及媒体缓存。
-          const owner = findProjectForSession(useProjectsStore.getState().projects, summary)
+          const { projects } = useProjectsStore.getState()
+          const owner = findProjectForSession(projects, summary)
           if (owner && needsRepositorySummaries(owner)) {
             scheduleProjectRepositoriesRefresh(owner.path)
           }
-          const roots = new Set<string>([sessionFolder(summary), summary.projectPath])
+          // Every folder its view follows, which leaves their refresh to this one.
+          const roots = new Set(sessionWorkspaceRoots(sessionFolder(summary), summary, projects))
+          roots.add(summary.projectPath)
           for (const folder of summary.folders ?? []) roots.add(folder)
-          if (summary.worktree?.path) roots.add(summary.worktree.path)
-          for (const repo of summary.worktree?.repositories ?? []) {
-            if (repo.path) roots.add(repo.path)
-          }
           if (owner) {
             for (const folder of projectFolders(owner)) roots.add(folder)
           }
