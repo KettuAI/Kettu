@@ -81,9 +81,15 @@ export function syncScrollbarStyles(): void {
   toggleConditionalSheet('scrollbars', scrollbarsCss, true, { mirrorProtected: true })
 }
 
-/** Keeps universal reduce-motion rules active only while Reduce motion is set to always. */
+/**
+ * Marks the page, and keeps the universal reduce-motion rules, only while Reduce motion is set to
+ * always. Otherwise `<html>` has no such attribute, not one with another value: the browser skips
+ * the rules that ask for it by its name alone, and would try each of them on every element.
+ */
 export function syncReduceMotionStyles(reduceMotion: string): void {
   const active = reduceMotion === 'always'
+  if (active) document.documentElement.dataset.reduceMotion = 'always'
+  else delete document.documentElement.dataset.reduceMotion
   toggleConditionalSheet('reduce-motion-always', reduceMotionAlwaysCss, active, {
     mirrorProtected: true,
   })
