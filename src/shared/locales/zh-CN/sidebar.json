@@ -1398,6 +1398,7 @@
     "noMatch": "没有与“{{query}}”匹配的项目",
     "missing": "找不到文件夹",
     "done": "已移动到 {{project}}",
+    "filesOpen": "先保存或关闭它打开的文件，再移动",
     "blocked": {
       "notUser": "只有你发起的会话可以移动",
       "subSession": "子会话随父会话，不能单独移动",

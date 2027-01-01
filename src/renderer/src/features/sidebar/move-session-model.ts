@@ -12,7 +12,8 @@ import {
   sideChatsOf,
   useSessionsStore,
 } from '@renderer/stores/sessions'
-import { useViewStore } from '@renderer/stores/view'
+import { closeFileTabsBatch } from '@renderer/stores/files'
+import { fileDocsOf, useViewStore } from '@renderer/stores/view'
 
 /**
  * What the Move to project dialog is open for. `droppedOn`: the project a drag let go of it on,
@@ -79,6 +80,16 @@ export async function moveSession(sessionId: string, project: Project | null): P
   const summary = useSessionsStore.getState().byId[sessionId]
   if (!summary) return false
   if (project && hostOfPath(project.path) !== hostOfSession(summary)) return false
+  // Its file tabs name files of the folder it leaves, and one left open would read the new one's:
+  // they close first, saving what was edited, and one that cannot close keeps it where it is.
+  const files = fileDocsOf(useViewStore.getState(), sessionId).map((tab) => tab.id)
+  if (files.length > 0) {
+    const { blocked } = await closeFileTabsBatch(sessionId, summary.projectPath, files)
+    if (blocked.length > 0) {
+      toast(i18n.t('sidebar:move.filesOpen'))
+      return false
+    }
+  }
   let receipt: { moved: boolean; projectName: string | null }
   try {
     receipt = await host('sessions.moveToProject', {

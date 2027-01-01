@@ -142,6 +142,8 @@ export class Projects {
   private pinnedProjectOrder: string[] | undefined
   private pinnedBotOrder: string[] | undefined
   private followedMoves: string[] = []
+  /** Whether sessions may still name the spellings merged at load, which the file keeps till then. */
+  private spellingsToFollow = false
   /** Whether the Bots' own folders listed by mistake were looked for. */
   botWorkspacesSorted = false
   private missing = new Map<string, boolean>()
@@ -256,7 +258,8 @@ export class Projects {
     const folder = (value: string): string => this.folderKey(value)
     const single = mergeDuplicateProjects(file.projects, folder)
     const merge = single.length < file.projects.length && (await this.deps.file.keepCopy('merge'))
-    this.identity.noteMerged(file.projects, merge ? single : [])
+    this.identity.noteMerged(file.projects, merge ? single : [], file.mergedSpellings)
+    this.spellingsToFollow = this.identity.mergedSpellings().size > 0
     const tidy = { platform: this.deps.platform, folder, validGroupIds }
     this.records = (merge ? single : file.projects).map((record) => tidyRecord(record, tidy))
     this.noProjectPinnedAt = file.noProjectPinnedAt
@@ -334,6 +337,13 @@ export class Projects {
   /** For each project merged into another at load, its folder's key and the spelling kept. */
   mergedSpellings(): ReadonlyMap<string, string> {
     return this.identity.mergedSpellings()
+  }
+
+  /** The sessions that named merged spellings follow the kept ones on disk: the file forgets them. */
+  spellingsFollowed(): void {
+    if (!this.spellingsToFollow) return
+    this.spellingsToFollow = false
+    this.save()
   }
 
   private toProject(record: ProjectRecord, snapshot?: ProjectActivitySnapshot): Project {
@@ -1035,6 +1045,7 @@ export class Projects {
       }
       if (!(await this.isDirectory(canonical)))
         throw invalidParams(t('project.notFolder', { path: value }))
+      await this.identity.recheck(value, canonical, this.records.flatMap(this.foldersOf, this))
       return canonical
     })().finally(() => {
       if (this.inFlightResolve.get(value) === pending) {
@@ -1227,7 +1238,7 @@ export class Projects {
         throw invalidParams(`folders holds more than ${MAX_PROJECT_FOLDERS}`)
       }
       const existingByKey = new Map<string, string>(
-        this.foldersOf(record).map((folder) => [this.key(folder), folder]),
+        this.foldersOf(record).map((folder) => [this.folderKey(folder), folder]),
       )
       const seen = new Set<string>()
       const resolvedList: string[] = []
@@ -1236,7 +1247,7 @@ export class Projects {
           throw invalidParams(t('project.notAbsolute'))
         }
         const resolved = api.resolve(raw)
-        const existing = existingByKey.get(this.key(resolved))
+        const existing = existingByKey.get(this.folderKey(resolved))
         let canonical: string
         let isMissing = false
         try {
@@ -1251,6 +1262,8 @@ export class Projects {
             throw error
           }
         }
+        // A folder it has keeps the spelling stored, as through a link, which others name it by.
+        if (existing && this.folderKey(canonical) === this.folderKey(existing)) canonical = existing
         const key = this.key(canonical)
         if (seen.has(key)) {
           throw invalidParams(t('project.duplicateFolder', { path: raw }))
@@ -1914,6 +1927,9 @@ export class Projects {
         ? { pinnedBotOrder: [...this.pinnedBotOrder] }
         : {}),
       ...(this.followedMoves.length > 0 ? { followedMoves: [...this.followedMoves] } : {}),
+      ...(this.spellingsToFollow
+        ? { mergedSpellings: Object.fromEntries(this.identity.mergedSpellings()) }
+        : {}),
       ...(this.botWorkspacesSorted ? { botWorkspacesSorted: true } : {}),
     })
   }

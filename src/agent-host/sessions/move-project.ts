@@ -92,9 +92,10 @@ export class SessionMoves {
   /**
    * Points the sessions of projects merged into another at load at the spelling the one kept has
    * for the folder. It is the same folder, so nothing is marked moved and their agents go on.
+   * Resolves to whether they are on disk then.
    */
-  followSpellings(merged: ReadonlyMap<string, string>): void {
-    if (merged.size === 0) return
+  async followSpellings(merged: ReadonlyMap<string, string>): Promise<boolean> {
+    if (merged.size === 0) return true
     const to = (value: string): string => merged.get(pathKey(value, this.deps.platform)) ?? value
     const changed: string[] = []
     for (const record of this.host.allRecords()) {
@@ -108,7 +109,9 @@ export class SessionMoves {
       if (folders) record.folders = folders
       changed.push(record.id)
     }
-    if (changed.length > 0) this.host.saveRecords(changed)
+    if (changed.length === 0) return true
+    this.host.saveRecords(changed)
+    return this.deps.file.flushWritten()
   }
 
   /** Whether the session is changing folder now, which a sub-session it would leave behind waits for. */

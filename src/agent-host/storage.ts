@@ -646,6 +646,8 @@ export interface ProjectsFile {
   pinnedBotOrder?: string[]
   /** The moves on other hosts that `pinnedProjectOrder` has followed, by id. */
   followedMoves?: string[]
+  /** Projects merged into another whose sessions may still name them: each key, the spelling kept. */
+  mergedSpellings?: Record<string, string>
   /** The Bots' own folders that were listed by mistake have been taken out. */
   botWorkspacesSorted?: true
 }
@@ -1409,6 +1411,9 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
   const pinnedProjectOrder = parsePinnedProjectOrder(data.pinnedProjectOrder)
   const pinnedBotOrder = parsePinnedBotOrder(data.pinnedBotOrder)
   const followedMoves = Array.isArray(data.followedMoves) ? data.followedMoves.filter(isString) : []
+  const merged = Object.entries(isRecord(data.mergedSpellings) ? data.mergedSpellings : {}).filter(
+    (entry): entry is [string, string] => isString(entry[1]),
+  )
   return {
     version: 1,
     projects,
@@ -1431,6 +1436,7 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
     ...(pinnedProjectOrder.length > 0 ? { pinnedProjectOrder } : {}),
     ...(pinnedBotOrder.length > 0 ? { pinnedBotOrder } : {}),
     ...(followedMoves.length > 0 ? { followedMoves } : {}),
+    ...(merged.length > 0 ? { mergedSpellings: Object.fromEntries(merged) } : {}),
     ...(data.botWorkspacesSorted === true ? { botWorkspacesSorted: true } : {}),
   }
 }

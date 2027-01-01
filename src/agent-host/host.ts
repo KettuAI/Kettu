@@ -5372,8 +5372,11 @@ export class AgentHost {
         agentInbox: () => host.agentInbox.load(),
       })
     host.sessionsLoaded = true
-    // Both are read by now: the sessions of a project merged into another follow its folder.
-    host.sessions.moves.followSpellings(host.projects.mergedSpellings())
+    // Both are read by now: the sessions of a project merged into another follow its folder. The
+    // project file keeps the spellings they named until they are written, for a start cut short.
+    void host.sessions.moves.followSpellings(host.projects.mergedSpellings()).then((written) => {
+      if (written) host.projects.spellingsFollowed()
+    })
     const { userDataPath, platform } = options
     await startup.run(
       'bot-workspaces',

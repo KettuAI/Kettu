@@ -69,12 +69,36 @@ export class FolderIdentity {
   }
 
   /**
-   * Notes, for each record of `before` that became part of one of `after`, its own key and the
-   * spelling the one kept has, which what named the record it went into follows.
+   * Reads again the stored spellings taken for `canonical`'s folder, and `value` if it is one, so a
+   * link pointed elsewhere since stops matching it. One that cannot be read now matches only itself.
    */
-  noteMerged(before: readonly ProjectRecord[], after: readonly ProjectRecord[]): void {
+  async recheck(value: string, canonical: string, stored: readonly string[]): Promise<void> {
+    const target = this.key(canonical)
+    const again = stored.filter((path) => {
+      const key = this.key(path)
+      return key !== target && (key === this.key(value) || this.identity.get(key) === target)
+    })
+    if (again.length === 0) return
+    const read = await folderIdentities(again, this.options)
+    for (const key of again.map((path) => this.key(path))) {
+      const id = read.get(key)
+      if (id === undefined) this.identity.delete(key)
+      else this.identity.set(key, id)
+    }
+  }
+
+  /**
+   * Notes, for each record of `before` that became part of one of `after`, its own key and the
+   * spelling the one kept has, which what named the record it went into follows. `carried`: those
+   * of an earlier start that its sessions may not have followed yet.
+   */
+  noteMerged(
+    before: readonly ProjectRecord[],
+    after: readonly ProjectRecord[],
+    carried: Readonly<Record<string, string>> = {},
+  ): void {
     const kept = new Map(after.map((record) => [this.of(record.path), record.path]))
-    this.merged = new Map()
+    this.merged = new Map(Object.entries(carried))
     for (const record of before) {
       const into = kept.get(this.of(record.path))
       if (into !== undefined && this.key(into) !== this.key(record.path)) {

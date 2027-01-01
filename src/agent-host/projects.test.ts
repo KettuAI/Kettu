@@ -465,6 +465,44 @@ describe.skipIf(process.platform === 'win32')('a folder stored under a link (#28
     expect(projects.known()).toHaveLength(2)
   })
 
+  it('takes a link pointed elsewhere while open for the folder it names now', async () => {
+    const other = path.join(dir, 'other')
+    await mkdir(other)
+    await write([record(link, 'Linked')])
+    const projects = await open()
+    await rm(link)
+    await symlink(other, link, 'dir')
+    expect((await projects.add(real)).path).toBe(real)
+    expect((await projects.add(other)).path).toBe(link)
+    expect(projects.known()).toHaveLength(2)
+  })
+
+  it('keeps the spellings merged at load in the file until the sessions follow them', async () => {
+    const file = async (): Promise<ProjectsFile> =>
+      JSON.parse(await readFile(path.join(state, 'projects.json'), 'utf8')) as ProjectsFile
+    await write([record(real, 'Real'), record(link, 'Link')])
+    await (await open()).flush()
+    expect((await file()).mergedSpellings).toEqual({ [link]: real })
+    // A start cut short before the sessions were written has them follow again.
+    const again = await open()
+    expect(again.mergedSpellings()).toEqual(new Map([[link, real]]))
+    again.spellingsFollowed()
+    await again.flush()
+    expect((await file()).mergedSpellings).toBeUndefined()
+    expect((await open()).mergedSpellings().size).toBe(0)
+  })
+
+  it('edits the folders of a project stored under a link, by either spelling', async () => {
+    const extra = path.join(dir, 'extra')
+    await mkdir(extra)
+    await write([record(link, 'Linked')])
+    const projects = await open()
+    await projects.update(projects.findPrimary(link)!, { folders: [link, extra] })
+    expect(projects.known()).toEqual([{ path: link, name: 'Linked', folders: [extra] }])
+    await projects.update(projects.findPrimary(link)!, { folders: [real, extra] })
+    expect(projects.known()).toEqual([{ path: link, name: 'Linked', folders: [extra] }])
+  })
+
   it('keeps two projects that share a folder, each with it once', async () => {
     const a = path.join(dir, 'a')
     const b = path.join(dir, 'b')

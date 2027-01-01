@@ -1569,6 +1569,7 @@
     "noMatch": "No project matches “{{query}}”",
     "missing": "Folder not found",
     "done": "Moved to {{project}}",
+    "filesOpen": "Save or close its open files, then move it",
     "blocked": {
       "notUser": "Only sessions you started can move",
       "subSession": "A sub-session stays with its parent",

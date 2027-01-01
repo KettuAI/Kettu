@@ -467,7 +467,7 @@ describe('moving a session to another project (#2884)', () => {
     const id = await h.talked()
     const before = h.sessions.summary(id)
     const kept = path.join(path.dirname(h.repoA), 'kept-spelling')
-    h.sessions.moves.followSpellings(new Map([[h.repoA, kept]]))
+    expect(await h.sessions.moves.followSpellings(new Map([[h.repoA, kept]]))).toBe(true)
     const after = h.sessions.summary(id)
     expect(after.projectPath).toBe(kept)
     expect(after.acpSessionId).toBe(before.acpSessionId)
