@@ -305,9 +305,12 @@ describe('what is read of a conversation', () => {
     expect(readKind.mock.calls.map(([, kind]) => kind)).toEqual(['plan'])
 
     const statuses = Array.from({ length: 2_000 }, () => 'pending' as const)
-    const huge = await setup([plan('"'.repeat(1_000), ...statuses)]).sessions.plan('mine')
-    expect(huge?.steps).toHaveLength(2_000)
-    expect(JSON.stringify(huge).length).toBeLessThan(PLUGIN_MESSAGE_LIMIT_CHARS)
+    // A control character takes six characters as JSON.
+    for (const char of ['x', '"', '\0']) {
+      const huge = await setup([plan(char.repeat(1_000), ...statuses)]).sessions.plan('mine')
+      expect(huge?.steps).toHaveLength(2_000)
+      expect(JSON.stringify(huge).length).toBeLessThan(PLUGIN_MESSAGE_LIMIT_CHARS)
+    }
   })
 
   it('finds the sessions of a project whatever started them, the latest changed first', () => {

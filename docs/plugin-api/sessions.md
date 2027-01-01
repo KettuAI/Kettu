@@ -252,7 +252,7 @@ A plugin that holds `usage.read` as well gets what the turn took: `{ model, acco
 
 - Asking for `sessions.content` to show that a command runs. `activity.kind === 'execute'` says it.
 - Calling `sessions.list` on a timer. Name `session.activityChanged` and the script sleeps until there is something to do.
-- Collecting a plan's steps from `session.activityChanged`: one that passes within 400 ms never shows. Ask `sessions.plan` when `plan.done` or `plan.total` changes.
+- Collecting a plan's steps from `session.activityChanged`: one that passes within 400 ms never shows. Ask `sessions.plan` when the `plan` of the event is not as it was in the last one.
 - Keeping data by `project` or `projectPath`. The same project has another folder on another computer; use `projectKey`.
 - Taking a session's `updatedAt` for its last turn: other changes move it. Use `lastTurn.endedAt`.
 - Adding up `session.output` chunks without looking at `replace`: a tool's output is sometimes sent again whole, put in order.

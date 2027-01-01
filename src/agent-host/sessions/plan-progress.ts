@@ -2,9 +2,9 @@ import type { PlanProgress } from '@shared/agent-host'
 import { firstLine } from '@shared/outline'
 import type { PlanItem, ThreadEntry, ThreadState } from '@shared/thread'
 
-/** The most text a plugin gets of one step, and of all of them, so that a plan can cross to it. */
+/** The most text of a step and of a whole plan a plugin gets, which crosses even if all is escaped. */
 const STEP_CHARS = 1_000
-const PLAN_CHARS = 400_000
+const PLAN_CHARS = 150_000
 
 /** The latest plan's progress in the current turn; null without one, or for an empty plan. */
 export function planProgress({ order, byId }: ThreadState): PlanProgress | null {
