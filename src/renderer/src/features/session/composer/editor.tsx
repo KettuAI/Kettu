@@ -283,6 +283,21 @@ class ComposerView extends EditorView {
   override requestMeasure(...request: Parameters<EditorView['requestMeasure']>): void {
     if (!this.resting) super.requestMeasure(...request)
   }
+
+  // Out of sight the editor would read its scroll position, which lays out the whole view at rest.
+  override get inView(): boolean {
+    return !this.resting && super.inView
+  }
+
+  override destroy(): void {
+    // A caret left behind moves to what held the editor, and the browser then searches all of that
+    // for a place to draw it, again with every change of style anywhere in the window.
+    const selection = getSelection()
+    if (selection?.anchorNode && this.dom.contains(selection.anchorNode)) {
+      selection.removeAllRanges()
+    }
+    super.destroy()
+  }
 }
 
 export function ComposerEditor({
