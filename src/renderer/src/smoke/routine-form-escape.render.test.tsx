@@ -737,6 +737,44 @@ describe('new routine examples Escape and permission reset', () => {
   })
 })
 
+it.each([false, true])(
+  'keeps enabled=%s from the latest copy when restoring a host draft',
+  async (enabled) => {
+    const source = useRoutinesStore.getState().byId['r-000000000001']!
+    const create = vi.fn().mockResolvedValue(source)
+    useRoutinesStore.setState({ create })
+    const mountCopy = (state: boolean) => {
+      const draft = duplicateRoutineDraft({ ...source, enabled: state })
+      return render(
+        <TooltipProvider>
+          <RoutinePage
+            routineId={null}
+            example={null}
+            duplicate={{ sourceId: source.id, hostId: null, draft }}
+          />
+        </TooltipProvider>,
+        guard.rootOptions,
+      )
+    }
+    const previous = mountCopy(!enabled)
+    await settle()
+    fireEvent.change(screen.getByPlaceholderText('What should the agent do each time?'), {
+      target: { value: 'Edited in this scope' },
+    })
+    await settle()
+    previous.unmount()
+
+    // A fresh duplicate opened elsewhere leaves this scope's edits in place.
+    mountCopy(enabled)
+    await settle()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Create routine' }))
+    })
+    expect(create.mock.calls[0]![0].prompt).toBe('Edited in this scope')
+    expect(create.mock.calls[0]![0].enabled).toBe(enabled ? undefined : false)
+  },
+)
+
 it.each([false, true])('duplicates a routine with enabled=%s', async (enabled) => {
   const source = { ...useRoutinesStore.getState().byId['r-000000000001']!, enabled }
   const create = vi.fn().mockResolvedValue(source)
