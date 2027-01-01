@@ -43,7 +43,10 @@ type Message = Pick<
 function messageOf(draft: string, message: Message): string {
   return fingerprint([
     normalizeLineBreaks(message.prompt),
-    message.held.map((item) => item.attachment?.id ?? item.key),
+    message.held.map((item) => {
+      const id = item.attachment?.id ?? item.key
+      return item.browserNote ? [id, item.browserNote] : id
+    }),
     commentsOf(draft),
     message.artifacts,
     message.browserAnnotations,

@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { motion, useReducedMotionConfig } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { EMBED_BYTES, embedsText, readTextThumb } from '@shared/attachments'
+import { MAX_BROWSER_NOTE_CHARS } from '@shared/browser'
+import { Input } from '@renderer/components/ui/input'
 import { ATTACHMENT_IMAGE_TILE_LAYOUT } from '@shared/attachment-tile-layout'
 import type { AgentId } from '@shared/thread'
 import type { AttachmentRemovalKey } from '@shared/composer-attachments'
@@ -22,6 +24,7 @@ import { AttachmentTile, type TileView } from '../attachments/attachment-tile'
 import { openAttachmentPath } from '../attachments/open-attachment'
 import type { TextDialogTarget } from '../attachments/text-dialog'
 import { draftKey } from '../media/viewer-items'
+import { setDraftRegionNote } from './attachments'
 
 const EASE_OUT_QUART = [0.165, 0.84, 0.44, 1] as const
 
@@ -88,10 +91,17 @@ export function AttachmentTray({
   const reduceMotion = useReducedMotionConfig()
   const row = useRef<HTMLDivElement>(null)
   const [active, setActive] = useState(0)
+  const [noteEditor, setNoteEditor] = useState<{ draft: string; key: string } | null>(null)
   const [announcement, setAnnouncement] = useState('')
+  const editingNote = noteEditor?.draft === draft ? noteEditor.key : null
   const seen = useRef(new Set(items.map((item) => item.key)))
   const index = Math.min(active, Math.max(0, items.length - 1))
   const shown = items.length > 0
+  const noteItems = items.filter(
+    (item) =>
+      item.status !== 'failed' &&
+      (item.browserCapture === true || item.browserNote !== undefined || item.key === editingNote),
+  )
 
   // Says what was added, for a screen reader. A removal is said where the user removes one, so
   // the tiles of a message being sent are not read out as removed.
@@ -251,7 +261,9 @@ export function AttachmentTray({
                   data-viewer-key={item.kind === 'image' ? draftKey(draft, item.key) : undefined}
                   selected={item.key === selected}
                   aria-selected={selected === null ? i === index : item.key === selected}
-                  aria-label={`${item.name}, ${view(item).tooltip.split('\n').at(-1)}`}
+                  aria-label={[item.name, item.browserNote, view(item).tooltip.split('\n').at(-1)]
+                    .filter(Boolean)
+                    .join(', ')}
                   tabIndex={i === index ? 0 : -1}
                   onFocus={() => setActive(i)}
                   onClick={(event) => open(item, event.currentTarget)}
@@ -261,6 +273,45 @@ export function AttachmentTray({
               </motion.div>
             ))}
           </VisitPresence>
+        </div>
+      )}
+      {noteItems.length > 0 && (
+        <div className="flex max-h-28 flex-col gap-1 overflow-y-auto">
+          {noteItems.map((item) =>
+            editingNote === item.key ? (
+              <Input
+                key={item.key}
+                autoFocus
+                aria-label={t('attachments.editRegionNote', { name: item.name })}
+                value={item.browserNote ?? ''}
+                maxLength={MAX_BROWSER_NOTE_CHARS}
+                onChange={(event) => setDraftRegionNote(draft, item.key, event.currentTarget.value)}
+                onBlur={() => setNoteEditor(null)}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing) {
+                    event.stopPropagation()
+                    return
+                  }
+                  if (!['Enter', 'Escape'].includes(event.key)) return
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setNoteEditor(null)
+                  focusAt(items.indexOf(item))
+                }}
+              />
+            ) : (
+              <button
+                key={item.key}
+                type="button"
+                className="max-w-full truncate text-left text-small text-secondary focus-ring"
+                aria-label={t('attachments.editRegionNote', { name: item.name })}
+                onClick={() => setNoteEditor({ draft, key: item.key })}
+              >
+                {t('attachments.editRegionNote', { name: item.name })}
+                {item.browserNote ? `: ${item.browserNote}` : ''}
+              </button>
+            ),
+          )}
         </div>
       )}
       <span className="sr-only" aria-live="polite">
@@ -325,7 +376,7 @@ function draftView(
       item.status === 'failed'
         ? t(item.gone ? 'attachments.unavailable' : 'attachments.cannotRead')
         : (lines ?? size),
-    tooltip: `${facts}\n${note}`,
+    tooltip: [facts, item.browserNote, note].filter(Boolean).join('\n'),
     warn: item.status === 'ready' && noImages,
   }
 }

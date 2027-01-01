@@ -9,7 +9,7 @@ import {
   isDraftBrowserSession,
   sessionBrowserTabsOf,
   type BrowserConsoleErrorsEvent,
-  type BrowserElementAnnotatedEvent,
+  type BrowserAnnotatedEvent,
   type BrowserState,
   type SessionBrowserTab,
 } from '@shared/browser'
@@ -17,6 +17,8 @@ import { BrowserTabsReporter } from './tabs-reporter'
 
 class FakeDebugger extends EventEmitter {
   private attached = false
+  contextId: number | undefined = 101
+  failInstall = false
   readonly commands: { method: string; params?: Record<string, unknown> }[] = []
 
   isAttached(): boolean {
@@ -33,7 +35,15 @@ class FakeDebugger extends EventEmitter {
 
   async sendCommand(method: string, params?: Record<string, unknown>): Promise<unknown> {
     this.commands.push({ method, params })
-    if (method === 'Page.createIsolatedWorld') return { executionContextId: 101 }
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } }
+    if (method === 'Page.createIsolatedWorld') return { executionContextId: this.contextId }
+    if (
+      method === 'Runtime.evaluate' &&
+      this.failInstall &&
+      String(params?.expression).includes('attachShadow')
+    ) {
+      return { exceptionDetails: {} }
+    }
     if (method === 'Runtime.evaluate') return { result: { value: true } }
     return {}
   }
@@ -57,6 +67,7 @@ class FakeWebContents extends EventEmitter {
   closedCount = 0
   throttling: boolean | null = null
   focused = false
+  zoomFactor = 1
 
   async loadURL(url: string): Promise<void> {
     this.loadedUrls.push(url)
@@ -69,6 +80,10 @@ class FakeWebContents extends EventEmitter {
 
   getTitle(): string {
     return this.title
+  }
+
+  getZoomFactor(): number {
+    return this.zoomFactor
   }
 
   isDestroyed(): boolean {
@@ -131,6 +146,10 @@ class FakeWebContentsView {
     this.bounds = bounds
   }
 
+  getBounds(): typeof this.bounds {
+    return this.bounds
+  }
+
   setBorderRadius(radius: number): void {
     this.radius = radius
   }
@@ -191,6 +210,7 @@ vi.mock('electron', () => ({
 vi.mock('@electron-toolkit/utils', () => ({ is: { dev: false } }))
 
 const { BrowserOriginStore } = await import('./origins')
+const { CAPTURE_TIMEOUT_MS } = await import('./annotation-capture')
 const { BrowserViews } = await import('./views')
 
 describe('draft browser context lifecycle & atomic transfer (#4907)', () => {
@@ -209,7 +229,7 @@ describe('draft browser context lifecycle & atomic transfer (#4907)', () => {
     const origins = await BrowserOriginStore.load(dir)
     const hostWindow = new FakeBrowserWindow()
     const states: BrowserState[] = []
-    const annotated: BrowserElementAnnotatedEvent[] = []
+    const annotated: BrowserAnnotatedEvent[] = []
     const consoleEvents: BrowserConsoleErrorsEvent[] = []
     const removed: string[] = []
     const reportedLocal = new Map<string, SessionBrowserTab[]>()
@@ -347,32 +367,247 @@ describe('draft browser context lifecycle & atomic transfer (#4907)', () => {
         typeof c.params?.expression === 'string' &&
         c.params.expression.includes('__kettuAnnotate'),
     )
-    const tokenMatch = String(evalInstall?.params?.expression ?? '').match(
-      /token:\s*"([0-9a-f-]+)"/i,
-    )
-    if (tokenMatch) {
-      view2.webContents.debugger.emit('message', {}, 'Runtime.bindingCalled', {
-        name: '__kettuAnnotate',
+    const token = /const TOKEN = "([0-9a-f-]+)"/i.exec(String(evalInstall?.params?.expression))?.[1]
+    expect(token).toBeDefined()
+    view2.webContents.debugger.emit('message', {}, 'Runtime.bindingCalled', {
+      name: '__kettuAnnotateReport',
+      executionContextId: 101,
+      payload: JSON.stringify({
+        token,
+        type: 'pick',
+        element: {
+          selector: '#cta-btn',
+          tag: 'button',
+          domId: 'cta-btn',
+          role: 'button',
+          accessibleName: 'Submit',
+          text: 'Submit',
+          attributes: {},
+          rect: { x: 10, y: 20, width: 100, height: 32 },
+          viewport: { width: 640, height: 720 },
+        },
+      }),
+    })
+    expect(annotated).toHaveLength(1)
+    expect(annotated[0]?.sessionId).toBe('sess-1')
+    expect(annotated[0]?.tabId).toBe(tab2)
+  })
+
+  it('captures only a valid current region and drops a capture finished after Escape', async () => {
+    const { views, annotated, states } = await setup()
+    const sessionId = 'region-session'
+    const url = 'https://preview.example.com/'
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, { x: 100, y: 40, width: 640, height: 480, radius: 0 })
+    const tabId = views.newTab(sessionId)
+    views.navigate(sessionId, url)
+    const { webContents } = createdViews[0]!
+    webContents.emit('did-stop-loading')
+    expect(await views.setAnnotate(sessionId, 'region')).toBe(true)
+    expect(states.at(-1)?.annotatingRegion).toBe(true)
+    webContents.zoomFactor = 1.25
+
+    const expression = webContents.debugger.commands.findLast(
+      (command) => command.method === 'Runtime.evaluate',
+    )?.params?.expression
+    const token = /const token = "([0-9a-f-]+)"/i.exec(String(expression))?.[1]
+    expect(token).toBeDefined()
+    const capturePage = vi.fn()
+    Object.assign(webContents, { capturePage })
+    const send = (rect: object, executionContextId = 101, pageScale: unknown = 2, request = 1) =>
+      webContents.debugger.emit('message', {}, 'Runtime.bindingCalled', {
+        name: '__kettuAnnotateReport',
+        executionContextId,
+        payload: JSON.stringify({ token, type: 'region', rect, pageScale, request }),
+      })
+    const rect = { x: 200, y: 120, width: 40, height: 40 }
+    send({ ...rect, x: -0.1 })
+    send({ ...rect, height: 0 })
+    send(rect, 101, 0)
+    send(rect, 101, '2')
+    send(rect, 102)
+    await Promise.resolve()
+    expect(capturePage).not.toHaveBeenCalled()
+
+    const image = {
+      isEmpty: () => false,
+      getScaleFactors: () => [2],
+      toPNG: vi.fn(() => Buffer.from([1, 2, 3])),
+    }
+    capturePage.mockResolvedValueOnce(image)
+    send(rect)
+    await vi.waitFor(() => expect(annotated).toHaveLength(1))
+    expect(capturePage).toHaveBeenCalledWith({ x: 500, y: 300, width: 100, height: 100 })
+    expect(image.toPNG).toHaveBeenCalledWith({ scaleFactor: 2 })
+    expect(annotated[0]).toEqual({ sessionId, tabId, url, bytes: image.toPNG() })
+
+    let finish!: (value: typeof image) => void
+    capturePage.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
+    send(rect, 101, 2, 2)
+    await vi.waitFor(() => expect(capturePage).toHaveBeenCalledTimes(2))
+    webContents.debugger.emit('message', {}, 'Runtime.bindingCalled', {
+      name: '__kettuAnnotateReport',
+      executionContextId: 101,
+      payload: JSON.stringify({ token, type: 'cancel-region', request: 2 }),
+    })
+    finish(image)
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(annotated).toHaveLength(1)
+    expect(states.at(-1)?.annotatingRegion).toBe(true)
+
+    let finishAfterEscape!: (value: typeof image) => void
+    capturePage.mockReturnValueOnce(new Promise((resolve) => (finishAfterEscape = resolve)))
+    send(rect)
+    await vi.waitFor(() => expect(capturePage).toHaveBeenCalledTimes(3))
+    const escape = { preventDefault: vi.fn() }
+    webContents.emit('before-input-event', escape, { type: 'keyDown', key: 'Escape' })
+    expect(escape.preventDefault).toHaveBeenCalled()
+    expect(states.at(-1)?.annotating).toBe(false)
+    finishAfterEscape(image)
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(annotated).toHaveLength(1)
+  })
+
+  it('keeps a region overlay usable across draft transfer and capture timeout', async () => {
+    const { views, annotated, states } = await setup()
+    const draft = `${DRAFT_BROWSER_PREFIX}/region`
+    views.show(draft, null, false)
+    views.setBounds(draft, { x: 100, y: 40, width: 640, height: 480, radius: 0 })
+    views.newTab(draft)
+    views.navigate(draft, 'https://preview.example.com/')
+    const { webContents } = createdViews[0]!
+    webContents.emit('did-stop-loading')
+    expect(await views.setAnnotate(draft, 'region')).toBe(true)
+
+    const commands = webContents.debugger.commands
+    const expression = commands.findLast((command) => command.method === 'Runtime.evaluate')?.params
+      ?.expression
+    const token = /const token = "([0-9a-f-]+)"/i.exec(String(expression))?.[1]
+    let request = 0
+    const send = () =>
+      webContents.debugger.emit('message', {}, 'Runtime.bindingCalled', {
+        name: '__kettuAnnotateReport',
+        executionContextId: 101,
         payload: JSON.stringify({
-          token: tokenMatch[1],
-          type: 'pick',
-          element: {
-            selector: '#cta-btn',
-            tag: 'button',
-            domId: 'cta-btn',
-            role: 'button',
-            accessibleName: 'Submit',
-            text: 'Submit',
-            attributes: {},
-            rect: { x: 10, y: 20, width: 100, height: 32 },
-            viewport: { width: 640, height: 720 },
-          },
+          token,
+          type: 'region',
+          rect: { x: 500, y: 300, width: 100, height: 80 },
+          pageScale: 1,
+          request: ++request,
         }),
       })
-      expect(annotated).toHaveLength(1)
-      expect(annotated[0]?.sessionId).toBe('sess-1')
-      expect(annotated[0]?.tabId).toBe(tab2)
+    const resumes = () =>
+      commands.filter((command) =>
+        String(command.params?.expression).startsWith('globalThis.__kettuRegionReady?.('),
+      ).length
+    const image = {
+      isEmpty: () => false,
+      getScaleFactors: () => [1],
+      toPNG: () => Buffer.from([1]),
     }
+    const pending = Promise.withResolvers<typeof image>()
+    const capturePage = vi.fn().mockReturnValueOnce(pending.promise)
+    Object.assign(webContents, { capturePage })
+
+    send()
+    expect(capturePage).toHaveBeenCalledWith({ x: 500, y: 300, width: 100, height: 80 })
+    expect(views.transferSession(draft, 'session')).toBe(true)
+    pending.resolve(image)
+    await vi.waitFor(() => expect(resumes()).toBe(1))
+    expect(annotated).toHaveLength(0)
+
+    const beforePushState = Promise.withResolvers<typeof image>()
+    capturePage.mockReturnValueOnce(beforePushState.promise)
+    send()
+    webContents.url += '#new-location'
+    beforePushState.resolve(image)
+    await vi.waitFor(() => expect(resumes()).toBe(2))
+    expect(annotated).toHaveLength(0)
+
+    vi.useFakeTimers()
+    try {
+      capturePage.mockReturnValueOnce(new Promise(() => {}))
+      send()
+      await vi.advanceTimersByTimeAsync(CAPTURE_TIMEOUT_MS)
+      expect(resumes()).toBe(3)
+      expect(states.at(-1)?.annotatingRegion).toBe(true)
+      expect(webContents.debugger.isAttached()).toBe(true)
+      expect(annotated).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
+    capturePage.mockResolvedValueOnce(image)
+    send()
+    await vi.waitFor(() => expect(annotated[0]?.sessionId).toBe('session'))
+  })
+
+  it('cleans up the old world before a mode switch and a failed install in the new world', async () => {
+    const { views, states } = await setup()
+    const session = 'switch-worlds'
+    views.show(session, null, false)
+    views.newTab(session)
+    views.navigate(session, 'https://preview.example.com/')
+    const contents = createdViews[0]!.webContents
+    contents.emit('did-stop-loading')
+    const cdp = contents.debugger
+    cdp.contextId = undefined
+    expect(await views.setAnnotate(session, true)).toBe(true)
+    const previous = cdp.commands.length
+
+    cdp.contextId = 102
+    cdp.failInstall = true
+    expect(await views.setAnnotate(session, 'region')).toBe(false)
+    const evaluates = cdp.commands
+      .slice(previous)
+      .filter(({ method }) => method === 'Runtime.evaluate')
+    expect(evaluates.map(({ params }) => params?.contextId)).toEqual([undefined, 102, 102])
+    expect(evaluates[0]?.params?.expression).toContain('cleanup("')
+    expect(evaluates[2]?.params?.expression).toContain('cleanup("')
+    expect(states.at(-1)?.annotating).toBe(false)
+    expect(states.at(-1)?.annotatingRegion).toBeUndefined()
+  })
+
+  it('honors the last pick mode when a region install is still pending', async () => {
+    const { views, states } = await setup()
+    const session = 'overlapping-modes'
+    views.show(session, null, false)
+    views.newTab(session)
+    views.navigate(session, 'https://preview.example.com/')
+    const contents = createdViews[0]!.webContents
+    contents.emit('did-stop-loading')
+    expect(await views.setAnnotate(session, true)).toBe(true)
+    const cdp = contents.debugger
+    const start = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    const send = cdp.sendCommand.bind(cdp)
+    vi.spyOn(cdp, 'sendCommand').mockImplementation(async (method, params) => {
+      const reply = await send(method, params)
+      if (
+        method === 'Runtime.evaluate' &&
+        String(params?.expression).includes('setPointerCapture')
+      ) {
+        start.resolve()
+        await finish.promise
+      }
+      return reply
+    })
+    const region = views.setAnnotate(session, 'region')
+    await start.promise
+    expect(await views.setAnnotate(session, true)).toBe(true)
+    finish.resolve()
+    expect(await region).toBe(false)
+    expect(states.at(-1)?.annotating).toBe(true)
+    expect(states.at(-1)?.annotatingRegion).toBeUndefined()
+    const previous = cdp.commands.length
+    contents.emit('unresponsive')
+    expect(states.at(-1)?.annotating).toBe(false)
+    expect(cdp.commands.slice(previous)).toContainEqual({
+      method: 'Runtime.evaluate',
+      params: expect.objectContaining({
+        contextId: 101,
+        expression: expect.stringContaining('cleanup("'),
+      }),
+    })
   })
 
   it('returns false when transferring a draft key that has no open browser', async () => {

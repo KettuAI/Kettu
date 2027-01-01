@@ -135,6 +135,10 @@
 .kp-annotate-bar__icon {
   color: var(--control-on);
 }
+.kp-annotate-bar .kp-link:focus-visible {
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+  outline-offset: 2px;
+}
 .kp-load {
   position: absolute;
   right: 0;

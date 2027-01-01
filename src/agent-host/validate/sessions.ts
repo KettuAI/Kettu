@@ -7,11 +7,13 @@ import {
   type ImportReplicaTurn,
 } from '@shared/session-import'
 import type { HostParams, SideChatImageInput } from '@shared/agent-host'
+import { isBrowserNote } from '@shared/browser'
 import { parseBotChannelKey } from '@shared/plugin-bot-channels'
 import { isTerminalTarget, type McpTerminalTarget } from '@shared/mcp-terminal'
 import { STEP_ALLOWED_PATH_CHARS, normalizeStepAllowedPath } from '@shared/workflow'
 import {
   ATTACHMENT_LIMIT,
+  browserRegionCaption,
   IMAGE_BYTES,
   MODEL_IMAGE_TYPES,
   PROMPT_BYTES,
@@ -360,9 +362,23 @@ function contentRef(value: unknown, at: string): { ref: ContentRef; bytes: numbe
       }
     }
     case 'attachment': {
-      // Only the id counts: the host takes everything else from its own record.
-      const id = string(fields(o.attachment), 'id', ID_CHARS)
-      return { ref: { kind: 'attachment', attachment: attachmentStub(id) }, bytes: 0 }
+      // The user supplies a note, not the file metadata: the latter still comes from the host.
+      const input = fields(o.attachment)
+      const attachment = attachmentStub(string(input, 'id', ID_CHARS))
+      if (input.browserNote !== undefined) {
+        if (!isBrowserNote(input.browserNote)) throw invalidParams(`${at}: invalid browser note`)
+        attachment.browserNote = input.browserNote
+      }
+      if (input.browserCapture !== undefined) {
+        if (input.browserCapture !== true) throw invalidParams(`${at}: invalid browser capture`)
+        attachment.browserCapture = true
+      }
+      return {
+        ref: { kind: 'attachment', attachment },
+        bytes: attachment.browserNote
+          ? Buffer.byteLength(browserRegionCaption(attachment.browserNote), 'utf8')
+          : 0,
+      }
     }
     default:
       throw invalidParams(

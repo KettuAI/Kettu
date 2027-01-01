@@ -2,6 +2,9 @@
 // and the rules both use to tell how an attachment is sent.
 
 import { cutText, repairCutText } from './whole-text'
+import { utf8ByteLength } from './file-name'
+import type { Attachment, UserContent } from './thread'
+import { isBrowserNote } from './browser'
 
 /** Attachments in one prompt. */
 export const ATTACHMENT_LIMIT = 20
@@ -78,10 +81,153 @@ export function isTextType(mimeType: string | null): boolean {
 }
 
 interface Sendable {
+  id?: string
   type: 'image' | 'file' | 'folder' | 'text'
   mimeType: string | null
   size: number | null
   animated?: boolean
+  browserNote?: string
+}
+
+/** Caption placed immediately before the associated region image in the agent's prompt. */
+export function browserRegionCaption(note: string): string {
+  return `Note for the following browser region screenshot: ${note}`
+}
+
+/** Distinguishes a fallback caption generated for an older host from text typed by the user. */
+function browserRegionNotePrefix(attachmentId: string): string {
+  return `[Kettu browser region note ${attachmentId}] ${browserRegionCaption('')}`
+}
+
+/** Text placed before an image when an older host drops attachment.browserNote. */
+export function browserRegionNoteText(attachmentId: string, note: string): string {
+  return `${browserRegionNotePrefix(attachmentId)}${note}`
+}
+
+/** Decode an older host's adjacent caption and image before displaying or editing a message. */
+export function restoreBrowserRegionNotes(content: readonly UserContent[]): readonly UserContent[] {
+  let restored: UserContent[] | undefined
+  for (let index = 0; index < content.length; index++) {
+    const part = content[index]!
+    const next = content[index + 1]
+    if (
+      part.type === 'text' &&
+      !part.command &&
+      next?.type === 'ref' &&
+      next.ref.kind === 'attachment' &&
+      next.ref.attachment.type === 'image' &&
+      next.ref.attachment.browserNote === undefined
+    ) {
+      const prefix = browserRegionNotePrefix(next.ref.attachment.id)
+      const browserNote = part.text.slice(prefix.length)
+      if (part.text.startsWith(prefix) && browserNote && isBrowserNote(browserNote)) {
+        restored ??= content.slice(0, index)
+        restored.push({
+          type: 'ref',
+          ref: {
+            kind: 'attachment',
+            attachment: { ...next.ref.attachment, browserNote, browserCapture: true },
+          },
+        })
+        index++
+        continue
+      }
+    }
+    restored?.push(part)
+  }
+  return restored ?? content
+}
+
+/**
+ * Preserve a legacy region note when a host gives an edited message back with fresh attachment
+ * IDs. The marker still names the original ID, so bind it to the returned image only when its
+ * stable file identity matches the image that originally carried that marker.
+ */
+export function restoreRewoundBrowserRegionNotes(
+  content: readonly UserContent[],
+  original: readonly UserContent[],
+): readonly UserContent[] {
+  const sources = restoreBrowserRegionNotes(original).flatMap((part) => {
+    if (part.type !== 'ref' || part.ref.kind !== 'attachment') return []
+    const { attachment } = part.ref
+    return attachment.type === 'image' && attachment.browserNote !== undefined
+      ? [[attachment.id, attachment, attachment.browserNote] as const]
+      : []
+  })
+  if (sources.length === 0) return content
+  let restored: UserContent[] | undefined
+  for (let index = 0; index < content.length; index++) {
+    const part = content[index]!
+    const next = content[index + 1]
+    if (
+      part.type !== 'text' ||
+      part.command ||
+      next?.type !== 'ref' ||
+      next.ref.kind !== 'attachment' ||
+      next.ref.attachment.type !== 'image' ||
+      next.ref.attachment.browserNote !== undefined
+    ) {
+      restored?.push(part)
+      continue
+    }
+    const returnedAttachment = next.ref.attachment
+    const matchIndex = sources.findIndex(
+      ([id, originalAttachment, note]) =>
+        part.text === browserRegionNoteText(id, note) &&
+        returnedAttachment.name === originalAttachment.name &&
+        returnedAttachment.mimeType === originalAttachment.mimeType &&
+        returnedAttachment.size === originalAttachment.size &&
+        (!originalAttachment.blob ||
+          !returnedAttachment.blob ||
+          returnedAttachment.blob === originalAttachment.blob),
+    )
+    if (matchIndex < 0) {
+      restored?.push(part)
+      continue
+    }
+    const match = sources.splice(matchIndex, 1)[0]!
+    restored ??= content.slice(0, index)
+    restored.push({
+      type: 'ref',
+      ref: {
+        kind: 'attachment',
+        attachment: {
+          ...returnedAttachment,
+          browserNote: match[2],
+          browserCapture: true,
+        },
+      },
+    })
+    index++
+  }
+  return restored ?? content
+}
+
+/** Preserve the note on the wire even when an older host strips attachment metadata. */
+export function attachmentPromptParts(
+  attachment: Attachment,
+  supportsBrowserNotes: boolean,
+): UserContent[] {
+  const note = attachment.browserNote?.trim() ? attachment.browserNote : undefined
+  const legacyAttachment = { ...attachment }
+  delete legacyAttachment.browserNote
+  delete legacyAttachment.browserCapture
+  if (supportsBrowserNotes) {
+    if (note === attachment.browserNote) {
+      return [{ type: 'ref', ref: { kind: 'attachment', attachment } }]
+    }
+    const cleanAttachment = { ...attachment }
+    if (note === undefined) delete cleanAttachment.browserNote
+    else cleanAttachment.browserNote = note
+    return [{ type: 'ref', ref: { kind: 'attachment', attachment: cleanAttachment } }]
+  }
+  if (!note) {
+    return [{ type: 'ref', ref: { kind: 'attachment', attachment: legacyAttachment } }]
+  }
+  return [
+    { type: 'text', text: browserRegionNoteText(attachment.id, note) },
+    { type: 'ref', ref: { kind: 'attachment', attachment: legacyAttachment } },
+  ]
 }
 
 /** Whether a file goes with its contents to an agent that takes embedded context. */
@@ -95,9 +241,17 @@ export function embedsText(attachment: Sendable): boolean {
 }
 
 /** 单个附件计入 `PROMPT_BYTES` 的体积：图片按 base64 计，仅不超过内联阈值的文本计入，走文件链接的附件记为 0。 */
-export function promptShare(attachment: Sendable): number {
+export function promptShare(attachment: Sendable, legacyBrowserNote = false): number {
   if (attachment.type === 'image') {
-    return attachment.animated ? 0 : sentBytes(attachment.size ?? 0)
+    const note = attachment.browserNote?.trim() ? attachment.browserNote : undefined
+    const caption = note
+      ? utf8ByteLength(
+          legacyBrowserNote && attachment.id
+            ? browserRegionNoteText(attachment.id, note)
+            : browserRegionCaption(note),
+        )
+      : 0
+    return (attachment.animated ? 0 : sentBytes(attachment.size ?? 0)) + caption
   }
   if (attachment.type === 'text') {
     return attachment.size !== null && attachment.size <= EMBED_BYTES ? attachment.size : 0

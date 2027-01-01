@@ -4299,6 +4299,7 @@ export class AgentHost {
             sessionId,
             ...(match?.text !== undefined ? { text: match.text } : {}),
             ...(match?.attachmentIds !== undefined ? { attachmentIds: match.attachmentIds } : {}),
+            ...(match?.browserNotes !== undefined ? { browserNotes: match.browserNotes } : {}),
           })
         },
         viewers: (sessionId, showing, to) => {

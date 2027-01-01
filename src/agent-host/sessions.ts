@@ -131,7 +131,13 @@ import {
 } from '@shared/permission-modes'
 import { readStartValues } from '@shared/bot-read-agents'
 import { resolveHarnessCapabilities } from '@shared/harness-capabilities'
-import { PROMPT_BYTES, promptShare } from '@shared/attachments'
+import {
+  browserRegionCaption,
+  PROMPT_BYTES,
+  promptShare,
+  restoreBrowserRegionNotes,
+} from '@shared/attachments'
+import { userContentText as composerContentText } from '@shared/composer-restore'
 import {
   classifyProtectedPath,
   type FileAccessCopiedFile,
@@ -12483,13 +12489,20 @@ export class SessionManager {
       }
     }
     const resolved = content ?? fallback
-    const text = resolved
-      ? resolved.flatMap((item) => (item.type === 'text' ? [item.text] : [])).join('\n\n')
-      : undefined
-    const ids = resolved ? attachmentIds(resolved) : undefined
+    const restored = resolved ? restoreBrowserRegionNotes(resolved) : undefined
+    const text = restored ? composerContentText(restored) : undefined
+    const ids = restored ? attachmentIds(restored) : undefined
+    const browserNotes = restored?.flatMap((item) =>
+      item.type === 'ref' &&
+      item.ref.kind === 'attachment' &&
+      item.ref.attachment.browserNote !== undefined
+        ? [{ id: item.ref.attachment.id, note: item.ref.attachment.browserNote }]
+        : [],
+    )
     this.deps.events.returnedCleared?.(sessionId, {
       ...(text !== undefined ? { text } : {}),
       ...(ids !== undefined ? { attachmentIds: ids } : {}),
+      ...(browserNotes && browserNotes.length > 0 ? { browserNotes } : {}),
     })
   }
 
@@ -18410,7 +18423,15 @@ export class SessionManager {
         return item
       }
       if (!store) throw invalidParams(t('session.noAttachments'))
-      const attachment = store.view(item.ref.attachment.id)
+      const { id, browserNote, browserCapture } = item.ref.attachment
+      const held = store.view(id)
+      if ((browserNote !== undefined || browserCapture === true) && held.type !== 'image')
+        throw invalidParams('Browser capture metadata requires an image')
+      const attachment = {
+        ...held,
+        ...(browserNote === undefined ? {} : { browserNote }),
+        ...(browserCapture === true ? { browserCapture: true as const } : {}),
+      }
       bytes += promptShare(attachment)
       return { type: 'ref', ref: { kind: 'attachment', attachment } }
     })
@@ -18488,6 +18509,9 @@ export class SessionManager {
       }
       if (item.ref.attachment.sent) {
         // Sent before, as when the agent asked to sign in: again from what the thread keeps.
+        if (item.ref.attachment.browserNote) {
+          wire.push({ type: 'text', text: browserRegionCaption(item.ref.attachment.browserNote) })
+        }
         attach(await this.resend(live, item.ref.attachment))
         shown.push(item)
         continue
@@ -18496,6 +18520,8 @@ export class SessionManager {
       const record = store.get(item.ref.attachment.id)
       if (live.record.bot?.role === 'main') await this.keepInBotSpace(live.id, store, record)
       const fileAccess = this.deps.fileAccess
+      const { browserNote, browserCapture } = item.ref.attachment
+      if (browserNote) wire.push({ type: 'text', text: browserRegionCaption(browserNote) })
       const usedPromptBytes = wire.reduce((sum, block) => sum + blockBytes(block), 0)
       const sent = await sendAttachment(store, record, prompt, {
         sessionId: live.id,
@@ -18518,7 +18544,15 @@ export class SessionManager {
       attach(sent.block)
       shown.push({
         type: 'ref',
-        ref: { kind: 'attachment', attachment: { ...store.view(record.id), ...sent.changes } },
+        ref: {
+          kind: 'attachment',
+          attachment: {
+            ...store.view(record.id),
+            ...sent.changes,
+            ...(browserNote ? { browserNote } : {}),
+            ...(browserNote || browserCapture === true ? { browserCapture: true as const } : {}),
+          },
+        },
       })
     }
     const toolSkills = this.deps.toolSkills?.(live.record)
@@ -22730,7 +22764,7 @@ export class SessionManager {
   private async composerCopy(live: Live, content: readonly UserContent[]): Promise<UserContent[]> {
     const out: UserContent[] = []
     let images = 0
-    for (const item of content) {
+    for (const item of restoreBrowserRegionNotes(content)) {
       if (item.type === 'text') {
         out.push(item)
         continue
@@ -22773,16 +22807,27 @@ export class SessionManager {
     const { attachment } = ref
     // Not sent, as a message held back before it went: its record is still the one it names.
     if (!attachment.sent) return store.held([attachment.id]).length > 0 ? attachment : null
+    const metadata = {
+      ...(attachment.browserNote === undefined ? {} : { browserNote: attachment.browserNote }),
+      ...(attachment.browserNote !== undefined || attachment.browserCapture === true
+        ? { browserCapture: true as const }
+        : {}),
+    }
     if (attachment.blob) {
       const data = await bytes(attachment.blob)
       if (data) {
         const mimeType = attachment.mimeType ?? 'application/octet-stream'
-        return store.add({ bytes: data, mimeType, name: attachment.name }, attachment.thumb)
+        const copy = await store.add(
+          { bytes: data, mimeType, name: attachment.name },
+          attachment.thumb,
+        )
+        return copy.type === 'image' ? { ...copy, ...metadata } : copy
       }
     }
     if (!attachment.uri) return null
     const kind = attachment.type === 'folder' ? 'folder' : 'file'
-    return store.addPath(fileURLToPath(attachment.uri), kind, attachment.thumb)
+    const copy = await store.addPath(fileURLToPath(attachment.uri), kind, attachment.thumb)
+    return copy.type === 'image' ? { ...copy, ...metadata } : copy
   }
 
   putBack(sessionId: string): Promise<{ draft: UserContent[] }> {

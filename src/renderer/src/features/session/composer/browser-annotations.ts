@@ -6,7 +6,9 @@ import { create } from 'zustand'
 import {
   browserAnnotationKey,
   isAnnotatableBrowserUrl,
+  isBrowserNote,
   MAX_BROWSER_ANNOTATIONS,
+  MAX_BROWSER_NOTE_CHARS,
   type BrowserElementAnnotation,
   type BrowserElementAttributes,
 } from '@shared/browser'
@@ -86,6 +88,7 @@ export interface AddBrowserAnnotationResult {
   added: boolean
   updated: boolean
   limitReached: boolean
+  id?: string
 }
 
 /**
@@ -101,15 +104,26 @@ export function addDraftBrowserAnnotation(
   const existingIndex = current.findIndex((item) => browserAnnotationKey(item) === key)
   if (existingIndex >= 0) {
     const next = [...current]
-    next[existingIndex] = { ...annotation, id: current[existingIndex]!.id }
+    const existing = current[existingIndex]!
+    next[existingIndex] = { ...existing, ...annotation, id: existing.id }
     setDraftBrowserAnnotations(draft, next)
-    return { added: false, updated: true, limitReached: false }
+    return { added: false, updated: true, limitReached: false, id: existing.id }
   }
   if (current.length >= MAX_BROWSER_ANNOTATIONS) {
     return { added: false, updated: false, limitReached: true }
   }
   setDraftBrowserAnnotations(draft, [...current, annotation])
-  return { added: true, updated: false, limitReached: false }
+  return { added: true, updated: false, limitReached: false, id: annotation.id }
+}
+
+export function setDraftBrowserNote(draft: string, id: string, note: string): void {
+  const normalized = note.replaceAll('\0', '').slice(0, MAX_BROWSER_NOTE_CHARS) || undefined
+  setDraftBrowserAnnotations(
+    draft,
+    draftBrowserAnnotations(draft).map((item) =>
+      item.id === id ? { ...item, note: normalized } : item,
+    ),
+  )
 }
 
 /** Removes a single browser element reference from `draft` by id. */
@@ -206,6 +220,7 @@ function formatSingleAnnotation(item: BrowserElementAnnotation): string[] {
   if (attrParts.length > 0) {
     lines.push(`  Attributes: ${attrParts.join(' | ')}`)
   }
+  if (item.note) lines.push(`  User note: ${JSON.stringify(item.note)}`)
   return lines
 }
 
@@ -346,8 +361,15 @@ function parseEntry(lines: string[], index: number): BrowserElementAnnotation | 
   if (!hasBox || !hasViewport) return null
 
   let text: string | null = null
+  let note: string | undefined
   const attributes: BrowserElementAttributes = {}
   for (const extra of lines.slice(3)) {
+    if (extra.startsWith('  User note: ')) {
+      const parsed = parseJsonString(extra.slice('  User note: '.length))
+      if (note !== undefined || !isBrowserNote(parsed)) return null
+      note = parsed
+      continue
+    }
     if (extra.startsWith('  Text: ')) {
       const parsed = parseJsonString(extra.slice('  Text: '.length))
       if (parsed === null) return null
@@ -382,6 +404,7 @@ function parseEntry(lines: string[], index: number): BrowserElementAnnotation | 
     attributes,
     rect,
     viewport,
+    ...(note !== undefined ? { note } : {}),
   }
 }
 

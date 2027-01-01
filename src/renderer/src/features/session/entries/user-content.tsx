@@ -4,7 +4,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
-import { readTextThumb } from '@shared/attachments'
+import { readTextThumb, restoreBrowserRegionNotes } from '@shared/attachments'
 import { ATTACHMENT_IMAGE_TILE_LAYOUT } from '@shared/attachment-tile-layout'
 import {
   restoreSessionMentionTokens,
@@ -335,7 +335,7 @@ export function UserContentView({
 }
 
 function textOf(content: readonly UserContent[]): string {
-  return content
+  return restoreBrowserRegionNotes(content)
     .filter((c): c is Extract<UserContent, { type: 'text' }> => c.type === 'text')
     .map((c) => stripLegacyBotContext(c.text))
     .filter(Boolean)
@@ -345,7 +345,7 @@ function textOf(content: readonly UserContent[]): string {
 /** The attachments a sent prompt carried. */
 function attachmentsOf(entry: ThreadEntry | undefined): Attachment[] {
   if (entry?.kind !== 'user') return []
-  return entry.content.flatMap((c) =>
+  return restoreBrowserRegionNotes(entry.content).flatMap((c) =>
     c.type === 'ref' && c.ref.kind === 'attachment' ? [c.ref.attachment] : [],
   )
 }
@@ -1193,7 +1193,7 @@ function SentAttachment({
       picture="large"
       role="button"
       tabIndex={0}
-      aria-label={`${attachment.name}, ${view.tooltip.split('\n').at(-1)}`}
+      aria-label={view.tooltip.replaceAll('\n', ', ')}
       data-viewer-key={viewerKey}
       onClick={(event) => onOpen(attachment, event.currentTarget)}
       onKeyDown={(event) => {
@@ -1243,7 +1243,7 @@ function sentView(
     thumb,
     status: failed ? 'failed' : pendingThumb ? 'adding' : 'ready',
     detail: failed ? t('attachments.cannotRead') : (lines ?? size),
-    tooltip: note ? `${facts}\n${note}` : facts,
+    tooltip: [facts, attachment.browserNote, note].filter(Boolean).join('\n'),
     warn: attachment.type === 'image' && attachment.sent === 'linked' && !attachment.animated,
   }
 }

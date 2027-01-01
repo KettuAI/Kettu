@@ -20,6 +20,7 @@ import { isAtLimitTakeoverDetails, type AtLimitTakeoverDetails } from './at-limi
 import { isBotToolReceipt, type BotToolReceipt } from './bot-tools'
 import { isTemplateExtensionRestore, isTemplateSuggestedTools } from './template-guards'
 import { isAgentId, type AgentId } from './agents'
+import { isBrowserNote } from './browser'
 import type { CommentBatchMessage } from './artifact-comments'
 import type { PublishThemeCheckSummary } from './market-inspect'
 import type { BackgroundTaskSchedule } from './scheduled-tasks'
@@ -3255,6 +3256,10 @@ export interface Attachment {
   blob: string | null // SHA-256 of the bytes kept in the thread store: an image or a pasted text
   /** True for multi-frame animated images (such as animated GIFs) kept unflattened and sent as links. */
   animated?: true
+  /** A user-written note on a captured browser region, sent alongside this image. */
+  browserNote?: string
+  /** True for a screenshot captured from the browser region tool, even when its note is empty. */
+  browserCapture?: true
 }
 
 export interface PlanItem {
@@ -4218,7 +4223,11 @@ export function isAttachment(value: unknown): value is Attachment {
     (value.sent === null || (typeof value.sent === 'string' && SENT_AS.has(value.sent))) &&
     isStringOrNull(value.thumb) &&
     isStringOrNull(value.blob) &&
-    (value.animated === undefined || value.animated === true)
+    (value.animated === undefined || value.animated === true) &&
+    (value.browserNote === undefined ||
+      (value.type === 'image' && isBrowserNote(value.browserNote))) &&
+    (value.browserCapture === undefined ||
+      (value.type === 'image' && value.browserCapture === true))
   )
 }
 

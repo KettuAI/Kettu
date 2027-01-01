@@ -19,6 +19,7 @@ import { PassThrough } from 'node:stream'
 import { agent, methods, RequestError } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
+import { browserRegionNoteText } from '@shared/attachments'
 import { EXTERNAL_MCP_STARTER } from '@shared/external-mcp'
 import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
@@ -45927,7 +45928,7 @@ describe('Pi fork branch leaf and image steer requeue (#5980, #5981)', () => {
     await sessions.shutdown()
   })
 
-  it('preserves image attachments when cancel requeues steered messages and rebuilds them on resend (#5981)', async () => {
+  it('preserves image attachments and browser notes when cancel requeues steered messages (#5981)', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'kettu-pi-requeue-img-'))
     extraTempDirs.push(root)
     const repo = path.join(root, 'repo')
@@ -46064,13 +46065,31 @@ describe('Pi fork branch leaf and image steer requeue (#5980, #5981)', () => {
     await sessions.load()
     const created = await sessions.create({ agentId: 'pi', projectPath: repo })
 
+    const secondImage = await attachments.add(
+      {
+        name: 'shot.png',
+        mimeType: 'image/png',
+        bytes: pngBytes.buffer.slice(
+          pngBytes.byteOffset,
+          pngBytes.byteOffset + pngBytes.byteLength,
+        ),
+      },
+      null,
+    )
     // 1. Start an active turn, then queue and steer a message with text + image attachment.
     await sessions.queue(created.id, [{ type: 'text', text: 'Long running turn' }])
     await vi.waitFor(() => expect(promptedBlocks).toHaveLength(1))
 
     const queued = await sessions.queue(created.id, [
       { type: 'text', text: 'Explain the screenshot' },
-      { type: 'ref', ref: { kind: 'attachment', attachment } },
+      {
+        type: 'ref',
+        ref: { kind: 'attachment', attachment: { ...attachment, browserNote: 'Left' } },
+      },
+      {
+        type: 'ref',
+        ref: { kind: 'attachment', attachment: { ...secondImage, browserNote: 'Right' } },
+      },
     ])
     expect(queued.itemId).toBeTruthy()
     await sessions.steer(created.id, queued.itemId!)
@@ -46092,9 +46111,17 @@ describe('Pi fork branch leaf and image steer requeue (#5980, #5981)', () => {
             id: attachment.id,
             type: 'image',
             name: 'shot.png',
+            browserNote: 'Left',
             sent: 'image',
             blob: expect.any(String),
           }),
+        },
+      },
+      {
+        type: 'ref',
+        ref: {
+          kind: 'attachment',
+          attachment: expect.objectContaining({ id: secondImage.id, browserNote: 'Right' }),
         },
       },
     ])
@@ -46104,6 +46131,9 @@ describe('Pi fork branch leaf and image steer requeue (#5980, #5981)', () => {
     await vi.waitFor(() => expect(promptedBlocks).toHaveLength(2))
     expect(promptedBlocks[1]).toEqual([
       { type: 'text', text: 'Explain the screenshot' },
+      { type: 'text', text: 'Note for the following browser region screenshot: Left' },
+      { type: 'image', mimeType: 'image/png', data: pngBase64 },
+      { type: 'text', text: 'Note for the following browser region screenshot: Right' },
       { type: 'image', mimeType: 'image/png', data: pngBase64 },
     ])
 
@@ -47733,6 +47763,98 @@ describe('session lifecycle transition serialization (#6331, #6332, #6333)', () 
     expect(await sending).toBe('steered')
     expect(steer).toHaveBeenCalledTimes(1)
     turn.resolve()
+    await sessions.shutdown()
+  })
+
+  it('preserves a browser screenshot note when editing and resending a stored message', async () => {
+    const attachments = new Attachments({ userDataPath: dir, log: () => {} })
+    await attachments.load()
+    const png = Uint8Array.from(
+      Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==',
+        'base64',
+      ),
+    )
+    const attachment = await attachments.add(
+      { bytes: png.buffer, mimeType: 'image/png', name: 'region.png' },
+      null,
+    )
+    const harness = makeFakeLifecycleHarness()
+    const { sessions } = manager({}, { agents: harness.agents, attachments })
+    await sessions.load()
+    const { id } = await sessions.create({ agentId: 'pi', projectPath: dir })
+    await sessions.queue(id, [
+      { type: 'text', text: 'Review this' },
+      {
+        type: 'ref',
+        ref: {
+          kind: 'attachment',
+          attachment: { ...attachment, browserNote: 'Right edge', browserCapture: true },
+        },
+      },
+    ])
+    await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
+    await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+    const message = (await sessions.snapshot(id)).entries.find((entry) => entry.kind === 'user')!
+
+    const { content } = await sessions.rewind(id, message.id, [])
+    expect(content[1]).toMatchObject({
+      type: 'ref',
+      ref: {
+        kind: 'attachment',
+        attachment: { type: 'image', browserNote: 'Right edge', browserCapture: true },
+      },
+    })
+    await sessions.queue(id, [{ type: 'text', text: 'Review after editing' }, ...content.slice(1)])
+    await vi.waitFor(() => expect(harness.prompts).toHaveLength(2))
+    expect(harness.prompts[1]).toContain(
+      'Note for the following browser region screenshot: Right edge',
+    )
+    await sessions.shutdown()
+  })
+
+  it('restores a legacy region caption when editing a stored message', async () => {
+    const attachments = new Attachments({ userDataPath: dir, log: () => {} })
+    await attachments.load()
+    const png = Uint8Array.from(
+      Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==',
+        'base64',
+      ),
+    )
+    const attachment = await attachments.add(
+      { bytes: png.buffer, mimeType: 'image/png', name: 'region.png' },
+      null,
+    )
+    const harness = makeFakeLifecycleHarness()
+    const { sessions } = manager({}, { agents: harness.agents, attachments })
+    await sessions.load()
+    const { id } = await sessions.create({ agentId: 'pi', projectPath: dir })
+    await sessions.queue(id, [
+      { type: 'text', text: 'Review this' },
+      { type: 'text', text: browserRegionNoteText(attachment.id, 'Left') },
+      { type: 'ref', ref: { kind: 'attachment', attachment } },
+    ])
+    await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
+    await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+    const message = (await sessions.snapshot(id)).entries.find((entry) => entry.kind === 'user')!
+
+    const { content } = await sessions.rewind(id, message.id, [])
+    expect(content).toEqual([
+      { type: 'text', text: 'Review this' },
+      {
+        type: 'ref',
+        ref: {
+          kind: 'attachment',
+          attachment: expect.objectContaining({
+            type: 'image',
+            name: 'region.png',
+            browserNote: 'Left',
+            browserCapture: true,
+          }),
+        },
+      },
+    ])
     await sessions.shutdown()
   })
 

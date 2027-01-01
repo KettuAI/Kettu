@@ -621,8 +621,10 @@ export interface BrowserState {
   originRequest: BrowserOriginRequest | null
   /** A pending JavaScript dialog on the selected tab while the user browses manually. */
   dialog: BrowserJavaScriptDialog | null
-  /** Whether element annotation mode is active on the selected tab. */
+  /** Whether annotation mode is active on the selected tab. */
   annotating: boolean
+  /** The active mode captures a dragged region rather than picking an element. */
+  annotatingRegion?: true
   /** Display mode of the selected tab's DevTools panel. */
   devtoolsMode: BrowserDevToolsMode
   /** Number of captured console errors on the selected tab. */
@@ -900,6 +902,7 @@ export interface BrowserElementAnnotation {
   rect: BrowserElementRect
   viewport: BrowserElementViewport
   tabId?: string
+  note?: string
 }
 
 /** Event sent from main when the user picks an element in a session's browser annotation mode. */
@@ -909,8 +912,28 @@ export interface BrowserElementAnnotatedEvent {
   annotation: BrowserElementAnnotation
 }
 
+/** A cropped image originating from the visible page of the active browser tab. */
+export interface BrowserRegionAnnotatedEvent {
+  sessionId: string
+  tabId: string
+  url: string
+  bytes: Uint8Array
+}
+
+export type BrowserAnnotatedEvent = BrowserElementAnnotatedEvent | BrowserRegionAnnotatedEvent
+
 /** Maximum browser element references attached to a single composer message. */
 export const MAX_BROWSER_ANNOTATIONS = 10
+export const MAX_BROWSER_NOTE_CHARS = 2_000
+
+export function isBrowserNote(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= MAX_BROWSER_NOTE_CHARS &&
+    !value.includes('\0')
+  )
+}
 
 /** Character limits for fields extracted from external web pages. */
 export const BROWSER_ANNOTATION_LIMITS = {
@@ -970,7 +993,8 @@ export function isBrowserElementAnnotation(value: unknown): value is BrowserElem
     !isNullableString(value.role) ||
     !isNullableString(value.accessibleName) ||
     !isNullableString(value.text) ||
-    !isOptionalString(value.tabId)
+    !isOptionalString(value.tabId) ||
+    (value.note !== undefined && !isBrowserNote(value.note))
   ) {
     return false
   }

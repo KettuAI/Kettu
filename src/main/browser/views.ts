@@ -36,7 +36,7 @@ import {
   type BrowserFreezeResult,
   type BrowserDevToolsMode,
   type BrowserDialogType,
-  type BrowserElementAnnotatedEvent,
+  type BrowserAnnotatedEvent,
   type BrowserFindOptions,
   type BrowserFindResult,
   type BrowserJavaScriptDialog,
@@ -66,14 +66,9 @@ import { isAuxiliaryWindow } from '../window'
 import { notifyWindowChildBlur, notifyWindowChildFocus } from '../window-focus'
 import type { AllowedSites } from '@shared/ipc'
 import { keepTree } from './accessibility-tree'
-import {
-  ANNOTATE_BINDING,
-  ANNOTATE_WORLD,
-  buildAnnotateInstallScript,
-  buildAnnotateTeardownScript,
-  parseBindingMessage,
-  sanitizeAnnotatedPayload,
-} from './annotate'
+import { ANNOTATE_BINDING, parseBindingMessage, sanitizeAnnotatedPayload } from './annotate'
+import { CAPTURE_TIMEOUT_MS, captureAnnotationRegion, stillOf } from './annotation-capture'
+import { installAnnotationOverlay, removeAnnotationOverlay } from './annotation-overlay'
 import {
   BrowserCertExceptions,
   buildBrowserCertError,
@@ -115,9 +110,6 @@ export const DEFAULT_BOUNDS: BrowserBounds = { x: 0, y: 0, width: 1280, height: 
 /** How long a navigation an agent asked for may take. */
 export const NAVIGATION_TIMEOUT_MS = 30_000
 
-/** How long a screenshot for a message may take before it gives up. */
-export const CAPTURE_TIMEOUT_MS = 10_000
-
 /** How long the overlay stays after the turn ended, while its light and pill leave. */
 const OVERLAY_LEAVE_MS = 480
 
@@ -126,9 +118,6 @@ const OVERLAY_KEEP_MS = 60_000
 
 /** 截图结束恢复视口/缩放后，撤除静态遮罩前等待新帧提交的最长兜底时限（毫秒）。 */
 export const COVER_UNCOVER_TIMEOUT_MS = 250
-
-/** How long a still of a page may take; a page that draws no frame gets no cover. */
-const STILL_MS = 500
 
 /** 解冻恢复可见前等待合成器产出首个有效帧的最长时限（毫秒），超时后降级直接显示以避免阻塞。 */
 export const THAW_FRAME_TIMEOUT_MS = 120
@@ -266,6 +255,7 @@ interface Tab {
   devtoolsFrameSubscribers: Set<() => void>
   /** Whether element annotation mode is active on this tab. */
   annotating: boolean
+  annotatingRegion?: true
   /** Random token validating CDP binding messages from the active annotation overlay. */
   annotateToken: string | null
   /** Isolated world execution context id holding the active annotation overlay, if any. */
@@ -338,25 +328,6 @@ function normalizeDialogUrl(value: unknown, fallback: string | null): string | n
     return value.slice(0, BROWSER_DIALOG_LIMITS.url)
   }
   return fallback ? fallback.slice(0, BROWSER_DIALOG_LIMITS.url) : null
-}
-
-/** What a page's view shows now, or null when it cannot be read in time. */
-function stillOf(contents: WebContents): Promise<Electron.NativeImage | null> {
-  if (typeof contents.capturePage !== 'function') return Promise.resolve(null)
-  return new Promise((resolve) => {
-    let settled = false
-    const finish = (image: Electron.NativeImage | null): void => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      resolve(image)
-    }
-    const timer = setTimeout(() => finish(null), STILL_MS)
-    void contents
-      .capturePage()
-      .then((image) => finish(image))
-      .catch(() => finish(null))
-  })
 }
 
 interface Browser {
@@ -446,7 +417,7 @@ export interface BrowserViewsDeps {
   /** A page opened a site, and later named its icons, which links in replies show. */
   siteOpened?(pageUrl: string, favicons?: string[]): void
   /** The user picked an element in a tab while annotation mode was active. */
-  annotated?(event: BrowserElementAnnotatedEvent): void
+  annotated?(event: BrowserAnnotatedEvent): void
   /** Electron's findInPage reported match updates or cleared find on a tab. */
   findResult?(result: BrowserFindResult): void
   /** Captured console errors updated for a session's selected tab. */
@@ -500,6 +471,8 @@ export class BrowserViews {
   private readonly certExceptions = new BrowserCertExceptions()
   private readonly navReplay = new NavigationReplayTracker()
   private readonly mediaRange = new LocalMediaRangeTracker()
+  /** Region captures awaiting their screenshot, keyed by tab id, so viewport changes can cancel them. */
+  private readonly regionCaptures = new Map<string, { request: number; cancel: () => void }>()
   private nextDialogId = 1
   private nextCertErrorId = 1
 
@@ -1807,11 +1780,7 @@ export class BrowserViews {
     })
   }
 
-  /**
-   * Enables or exits element annotation mode on the selected tab. Refuses to enable when no
-   * annotatable http(s) page is loaded, the page errored/crashed, or an agent actively owns input.
-   */
-  async setAnnotate(sessionId: string, enabled: boolean): Promise<boolean> {
+  async setAnnotate(sessionId: string, enabled: boolean | 'region'): Promise<boolean> {
     const browser = this.browsers.get(sessionId)
     const tab = browser ? this.selectedTab(browser) : null
     if (!browser || !tab) return false
@@ -1820,10 +1789,11 @@ export class BrowserViews {
       return false
     }
     if (!this.canAnnotate(tab)) {
-      if (tab.annotating) await this.disableAnnotate(tab)
+      if (tab.annotateToken !== null) await this.disableAnnotate(tab)
       return false
     }
-    if (tab.annotating) return true
+    const region = enabled === 'region'
+    if (tab.annotating && Boolean(tab.annotatingRegion) === region) return true
     for (const other of this.tabsOf(browser)) {
       if (other !== tab && (other.annotating || other.annotateToken !== null)) {
         await this.disableAnnotate(other)
@@ -1832,63 +1802,34 @@ export class BrowserViews {
     const contents = this.contentsOf(tab)
     if (!contents || !contents.debugger.isAttached()) return false
     const op = ++tab.annotateOp
+    const previousToken = tab.annotateToken
+    const previousContextId = tab.annotateContextId
     const token = randomUUID()
+    tab.annotating = false
+    tab.annotateContextId = null
     tab.annotateToken = token
-    let contextId: number | null = null
+    const current = () =>
+      tab.annotateOp === op && this.contentsOf(tab) === contents && this.canAnnotate(tab)
     try {
-      await contents.debugger.sendCommand('Runtime.enable')
-      const frameTree = (await contents.debugger.sendCommand('Page.getFrameTree')) as {
-        frameTree?: { frame?: { id?: string } }
+      if (previousToken !== null) {
+        await removeAnnotationOverlay(contents, previousContextId, previousToken)
       }
-      const frameId = frameTree?.frameTree?.frame?.id
-      if (typeof frameId === 'string' && frameId.length > 0) {
-        const world = (await contents.debugger.sendCommand('Page.createIsolatedWorld', {
-          frameId,
-          worldName: ANNOTATE_WORLD,
-        })) as { executionContextId?: number }
-        if (typeof world?.executionContextId === 'number') {
-          contextId = world.executionContextId
-        }
-      }
-      await contents.debugger.sendCommand(
-        'Runtime.addBinding',
-        contextId !== null
-          ? { name: ANNOTATE_BINDING, executionContextName: ANNOTATE_WORLD }
-          : { name: ANNOTATE_BINDING },
-      )
-      await contents.debugger.sendCommand('Runtime.evaluate', {
-        expression: buildAnnotateInstallScript(token),
-        ...(contextId !== null ? { contextId } : {}),
-        returnByValue: true,
-      })
-      if (tab.annotateOp !== op || this.contentsOf(tab) !== contents || !this.canAnnotate(tab)) {
-        void contents.debugger
-          .sendCommand('Runtime.evaluate', {
-            expression: buildAnnotateTeardownScript(),
-            ...(contextId !== null ? { contextId } : {}),
-            returnByValue: true,
-          })
-          .catch(() => {})
-        if (tab.annotateOp === op) {
-          tab.annotating = false
-          tab.annotateToken = null
-          tab.annotateContextId = null
-          this.emitTab(tab)
-        }
+      const installed = current()
+        ? await installAnnotationOverlay(contents, token, region, current)
+        : null
+      if (!installed || !current()) {
+        if (installed) await removeAnnotationOverlay(contents, installed.contextId, token)
+        if (tab.annotateOp === op) await this.disableAnnotate(tab, false)
         return false
       }
       tab.annotating = true
-      tab.annotateContextId = contextId
+      tab.annotatingRegion = region ? true : undefined
+      tab.annotateContextId = installed.contextId
       this.emitTab(tab)
       return true
     } catch (error) {
       log.warn(`Could not start page annotation: ${(error as Error).message}`)
-      if (tab.annotateOp === op) {
-        tab.annotating = false
-        tab.annotateToken = null
-        tab.annotateContextId = null
-        this.emitTab(tab)
-      }
+      if (tab.annotateOp === op) await this.disableAnnotate(tab, false)
       return false
     }
   }
@@ -4105,7 +4046,7 @@ export class BrowserViews {
     })
     // A crashed or hung page shows as it was; the pane says so, with Reload.
     const fail = (kind: 'crashed' | 'unresponsive', message: string): void => {
-      void this.disableAnnotate(tab, false)
+      void this.disableAnnotate(tab, kind === 'unresponsive')
       tab.notice = { kind }
       tab.loading = false
       emit()
@@ -4729,12 +4670,7 @@ export class BrowserViews {
       this.deps.dialogOpened?.(tabId, type, accepted)
       return
     }
-    if (tab.annotating || tab.annotateToken !== null) {
-      tab.annotateOp += 1
-      tab.annotating = false
-      tab.annotateToken = null
-      tab.annotateContextId = null
-    }
+    const wasAnnotating = tab.annotating || tab.annotateToken !== null
     tab.dialog = {
       id: this.nextDialogId++,
       tabId,
@@ -4746,7 +4682,8 @@ export class BrowserViews {
           : '',
       url: normalizeDialogUrl(params.url, this.urlOf(tab)),
     }
-    this.emitTab(tab)
+    if (wasAnnotating) void this.disableAnnotate(tab)
+    else this.emitTab(tab)
     this.scheduleIdleRelease()
     // Move keyboard focus from the paused page back to the host window so the dialog bar can
     // receive Enter/Escape or prompt typing immediately without stealing OS focus from other apps.
@@ -4783,9 +4720,9 @@ export class BrowserViews {
     })
     debuggerSession.on('message', (_event, method, params) => {
       if (method === 'Runtime.bindingCalled') {
-        const record = params as { name?: unknown; payload?: unknown }
+        const record = params as { name?: unknown; payload?: unknown; executionContextId?: unknown }
         if (record.name === ANNOTATE_BINDING) {
-          this.handleAnnotateBinding(tabId, record.payload)
+          void this.handleAnnotateBinding(tabId, record.payload, record.executionContextId)
         }
         return
       }
@@ -4847,26 +4784,18 @@ export class BrowserViews {
   /** Exits annotation mode on `tab`, tearing down injected overlay DOM and listeners when live. */
   private async disableAnnotate(tab: Tab, teardown = true): Promise<void> {
     tab.annotateOp += 1
-    const wasActive = tab.annotating || tab.annotateToken !== null
+    const token = tab.annotateToken
+    const wasActive = tab.annotating || token !== null
     const contextId = tab.annotateContextId
     tab.annotating = false
+    tab.annotatingRegion = undefined
     tab.annotateToken = null
     tab.annotateContextId = null
     if (!wasActive) return
     // Emit immediately so renderer toolbar state updates synchronously while CDP teardown runs.
     this.emitTab(tab)
-    if (teardown) {
-      const contents = this.contentsOf(tab)
-      if (contents?.debugger.isAttached()) {
-        await contents.debugger
-          .sendCommand('Runtime.evaluate', {
-            expression: buildAnnotateTeardownScript(),
-            ...(contextId !== null ? { contextId } : {}),
-            returnByValue: true,
-          })
-          .catch(() => {})
-      }
-    }
+    const contents = teardown && token !== null ? this.contentsOf(tab) : null
+    if (contents && token !== null) await removeAnnotationOverlay(contents, contextId, token)
   }
 
   /** Exits annotation mode on every tab of `browser`. */
@@ -4878,26 +4807,84 @@ export class BrowserViews {
     }
   }
 
-  /** Processes a validated pick or exit message sent from the tab's isolated annotation world. */
-  private handleAnnotateBinding(tabId: string, payload: unknown): void {
+  private async handleAnnotateBinding(
+    tabId: string,
+    payload: unknown,
+    contextId: unknown,
+  ): Promise<void> {
     const tab = this.tabs.get(tabId)
     if (!tab || !tab.annotating) return
-    const message = parseBindingMessage(payload, tab.annotateToken)
+    const context = tab.annotateContextId
+    if (context !== null && contextId !== context) return
+    const token = tab.annotateToken
+    if (token === null) return
+    const message = parseBindingMessage(payload, token)
     if (!message) return
-    if (message.type === 'exit') {
-      void this.disableAnnotate(tab)
+    if (message.type === 'exit') return this.disableAnnotate(tab)
+    if (message.type === 'cancel-region') {
+      const active = this.regionCaptures.get(tabId)
+      if (active?.request === message.request) active.cancel()
       return
     }
-    const annotation = sanitizeAnnotatedPayload(
-      message.element,
-      this.urlOf(tab),
-      tab.lastTitle,
-      tab.id,
-    )
+    const sessionId = tab.sessionId
+    const focusHost = () => {
+      const window = tab.hostWindow ?? this.deps.window(tab.sessionId)
+      if (this.isHostWindowFocused(window)) liveContents(window)?.focus()
+    }
+    if (message.type === 'region') {
+      const contents = this.contentsOf(tab)
+      if (!tab.annotatingRegion || !contents || !tab.view || context === null) return
+      const url = contents.getURL()
+      const op = tab.annotateOp
+      let cancelled = false
+      this.regionCaptures.get(tabId)?.cancel()
+      const capture = {
+        request: message.request,
+        cancel: () => {
+          cancelled = true
+        },
+      }
+      this.regionCaptures.set(tabId, capture)
+      try {
+        const isSameOverlay = () =>
+          tab.annotateOp === op &&
+          tab.annotateContextId === context &&
+          this.contentsOf(tab) === contents &&
+          contents.debugger.isAttached()
+        const isCurrent = () =>
+          !cancelled &&
+          isSameOverlay() &&
+          tab.sessionId === sessionId &&
+          contents.getURL() === url &&
+          this.isShown(tab) &&
+          this.canAnnotate(tab)
+        const bytes = await captureAnnotationRegion({
+          contents,
+          view: tab.view,
+          rect: message.rect,
+          pageScale: message.pageScale,
+          contextId: context,
+          token,
+          request: message.request,
+          drawnScale: () => this.drawnScale(tab),
+          isSameOverlay,
+          isCurrent,
+        })
+        if (bytes && isCurrent()) {
+          focusHost()
+          this.deps.annotated?.({ sessionId, tabId, url, bytes })
+        }
+      } finally {
+        if (this.regionCaptures.get(tabId) === capture) this.regionCaptures.delete(tabId)
+      }
+      return
+    }
+    if (tab.annotatingRegion) return
+    const { element } = message
+    const annotation = sanitizeAnnotatedPayload(element, this.urlOf(tab), tab.lastTitle, tabId)
     if (!annotation) return
-    // Return keyboard focus to the host window so the session composer can immediately accept notes.
-    liveContents(this.deps.window(tab.sessionId))?.focus()
-    this.deps.annotated?.({ sessionId: tab.sessionId, tabId: tab.id, annotation })
+    focusHost()
+    this.deps.annotated?.({ sessionId, tabId, annotation })
   }
 
   /**
@@ -5186,6 +5173,7 @@ export class BrowserViews {
       originRequest: this.origins.requestOf(browser.sessionId),
       dialog: selected?.dialog ?? null,
       annotating: selected?.annotating ?? false,
+      ...(selected?.annotating && selected.annotatingRegion ? { annotatingRegion: true } : {}),
       devtoolsMode: selected?.devtoolsMode ?? 'closed',
       consoleErrorCount: selected?.consoleErrors.length ?? 0,
     })

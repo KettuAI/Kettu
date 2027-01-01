@@ -98,6 +98,7 @@ import { turnEndTagText } from './turn-end'
 import { TurnEndTag } from './turn-end-tag'
 import { ThoughtSummaryView } from './thought-translation'
 import { RefChip, SentAttachments, UserContentView } from './user-content'
+import { restoreBrowserRegionNotes } from '@shared/attachments'
 
 export interface EntryProps {
   sessionId: string
@@ -140,14 +141,11 @@ export const UserEntry = memo(function UserEntry({
     return !!replica && replica.older === null && replica.state?.order[0] === entryId
   })
   const userRootRef = useRef<HTMLDivElement>(null)
-  const attachments = entry
-    ? entry.content.flatMap((c) =>
-        c.type === 'ref' && c.ref.kind === 'attachment' ? [c.ref.attachment] : [],
-      )
-    : []
-  const rest = entry
-    ? entry.content.filter((c) => c.type !== 'ref' || c.ref.kind !== 'attachment')
-    : []
+  const content = restoreBrowserRegionNotes(entry?.content ?? [])
+  const attachments = content.flatMap((c) =>
+    c.type === 'ref' && c.ref.kind === 'attachment' ? [c.ref.attachment] : [],
+  )
+  const rest = content.filter((c) => c.type !== 'ref' || c.ref.kind !== 'attachment')
   const userSurface: 'primary' | 'attachments' | 'none' =
     rest.length > 0 ? 'primary' : attachments.length > 0 ? 'attachments' : 'none'
   useLayoutEffect(() => {
@@ -261,7 +259,7 @@ export const UserEntry = memo(function UserEntry({
     <UserActions
       sessionId={sessionId}
       entryId={entryId}
-      content={entry.content}
+      content={content}
       at={entry.at}
       device={entry.device}
       steered={entry.steered}

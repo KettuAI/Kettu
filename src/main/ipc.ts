@@ -2378,8 +2378,8 @@ export function registerIpcHandlers({
     }
   })
   handle('browser:set-annotate', 2, async (_, id, enabled) => {
-    if (typeof enabled !== 'boolean') {
-      throw new Error('"browser:set-annotate" takes whether annotation mode is enabled')
+    if (typeof enabled !== 'boolean' && enabled !== 'region') {
+      throw new Error('"browser:set-annotate" takes a boolean or "region"')
     }
     const page = sessionId(id)
     if (enabled && !browserViews.paneControl(page)) return false

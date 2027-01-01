@@ -15,7 +15,7 @@ import type { FileDiff, ProjectWorktreeSettings } from '@shared/git'
 import type { RoutineView } from '@shared/routines'
 import { resolveRoutineBot } from '@shared/routine-bot'
 import { rawSessionId, sessionKey } from '@shared/session-keys'
-import { ATTACHMENT_LIMIT } from '@shared/attachments'
+import { ATTACHMENT_LIMIT, attachmentPromptParts, browserRegionNoteText } from '@shared/attachments'
 import type {
   AgentId,
   Attachment,
@@ -18142,7 +18142,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       blob: null,
     })
 
-    it('restores artifact chips (including sheet), browser annotations, attachments, and clean user text without dumping internal prompt blocks', async () => {
+    it.each([true, false])('restores a mixed annotation message (native: %s)', async (native) => {
       const actionsMod = await import('@renderer/app/actions')
       const eventsMod = await import('@renderer/app/events')
       const draftsMod = await import('@renderer/features/session/composer/drafts')
@@ -18161,11 +18161,17 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         title: 'Q4 Budget',
         kind: 'sheet',
       }
-      const annotation = makeAnnotation('ba-1', 'button#save-btn', 'Save changes')
-      const fileAtt = makeQueueAttachment('att-q-1', 'shot.png')
+      const annotation = {
+        ...makeAnnotation('ba-1', 'button#save-btn', 'Save changes'),
+        note: '按钮文字\n看第二行',
+      }
+      const other = makeAnnotation('ba-2', 'button#cancel-btn', 'Cancel')
+      const fileAtt = { ...makeQueueAttachment('att-q-1', 'shot.png'), browserNote: '左图' }
+      const secondAtt = { ...makeQueueAttachment('att-q-2', 'shot.png'), browserNote: '右图' }
 
       const withBrowser = browserMod.formatBrowserAnnotationsPrompt('Check button spacing', [
         annotation,
+        other,
       ])
       const wireText = artifactsMod.formatAttachedArtifactsPrompt(withBrowser, [
         docArtifact,
@@ -18186,7 +18192,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             id: 'q-1',
             content: [
               { type: 'text', text: wireText },
-              { type: 'ref', ref: { kind: 'attachment', attachment: fileAtt } },
+              ...attachmentPromptParts(fileAtt, native),
+              ...attachmentPromptParts(secondAtt, native),
             ],
           },
           null,
@@ -18215,7 +18222,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(draftsMod.readDraftArtifacts(sessionId)).toEqual([docArtifact, sheetArtifact])
 
         const restoredAnnotations = browserMod.draftBrowserAnnotations(sessionId)
-        expect(restoredAnnotations).toHaveLength(1)
+        expect(restoredAnnotations).toHaveLength(2)
         expect(restoredAnnotations[0]).toMatchObject({
           url: annotation.url,
           pageTitle: annotation.pageTitle,
@@ -18228,13 +18235,26 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           attributes: annotation.attributes,
           rect: annotation.rect,
           viewport: annotation.viewport,
+          note: annotation.note,
         })
-        expect(draftsMod.readDraftBrowserAnnotations(sessionId)).toHaveLength(1)
+        expect(restoredAnnotations[1]?.note).toBeUndefined()
+        browserMod.addDraftBrowserAnnotation(
+          sessionId,
+          makeAnnotation('ba-new', annotation.selector, 'New'),
+        )
+        expect(draftsMod.readDraftBrowserAnnotations(sessionId).map((item) => item.note)).toEqual([
+          annotation.note,
+          undefined,
+        ])
 
         expect(attachmentsStore.draftAttachments(sessionId)).toEqual([
           expect.objectContaining({
             status: 'ready',
-            attachment: expect.objectContaining({ id: fileAtt.id }),
+            attachment: expect.objectContaining({ id: fileAtt.id, browserNote: '左图' }),
+          }),
+          expect.objectContaining({
+            status: 'ready',
+            attachment: expect.objectContaining({ id: secondAtt.id, browserNote: '右图' }),
           }),
         ])
         expect(events).toEqual([{ kind: 'draft-written', draft: sessionId, focus: true }])
@@ -19017,6 +19037,149 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(app.snapshot()).toEqual(EMPTY)
     })
 
+    it('keeps an edited screenshot note and clears an untouched one', async () => {
+      const actions = await import('@renderer/app/actions')
+      const attachmentsMod = await import('@renderer/features/session/composer/attachments')
+      const drafts = await import('@renderer/features/session/composer/drafts')
+      const tiles = await import('@renderer/stores/attachments')
+      hostMock.mockResolvedValue(undefined)
+      const image: Attachment = {
+        id: 'img-note-1',
+        type: 'image',
+        name: 'region.png',
+        uri: null,
+        mimeType: 'image/png',
+        size: 128,
+        sent: null,
+        thumb: null,
+        blob: null,
+        browserNote: 'Original note',
+      }
+      const prepare = (sessionId: string) => {
+        drafts.writeDraft(sessionId, 'Look')
+        attachmentsMod.restoreAttachments(sessionId, [
+          { type: 'ref', ref: { kind: 'attachment', attachment: image } },
+        ])
+        return tiles.draftAttachments(sessionId)[0]!.key
+      }
+      const edited = 'retry-note-edited'
+      const editedKey = prepare(edited)
+      attachmentsMod.setDraftRegionNote(edited, editedKey, 'Edited note')
+      actions.clearReturnedDraft(edited, 'Look', [image.id], undefined, [
+        { id: image.id, note: 'Original note' },
+      ])
+      expect(drafts.readDraft(edited)).toBe('Look')
+      expect(tiles.draftAttachments(edited)).toHaveLength(1)
+
+      const untouched = 'retry-note-untouched'
+      prepare(untouched)
+      actions.clearReturnedDraft(untouched, 'Look', [image.id], undefined, [
+        { id: image.id, note: 'Original note' },
+      ])
+      expect(drafts.readDraft(untouched)).toBe('')
+      expect(tiles.draftAttachments(untouched)).toEqual([])
+
+      const localEdited = 'retry-local-note-edited'
+      const localKey = prepare(localEdited)
+      attachmentsMod.setDraftRegionNote(localEdited, localKey, 'Edited note')
+      const retryContent: UserContent[] = [
+        { type: 'text', text: 'Look' },
+        { type: 'ref', ref: { kind: 'attachment', attachment: image } },
+      ]
+      actions.clearReturnedDraft(localEdited, 'Look', [image.id], retryContent)
+      expect(drafts.readDraft(localEdited)).toBe('Look')
+    })
+
+    it('normalizes legacy caption text for an untouched returned draft', async () => {
+      const actions = await import('@renderer/app/actions')
+      const attachmentsMod = await import('@renderer/features/session/composer/attachments')
+      const drafts = await import('@renderer/features/session/composer/drafts')
+      const tiles = await import('@renderer/stores/attachments')
+      hostMock.mockResolvedValue(undefined)
+      const image: Attachment = {
+        id: 'img-legacy-1',
+        type: 'image',
+        name: 'region.png',
+        uri: null,
+        mimeType: 'image/png',
+        size: 128,
+        sent: null,
+        thumb: null,
+        blob: null,
+        browserNote: 'Original note ',
+      }
+      const sessionId = 'retry-legacy-caption'
+      drafts.writeDraft(sessionId, 'Look')
+      attachmentsMod.restoreAttachments(sessionId, [
+        { type: 'ref', ref: { kind: 'attachment', attachment: image } },
+      ])
+      actions.clearReturnedDraft(
+        sessionId,
+        `Look\n\n${browserRegionNoteText(image.id, 'Original note ')}`,
+        [image.id],
+      )
+      expect(drafts.readDraft(sessionId)).toBe('')
+      expect(tiles.draftAttachments(sessionId)).toEqual([])
+
+      const editedSession = 'retry-legacy-caption-edited'
+      drafts.writeDraft(editedSession, 'Look')
+      attachmentsMod.restoreAttachments(editedSession, [
+        { type: 'ref', ref: { kind: 'attachment', attachment: image } },
+      ])
+      attachmentsMod.setDraftRegionNote(
+        editedSession,
+        tiles.draftAttachments(editedSession)[0]!.key,
+        'Edited note',
+      )
+      actions.clearReturnedDraft(
+        editedSession,
+        `Look\n\n${browserRegionNoteText(image.id, 'Original note ')}`,
+        [image.id],
+      )
+      expect(drafts.readDraft(editedSession)).toBe('Look')
+      expect(tiles.draftAttachments(editedSession)).toHaveLength(1)
+    })
+
+    it('keeps a new-session draft whose screenshot note differs from the submitted prompt', async () => {
+      const actions = await import('@renderer/app/actions')
+      const attachmentsMod = await import('@renderer/features/session/composer/attachments')
+      const drafts = await import('@renderer/features/session/composer/drafts')
+      const tiles = await import('@renderer/stores/attachments')
+      hostMock.mockImplementation((method: string) =>
+        method === 'sessions.create'
+          ? Promise.reject(new Error('start failed'))
+          : Promise.resolve(undefined),
+      )
+      const image: Attachment = {
+        id: 'img-new-session-note',
+        type: 'image',
+        name: 'region.png',
+        uri: null,
+        mimeType: 'image/png',
+        size: 128,
+        sent: null,
+        thumb: null,
+        blob: null,
+        browserNote: 'Original note',
+      }
+      const projectPath = '/code/new-session-note'
+      const draft = drafts.newSessionDraftId({ projectPath })
+      drafts.writeDraft(draft, 'Look')
+      attachmentsMod.restoreAttachments(draft, [
+        { type: 'ref', ref: { kind: 'attachment', attachment: image } },
+      ])
+      attachmentsMod.setDraftRegionNote(draft, tiles.draftAttachments(draft)[0]!.key, 'Edited note')
+
+      await actions.createSession('claude-code', projectPath, null, [
+        { type: 'text', text: 'Look' },
+        { type: 'ref', ref: { kind: 'attachment', attachment: image } },
+      ])
+      expect(drafts.readDraft(draft)).toBe('Look')
+      expect(tiles.draftAttachments(draft)).toEqual([
+        expect.objectContaining({ browserNote: 'Edited note' }),
+      ])
+    })
+
     it.each<[string, (app: SetUp) => void]>([
       ['the text is edited', (a) => a.drafts.writeDraft(a.sessionId, 'Please review these')],
       ['one attachment is removed', (a) => a.keep('front.txt')],
@@ -19334,6 +19497,54 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           freshQuotes.draftQuotes(sessionId),
         ),
       ).toBe('> ORIGINAL PASSAGE')
+    })
+
+    it('restores a region screenshot note and capture flag when putting back after editing it', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const attachmentsMod = await import('@renderer/features/session/composer/attachments')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const tiles = await import('@renderer/stores/attachments')
+
+      let stashedDraft: UserContent[] = []
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'sessions.rewind') {
+          stashedDraft = (params?.draft as UserContent[]) ?? []
+          return Promise.resolve({ content: [{ type: 'text', text: 'Previous user message' }] })
+        }
+        if (method === 'sessions.putBack') return Promise.resolve({ draft: stashedDraft })
+        if (method === 'attachments.held') return Promise.resolve([])
+        return Promise.resolve(undefined)
+      })
+
+      const sessionId = 'sess-browser-region-putback'
+      const image: Attachment = {
+        ...makeAttachment('img-region-putback', 'region.png'),
+        browserNote: 'Original note',
+        browserCapture: true,
+      }
+      draftsMod.writeDraft(sessionId, 'Check this region')
+      attachmentsMod.restoreAttachments(sessionId, [
+        { type: 'ref', ref: { kind: 'attachment', attachment: image } },
+      ])
+      draftsMod.flushDraft(sessionId)
+
+      await actionsMod.editFromMessage(sessionId, 'u-1')
+      const key = tiles.draftAttachments(sessionId)[0]!.key
+      attachmentsMod.setDraftRegionNote(sessionId, key, 'Changed while editing')
+      expect(tiles.draftAttachments(sessionId)[0]!.browserNote).toBe('Changed while editing')
+
+      await actionsMod.putBackRewound(sessionId)
+      expect(tiles.draftAttachments(sessionId)).toEqual([
+        expect.objectContaining({
+          browserNote: 'Original note',
+          browserCapture: true,
+          attachment: expect.objectContaining({
+            id: image.id,
+            browserNote: 'Original note',
+            browserCapture: true,
+          }),
+        }),
+      ])
     })
 
     it('never takes an unknown granted host for this computer when a remote Bot references a local session', async () => {

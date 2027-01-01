@@ -2887,6 +2887,28 @@ describe('attachments', () => {
     rejects(() => promptContent([...refs, ref('a20')]))
   })
 
+  it('keeps a browser screenshot note with its attachment id, not its supplied metadata', () => {
+    expect(
+      promptContent([
+        ref('a1', { browserNote: '左侧图表', browserCapture: true, name: 'same.png' }),
+        ref('a2', { browserNote: '右侧图表', name: 'same.png' }),
+      ]),
+    ).toMatchObject([
+      {
+        ref: {
+          attachment: { id: 'a1', browserNote: '左侧图表', browserCapture: true, name: '' },
+        },
+      },
+      { ref: { attachment: { id: 'a2', browserNote: '右侧图表', name: '' } } },
+    ])
+    for (const browserNote of ['', 42, 'a\0b', 'x'.repeat(2001)]) {
+      rejects(() => promptContent([ref('a1', { browserNote })]))
+    }
+    for (const browserCapture of [false, 1, 'true']) {
+      rejects(() => promptContent([ref('a1', { browserCapture })]))
+    }
+  })
+
   it('checks what attachments.add is handed', () => {
     const bytes = new Uint8Array([1, 2, 3]).buffer
     const source = { bytes, mimeType: 'image/png', name: 'Image 1' }

@@ -11,7 +11,7 @@ import {
   MAX_BROWSER_ANNOTATIONS,
   reconcileDraftBrowserSessions,
   type BrowserConsoleError,
-  type BrowserElementAnnotatedEvent,
+  type BrowserAnnotatedEvent,
   type BrowserState,
   type ExternalActiveSession,
   type ExternalBrowserNotice,
@@ -19,10 +19,12 @@ import {
 } from '@shared/browser'
 import { emitAppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
+import { attachBrowserRegion } from '@renderer/features/session/composer/attachments'
 import { addDraftBrowserAnnotation } from '@renderer/features/session/composer/browser-annotations'
 import { newSessionDraftId } from '@renderer/features/session/composer/drafts'
 import { allPanes, focusedPane } from '@renderer/features/split/layout'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { sessionHost } from '@renderer/lib/host'
 import { ensureSessionStorageMigrated } from '@renderer/lib/session-storage-migration'
 import { i18n } from '@renderer/lib/i18n'
 import { readJson, writeRaw } from '@renderer/lib/storage'
@@ -151,6 +153,7 @@ export const useBrowserStore = create<BrowserStore>()((set) => ({
     })
   },
   forget(sessionId) {
+    dismissBrowserNote(sessionId)
     set((s) => {
       const bySession = { ...s.bySession }
       const externalBySession = { ...s.externalBySession }
@@ -350,6 +353,8 @@ export async function transferDraftBrowserToSession(
  */
 export function commitDraftBrowserTransfer(fromPanel: string, toSessionId: string): void {
   if (!isDraftBrowserSession(fromPanel) || fromPanel === toSessionId) return
+  // The first send owns the old draft's annotations; do not reopen its note editor.
+  dismissBrowserNote(fromPanel)
   useBrowserStore.setState((s) => {
     const bySession = { ...s.bySession }
     const externalBySession = { ...s.externalBySession }
@@ -517,7 +522,10 @@ export function markTakenOverBrowserTabClosing(sessionId: string): void {
 /** Resolves the composer draft key and pane id backing a draft New session browser panel. */
 function resolveDraftComposerForBrowser(
   panel: string,
-): { status: 'ready'; draft: string; paneId: string } | { status: 'starting' } | null {
+):
+  | { status: 'ready'; draft: string; paneId: string; hostId: string | null }
+  | { status: 'starting' }
+  | null {
   const view = useViewStore.getState()
   if (!sessionsShown(view.main)) return null
   const projectsState = useProjectsStore.getState()
@@ -542,6 +550,7 @@ function resolveDraftComposerForBrowser(
   return {
     status: 'ready',
     paneId: pane.id,
+    hostId,
     draft: newSessionDraftId({
       projectPath: startPath,
       noProject: pane.view.noProject || !!parent?.scratch,
@@ -552,12 +561,61 @@ function resolveDraftComposerForBrowser(
   }
 }
 
-/**
- * Handles a picked page element from the built-in browser: attaches it to the active session's
- * composer draft and focuses the composer, or shows a clear non-crashing notice when the target
- * session cannot accept composer references.
- */
-export function handleBrowserAnnotatedEvent(event: BrowserElementAnnotatedEvent): boolean {
+export interface BrowserNoteTarget {
+  draft: string
+  tabId: string
+  id: string
+  kind: 'element' | 'region'
+}
+
+export const useBrowserNoteTarget = create<{ bySession: Record<string, BrowserNoteTarget> }>()(
+  () => ({ bySession: {} }),
+)
+
+export function dismissBrowserNote(sessionId: string): void {
+  useBrowserNoteTarget.setState(({ bySession }) => {
+    if (!(sessionId in bySession)) return { bySession }
+    const next = { ...bySession }
+    delete next[sessionId]
+    return { bySession: next }
+  })
+}
+
+function addBrowserPick(
+  event: BrowserAnnotatedEvent,
+  draft: string,
+  hostId: string | null,
+): boolean {
+  let target: BrowserNoteTarget
+  if ('annotation' in event) {
+    const result = addDraftBrowserAnnotation(draft, event.annotation)
+    if (!result.id) {
+      toast(
+        i18n.t('composer:browserAnnotations.limit', { count: MAX_BROWSER_ANNOTATIONS }),
+        undefined,
+        {
+          tone: 'warning',
+        },
+      )
+      return false
+    }
+    target = { draft, tabId: event.tabId, id: result.id, kind: 'element' }
+  } else {
+    const item = attachBrowserRegion(draft, event.url, event.bytes, hostId)
+    if (!item) {
+      toast(i18n.t('composer:attachments.limit'), undefined, { tone: 'warning' })
+      return false
+    }
+    target = { draft, tabId: event.tabId, id: item.key, kind: 'region' }
+  }
+  useBrowserNoteTarget.setState(({ bySession }) => ({
+    bySession: { ...bySession, [event.sessionId]: target },
+  }))
+  return true
+}
+
+/** Routes each picker result to the composer that owns the browser. */
+export function handleBrowserAnnotatedEvent(event: BrowserAnnotatedEvent): boolean {
   if (isDraftBrowserSession(event.sessionId)) {
     const target = resolveDraftComposerForBrowser(event.sessionId)
     if (!target) {
@@ -568,19 +626,7 @@ export function handleBrowserAnnotatedEvent(event: BrowserElementAnnotatedEvent)
       toast(i18n.t('composer:browserAnnotations.sessionStarting'), undefined, { tone: 'info' })
       return false
     }
-    const result = addDraftBrowserAnnotation(target.draft, event.annotation)
-    if (result.limitReached) {
-      toast(
-        i18n.t('composer:browserAnnotations.limit', { count: MAX_BROWSER_ANNOTATIONS }),
-        undefined,
-        {
-          tone: 'warning',
-        },
-      )
-      return false
-    }
-    emitAppEvent({ kind: 'focus-composer', paneId: target.paneId })
-    return true
+    return addBrowserPick(event, target.draft, target.hostId)
   }
   const session = useSessionsStore.getState().byId[event.sessionId]
   const threadSession = useThreadsStore.getState().replicas[event.sessionId]?.state?.session
@@ -598,19 +644,17 @@ export function handleBrowserAnnotatedEvent(event: BrowserElementAnnotatedEvent)
     toast(i18n.t('composer:browserAnnotations.sessionStarting'), undefined, { tone: 'info' })
     return false
   }
-  const result = addDraftBrowserAnnotation(event.sessionId, event.annotation)
-  if (result.limitReached) {
-    toast(
-      i18n.t('composer:browserAnnotations.limit', { count: MAX_BROWSER_ANNOTATIONS }),
-      undefined,
-      {
-        tone: 'warning',
-      },
-    )
-    return false
+  return addBrowserPick(event, event.sessionId, sessionHost(event.sessionId))
+}
+
+/** Returns to the original composer when the user finishes annotating. */
+export function focusBrowserComposer(sessionId: string): void {
+  if (isDraftBrowserSession(sessionId)) {
+    const target = resolveDraftComposerForBrowser(sessionId)
+    if (target?.status === 'ready') emitAppEvent({ kind: 'focus-composer', paneId: target.paneId })
+  } else {
+    emitAppEvent({ kind: 'focus-composer', sessionId })
   }
-  emitAppEvent({ kind: 'focus-composer', sessionId: event.sessionId })
-  return true
 }
 
 export { shouldAutoCloseBotBrowserOnState, shouldAutoOpenBotBrowserOnState }
@@ -623,6 +667,10 @@ export { shouldAutoCloseBotBrowserOnState, shouldAutoOpenBotBrowserOnState }
  */
 export function initBrowser(): void {
   window.kettu.browser.onState((state) => {
+    const target = useBrowserNoteTarget.getState().bySession[state.sessionId]
+    if (target && (!state.annotating || state.selected !== target.tabId)) {
+      dismissBrowserNote(state.sessionId)
+    }
     if (isDraftBrowserSession(state.sessionId)) {
       if (!isActiveDraftBrowserPanel(state.sessionId)) {
         useBrowserStore.getState().forget(state.sessionId)

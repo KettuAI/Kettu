@@ -59,6 +59,7 @@ export function BrowserAnnotationChips({ draft, onLeave }: { draft: string; onLe
                   className="size-3.25 shrink-0 text-control-on"
                 />
                 <span className="min-w-0 truncate">{label}</span>
+                {item.note && <span className="min-w-0 truncate text-primary">{item.note}</span>}
                 <span className="shrink-0 text-caption text-tertiary">{host}</span>
               </HoverCardTrigger>
               <HoverCardContent side="top" align="start" sideOffset={6} className="w-80 p-3">
@@ -126,6 +127,7 @@ export function SentBrowserAnnotationChips({
                 className="size-3 shrink-0 text-control-on"
               />
               <span className="min-w-0 truncate">{label}</span>
+              {item.note && <span className="min-w-0 truncate text-primary">{item.note}</span>}
               <span className="shrink-0 text-caption text-tertiary">{host}</span>
             </HoverCardTrigger>
             <HoverCardContent side="top" align="start" sideOffset={6} className="w-80 p-3">
@@ -154,6 +156,7 @@ function BrowserAnnotationPreview({ annotation }: { annotation: BrowserElementAn
 
   return (
     <div className="flex flex-col gap-2 text-small">
+      {annotation.note && <p className="wrap-anywhere whitespace-pre-wrap">{annotation.note}</p>}
       <div className="flex min-w-0 items-start gap-1.5">
         <HugeiconsIcon
           aria-hidden

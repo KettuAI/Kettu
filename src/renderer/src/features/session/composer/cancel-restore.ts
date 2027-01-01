@@ -277,9 +277,21 @@ function mergeEntryMetadata(
     const committed = byId.get(item.attachment.id)
     if (!committed) return item
     const itemHostId = item.hostId ?? hostId
+    const attachment = {
+      ...committed,
+      ...(committed.browserNote === undefined && item.attachment.browserNote !== undefined
+        ? { browserNote: item.attachment.browserNote }
+        : {}),
+      ...(committed.browserCapture !== true &&
+      (item.attachment.browserCapture === true ||
+        committed.browserNote !== undefined ||
+        item.attachment.browserNote !== undefined)
+        ? { browserCapture: true as const }
+        : {}),
+    }
     return {
       ...item,
-      attachment: committed,
+      attachment,
       ...(itemHostId !== null ? { hostId: itemHostId } : {}),
     }
   })
