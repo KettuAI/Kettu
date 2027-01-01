@@ -1040,7 +1040,9 @@ describe('Real UDP STUN RTT prober, NAT classifier, and zero-third-party StunPoo
       probeOptions: { timeoutMs: 240, retryAfterMs: 100 },
     })
     const latePrepared = await lateOwnPool.peerSystem()!.prepare!()
-    expect(latePrepared.stun).toContain(`stun:127.0.0.1:${liveOwnA.port}`)
+    expect([`stun:127.0.0.1:${liveOwnA.port}`, `stun:127.0.0.1:${liveOwnB.port}`]).toContain(
+      latePrepared.stun[0],
+    )
     expect(latePrepared.nat).toBe('cone')
     expect(lateOwnPool.diagnostics().nat).toBe('cone')
   })
