@@ -2101,5 +2101,54 @@ describe('Inbox review fixes (items 2–13)', () => {
     await settle()
     expect(markReadSpy).toHaveBeenCalledWith('bot-bg-report-1', false)
     expect(useViewStore.getState().inboxBotId).toBe(bot.id)
+
+    // Pre-mount report from a remote host whose Bot/session and Inbox list finish loading after mount
+    // seeds both the report revision and its corresponding sender session/Bot IDs.
+    markReadSpy.mockClear()
+    const remoteBotId = botKey(REMOTE_HOST, 'ops-bot')
+    const remoteMainId = `${REMOTE_HOST}:ops-main`
+    const preMountRemote = makeItem({
+      id: 'remote-pre-1',
+      sessionId: remoteMainId,
+      botId: 'ops-bot',
+      sender: { kind: 'bot', id: 'ops-bot' },
+      kind: 'report',
+      renderKind: 'report',
+      title: 'Pre-existing remote report',
+      unread: true,
+      createdAt: 1_000,
+      updatedAt: 1_000,
+    })
+    act(() => {
+      useBotsStore.setState((s) => ({
+        byId: {
+          ...s.byId,
+          [remoteBotId]: { ...bot, id: remoteBotId, mainSessionId: remoteMainId, unread: true },
+        },
+      }))
+      useSessionsStore.setState((s) => ({
+        byId: {
+          ...s.byId,
+          [remoteMainId]: {
+            ...s.byId[mainId]!,
+            id: remoteMainId,
+            bot: { botId: 'ops-bot', botName: 'Ops Bot', role: 'main' },
+            attention: 'unread',
+          },
+        },
+      }))
+      useAgentInboxStore.setState((s) => ({
+        ...s,
+        byId: { ...s.byId, [preMountRemote.id]: preMountRemote },
+        hosts: { ...s.hosts, [preMountRemote.id]: REMOTE_HOST },
+        loadedHosts: { ...s.loadedHosts, [REMOTE_HOST]: true },
+      }))
+      useInboxUiStore
+        .getState()
+        .selectSender(inboxSenderHostKey(REMOTE_HOST, { kind: 'bot', id: 'ops-bot' }))
+    })
+    await settle()
+    expect(markReadSpy).toHaveBeenCalledWith('remote-pre-1', false)
+    expect(useViewStore.getState().inboxBotId).toBe(remoteBotId)
   })
 })
