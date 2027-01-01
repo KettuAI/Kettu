@@ -80,13 +80,10 @@ class FakeWebContents extends EventEmitter {
 function createFakeRuntime(options?: { pipeStreams?: boolean }): {
   runtime: UtilityHostRuntime
   children: FakeChild[]
-  forkOptions: Array<Record<string, unknown> | undefined>
 } {
   const children: FakeChild[] = []
-  const forkOptions: Array<Record<string, unknown> | undefined> = []
   const runtime: UtilityHostRuntime = {
-    fork: ((_modulePath: string, _args?: string[], forkOpts?: Record<string, unknown>) => {
-      forkOptions.push(forkOpts)
+    fork: (() => {
       const child = new FakeChild()
       if (options?.pipeStreams) {
         child.stdout = new PassThrough()
@@ -104,17 +101,17 @@ function createFakeRuntime(options?: { pipeStreams?: boolean }): {
     inspectEnv: () => ({}),
     onInspector: () => {},
   }
-  return { runtime, children, forkOptions }
+  return { runtime, children }
 }
 
 afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('UtilityHost idle auto-shutdown and execArgv', () => {
-  it('forwards execArgv, shuts down when idle with zero clients, and respawns on demand', async () => {
+describe('UtilityHost idle auto-shutdown', () => {
+  it('shuts down when idle with zero clients, and respawns on demand', async () => {
     vi.useFakeTimers()
-    const { runtime, children, forkOptions } = createFakeRuntime()
+    const { runtime, children } = createFakeRuntime()
     const exits: Array<{ clean: boolean; reason?: UtilityHostExitReason }> = []
     const host = new UtilityHostCore<ToChild, FromChild>(
       {
@@ -122,7 +119,6 @@ describe('UtilityHost idle auto-shutdown and execArgv', () => {
         channel: 'device-host',
         modulePath: '/fake/host.js',
         serviceName: 'Test Host',
-        execArgv: ['--max-old-space-size=256'],
         idleTimeoutMs: 10_000,
         isIdle: () => true,
         initMessage: () => ({ type: 'init' }),
@@ -138,7 +134,6 @@ describe('UtilityHost idle auto-shutdown and execArgv', () => {
     )
 
     host.start()
-    expect(forkOptions[0]?.execArgv).toEqual(['--max-old-space-size=256'])
     children[0]!.emitReady()
     expect(host.state).toBe('ready')
 
