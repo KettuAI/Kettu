@@ -683,9 +683,19 @@ it.each([true, false])(
     // The order is saved by now, and the agent has not answered yet.
     await new Promise((resolve) => setTimeout(resolve, 100))
     h.hooks.beforeMode = undefined
-    if (!saves) vi.spyOn(file, 'flushWritten').mockResolvedValueOnce(false)
+    const write = file.flushWritten.bind(file)
+    let failed = 0
+    // Only what says that the session was put back cannot be saved.
+    const writing = vi.spyOn(file, 'flushWritten').mockImplementation(async () => {
+      const { botWorkRaise, botWorkPermission } = h.liveOf(work.id).record
+      if (saves || botWorkRaise || botWorkPermission?.level !== 'read') return write()
+      failed += 1
+      return false
+    })
     narrow!()
     expect((await asked).isError).toBe(true)
+    writing.mockRestore()
+    expect(failed > 0).toBe(!saves)
     expect(await work.level()).toBe('read')
     expect(await h.sessions.toolMode(work.id)).toMatchObject({ id: 'default' })
     expect(h.liveOf(work.id).record).toMatchObject({ botWorkPermission: { level: 'read' } })
