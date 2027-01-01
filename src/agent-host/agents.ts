@@ -9389,6 +9389,7 @@ export class AgentManager {
               'login',
               '--device-auth',
             ],
+            env: { ...display.env, ...folderEnv },
           },
           platform,
           terminalShell,

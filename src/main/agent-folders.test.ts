@@ -331,4 +331,21 @@ describe('AgentFolders.remove', () => {
       '"permanent" must be a boolean',
     )
   })
+
+  it('adds an isolated Grok agent folder and rejects picking the default ~/.grok folder', async () => {
+    const store = await SettingsStore.load(dataDir)
+    const trash = vi.fn<(folder: string) => Promise<void>>()
+    const folders = new AgentFolders(store, agentsRoot, trash, () => {}, homeDir)
+
+    const id = await folders.add('grok', 'Work', null)
+    expect(id).toBe('grok~work')
+    const added = store.get().addedAgents.find((agent) => agent.id === id)
+    expect(added?.configDir).toBe(join(agentsRoot, 'grok~work'))
+    expect((await lstat(added!.configDir)).isDirectory()).toBe(true)
+
+    const defaultGrokDir = join(homeDir, '.grok')
+    await mkdir(defaultGrokDir, { recursive: true })
+    folders.remember(defaultGrokDir)
+    await expect(folders.add('grok', 'Default', defaultGrokDir)).rejects.toThrow(/Grok/)
+  })
 })
