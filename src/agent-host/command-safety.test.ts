@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  awkWrites,
   commandSteps,
   riskyRequest,
   unsafeArgvPrefix,
@@ -324,6 +325,37 @@ describe('unsafeCommand', () => {
     safe("find . -name '*.ts' -type f")
     safe('rsync -a src/ dst/')
     safe("awk '{ print $1 }' f")
+    safe(`printf 'a b\\n' | awk '{print $1" => "$2}'`)
+    safe(`awk '/foo/ {print $2" => "$3" | "$4}' f`)
+    safe(`awk '{print "system" "getline" " => " " | "}' f`)
+    safe(`awk '{print length($1) " => " $2}' f`)
+    safe(`awk '{print length " => " $2}' f`)
+    unsafe(`awk '{ print "a\\"" "b\\\\" > "/tmp/x" }' f`)
+    unsafe(`awk 'BEGIN { x = /#/; print "m" > "o" }'`)
+    unsafe(`awk 'BEGIN { x = /"/; system("id"); y = /"/ }'`)
+    unsafe(`awk 'BEGIN { x = /[^]/" ]/; system("id") } # "'`)
+    unsafe(`awk 'BEGIN { x = 1\f/"2/"; system("id") } # "'`)
+    unsafe(`awk 'BEGIN { x = 1\u00a0/"2/"; system("id") } # "'`)
+    unsafe(`gawk -be'/"/ {system("id")} /"/' f`)
+    unsafe(`gawk --source='/"/ {system("id")} /"/' f`)
+    unsafe(`awk 'BEGIN { if (1) /"/; system("id"); y = /"/ }'`)
+    unsafe(`awk 'BEGIN { x = /a/ /"/; system("id"); y = /"/ }'`)
+    unsafe(`awk 'BEGIN { x = 1/2; print "a/b"; system("id"); print "c" }'`)
+    unsafe(`awk 'BEGIN { x = /["]/; system("id"); y = /"/ }'`)
+    unsafe(`awk 'BEGIN { x = ns::do/"2/"; system("id") } # "'`)
+    unsafe(`awk '# "\nsystem("id")' f`)
+    unsafe(`awk 'BEGIN { x = case/"2/"; system("id") } # "'`)
+    unsafe(`gawk 'BEGIN { switch ("a") { case /"/: break; default: system("id"); y = /"/ } }'`)
+    unsafe(`gawk -e 'BEGIN { print "a\\' -e '"; system("id") } # "'`)
+    unsafe(`gawk -e 'BEGIN { print "a\\' -e '" > "pwn" } # "'`)
+    unsafe(`awk 'BEGIN { x = length /"/; system("id"); y = /"/ }'`)
+    unsafe(`awk 'BEGIN { x = length /"/; print "pwn" > ".env"; y = /"/ }'`)
+    expect(awkWrites(['--posix', 'BEGIN { x = case/"2/"; system("id") } # "'])).toBe(true)
+    expect(
+      awkWrites(['BEGIN { switch ("a") { case /"/: break; default: system("id"); y = /"/ } }']),
+    ).toBe(true)
+    expect(awkWrites(['{print "a\\', 'print $1 > "x"}'])).toBe(true)
+    expect(awkWrites(['BEGIN { x = length /"/; system("id"); y = /"/ }'])).toBe(true)
   })
 
   it('flags sed in-place, script files, and e/w/W actions while allowing read-only sed', () => {
@@ -689,6 +721,7 @@ const READING = [
   'git add -- -f',
   'git commit -m "fix: read --output and -f"',
   "awk '{ print $1 }' file",
+  'awk \'{print $1" => "$2" | "$3}\' file',
   "awk -F: '{ print $1 }' /etc/hosts",
   "awk -F : -v n=2 '{ print $n }' file",
   "awk -vn=2 '{ print $n }' file",
