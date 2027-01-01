@@ -587,7 +587,6 @@ import {
 import { ToolActivity } from './session-activity'
 import { listedTitle, titleMessageText } from './session-titles'
 import {
-  addTokenTotals,
   firstUserMessage,
   mergeConfig,
   newTurnScope,
@@ -789,7 +788,9 @@ import {
   storedMetrics,
   modelOf,
   usageModelOf,
+  countRequest,
   sumModelTokens,
+  tokensAfterTurn,
   turnCacheSample,
 } from './sessions/usage-values'
 import { endThinking, thinkingChange, thinks } from './sessions/thinking-estimate'
@@ -5574,6 +5575,7 @@ export class SessionManager {
           }
         }
       }
+      if (patch.op === 'session.update') patch = countRequest(live, patch)
       if (
         patch.op === 'session.update' &&
         'lastRequest' in patch.changes &&
@@ -9304,6 +9306,7 @@ export class SessionManager {
       live.connection.unregister(live.record.acpSessionId, live.target)
     }
     live.connection = connection
+    live.untold = undefined // A new process does not tell of it any more.
     live.connectionAgentId = live.record.agentId
     live.commandsGeneration = this.skillGenOf(live.record.agentId)
     this.idleHolds.syncIdleRelease()
@@ -21152,6 +21155,8 @@ export class SessionManager {
   ): string | null {
     const first = !turn.ended
     turn.ended = true
+    // What was still to be told came with a prompt that failed, unless that never went out.
+    if (stopReason === null && turn.promptDispatched) live.untold = undefined
     // After the caller sets the session's status, which the plugins read with the summary.
     if (first && this.deps.plugins?.wants('session.turnEnded')) {
       const durationMs = Math.max(0, this.now() - turn.startedAt)
@@ -21452,6 +21457,7 @@ export class SessionManager {
       updatedAt: now,
     }
     const turnTokens = models.length > 0 ? sumModelTokens(models, tokens) : tokens
+    const sessionTokens = tokensAfterTurn(live, turn, turnTokens)
     if (
       stopReason === 'end_turn' &&
       harnessOf(live.record.agentId) === 'codex' &&
@@ -21499,7 +21505,7 @@ export class SessionManager {
           ? { autoCompactWindow: usage.autoCompactWindow }
           : {}),
         cost: usage?.cost ?? null,
-        tokens: addTokenTotals(usage?.tokens ?? null, turnTokens),
+        tokens: sessionTokens,
         ...(cache ? { cache } : {}),
         ...(pending ? { pending: true } : {}),
       }

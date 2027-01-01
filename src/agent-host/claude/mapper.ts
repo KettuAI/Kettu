@@ -295,6 +295,9 @@ interface StreamLane {
   streamed: Set<'agent' | 'thought'>
 }
 
+/** The number of the latest request. It starts at the time, as sessions keep theirs on restart. */
+let requests = Date.now()
+
 /** One open session's mapping state, across its turns. */
 export class ClaudeMapper {
   /** The API message each lane streams now; the main thread's lane is ''. */
@@ -481,7 +484,7 @@ export class ClaudeMapper {
         if (lane !== '') return []
         // The first content block arrives with message_start, so it times the first output.
         this.timing = { startedAt: Date.now(), sentAt: this.lastSentAt, tokens: 0 }
-        const usage = event.message.usage
+        const usage = event.message.usage ?? {} // One that names no counts is a request too.
         const model =
           event.message.model && event.message.model !== SYNTHETIC_MODEL
             ? event.message.model
@@ -651,6 +654,7 @@ export class ClaudeMapper {
         ...(counts && usage
           ? {
               lastRequest: {
+                id: ++requests,
                 at: latestTime(sentAt, ctx.thread.session.turnStartedAt) ?? ctx.now,
                 input: placeholder ? null : (usage.input_tokens ?? null),
                 cacheRead: placeholder ? null : (usage.cache_read_input_tokens ?? null),
