@@ -3,6 +3,7 @@ import type { AgentId, HarnessId } from '@shared/thread'
 import { shortAgo } from '@renderer/lib/format'
 import { i18n } from '@renderer/lib/i18n'
 import { AGENT_NAMES, agentName } from '@renderer/stores/agents'
+import { shelfFolderName } from '@renderer/stores/artifact-shelf'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { listingTitle } from '@renderer/features/marketplace/model'
 import { pluginPlace } from '@renderer/features/slots/place'
@@ -52,7 +53,8 @@ export function placeTitle(place: HistoryPlace): string {
         ? (useBotsStore.getState().byId[place.botId]?.name ?? i18n.t('bots:editBot'))
         : i18n.t('bots:newBot')
     case 'artifacts':
-      return place.deleted ? t('history.places.recentlyDeleted') : t('history.places.artifacts')
+      if (place.deleted) return t('history.places.recentlyDeleted')
+      return (place.folder && shelfFolderName(place.folder)) || t('history.places.artifacts')
     case 'marketplace': {
       const scope = marketplaceScope(place.hostId)
       const title = place.item ? listingTitle(scope, place.item) : null

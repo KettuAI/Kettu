@@ -2,7 +2,7 @@
 // Split from `overview-model.ts` so the sidebar nav badge does not pull the full Overview page
 // projection (`useOverviewModel`, `useOverviewAwayCard`, row formatters) into cold-boot startup.
 
-import { useMemo } from 'react'
+import { useSyncExternalStore } from 'react'
 import type { AgentInboxItem } from '@shared/agent-inbox'
 import { showsFailure, type SessionSummary } from '@shared/agent-host'
 import { getProjectOwnershipIndex } from '@shared/project-ownership'
@@ -10,35 +10,41 @@ import type { RoutineView } from '@shared/routines'
 import { sessionKey } from '@shared/session-keys'
 import type { AgentId } from '@shared/thread'
 import type { TaskSummary } from '@shared/workflow'
+import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
 import type { InboxRequestItem } from '@renderer/features/inbox/requests-model'
 import {
+  inboxDeferTick,
+  inboxSendersNow,
+  subscribeInboxDefer,
   useInboxBadge,
-  useInboxSenders,
   type InboxSenderRow,
 } from '@renderer/features/inbox/senders-model'
 import {
   optimisticallyClearedSessions,
   useInboxRequestsStore,
 } from '@renderer/features/inbox/use-requests'
-import { useShownRoutines } from '@renderer/features/routines/window-routines'
+import { shownRoutines } from '@renderer/features/routines/window-routines'
 import type { ActivityItem } from '@renderer/features/sidebar/activity-sessions'
 import {
-  useActivityCounts,
-  useActivitySessions,
+  activityInputs,
+  activityListOf,
+  subscribeActivityInputs,
+  useUnreadCompleted,
+  type ActivityInputs,
 } from '@renderer/features/sidebar/use-activity-sessions'
 import { routineHost, routineKey } from '@renderer/lib/host'
+import { i18n } from '@renderer/lib/i18n'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
-import { isAway, shownHosts, useOtherHosts } from '@renderer/stores/hosts'
-import { isProjectArchived, useProjectsStore } from '@renderer/stores/projects'
+import { useLaunchLists } from '@renderer/stores/launch-lists'
+import { isProjectArchived, type useProjectsStore } from '@renderer/stores/projects'
+import { useRemindersStore } from '@renderer/stores/reminders'
+import { useRoutinesStore } from '@renderer/stores/routines'
 import {
   hostOfSession,
   sessionTitle,
   useSessionsStore,
   type SessionNode,
 } from '@renderer/stores/sessions'
-import { useSettingsStore } from '@renderer/stores/settings'
-import { useTasksStore } from '@renderer/stores/tasks'
-import { useViewStore } from '@renderer/stores/view'
 import type { OverviewFilterKind } from './overview-store'
 
 export type OverviewWorkKind = Exclude<OverviewFilterKind, 'all'>
@@ -447,65 +453,176 @@ export function collectOverviewWaitingKeys(
   return new Set(collectOverviewWaitingTargets(input).map((item) => item.key))
 }
 
+/** A waiting entry without its time, which orders the list and otherwise moves with every reply. */
+export type OverviewWaitingEntry = Omit<OverviewWaitingTarget, 'updatedAt'>
+
+interface WaitingState {
+  activity: ActivityInputs
+  /** What else the list is worked out from, by reference. */
+  others: readonly unknown[]
+  entries: readonly OverviewWaitingEntry[]
+  /** The sessions the entries take their names and order from, as they were then. */
+  shownFrom: ReadonlyMap<string, SessionSummary | undefined>
+}
+
+let waitingState: WaitingState | null = null
+
+function otherWaitingInputs(): readonly unknown[] {
+  const inbox = useAgentInboxStore.getState()
+  const routines = useRoutinesStore.getState()
+  const requests = useInboxRequestsStore.getState()
+  return [
+    inbox.byId,
+    inbox.hosts,
+    inbox.mutedByHost,
+    inboxDeferTick(),
+    useRemindersStore.getState().byId,
+    useInboxUiStore.getState().optimisticCommits,
+    routines.order,
+    routines.byId,
+    requests.answeredOptimistic,
+    requests.bySession,
+    i18n.language,
+  ]
+}
+
+function sameWaitingEntries(
+  a: readonly OverviewWaitingEntry[],
+  b: readonly OverviewWaitingEntry[],
+): boolean {
+  return (
+    a.length === b.length &&
+    a.every((entry, i) => {
+      const other = b[i]!
+      return (
+        entry.key === other.key &&
+        entry.title === other.title &&
+        entry.kind === other.kind &&
+        entry.agentId === other.agentId &&
+        entry.hostId === other.hostId &&
+        entry.botId === other.botId &&
+        entry.senderKey === other.senderKey
+      )
+    })
+  )
+}
+
+/** The sessions behind the waiting entries: a change of any other leaves them as they are. */
+function sessionsShownFrom(
+  entries: readonly OverviewWaitingEntry[],
+  activityList: readonly ActivityItem[],
+  inboxSenders: readonly InboxSenderRow[],
+  sessionsById: Readonly<Record<string, SessionSummary>>,
+): Map<string, SessionSummary | undefined> {
+  const from = new Map<string, SessionSummary | undefined>()
+  const add = (id: string) => from.set(id, sessionsById[id])
+  const keys = new Set<string>()
+  const senderKeys = new Set<string>()
+  for (const { key, senderKey } of entries) {
+    keys.add(key)
+    if (key.startsWith('session:')) add(key.slice('session:'.length))
+    if (senderKey) senderKeys.add(senderKey)
+  }
+  for (const entry of activityList) {
+    if (!keys.has(`${entry.kind}:${entry.id}`)) continue
+    if (entry.kind === 'task') {
+      for (const session of entry.stepSessions) add(session.id)
+      continue
+    }
+    for (const node of [entry.node, ...entry.node.children]) {
+      add(node.summary.id)
+      for (const side of node.sides ?? []) add(side.id)
+    }
+  }
+  for (const sender of inboxSenders) {
+    if (sender.sessionId && senderKeys.has(sender.key)) add(sender.sessionId)
+  }
+  return from
+}
+
+/**
+ * The waiting list, worked out once for every reader and again only when something it reads has
+ * changed. Which entries there are follows the inputs alone; their names and order follow the
+ * sessions behind them as well, which only a reader of the list (`named`) looks at.
+ */
+function readWaiting(named: boolean): readonly OverviewWaitingEntry[] {
+  const activity = activityInputs()
+  const others = otherWaitingInputs()
+  const sessionsById = useSessionsStore.getState().byId
+  const last = waitingState
+  if (
+    last?.activity === activity &&
+    others.every((part, i) => part === last.others[i]) &&
+    (!named || [...last.shownFrom].every(([id, summary]) => sessionsById[id] === summary))
+  ) {
+    return last.entries
+  }
+
+  const { items: activityList, hosts, away } = activityListOf(activity)
+  const inboxSenders = inboxSendersNow()
+  const { answeredOptimistic, bySession } = useInboxRequestsStore.getState()
+  const targets = collectOverviewWaitingTargets({
+    activityList,
+    routines: shownRoutines(),
+    inboxSenders,
+    inboxById: useAgentInboxStore.getState().byId,
+    sessionsById,
+    tasksById: activity.tasks,
+    projects: activity.projects,
+    hosts,
+    awayHosts: new Set(away),
+    clearedSessionIds: optimisticallyClearedSessions(answeredOptimistic, sessionsById, bySession),
+  })
+  const entries = last && sameWaitingEntries(last.entries, targets) ? last.entries : targets
+  waitingState = {
+    activity,
+    others,
+    entries,
+    shownFrom: sessionsShownFrom(entries, activityList, inboxSenders, sessionsById),
+  }
+  return entries
+}
+
+const waitingListeners = new Set<() => void>()
+let unsubWaiting: (() => void)[] = []
+
+function subscribeWaiting(listener: () => void): () => void {
+  waitingListeners.add(listener)
+  if (unsubWaiting.length === 0) {
+    const notify = () => {
+      for (const notified of waitingListeners) notified()
+    }
+    unsubWaiting = [
+      subscribeActivityInputs(notify),
+      subscribeInboxDefer(notify),
+      useAgentInboxStore.subscribe(notify),
+      useRemindersStore.subscribe(notify),
+      useInboxUiStore.subscribe(notify),
+      useRoutinesStore.subscribe(notify),
+      useInboxRequestsStore.subscribe(notify),
+      useLaunchLists.subscribe(notify),
+    ]
+  }
+  return () => {
+    waitingListeners.delete(listener)
+    if (waitingListeners.size > 0) return
+    for (const unsub of unsubWaiting) unsub()
+    unsubWaiting = []
+  }
+}
+
+const NOTHING_WAITING: readonly OverviewWaitingEntry[] = []
+const reading = () => useLaunchLists.getState().reading
+
+const waitingEntries = () => (reading() ? NOTHING_WAITING : readWaiting(true))
+const waitingCount = () => (reading() ? 0 : readWaiting(false).length)
+
 /**
  * Shared deduplicated waiting targets list matching `useOverviewNavBadge().waiting` and
- * `useOverviewModel().waitingItems` 1:1.
+ * `useOverviewModel().waitingItems` 1:1. Empty while a launch still reads what may wait.
  */
-export function useOverviewWaitingTargets(): OverviewWaitingTarget[] {
-  const { items: activityList } = useActivitySessions()
-  const routines = useShownRoutines()
-  const { senders: inboxSenders } = useInboxSenders()
-  const inboxById = useAgentInboxStore((s) => s.byId)
-  const sessionsById = useSessionsStore((s) => s.byId)
-  const tasksById = useTasksStore((s) => s.summaries)
-  const projects = useProjectsStore((s) => s.projects)
-  const answeredOptimistic = useInboxRequestsStore((s) => s.answeredOptimistic)
-  const requestBuckets = useInboxRequestsStore((s) => s.bySession)
-  const others = useOtherHosts()
-  const hostFilter = useViewStore((s) => s.hostFilter)
-  const hostOrder = useViewStore((s) => s.hostOrder)
-  const hostWorkspaces = useSettingsStore((s) => s.settings.hostWorkspaces)
-
-  const hosts = useMemo(
-    () => (others.length > 0 ? shownHosts(others, hostFilter, hostOrder, hostWorkspaces) : null),
-    [others, hostFilter, hostOrder, hostWorkspaces],
-  )
-  const awayHosts = useMemo(
-    () => new Set(others.filter((h) => isAway(h.connection)).map((h) => h.id)),
-    [others],
-  )
-  const clearedSessionIds = useMemo(
-    () => optimisticallyClearedSessions(answeredOptimistic, sessionsById, requestBuckets),
-    [answeredOptimistic, sessionsById, requestBuckets],
-  )
-
-  return useMemo(
-    () =>
-      collectOverviewWaitingTargets({
-        activityList,
-        routines,
-        inboxSenders,
-        inboxById,
-        sessionsById,
-        tasksById,
-        projects,
-        hosts,
-        awayHosts,
-        clearedSessionIds,
-      }),
-    [
-      activityList,
-      routines,
-      inboxSenders,
-      inboxById,
-      sessionsById,
-      tasksById,
-      projects,
-      hosts,
-      awayHosts,
-      clearedSessionIds,
-    ],
-  )
+export function useOverviewWaitingTargets(): readonly OverviewWaitingEntry[] {
+  return useSyncExternalStore(subscribeWaiting, waitingEntries, waitingEntries)
 }
 
 /**
@@ -519,11 +636,12 @@ export function useOverviewNavBadge(): {
   inboxWaiting: number
   inboxUnread: number
 } {
-  const activity = useActivityCounts()
+  const unreadCompleted = useUnreadCompleted()
   const inbox = useInboxBadge()
-  const waitingTargets = useOverviewWaitingTargets()
-  const waiting = waitingTargets.length
-  const unread = inbox.unread + activity.unreadCompleted
+  const waiting = useSyncExternalStore(subscribeWaiting, waitingCount, waitingCount)
+  const readingInbox = useLaunchLists((s) => s.readingInbox)
+  if (readingInbox) return { waiting, unread: 0, inboxWaiting: 0, inboxUnread: 0 }
+  const unread = inbox.unread + unreadCompleted
   return {
     waiting,
     unread,

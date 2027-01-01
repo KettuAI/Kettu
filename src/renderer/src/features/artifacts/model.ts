@@ -11,10 +11,19 @@ import {
 import type { AgentId } from '@shared/thread'
 import { basename } from '@renderer/lib/format'
 
-/** How the page lays its cards out: one grid by recency or by name, or a group per project or session. */
-export type ArtifactArrange = 'recent' | 'project' | 'session' | 'name'
+/**
+ * How the page lays its cards out: one grid by recency, by name or in the user's own order, or a
+ * group per project or session.
+ */
+export type ArtifactArrange = 'recent' | 'project' | 'session' | 'name' | 'custom'
 
-export const ARRANGEMENTS: readonly ArtifactArrange[] = ['recent', 'project', 'session', 'name']
+export const ARRANGEMENTS: readonly ArtifactArrange[] = [
+  'recent',
+  'project',
+  'session',
+  'name',
+  'custom',
+]
 
 /** What the status filter picks: changed since last opened, waiting for a reply, published. */
 export type ArtifactStatus = 'updated' | 'reply' | 'published'
@@ -137,6 +146,8 @@ export interface ListContext {
   }[]
   /** Names in the interface language, with numbers in numeric order. */
   collator: Intl.Collator
+  /** An artifact's place in the user's own order, the lowest first. */
+  rank?: (artifact: ArtifactSummary) => number
 }
 
 /** Folded for matching: no case, no accents. */
@@ -197,7 +208,7 @@ export function projectsOf(
 
 /**
  * The page's groups, from artifacts already filtered: one grid, or a group per project or session
- * with the most recently active first. Cards go by recency, or by name.
+ * with the most recently active first. Cards go by recency, by name or as the user put them.
  */
 export function groupArtifacts(
   list: readonly ArtifactSummary[],
@@ -205,13 +216,16 @@ export function groupArtifacts(
   context: ListContext,
 ): Group[] {
   const time = (artifact: ArtifactSummary): number => artifactModifiedAt(artifact) ?? 0
+  const { collator, rank } = context
   const cards = [...list].sort((a, b) =>
     arrange === 'name'
-      ? context.collator.compare(a.title, b.title) || compareArtifactsByModifiedAt(a, b)
-      : compareArtifactsByModifiedAt(a, b),
+      ? collator.compare(a.title, b.title) || compareArtifactsByModifiedAt(a, b)
+      : arrange === 'custom' && rank
+        ? rank(a) - rank(b) || compareArtifactsByModifiedAt(a, b)
+        : compareArtifactsByModifiedAt(a, b),
   )
   if (cards.length === 0) return []
-  if (arrange === 'recent' || arrange === 'name') {
+  if (arrange === 'recent' || arrange === 'name' || arrange === 'custom') {
     return [{ key: 'all', of: { kind: 'all' }, artifacts: cards }]
   }
   if (arrange === 'session') {

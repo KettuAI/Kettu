@@ -173,6 +173,26 @@ function fetchMemberRequests(sessionId: string, signature: string): void {
     })
 }
 
+// A member that waits is shown with its latest step; of the others only these fields are read.
+const sameMember = (a: SessionSummary | null, b: SessionSummary | null): boolean =>
+  a === b ||
+  (a !== null &&
+    b !== null &&
+    a.permissionCount === 0 &&
+    b.permissionCount === 0 &&
+    a.archivedAt === b.archivedAt &&
+    a.turnStartedAt === b.turnStartedAt)
+
+function memberSelector(bindingPairs: readonly string[]) {
+  const ids = bindingPairs.map((pair) => pair.slice(pair.indexOf('\0') + 1))
+  let members: readonly (SessionSummary | null)[] | null = null
+  return ({ byId }: { byId: Record<string, SessionSummary> }) => {
+    const next = ids.map((id) => byId[id] ?? null)
+    if (!members?.every((member, i) => sameMember(member, next[i] ?? null))) members = next
+    return members
+  }
+}
+
 /**
  * Reads live pending approval requests across every member session of a Swarm, reusing Kettu's
  * existing sessions, threads, and inbox-requests stores plus the `sessions.requests` RPC.
@@ -219,12 +239,7 @@ export function useSwarmApprovals(
   )
 
   const memberSummaries = useSessionsStore(
-    useShallow((s) =>
-      bindingPairs.map((pair) => {
-        const sid = pair.slice(pair.indexOf('\0') + 1)
-        return s.byId[sid] ?? null
-      }),
-    ),
+    useMemo(() => memberSelector(bindingPairs), [bindingPairs]),
   )
 
   const bindings = useMemo<MemberSessionBinding[]>(() => {

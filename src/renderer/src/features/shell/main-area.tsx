@@ -8,11 +8,28 @@ import {
   type ReactNode,
 } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { lazyPart, useReadyValue, type LazyPartHandle } from '@renderer/components/lazy-part'
+import { useReadyValue, type LazyPartHandle } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { ErrorBoundary, ErrorBoundaryFallback } from '@renderer/components/ui/error-boundary'
+import { OverviewLoading } from '@renderer/features/overview/overview-loading'
 import { LaunchState } from '@renderer/features/shell/launch-state'
 import { useNarrowWindow, usePhoneWindow } from '@renderer/features/shell/narrow'
+import {
+  ArtifactsPage,
+  ArtifactViewer,
+  BotWorkbench,
+  MarketplacePage,
+  NewBotPage,
+  OverviewPage,
+  PluginPage,
+  RemoteDesktopHub,
+  RemoteDesktopPage,
+  RoutinePage,
+  RoutinesPage,
+  TaskPage,
+  UsagePage,
+  WorkflowEditorPage,
+} from '@renderer/features/shell/parts'
 import { SHEET } from '@renderer/features/shell/sheet'
 import { SidePanelArea } from '@renderer/features/shell/side-panel-area'
 import { TopBar } from '@renderer/features/shell/top-bar'
@@ -26,15 +43,9 @@ import { newBotDraftKey } from '@renderer/stores/form-drafts'
 import { holdFlushes } from '@renderer/stores/frame-batch'
 import { loadProjectRepositories, showProjects, useGitStore } from '@renderer/stores/git'
 import { allowsTerminal, useHostsStore } from '@renderer/stores/hosts'
-import {
-  findProjectForRepoPath,
-  isPathWithinRepo,
-  isProjectRepository,
-  isSingleRootRepoProject,
-  needsRepositorySummaries,
-  resolveActiveRepository,
-  sameRepoPath,
-} from '@renderer/stores/project-repos'
+import { useLaunchLists } from '@renderer/stores/launch-lists'
+import { needsRepositorySummaries } from '@renderer/stores/project-repos'
+import { folderRepository, worktreeRepository } from '@renderer/stores/shown-repositories'
 import { activeProjects, useProjectsStore } from '@renderer/stores/projects'
 import { botOfChatSession, openBotChat } from '@renderer/features/bots/open-bot-chat'
 import {
@@ -52,25 +63,6 @@ import {
 import { taskFrom, useTasksStore } from '@renderer/stores/tasks'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSessionFolder } from '@renderer/lib/session-folder'
-
-const OverviewPage = lazyPart(() => import('@renderer/features/overview/overview-page'))
-const UsagePage = lazyPart(() => import('@renderer/features/usage/usage-page'))
-const RoutinesPage = lazyPart(() => import('@renderer/features/routines/routines-page'))
-const RoutinePage = lazyPart(() => import('@renderer/features/routines/routine-page'))
-const BotWorkbench = lazyPart(() => import('@renderer/features/bots/bot-workbench'))
-const NewBotPage = lazyPart(() => import('@renderer/features/bots/new-bot-page'))
-const ArtifactsPage = lazyPart(() => import('@renderer/features/artifacts/artifacts-page'))
-const ArtifactViewer = lazyPart(() => import('@renderer/features/artifacts/artifact-viewer'))
-const MarketplacePage = lazyPart(() => import('@renderer/features/marketplace/marketplace-page'))
-const TaskPage = lazyPart(() => import('@renderer/features/tasks/task-page'))
-const WorkflowEditorPage = lazyPart(() => import('@renderer/features/workflows/workflow-editor'))
-const PluginPage = lazyPart(() => import('@renderer/features/slots/plugin-page'))
-const RemoteDesktopHub = lazyPart(
-  () => import('@renderer/features/remote-desktop/remote-desktop-hub'),
-)
-const RemoteDesktopPage = lazyPart(
-  () => import('@renderer/features/remote-desktop/remote-desktop-page'),
-)
 
 function mainResetKey(main: MainView): string {
   switch (main.kind) {
@@ -242,21 +234,7 @@ const MainAreaContent = memo(function MainAreaContent({
   const worktrees = useSessionsStore((s) =>
     shownSessions
       .split('\n')
-      .flatMap((id) => {
-        const wt = s.byId[id]?.worktree
-        if (!wt?.path) return []
-        if (wt.repositories && wt.repositories.length > 0) {
-          const picked = selectedRepos[wt.path]
-          const matched = picked
-            ? wt.repositories.find((entry) => sameRepoPath(entry.path, picked))
-            : undefined
-          if (matched) return [matched.path]
-          const cwd = wt.cwd ?? wt.path
-          const cwdRepo = wt.repositories.find((entry) => isPathWithinRepo(cwd, entry.path))
-          return [cwdRepo?.path ?? wt.repositories[0]!.path]
-        }
-        return [wt.path]
-      })
+      .flatMap((id) => worktreeRepository(s.byId[id]?.worktree, selectedRepos) ?? [])
       .join('\n'),
   )
   // The worktree the latest workflow of each session in view left its files in, once it ended: its
@@ -385,21 +363,15 @@ const MainAreaContent = memo(function MainAreaContent({
       const owners = new Set(places.flatMap(([at, owner]) => (at === folder && owner) || []))
       return owners.size > 0 ? [...owners].map((owner) => [folder, owner]) : [[folder, undefined]]
     })
-    const resolved: string[] = []
-    for (const [folder, owner] of worked) {
-      const project = findProjectForRepoPath(projects, folder, owner)
-      if (!project || isSingleRootRepoProject(project) || !isProjectRepository(project)) {
-        resolved.push(folder)
-        continue
-      }
-      const active = resolveActiveRepository({
-        project,
-        summaries: repositories[project.path],
-        sessionFolder: sameRepoPath(folder, project.path) ? focusedFolder : folder,
-        selectedRepo: selectedRepos[project.path],
-      })
-      if (active) resolved.push(active)
-    }
+    const resolved = worked.flatMap(
+      ([folder, owner]) =>
+        folderRepository(
+          { folder, owner, sessionFolder: focusedFolder },
+          projects,
+          repositories,
+          selectedRepos,
+        ) ?? [],
+    )
     if (leftIn) resolved.push(...leftIn.split('\n'))
     showProjects([...new Set(resolved)])
   }, [paths, worktrees, leftIn, startedFrom, projects, repositories, selectedRepos, focusedFolder])
@@ -448,7 +420,7 @@ function pageOf(main: MainView, botOfShown: string | null, taskFolder: string | 
     return (
       <PageSheet>
         <PartBoundary>
-          <OverviewPage />
+          <OverviewOnceRead />
         </PartBoundary>
       </PageSheet>
     )
@@ -525,7 +497,11 @@ function pageOf(main: MainView, botOfShown: string | null, taskFolder: string | 
     return (
       <PageSheet>
         <PartBoundary>
-          <ArtifactsPage deleted={main.deleted === true} />
+          <ArtifactsPage
+            key={main.folder ?? ''}
+            deleted={main.deleted === true}
+            folder={main.folder ?? null}
+          />
         </PartBoundary>
       </PageSheet>
     )
@@ -633,6 +609,11 @@ function pageOf(main: MainView, botOfShown: string | null, taskFolder: string | 
     )
   }
   return null
+}
+
+/** Overview, which shows nothing of its lists before a launch has read them all. */
+function OverviewOnceRead() {
+  return useLaunchLists((s) => s.readingInbox) ? <OverviewLoading /> : <OverviewPage />
 }
 
 /** A page alone on the main area's sheet; SidePanelArea lays out the sheets beside its pane. */

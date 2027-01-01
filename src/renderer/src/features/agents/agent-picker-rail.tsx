@@ -486,7 +486,7 @@ export function UnifiedRail({
                 onView(ROLES_SLOT)
               }}
             >
-              <Glyph icon={UserStar01Icon} size={18} />
+              <Glyph icon={UserStar01Icon} size={18} className="kettu-agent-picker__mark" />
               {activeRoleTitle && (
                 <span
                   aria-hidden
@@ -525,7 +525,12 @@ export function UnifiedRail({
                 onView(status.id)
               }}
             >
-              <AgentMark agent={status.id} size={18} hostId={hostId} />
+              <AgentMark
+                agent={status.id}
+                size={18}
+                hostId={hostId}
+                className="kettu-agent-picker__mark"
+              />
               {tag && tag.tone !== 'muted' && (
                 <span aria-hidden className="kettu-agent-picker__alert" data-tone={tag.tone} />
               )}

@@ -7,6 +7,16 @@ import JSZip from 'jszip'
 /** The elements of a sheet that lead to the parts `cellsOnly` takes out. */
 export const PART_NODES = ['drawing', 'picture', 'tableParts']
 
+/** Look for the tags, since both a sheet's code name and a filter value can contain sheetData. */
+export function sheetMetadata(source: string): { head: string; rest: string } {
+  // Comments, CDATA and processing instructions can contain text that looks like a tag.
+  const xml = source.replace(/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>/g, '')
+  const start = Math.max(0, xml.search(/<(?:[\w.-]+:)?sheetData[\s/>]/))
+  const end = xml.search(/<\/(?:[\w.-]+:)?sheetData\s*>/)
+  // An empty sheet can have a self-closing sheetData.
+  return { head: xml.slice(0, start), rest: xml.slice(end < 0 ? start : end) }
+}
+
 const PART = /^xl\/(?:comments|drawings|media|tables|threadedComments)/
 const SHEET_RELATIONS = /^xl\/worksheets\/_rels\/[^/]+\.rels$/
 const RELATIONSHIP =

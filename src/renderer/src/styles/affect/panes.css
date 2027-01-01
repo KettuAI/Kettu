@@ -544,7 +544,7 @@
   height: calc(24px * var(--ui-scale));
   border-radius: var(--radius);
 }
-.kp-ctx .kp-size-btn {
+:is(.kp-ctx, .k-tw-slot) .kp-size-btn {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
@@ -816,6 +816,13 @@
   opacity: 0.5;
   filter: grayscale(1);
 }
+/* A tab that is in a window of its own: it stays in the row and leads there. */
+.kp-stab[data-away] {
+  color: var(--text-tertiary);
+}
+.kp-stab[data-away] .kp-stab__icon {
+  opacity: 0.6;
+}
 /* A tab the theme draws: its place in the row, and the field over it while it is renamed. */
 .kp-stab-place {
   position: relative;
@@ -1036,6 +1043,16 @@
     opacity var(--stab-in) var(--ease-out-quint),
     transform var(--stab-in) var(--ease-out-quint);
 }
+/* Where the close button would be, the mark of its window is always there. */
+.kp-stab .kp-stab__x.kp-stab__away {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+.kp-stab__away > svg {
+  width: 12px;
+  height: 12px;
+}
 .kp-stab__x:hover {
   background: var(--pane-tab-x-hover);
   color: var(--pane-tab-ink-active);
@@ -1063,6 +1080,25 @@
   .kp-stab:not([data-selected], [data-editing])
   .kp-stab__badge {
   display: block;
+}
+/* A tab in a window of its own has the mark of that window at its icon's corner. */
+.kp-stabs[data-tight]:not([data-measuring])
+  .kp-stab[data-away]:not([data-selected], [data-editing])
+  .kp-stab__away {
+  top: auto;
+  right: 2px;
+  bottom: 2px;
+  display: grid;
+  width: 11px;
+  height: 11px;
+  border-radius: calc(var(--radius) * 0.5);
+  background: var(--bg-sidebar);
+  color: var(--text-secondary);
+  transform: none;
+}
+.kp-stabs[data-tight]:not([data-measuring]) .kp-stab__away > svg {
+  width: 9px;
+  height: 9px;
 }
 /* The selected or renaming tab keeps its name, cut short only when even the icons leave it too
    little room. */

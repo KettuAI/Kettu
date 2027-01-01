@@ -101,6 +101,7 @@ function makeBrowserExtStatus(
     checkedAt: 1_000,
     error: null,
     hasOfflineExtension: true,
+    currentInstances: [],
     dismissedVersion,
     download: emptyBrowserExtensionDownloadState(),
     latest: {

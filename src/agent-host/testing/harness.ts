@@ -332,6 +332,10 @@ export interface TestHostOptions {
   migratorKeys?: HostOptions['migratorKeys']
   /** Whether the test host models a desktop app with its own local main browser. */
   hasMainBrowser?: boolean
+  /** Whether the host runs in the desktop app, whose windows connect while it still starts. */
+  isDesktopApp?: boolean
+  /** Gets the host as soon as it is made, before it has started. */
+  onCreated?: HostOptions['onCreated']
   /** The limits on the sessions agents start, the defaults unless given. */
   startedSessions?: HostSettings['startedSessions']
   /** 可选跨主机桥接回调，用于双主机端到端集成测试。 */
@@ -443,6 +447,8 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
     settings: initialSettings,
     baseEnv: { ...process.env, ...options.agentEnv },
     ...(options.hasMainBrowser !== undefined ? { hasMainBrowser: options.hasMainBrowser } : {}),
+    ...(options.isDesktopApp !== undefined ? { isDesktopApp: options.isDesktopApp } : {}),
+    ...(options.onCreated ? { onCreated: options.onCreated } : {}),
     ...(options.resolveSystemProxy ? { resolveSystemProxy: options.resolveSystemProxy } : {}),
     ...(options.migratorFetch ? { migratorFetch: options.migratorFetch } : {}),
     ...(options.migratorKeys ? { migratorKeys: options.migratorKeys } : {}),

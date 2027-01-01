@@ -87,7 +87,13 @@
       "recent": "Recent",
       "project": "By project",
       "session": "By session",
-      "name": "Name"
+      "name": "Name",
+      "custom": "Custom"
+    },
+    "sections": {
+      "pinned": "Pinned",
+      "folders": "Folders",
+      "rest": "Other"
     },
     "status": "Status",
     "statuses": {
@@ -180,7 +186,8 @@
     "unseen": "Changed since you last opened it",
     "replies_one": "{{count}} comment needs your reply",
     "replies_other": "{{count}} comments need your reply",
-    "slideOf": "Slide {{number}} of {{count}}"
+    "slideOf": "Slide {{number}} of {{count}}",
+    "pinned": "Pinned"
   },
   "menu": {
     "open": "Open",
@@ -217,7 +224,64 @@
     "copyReference": "Copy reference",
     "referenceCopied": "Copied the reference",
     "referenceCopyFailed": "Couldn’t copy the reference",
-    "editInNewSession": "Edit in a new session"
+    "editInNewSession": "Edit in a new session",
+    "pin": "Pin",
+    "unpin": "Unpin",
+    "moveToFolder": "Move to folder"
+  },
+  "folder": {
+    "new": "New folder",
+    "newEllipsis": "New folder…",
+    "search": "Search folders",
+    "noMatch": "No folder matches “{{query}}”",
+    "moveOut": "Remove from folder",
+    "name": "Folder name",
+    "namePlaceholder": "Name this folder",
+    "nameHint": "Press Enter to save",
+    "nameTaken": "A folder with this name already exists",
+    "more": "More actions for {{name}}",
+    "rename": "Rename…",
+    "renameHint": "Click to rename",
+    "selectAll": "Select everything inside",
+    "dissolve": "Ungroup folder",
+    "empty": "Empty",
+    "facts_one": "{{count}} item · {{time}}",
+    "facts_other": "{{count}} items · {{time}}",
+    "headFacts_one": "{{count}} item · last changed {{time}}",
+    "headFacts_other": "{{count}} items · last changed {{time}}",
+    "emptyFacts": "No artifacts yet",
+    "unseen_one": "{{count}} changed since you last opened it",
+    "unseen_other": "{{count}} changed since you last opened them",
+    "putHere": "Put into this folder",
+    "emptyTitle": "This folder is empty",
+    "emptyText": "Drag artifacts here, or choose Move to folder in an artifact’s menu.",
+    "pickSome": "Pick some artifacts",
+    "pickHint": "Click the artifacts to add to “{{folder}}”.",
+    "dropLead": "Drop on",
+    "dropLeadMany_one": "Drop {{count}} artifact on",
+    "dropLeadMany_other": "Drop {{count}} artifacts on",
+    "dropMore": "{{count}} more"
+  },
+  "shelf": {
+    "older": "Update Kettu on {{host}} first",
+    "left_one": "{{count}} more stayed where it is: Kettu on its computer needs an update first",
+    "left_other": "{{count}} more stayed where they are: Kettu on their computer needs an update first",
+    "pinned": "Pinned",
+    "unpinned": "Unpinned",
+    "pinnedMany_one": "Pinned {{count}} artifact",
+    "pinnedMany_other": "Pinned {{count}} artifacts",
+    "unpinnedMany_one": "Unpinned {{count}} artifact",
+    "unpinnedMany_other": "Unpinned {{count}} artifacts",
+    "movedOut_one": "Removed from its folder",
+    "movedOut_other": "Removed {{count}} artifacts from their folders",
+    "moved": "Moved “{{title}}” to “{{folder}}”",
+    "movedMany_one": "Moved {{count}} artifact to “{{folder}}”",
+    "movedMany_other": "Moved {{count}} artifacts to “{{folder}}”",
+    "dissolved": "Ungrouped “{{folder}}”. Its artifacts are all still here",
+    "foldersOrdered": "Folders reordered",
+    "pinsOrdered": "Pinned artifacts reordered",
+    "ordered": "Artifacts reordered",
+    "orderedCustom": "Now arranged by your own order"
   },
   "dialog": {
     "renameTitle": "Rename artifact",
@@ -289,7 +353,8 @@
     "emptiedTrash_one": "Emptied Recently deleted ({{count}} artifact removed)",
     "emptiedTrash_other": "Emptied Recently deleted ({{count}} artifacts removed)",
     "erasedPartial": "Deleted {{done}} of {{total}} artifacts permanently ({{skipped}} skipped)",
-    "eraseFailed": "Could not delete artifacts permanently"
+    "eraseFailed": "Could not delete artifacts permanently",
+    "putInto": "Add to “{{folder}}”"
   },
   "viewer": {
     "back": "Back",

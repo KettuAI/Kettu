@@ -905,6 +905,7 @@ export const BotRow = memo(function BotRow({
       tabIndex={-1}
       title={bot.name}
       data-bot-row=""
+      data-opens="bot"
       aria-current={current ? 'page' : undefined}
       data-viewing-work={(standsForWork && !holdsWork) || undefined}
       onClick={(event) => {
@@ -1136,6 +1137,7 @@ export const BotRow = memo(function BotRow({
                 tabIndex={-1}
                 aria-label={newChatLabel}
                 title={newChatLabel}
+                data-opens="bot"
                 onClick={() => startNewBotChat(bot.id)}
                 className="ui-as-chat-row__tool"
               >

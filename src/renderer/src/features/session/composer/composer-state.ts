@@ -3,6 +3,8 @@ import type { PendingSwitch } from '@renderer/stores/agent-switch'
 
 /** Slow-changing session fields read by the composer body; fast meters live in leaf subscribers. */
 export interface ComposerSessionSlice {
+  /** The session is not here yet, its conversation still being read or not readable; else null. */
+  opening: 'reading' | 'failed' | null
   id: string
   origin: SessionView['origin']
   agentId: AgentId

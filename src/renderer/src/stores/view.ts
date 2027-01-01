@@ -57,7 +57,12 @@ import {
 } from '@shared/sidebar-view'
 import { GLOBAL_BOTS_GROUP } from '@shared/sidebar-bots'
 import type { AgentId, HarnessId } from '@shared/thread'
-import { ARRANGEMENTS, type ArtifactArrange } from '@renderer/features/artifacts/model'
+import {
+  artifactsViewKey,
+  savedArranges,
+  type ArtifactsArranges,
+  type SavedArtifactsDisplay,
+} from '@renderer/features/artifacts/saved-arranges'
 import {
   clearArtifactScrollForPanelArtifact,
   migrateArtifactScrollPanel,
@@ -113,11 +118,12 @@ import { isNarrowWindow, isPhoneWindow, NARROW_WINDOW } from '@renderer/features
 import { isAutomaticNavigation } from '@renderer/app/navigation-context'
 import { armStopGuard } from '@renderer/features/session/composer/stop-guard'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { isAwayTab, openInSessionPanel, showAwayTab, showTabWindow } from './tab-windows'
 import { triggerOnDemandHostWake } from './host-wake'
 import { normalizeOpenSessionId } from '@renderer/lib/host-session-routing'
 import { ensureSessionStorageMigrated } from '@renderer/lib/session-storage-migration'
 import { writeRaw } from '@renderer/lib/storage'
-import { ownSession } from '@renderer/lib/window-role'
+import { isMainWindow, ownTab } from '@renderer/lib/window-role'
 import { dropFormDrafts, newBotDraftKey } from '@renderer/stores/form-drafts'
 import { resetArtifactsListState, useArtifactsStore } from '@renderer/stores/artifacts'
 import { detachPendingPane, reconcilePendingPanes } from '@renderer/stores/pending-sessions'
@@ -235,8 +241,9 @@ type PageView =
       /** Connecting an account at another service: which one to pick, or the one picked. */
       connect?: 'choose' | ExternalProvider
     }
-  // The Artifacts page, opened from the sidebar; with `deleted`, its Recently deleted view.
-  | { kind: 'artifacts'; deleted?: true }
+  // The Artifacts page, opened from the sidebar; with `deleted`, its Recently deleted view, with
+  // `folder`, one of its folders, by the id it has on a host.
+  | { kind: 'artifacts'; deleted?: true; folder?: string }
   // The Marketplace, opened from the sidebar: its directory on a tab, or with `item`, the listing
   // of the server with that id, a step of the history of its own. `hostId`, when set, pins the
   // page to that host (null being this computer) instead of following the window's host. `from` is
@@ -620,8 +627,8 @@ interface ViewStore {
   boardDraftChoice: Record<string, boolean>
   /** Session panels currently too narrow to show floating board cards beside the thread (not persisted). */
   narrowBoardPanels: Record<string, true>
-  /** How the Artifacts page groups and sorts, for the whole app. */
-  artifactsView: { arrange: ArtifactArrange }
+  /** How the Artifacts page groups and sorts, for the whole app, and each folder that differs. */
+  artifactsView: ArtifactsArranges
 }
 
 interface Persisted {
@@ -667,7 +674,7 @@ interface Persisted {
   /** One pane per column, the pane in focus; read back as the split a restart opens. */
   layout?: unknown
   /** Under a new name since the page went flat: every run saved the old grouping as it was. */
-  artifactsDisplay?: { arrange?: string; group?: string; sort?: string }
+  artifactsDisplay?: SavedArtifactsDisplay
   /** Under a new name since every kind shows together: earlier runs always saved one kind. */
   marketplaceInstalledShows?: MarketplaceInstalledTab
   /** Last visited Marketplace route snapshot restored across restarts. */
@@ -759,7 +766,7 @@ export const useViewStore = create<ViewStore>()(() => ({
   sidePaneMaximized: false,
   retainedSidePanel: null,
   createdHandoffSeq: 0,
-  artifactsView: { arrange: savedArrange(saved.artifactsDisplay) },
+  artifactsView: savedArranges(saved.artifactsDisplay),
 }))
 
 registerDefaultImportProjectReader(() => useViewStore.getState().projectPath)
@@ -954,15 +961,6 @@ function savedStrings(value: unknown): Record<string, string> {
   )
 }
 
-/** The arrangement saved, or the one an earlier run's grouping and sort come closest to. */
-function savedArrange(saved: Persisted['artifactsDisplay']): ArtifactArrange {
-  if (ARRANGEMENTS.includes(saved?.arrange as ArtifactArrange)) {
-    return saved!.arrange as ArtifactArrange
-  }
-  if (saved?.group === 'project-session') return 'project'
-  return saved?.sort === 'name' ? 'name' : 'recent'
-}
-
 function savedBotOrder(value: unknown): Record<string, string[]> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return {}
   return Object.fromEntries(
@@ -1120,6 +1118,11 @@ export function flushPersistedView(): void {
     clearTimeout(saveTimer)
     saveTimer = undefined
   }
+  saveView()
+}
+
+function saveView(): void {
+  if (KEY === null) return
   const text = serializePersistedView(useViewStore.getState())
   if (text === lastSavedViewJson) return
   if (writeRaw(KEY, text)) lastSavedViewJson = text
@@ -1180,9 +1183,7 @@ useViewStore.subscribe((state, previous) => {
   clearTimeout(saveTimer)
   saveTimer = setTimeout(() => {
     saveTimer = undefined
-    const text = serializePersistedView(useViewStore.getState())
-    if (text === lastSavedViewJson) return
-    if (writeRaw(KEY, text)) lastSavedViewJson = text
+    saveView()
   }, 300)
 })
 
@@ -1797,7 +1798,7 @@ export function shownLayoutSessions(
     settings: Pick<ViewStore['settings'], 'open'>
   },
 ): string[] {
-  if (state.settings.open || !sessionsShown(state.main)) return []
+  if (state.settings.open || !sessionsShown(state.main) || ownTab()) return []
   // Before the split has measured its box, every pane counts, so a launch marks nothing unread.
   const panes = new Set(state.visiblePanes.length ? state.visiblePanes : paneOrder(state.layout))
   return allPanes(state.layout).flatMap((pane) =>
@@ -1852,8 +1853,8 @@ export function guardViewChange(
   proceed: () => void,
   options?: { leavesSettings?: boolean; leavesMain?: boolean },
 ): boolean {
-  // Another view of a session's window opens in the main window, so nothing is left here.
-  if (ownSession()) {
+  // Another view than a window's own opens in the main window, so nothing is left here.
+  if (!isMainWindow()) {
     proceed()
     return true
   }
@@ -1875,6 +1876,7 @@ export function openSession(
 ): void {
   const sessionId = normalizeOpenSessionId(rawId, projectPath)
   if (showOwnWindow(sessionId)) return
+  if (ownTab()?.sessionId === sessionId) return window.kettu.tabWindows?.showSession()
   const before = useViewStore.getState()
   const leavesMain = before.main.kind !== 'session' || before.main.sessionId !== sessionId
   guardViewChange(
@@ -3385,8 +3387,13 @@ export function openRecentlyDeleted(deleted: boolean): void {
   })
 }
 
-export function setArtifactsView(patch: Partial<ViewStore['artifactsView']>): void {
-  useViewStore.setState((s) => ({ artifactsView: { ...s.artifactsView, ...patch } }))
+/** Out of a folder to its page, where it was left; with `gone`, Back does not lead to the folder. */
+export function leaveArtifactsFolder({ gone = false }: { gone?: boolean } = {}): void {
+  const next: ArtifactsSectionView = { kind: 'artifacts' }
+  const leave = (): void => useViewStore.setState({ main: next, lastArtifactsView: next })
+  if (gone) inPlace(leave)
+  else leave()
+  returned.add(viewKey(next))
 }
 
 /** The page requests of the viewer in the main area, beside each panel's. */
@@ -3400,6 +3407,7 @@ export function openArtifact(
   id: string,
   { history = false, page, slide }: { history?: boolean; page?: string; slide?: number } = {},
 ): void {
+  if (showTabWindow('artifact', id, page ?? slide)) return
   guardViewChange(() => {
     useViewStore.setState((s) => {
       const sideArtifactPage = { ...s.sideArtifactPage }
@@ -4239,6 +4247,7 @@ export function toggleSidePane(
   open?: boolean,
   options?: { keepNewTab?: boolean },
 ): void {
+  if (open !== false && showAwayTab(panel, `${pane}:`)) return
   let consumedNewTab = false
   useViewStore.setState((s) => {
     const shown = s.sidePane[panel] === pane
@@ -4304,6 +4313,7 @@ export function openSingleTab(
   tab: SingleTab,
   { fromPanel = false }: { fromPanel?: boolean } = {},
 ): void {
+  if (showAwayTab(panel, `${tab}:`)) return
   let consumedNewTab = false
   useViewStore.setState((s) => {
     const alreadyOpen = !!s.sideTabs[panel]?.includes(tab)
@@ -4358,6 +4368,7 @@ export function toggleBoard(
   open?: boolean,
   options?: { allowFloating?: boolean },
 ): void {
+  if (open !== false && showAwayTab(sessionId, 'board:')) return
   const phone = isPhoneViewport()
   if (
     options?.allowFloating !== false &&
@@ -4498,6 +4509,7 @@ export function openDoc(
   { preview = false, fromPanel = false }: OpenDocOptions = {},
 ): DocTab | null {
   const key = docKey(target)
+  if (showAwayTab(panel, key)) return null
   let replaced: DocTab | null = null
   let consumedNewTab = false
   useViewStore.setState((s) => {
@@ -4754,12 +4766,13 @@ export function closeDoc(panel: string, key: string): void {
     const order = (s.sideOrder[panel] ?? []).filter(
       (other) =>
         other === key ||
-        !isDocKind(other.slice(0, other.indexOf(':')) as SidePane) ||
-        open.has(other),
+        (!isAwayTab(panel, other) &&
+          (!isDocKind(other.slice(0, other.indexOf(':')) as SidePane) || open.has(other))),
     )
     const index = order.indexOf(key)
+    const near = left.find((other) => !isAwayTab(panel, docKey(other)))
     const fallback =
-      (left[0] ? docKey(left[0]) : undefined) ??
+      (near ? docKey(near) : undefined) ??
       (s.sideTabs[panel]?.[0] ? `${s.sideTabs[panel][0]}:` : undefined)
     const next = (index < 0 ? undefined : (order[index + 1] ?? order[index - 1])) ?? fallback
     if (!next) return { sideDocs, sideDoc, ...emptySidePanelState(s, panel) }
@@ -4844,6 +4857,7 @@ export function showArtifactPage(
   pageId: string,
   options: OpenDocOptions = { preview: true },
 ): void {
+  if (showTabWindow('artifact', id, pageId)) return
   openArtifactTab(panel, id, options)
   useViewStore.setState((s) => ({
     sideArtifactPage: {
@@ -4868,7 +4882,7 @@ export function openSessionWithArtifact(sessionId: string, projectPath: string, 
   if (showOwnWindow(sessionId, { artifactId: id })) return
   guardViewChange(() => {
     openSession(sessionId, projectPath)
-    openArtifactTab(sessionId, id)
+    if (!ownTab()) openArtifactTab(sessionId, id)
   })
 }
 
@@ -5517,6 +5531,7 @@ export function toggleTerminal(
   open?: boolean,
   options?: { explicit?: boolean },
 ): void {
+  if (open !== false && openInSessionPanel({ kind: 'terminal' }, panel)) return
   if (options?.explicit !== false) agentOpenedPanels.delete(panel)
   const state = useViewStore.getState()
   const botPanelActive = state.main.kind === 'bot' || isBotBoardPanel(state, panel)
@@ -5643,7 +5658,7 @@ export function viewKey(view: HistoryView): string {
     case 'bot-edit':
       return `bot-edit:${view.botId ?? view.example ?? 'new'}${view.hostId ? `@${view.hostId}` : ''}${view.connect && view.connect !== 'choose' ? `+${view.connect}` : ''}`
     case 'artifacts':
-      return view.deleted ? 'artifacts:deleted' : 'artifacts'
+      return artifactsViewKey(view)
     case 'marketplace': {
       const host = view.hostId === undefined ? '' : `@${view.hostId ?? ''}`
       // Links open Built into Kettu from anywhere, so Back must return from it to the page before.

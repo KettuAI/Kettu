@@ -6,7 +6,7 @@ import { rereadDraftAttachments } from '@renderer/features/session/composer/atta
 import { currentReading, leaveThread } from '@renderer/features/session/reading-position'
 import { focusedPane, isSplit, paneWithSession } from '@renderer/features/split/layout'
 import { i18n } from '@renderer/lib/i18n'
-import { ownSession } from '@renderer/lib/window-role'
+import { ownSession, ownTab } from '@renderer/lib/window-role'
 import { autoSaveFile, saveFile, unsavedFiles } from '@renderer/stores/files'
 import {
   handToOwnWindow,
@@ -39,8 +39,8 @@ type ViewState = ReturnType<typeof useViewStore.getState>
 
 // In a session's window: it shows that session and nothing else.
 
-/** What `state` would show in place of the window's session, or null while it shows that one. */
-export function viewElsewhere(state: ViewState, sessionId: string): SessionWindowView | null {
+/** What `state` shows, as another window is asked for it; null before the launch chose a view. */
+export function shownView(state: ViewState): SessionWindowView | null {
   const { main, settings, layout, projectPath } = state
   if (settings.open) {
     const { section, item, row } = settings
@@ -51,12 +51,18 @@ export function viewElsewhere(state: ViewState, sessionId: string): SessionWindo
     }
   }
   if (main.kind === 'launch') return null
-  const { view } = focusedPane(layout)
   if (main.kind !== 'session' && main.kind !== 'new') {
     return { main, projectPath, settings: null }
   }
-  if (view.kind === 'session' && view.sessionId === sessionId) return null
+  const { view } = focusedPane(layout)
   return { main: view, projectPath: view.projectPath, settings: null }
+}
+
+/** What `state` would show in place of the window's session, or null while it shows that one. */
+export function viewElsewhere(state: ViewState, sessionId: string): SessionWindowView | null {
+  const shown = shownView(state)
+  const view = shown?.main as MainView | null | undefined
+  return view?.kind === 'session' && view.sessionId === sessionId ? null : shown
 }
 
 /** Keeps the window on its session: any other view it is asked for shows in the main window. */
@@ -129,7 +135,7 @@ function unsavedInPanel(sessionId: string): ReturnType<typeof unsavedFiles> {
 }
 
 /** Saves the files edited in the session's side panel with `save`; false when one could not be. */
-async function savePanel(sessionId: string, save: typeof saveFile): Promise<boolean> {
+export async function savePanel(sessionId: string, save: typeof saveFile): Promise<boolean> {
   const saved = await Promise.all(
     unsavedInPanel(sessionId).map((file) => save(file.projectPath, file.path)),
   )
@@ -204,7 +210,7 @@ export function followSessionWindows(): Promise<void> {
     .list()
     .then(setSessionWindows)
     .catch((error: unknown) => console.warn('Could not list the session windows', error))
-  if (own) return listed
+  if (own || ownTab()) return listed
   const takeAllBack = (): void => {
     for (const sessionId of leftBehind()) if (!inOwnWindow(sessionId)) takeBack(sessionId)
   }

@@ -2741,7 +2741,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
 
   return (
     <AgentMarkHost.Provider value={hostId}>
-      <div data-composer-own className={cn('contents', className)}>
+      <div data-composer-own data-opens="model-picker" className={cn('contents', className)}>
         <ModelPicker
           className="kettu-model-picker kettu-agent-picker"
           side={side}

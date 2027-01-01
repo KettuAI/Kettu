@@ -1,0 +1,591 @@
+/* Folders, pins and the user's own order on the Artifacts page. */
+
+:root {
+  --af-paper: color-mix(in srgb, var(--text-primary) 11%, var(--bg-surface));
+  --af-back: color-mix(in srgb, var(--text-primary) 21%, var(--bg-surface));
+  --af-edge: color-mix(in srgb, var(--text-primary) 10%, transparent);
+  --af-light: color-mix(in srgb, var(--bg-surface) 55%, transparent);
+}
+[data-theme='dark'] {
+  --af-paper: color-mix(in srgb, var(--text-primary) 26%, var(--bg-surface));
+  --af-back: color-mix(in srgb, var(--text-primary) 15%, var(--bg-surface));
+  --af-light: color-mix(in srgb, var(--text-primary) 12%, transparent);
+}
+
+/* The search gives up room before the tools beside it go to a line of their own. */
+.k-arts .ui-as-toolbar__right > .ui-as-search {
+  flex: 1 1 calc(88px * var(--ui-scale));
+  min-width: 0;
+  max-width: calc(172px * var(--ui-scale));
+}
+
+/* A folder's picture: its back, a slip for each of its latest artifacts, and its front. */
+.k-af-pic {
+  --s: 1;
+  position: relative;
+  display: block;
+  flex: none;
+  width: calc(36px * var(--s));
+  height: calc(30px * var(--s));
+}
+.k-af-pic[data-large] {
+  --s: 1.6;
+}
+.k-af-pic::before {
+  content: '';
+  position: absolute;
+  inset: 12% 0 0;
+  border-radius: calc(5px * var(--s));
+  background: var(--af-back);
+  clip-path: polygon(0 0, 38% 0, 46% 16%, 100% 16%, 100% 100%, 0 100%);
+}
+.k-af-pic__slip {
+  position: absolute;
+  bottom: 18%;
+  left: calc(14% + var(--n) * 22%);
+  width: 30%;
+  height: calc(62% + var(--n) * 7%);
+  border-radius: calc(2.5px * var(--s));
+  background: color-mix(in srgb, var(--k) 26%, var(--bg-surface));
+  box-shadow: 0 0 0 0.75px color-mix(in srgb, var(--k) 45%, transparent);
+  transform: rotate(calc((var(--n) - 1) * 5deg));
+  transform-origin: 50% 100%;
+  transition: transform var(--duration-slow) var(--ease-out-quint);
+}
+.k-af-pic__slip[data-kind='web'] {
+  --k: var(--kind-web);
+}
+.k-af-pic__slip[data-kind='canvas'] {
+  --k: var(--kind-canvas);
+}
+.k-af-pic__slip[data-kind='document'] {
+  --k: var(--kind-document);
+}
+.k-af-pic__slip[data-kind='slides'] {
+  --k: var(--kind-slides);
+}
+.k-af-pic__slip[data-kind='sheet'] {
+  --k: var(--kind-sheet);
+}
+.k-af-pic__slip[data-kind='diagram'] {
+  --k: var(--kind-diagram);
+}
+.k-af-pic__front {
+  position: absolute;
+  inset: 34% 0 0;
+  border-radius: calc(4px * var(--s)) calc(4px * var(--s)) calc(6px * var(--s)) calc(6px * var(--s));
+  background: var(--af-paper);
+  box-shadow:
+    inset 0 1px 0 var(--af-light),
+    0 0 0 0.75px var(--af-edge);
+  transform-origin: 50% 100%;
+  transition: transform var(--duration-slow) var(--ease-out-quint);
+}
+
+/* The folders lie on the cards' columns. */
+.k-af-tiles {
+  display: grid;
+  grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
+  gap: 10px var(--gap, 14px);
+}
+.k-af-tile {
+  position: relative;
+  min-width: 0;
+  border-radius: var(--radius-card);
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+  transition:
+    box-shadow var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard);
+}
+.k-af-tile:hover {
+  box-shadow: var(--card-shadow-hover);
+}
+.k-af-tile__open {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  height: calc(58px * var(--ui-scale));
+  padding: 0 12px 0 13px;
+  border-radius: inherit;
+  text-align: left;
+}
+.k-af-tile__open:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.k-af-tile__text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.k-af-tile__text b {
+  overflow: hidden;
+  font-size: var(--ui-size);
+  line-height: calc(19px * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--strong);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.k-af-tile__text small {
+  overflow: hidden;
+  font-size: var(--text-small);
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.k-af-tile__unseen {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--text-small);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  transition: opacity var(--duration-fast) var(--ease-standard);
+}
+.k-af-tile__unseen i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--control-on);
+}
+/* More takes the count's place, so nothing moves. */
+.k-af-tile__more {
+  position: absolute;
+  top: 50%;
+  right: 12px;
+  opacity: 0;
+  translate: 0 -50%;
+  transition: opacity var(--duration-fast) var(--ease-standard);
+}
+.k-af-tile__more .k-art__more-btn {
+  transform: none;
+}
+.k-af-tile__more .ui-as-menu {
+  width: calc(192px * var(--ui-scale));
+}
+.k-af-tile:is(:hover, :focus-within) .k-af-tile__more,
+.k-af-tile__more:has([aria-expanded='true']) {
+  opacity: 1;
+}
+.k-af-tile:is(:hover, :focus-within):has(.k-af-tile__more) .k-af-tile__unseen {
+  opacity: 0;
+}
+html[data-shelf-drag] .k-af-tile .k-af-tile__more {
+  opacity: 0;
+}
+.k-af-tile[data-over] {
+  background: color-mix(in srgb, var(--control-on-tint) 55%, var(--card));
+  box-shadow: 0 0 0 1.5px var(--control-on);
+}
+.k-af-tile[data-over] small {
+  color: var(--control-on);
+}
+.k-af-tile[data-over] .k-af-pic__slip {
+  transform: translateY(-3px) rotate(calc((var(--n) - 1) * 9deg));
+}
+.k-af-tile[data-over] .k-af-pic__front {
+  transform: scaleY(0.84) skewX(-4deg);
+}
+
+/* A folder's name while it is typed, where the name was. */
+.k-af-name {
+  position: relative;
+  display: block;
+  min-width: 0;
+}
+.k-af-name input {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  border: 0;
+  background: var(--bg-surface);
+  font: inherit;
+  color: var(--strong);
+  outline: 1.5px solid var(--control-on);
+}
+.k-af-name[data-taken] input {
+  outline-color: var(--danger);
+}
+.k-af-tile__name {
+  height: calc(19px * var(--ui-scale));
+  margin-left: -4px;
+  padding: 0 3px;
+  border-radius: 4px;
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
+}
+.k-af-name__taken {
+  position: absolute;
+  z-index: 3;
+  top: calc(100% + 5px);
+  left: -4px;
+  padding: 3px 8px;
+  border-radius: var(--radius);
+  background: var(--toast);
+  box-shadow: var(--elevation-toast);
+  font-size: var(--text-small);
+  font-weight: var(--weight-normal);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--toast-foreground);
+  white-space: nowrap;
+}
+
+/* Another folder, from the heading over them. */
+.k-af-add {
+  display: grid;
+  place-items: center;
+  width: calc(24px * var(--ui-scale));
+  height: calc(24px * var(--ui-scale));
+  border-radius: var(--radius);
+  color: var(--muted);
+}
+.k-af-add:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.k-af-new:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+.k-arts__group-vrow[data-sub] .k-arts__group-head {
+  font-size: var(--ui-size);
+}
+.k-arts__group-vrow[data-drop-here] .k-arts__group-head {
+  background: var(--control-on-tint);
+  color: var(--control-on);
+}
+
+/* An open folder. */
+.k-af-back {
+  align-items: center;
+  gap: 4px;
+  margin: 0 0 10px -6px;
+  padding: 4px 8px 4px 4px;
+  border-radius: var(--radius);
+  font-size: var(--ui-size);
+  color: var(--muted);
+}
+.k-af-head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: calc(50px * var(--ui-scale));
+}
+.k-af-head__text {
+  display: grid;
+  flex: 1;
+  justify-items: start;
+  gap: 2px;
+  min-width: 0;
+}
+.k-af-head__name,
+.k-af-head__input {
+  margin-left: -6px;
+  padding: 1px 6px;
+  border-radius: calc(var(--radius) * 7 / 6);
+  font-size: calc(20px * var(--type-scale-heading) * var(--ui-scale));
+  line-height: calc(28px * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  color: var(--strong);
+}
+.k-af-head__name {
+  overflow: hidden;
+  max-width: 100%;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+button.k-af-head__name:hover {
+  background: var(--hover);
+}
+.k-af-head__input {
+  width: min(360px, 100%) !important;
+}
+.k-af-head__text > .k-af-name {
+  width: min(360px, 100%);
+}
+.k-af-head small {
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--muted);
+}
+.k-af-empty {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 96px 0 60px;
+  font-size: var(--ui-size);
+  color: var(--muted);
+}
+.k-af-empty b {
+  margin-top: 12px;
+  font-size: calc(14px * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  color: var(--strong);
+}
+.k-af-empty button {
+  margin-top: 12px;
+}
+
+/* The cards of the list, each at its own place, so one that moves is the same card. */
+.k-arts__cards--virtual > .k-arts__cell {
+  position: absolute;
+  left: calc((100% + var(--gap)) * var(--col) / var(--cols));
+  width: calc((100% - var(--gap) * (var(--cols) - 1)) / var(--cols));
+}
+.k-arts__cards[data-sorting] > .k-arts__cell {
+  pointer-events: none;
+  transition: translate var(--duration-slow) var(--ease-out-quint);
+}
+.k-af-tile[data-shift] {
+  translate: calc(var(--dc) * (100% + var(--gap, 14px))) calc(var(--dr) * (100% + 10px));
+}
+.k-arts__cards[data-sorting] .k-af-tile {
+  transition:
+    translate var(--duration-slow) var(--ease-out-quint),
+    box-shadow var(--duration-fast) var(--ease-standard);
+}
+/* The place the held one would take. */
+.k-arts__cell[data-held] {
+  border-radius: calc(var(--radius) * 10 / 3);
+  background: color-mix(in srgb, var(--control-on-tint) 45%, transparent);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--control-on) 45%, transparent);
+}
+/* Held over a folder or the tray, it would not land here. */
+.k-arts__cards[data-dropping] .k-arts__cell[data-held] {
+  background: var(--hover);
+  box-shadow: none;
+}
+.k-arts__cell:is([data-held], [data-landing]) > * {
+  visibility: hidden;
+}
+.k-arts__cell[data-along] {
+  opacity: 0.35;
+}
+.k-af-tile[data-held] {
+  background: color-mix(in srgb, var(--control-on-tint) 30%, var(--card));
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--control-on) 45%, transparent);
+}
+.k-af-tile:is([data-held], [data-landing]) > * {
+  visibility: hidden;
+}
+
+/* What is dragged, on the pointer. */
+html[data-shelf-drag],
+html[data-shelf-drag] * {
+  cursor: grabbing !important;
+  user-select: none;
+}
+.k-af-ghost {
+  position: fixed;
+  z-index: 90;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  filter: drop-shadow(0 14px 22px color-mix(in srgb, var(--shadow-ink, black) 20%, transparent));
+  transition:
+    scale var(--duration-fast) var(--ease-standard),
+    transform var(--duration-fast) var(--ease-standard);
+}
+.k-af-ghost :is(.k-art__more, .k-af-tile__more) {
+  display: none;
+}
+.k-af-ghost__n {
+  position: absolute;
+  top: -10px;
+  right: -10px;
+  display: grid;
+  place-items: center;
+  min-width: 34px;
+  height: 34px;
+  padding: 0 8px;
+  border-radius: 17px;
+  background: var(--control-on);
+  font-size: 18px;
+  font-weight: var(--weight-semibold);
+  color: var(--switch-thumb);
+}
+
+/* Where it can go, along the page's foot. */
+.k-af-tray {
+  position: absolute;
+  z-index: 40;
+  bottom: 20px;
+  left: 50%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: calc(6px * var(--spacing-scale));
+  width: max-content;
+  max-width: calc(100% - 24px);
+  padding: 7px 8px 7px 14px;
+  border-radius: var(--radius-card);
+  background: var(--toast);
+  box-shadow: var(--elevation-toast);
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--toast-foreground);
+  transform: translateX(-50%);
+  animation: k-arts-bulk-in var(--duration-fast) var(--ease-standard) both;
+}
+.k-af-tray__lead {
+  margin-right: 4px;
+  color: var(--toast-muted);
+  white-space: nowrap;
+}
+.k-af-tray__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: calc(34px * var(--ui-scale));
+  padding: 0 12px;
+  border-radius: calc(var(--radius) * 3 / 2);
+  background: color-mix(in srgb, var(--toast-foreground) 10%, transparent);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+.k-af-tray__chip > span {
+  overflow: hidden;
+  max-width: calc(132px * var(--ui-scale));
+  text-overflow: ellipsis;
+}
+.k-af-tray__chip[data-over] {
+  background: var(--control-on);
+  color: var(--switch-thumb);
+}
+.k-af-dropped {
+  position: absolute;
+  bottom: 20px;
+  left: calc(50% - 116px * var(--ui-scale));
+}
+.k-af-bulk-name {
+  overflow: hidden;
+  max-width: calc(200px * var(--ui-scale));
+  text-overflow: ellipsis;
+}
+
+/* The folders to pick from, in a menu or a panel of its own. */
+.k-af-pop {
+  width: calc(232px * var(--ui-scale));
+}
+.k-af-pick {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  width: 100%;
+  min-width: calc(212px * var(--ui-scale));
+  font-size: var(--ui-size);
+  color: var(--text);
+}
+/* Opened in place, in a menu with no room beside it, it is as wide as the menu. */
+.ui-as-popover[data-overflow] .ui-as-menu__subpanel .k-af-pick {
+  min-width: 0;
+}
+.k-af-pick__search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: calc(32px * var(--ui-scale));
+  padding: 0 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--faint);
+}
+.k-af-pick__search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--ink);
+  outline: none;
+}
+.k-af-pick__rows {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--hover);
+}
+.k-af-pick__folders {
+  overflow-y: auto;
+  max-height: calc(260px * var(--ui-scale));
+  overscroll-behavior: contain;
+}
+.k-af-pick__row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: calc(32px * var(--ui-scale));
+  padding: 0 10px;
+  border-radius: 8px;
+  text-align: left;
+  color: var(--text);
+  outline: none;
+}
+.k-af-pick__row:is(:hover, :focus-visible) {
+  color: var(--ink);
+}
+.k-af-pick__row:focus-visible {
+  background: var(--hover);
+}
+.k-af-pick__label {
+  flex: 1;
+  overflow: hidden;
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.k-af-pick__n {
+  font-size: var(--text-small);
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+.k-af-pick__sep {
+  display: block;
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--line);
+}
+.k-af-pick__name {
+  height: calc(32px * var(--ui-scale));
+  padding: 0 10px;
+  border-radius: 8px;
+}
+.k-af-pick .k-af-name {
+  margin: 2px;
+}
+.k-af-pick__hint {
+  margin: 0;
+  padding: 2px 12px 6px;
+  font-size: var(--text-small);
+  color: var(--muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .k-arts__cards[data-sorting] > .k-arts__cell,
+  .k-arts__cards[data-sorting] .k-af-tile,
+  .k-af-ghost,
+  .k-af-pic > * {
+    transition: none;
+  }
+  .k-af-tray {
+    animation: none;
+  }
+}
+:root[data-reduce-motion='always'] {
+  & .k-arts__cards[data-sorting] > .k-arts__cell,
+  & .k-arts__cards[data-sorting] .k-af-tile,
+  & .k-af-ghost,
+  & .k-af-pic > * {
+    transition: none;
+  }
+  & .k-af-tray {
+    animation: none;
+  }
+}

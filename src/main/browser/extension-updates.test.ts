@@ -353,6 +353,47 @@ describe('BrowserExtensionUpdater', () => {
     expect(revealed).toEqual([after.download.filePath])
   })
 
+  it('tracks unpacked Chromium profiles at or above the cached release independently', async () => {
+    const chrome = makeInstance({ browserId: 'chrome', browserName: 'Chrome', instanceId: 'home' })
+    const { updater, setInstances } = makeHarness({
+      instances: [chrome],
+      fetch: async () =>
+        Response.json({
+          version: '0.1.6',
+          tag: 'v0.1.6',
+          assets: {
+            chrome: {
+              name: 'kettu-browser-connector-0.1.6-chrome.zip',
+              url: 'https://download.kettu.sh/browser-extension/v0.1.6/kettu-browser-connector-0.1.6-chrome.zip',
+            },
+          },
+        }),
+    })
+    expect(updater.getStatus()).toMatchObject({ latest: null, currentInstances: [] })
+    await updater.check({ manual: true })
+
+    // A profile can reconnect with a newer build before the release cache refreshes.
+    setInstances([
+      chrome,
+      { ...chrome, instanceId: 'work', profileName: 'Work', extensionVersion: '0.1.7' },
+      { ...chrome, instanceId: 'test', profileName: 'Test', extensionVersion: '0.1.6' },
+      { ...chrome, instanceId: 'invalid', extensionVersion: 'invalid' },
+      {
+        ...chrome,
+        instanceId: 'store',
+        extensionId: 'storebuildid12345678901234567890',
+        extensionVersion: '0.1.6',
+      },
+    ])
+    const status = updater.getStatus()
+    expect(status.latest?.version).toBe('0.1.6')
+    expect(status.currentInstances).toEqual([
+      { instanceId: 'work', target: 'chrome' },
+      { instanceId: 'test', target: 'chrome' },
+    ])
+    expect(status.outdatedInstances.map((instance) => instance.instanceId)).toEqual(['home'])
+  })
+
   it('persists dismissal, auto-clears when upgraded or newer release arrives, and filters extensionUpdateFor', async () => {
     let releaseVersion = '0.1.3'
     const { updater, setInstances, getAppState } = makeHarness({
@@ -407,7 +448,25 @@ describe('BrowserExtensionUpdater', () => {
     // Dismissing 0.1.4 and then reconnecting an upgraded 0.1.4 extension clears dismissal automatically.
     updater.dismiss('0.1.4')
     expect(getAppState().dismissedBrowserExtensionUpdate).toBe('0.1.4')
-    setInstances([makeInstance({ extensionVersion: '0.1.4' })])
+    const chrome = makeInstance({
+      instanceId: 'chrome',
+      browserId: 'chrome',
+      browserName: 'Chrome',
+    })
+    setInstances([makeInstance(), chrome])
+    updater.handleConnectionsChanged('connect')
+    setInstances([chrome])
+    updater.handleConnectionsChanged('disconnect')
+    expect(updater.getStatus().currentInstances).toEqual([])
+    const edge = makeInstance({ extensionVersion: '0.1.4' })
+    setInstances([chrome, edge])
+    updater.handleConnectionsChanged('connect')
+    expect(updater.getStatus().currentInstances).toEqual([
+      { instanceId: 'edge-default', target: 'edge' },
+    ])
+    expect(updater.getStatus().outdatedInstances.map((i) => i.instanceId)).toEqual(['chrome'])
+    expect(getAppState().dismissedBrowserExtensionUpdate).toBe('0.1.4')
+    setInstances([edge, { ...chrome, extensionVersion: '0.1.4' }])
     updater.handleConnectionsChanged('connect')
     expect(getAppState().dismissedBrowserExtensionUpdate).toBeNull()
     expect(updater.getStatus().outdatedInstances).toEqual([])

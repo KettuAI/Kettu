@@ -1,3 +1,5 @@
+import { ownTab } from '@renderer/lib/window-role'
+
 /** A side pane the user used last, which Mod+W closes a tab of rather than the window. */
 export type UsedPane =
   { kind: 'files'; projectPath: string } | { kind: 'terminal' } | { kind: 'browser' }
@@ -36,10 +38,12 @@ function onScreen(pane: UsedPane): boolean {
 
 /**
  * The side pane the user used last, while it is on screen; else null. A page in the browser pane
- * takes the keyboard focus from the app's own page, so main says when it has it.
+ * takes the keyboard focus from the app's own page, so main says when it has it. A page's own window
+ * has no other pane.
  */
 export function usedPane(browserFocused = false): UsedPane | null {
-  const pane = browserFocused ? ({ kind: 'browser' } as const) : used
+  const page = browserFocused || ownTab()?.kind === 'browser'
+  const pane = page ? ({ kind: 'browser' } as const) : used
   return pane && onScreen(pane) ? pane : null
 }
 

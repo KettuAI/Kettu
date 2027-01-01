@@ -8,36 +8,21 @@ import {
   type FocusEvent,
   type RefObject,
 } from 'react'
-import {
-  ArrowDown01Icon,
-  ArrowMoveUpLeftIcon,
-  Download04Icon,
-  MinusSignIcon,
-  PlusSignIcon,
-  SidebarRightIcon,
-  Tick02Icon,
-} from '@hugeicons/core-free-icons'
+import { MinusSignIcon, PlusSignIcon, SidebarRightIcon } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-} from '@renderer/components/ui/dropdown-menu'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { exportSideChat } from '@renderer/features/session/export-conversation'
 import { isSessionOverlayOpen } from '@renderer/features/session/session-overlay'
 import { SessionView } from '@renderer/features/session/session-view'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { firstWaiting, pressWaitingCard } from '@renderer/features/session/waiting-card'
-import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
+import { holdTab } from '@renderer/features/shell/drag-out'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
+import { popOutKind, popOutTab } from '@renderer/features/shell/pop-out'
 import { PaneContext } from '@renderer/features/split/pane-context'
-import { daysBefore, resetDay } from '@renderer/lib/format'
 import { cn } from '@renderer/lib/utils'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import {
@@ -48,7 +33,6 @@ import {
   type SidePlace,
 } from '@renderer/stores/sides'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { useViewStore } from '@renderer/stores/view'
 import { asksHere, closeCannotAsk, nameSide, openNewSide, sideName } from './side-actions'
 import {
   bringFloatToFront,
@@ -59,12 +43,13 @@ import {
   resetFloatFree,
   retryPendingFloat,
   setFloatFree,
-  sumUpSide,
   switchFloatSide,
 } from './side-window-actions'
 import { SideChatContext } from './side-context'
 import type { FloatPlacement } from './side-layout'
-import { SideBlank, SideCannotAsk, SideMark, SideMoreMenu } from './side-parts'
+import { SideList } from './side-list'
+import { SideBlank, SideCannotAsk, SideMoreMenu } from './side-parts'
+import { SideSumUp } from './side-sum-up'
 import { useSideArrival, useSidePaneContext } from './use-side-pane'
 import { EDGES, useSideFrame } from './use-side-frame'
 import { useAskedSides } from './use-sides'
@@ -125,6 +110,18 @@ export function SideFloatWindow({
     if (side && onEdgeDrop) onEdgeDrop(side.id)
   }, [side, onEdgeDrop])
 
+  const pickUp = useCallback(() => {
+    const held = useSessionsStore.getState().byId[itemKey]
+    if (!held?.side) return null
+    return holdTab({
+      panel: sessionId,
+      projectPath: held.projectPath,
+      kind: 'side',
+      id: held.id,
+      name: sideAsked(held) ? sideName(held) : t('side.new'),
+    })
+  }, [sessionId, itemKey, t])
+
   const { frame, onMoveStart, onResizeStart, onReset } = useSideFrame({
     placement,
     freePlace,
@@ -134,6 +131,7 @@ export function SideFloatWindow({
     onResetFree: handleResetFree,
     onEdgeDragChange: side ? onEdgeDragChange : undefined,
     onEdgeDrop: side && onEdgeDrop ? handleEdgeDrop : undefined,
+    onPickUp: pickUp,
   })
 
   const closeSelf = useCallback(() => {
@@ -444,15 +442,14 @@ function SideHead({
 }) {
   const { t } = useTranslation(['session', 'common', 'sidebar'])
   const sides = useAskedSides(sessionId)
-  const digesting = useSideWindow(sessionId, (window) => window.digesting)
-  const isDigesting = side !== undefined && digesting.includes(side.id)
   const canAsk = useSideWindow(sessionId, (window) => asksHere(window.setup))
   const old = useThreadsStore(
     (s) => (s.replicas[sessionId]?.state?.session.sideChat?.entries.length ?? 0) > 0,
   )
   const [renaming, setRenaming] = useState(false)
+  const home = { panel: sessionId, projectPath: side?.projectPath ?? null }
+  const canPopOut = side !== undefined && popOutKind(home, 'side', side.id) !== null
   const asked = side !== undefined && sideAsked(side)
-  const answered = asked && (side.lastTurn != null || side.status === 'ready')
   return (
     <>
       {renaming && side ? (
@@ -479,7 +476,13 @@ function SideHead({
       ) : (
         <>
           {asked || sides.length > 0 || old ? (
-            <SideList sessionId={sessionId} itemKey={itemKey} side={side} sides={sides} old={old} />
+            <SideList
+              sessionId={sessionId}
+              side={side}
+              sides={sides}
+              old={old}
+              onPick={(sideId) => switchFloatSide(sessionId, itemKey, sideId)}
+            />
           ) : (
             <span className="ks-side__name">{t('side.new')}</span>
           )}
@@ -496,30 +499,12 @@ function SideHead({
       <span className="flex-1" />
       {asked && side && (
         <>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <button
-                  type="button"
-                  className="ks-side__sum"
-                  disabled={!answered || isDigesting}
-                  onClick={() => void sumUpSide(sessionId, side.id, 'float')}
-                />
-              }
-            >
-              {isDigesting ? (
-                <Spinner className="size-3.5" />
-              ) : (
-                <Glyph icon={ArrowMoveUpLeftIcon} size={14} />
-              )}
-              <span>{isDigesting ? t('side.summingUp') : t('side.sumUp')}</span>
-            </TooltipTrigger>
-            <TooltipContent>{t('side.sumUpNote')}</TooltipContent>
-          </Tooltip>
+          <SideSumUp sessionId={sessionId} side={side} place="float" />
           <SideMoreMenu
             sessionId={sessionId}
             side={side}
             onRename={() => requestAnimationFrame(() => setRenaming(true))}
+            onPopOut={canPopOut ? () => popOutTab(home, 'side', side.id) : undefined}
           />
         </>
       )}
@@ -532,100 +517,5 @@ function SideHead({
         />
       )}
     </>
-  )
-}
-
-/** The name button of a float, listing the session's side chats with where each lives. */
-function SideList({
-  sessionId,
-  itemKey,
-  side,
-  sides,
-  old,
-}: {
-  sessionId: string
-  itemKey: string
-  side: SessionSummary | undefined
-  sides: readonly SessionSummary[]
-  old: boolean
-}) {
-  const { t } = useTranslation(['session', 'common'])
-  const [open, setOpen] = useState(false)
-  const anchor = useRef<HTMLButtonElement>(null)
-  const floats = useSideWindow(sessionId, (window) => window.floats)
-  const sideDocs = useViewStore((s) => s.sideDocs[sessionId])
-  const panelSideIds = useMemo(
-    () => (sideDocs ?? []).filter((tab) => tab.kind === 'side').map((tab) => tab.id),
-    [sideDocs],
-  )
-  const waiting = sides.some((one) => one.id !== side?.id && one.status === 'awaiting_permission')
-  return (
-    <DropdownMenu open={open} onOpenChange={setOpen}>
-      <button
-        ref={anchor}
-        type="button"
-        className="ks-side__name"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        onClick={() => setOpen(true)}
-      >
-        <span className="truncate">{side && sideAsked(side) ? sideName(side) : t('side.new')}</span>
-        <Glyph icon={ArrowDown01Icon} size={13} />
-        {waiting && <span className="ks-side__dot" />}
-      </button>
-      <DropdownMenuContent anchor={anchor} align="start" className="w-75">
-        {sides.map((one) => {
-          const inFloat = floats.includes(one.id)
-          const inPanel = panelSideIds.includes(one.id)
-          const isWaiting = one.status === 'awaiting_permission'
-          const isRunning = one.status === 'running' || one.status === 'starting'
-          const meta = isWaiting
-            ? t('side.waiting')
-            : isRunning
-              ? t('side.replying')
-              : inFloat
-                ? t('side.homeFloat')
-                : inPanel
-                  ? t('side.homePanel')
-                  : daysBefore(one.updatedAt) === 1
-                    ? t('common:time.yesterdayTitle')
-                    : resetDay(one.updatedAt)
-          return (
-            <DropdownMenuItem
-              key={one.id}
-              onClick={() => switchFloatSide(sessionId, itemKey, one.id)}
-            >
-              <SideMark side={one} />
-              <span className="min-w-0 flex-1 truncate">{sideName(one)}</span>
-              <span
-                className={cn(
-                  'shrink-0 text-hint',
-                  isWaiting ? 'text-(--attention)' : 'text-tertiary',
-                )}
-              >
-                {meta}
-              </span>
-              <span className="flex w-3.5 shrink-0 justify-center">
-                {one.id === side?.id && <Glyph icon={Tick02Icon} size={13} />}
-              </span>
-            </DropdownMenuItem>
-          )
-        })}
-        {old && (
-          <>
-            {sides.length > 0 && <DropdownMenuSeparator />}
-            <DropdownMenuItem
-              onClick={() => {
-                const main = useSessionsStore.getState().byId[sessionId]
-                if (main) exportSideChat(main)
-              }}
-            >
-              <MenuGlyph icon={Download04Icon} />
-              {t('side.exportOld')}
-            </DropdownMenuItem>
-          </>
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
   )
 }

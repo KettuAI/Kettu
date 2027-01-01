@@ -38,7 +38,10 @@ export interface ToolSessionsHost {
     record: Pick<SessionRecord, 'projectPath' | 'scratch'> &
       Partial<Pick<SessionRecord, 'origin' | 'parentId' | 'projectOwner'>>,
   ): boolean
-  botWorkVisibilityOf(record: Pick<SessionSummary, 'origin' | 'bot'>): BotWorkVisibility
+  botWorkVisibilityOf(
+    record: Pick<SessionSummary, 'origin' | 'bot'> &
+      Partial<Pick<SessionSummary, 'id' | 'projectPath' | 'projectOwner' | 'scratch'>>,
+  ): BotWorkVisibility
   recordOf(sessionId: string): SessionRecord
   readThread(record: SessionRecord, window?: boolean): Promise<StoredThread | null>
   toolMode(sessionId: string): Promise<ToolMode | null>

@@ -476,27 +476,34 @@ describe('sub-session final idle reports after not-idle turn end', () => {
     expect(fx.fake.prompts[3]!.text).not.toContain('not idle')
   })
 
-  it('sends a final cancelled report when a child waiting on background work is archived', async () => {
-    const fx = setup()
-    const { childId, childPrompt, childTarget } = await createParentAndChild(fx)
+  it.each(['archive', 'delete', 'close'] as const)(
+    'sends one final cancelled report on %s with pending background work (#14841)',
+    async (action) => {
+      const fx = setup()
+      const { parentId, childId, childPrompt, childTarget } = await createParentAndChild(fx)
 
-    childTarget.apply({
-      patches: [],
-      effects: [
-        { kind: 'backgroundRunning', running: true, listed: true },
-        { kind: 'tasks', tasks: [runningBgTask('bg-1', 'pnpm build')] },
-      ],
-    })
-    childPrompt.done.resolve({ stopReason: 'end_turn' })
-    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(3))
-    fx.fake.prompts[2]!.done.resolve({ stopReason: 'end_turn' })
+      childTarget.apply({
+        patches: [],
+        effects: [
+          { kind: 'backgroundRunning', running: true, listed: true },
+          { kind: 'tasks', tasks: [runningBgTask('bg-1', 'pnpm build')] },
+        ],
+      })
+      childPrompt.done.resolve({ stopReason: 'end_turn' })
+      await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(3))
+      fx.fake.prompts[2]!.done.resolve({ stopReason: 'end_turn' })
 
-    await fx.sessions.archive(childId)
+      await fx.sessions[action](childId)
 
-    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(4))
-    expect(fx.fake.prompts[3]!.text).toContain(`session ${childId} for was stopped (cancelled`)
-    expect(fx.fake.prompts[3]!.text).not.toContain('not idle')
-  })
+      await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(4))
+      expect(fx.fake.prompts[3]!.text).toContain(`session ${childId} for was stopped (cancelled`)
+      expect(fx.fake.prompts[3]!.text).not.toContain('not idle')
+      const { entries } = await fx.sessions.snapshot(parentId)
+      expect(
+        entries.filter((e) => e.kind === 'user' && e.from?.ended?.stopReason === 'cancelled'),
+      ).toHaveLength(1)
+    },
+  )
 
   it('sends one final report after a host restart and does not duplicate on a second restart', async () => {
     const fx1 = setup()

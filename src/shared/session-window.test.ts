@@ -75,6 +75,25 @@ describe('what a page asks of the session windows', () => {
   })
 })
 
+describe('what a tab in its own window asks to open beside its session', () => {
+  const panel = { sessionId: 's1', projectPath: '/p', open: { kind: 'file', path: 'a.ts' } }
+
+  it('passes on what opens in the side panel of a session', () => {
+    expect(parseSessionWindowView({ main: null, panel })).toEqual({
+      main: null,
+      projectPath: null,
+      settings: null,
+      panel,
+    })
+  })
+
+  it('refuses one of no session or of no kind', () => {
+    for (const change of [{ sessionId: '' }, { projectPath: null }, { open: {} }, { open: 'x' }]) {
+      expect(parseSessionWindowView({ main: null, panel: { ...panel, ...change } })).toBeNull()
+    }
+  })
+})
+
 describe('the session a window is told it is for', () => {
   it('reads back what the window was created with, whatever is in the path', () => {
     const target = { sessionId: sessionKey(HOST, 's1'), projectPath: '/a b/"会话"=%20' }

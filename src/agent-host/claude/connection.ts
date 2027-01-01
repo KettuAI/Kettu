@@ -2103,8 +2103,8 @@ export class ClaudeConnection implements AgentConnection {
       ...(bare ? {} : { disallowedTools: [...WORKTREE_TOOLS] }),
       permissionMode: mode,
       allowDangerouslySkipPermissions: allowBypass,
-      canUseTool: (name, toolInput, permission) =>
-        this.canUseTool(session, name, toolInput, permission),
+      canUseTool: (...call) => this.canUseTool(session, ...call),
+      ...(hidden ? {} : { askWhenAutoModeCannotCheck: true }),
       onElicitation: (request, { signal, requestId }) =>
         this.elicit(session, request, requestId, signal),
       hooks: {
@@ -4337,7 +4337,7 @@ export class ClaudeConnection implements AgentConnection {
     const targetId = own ? permission.agentID! : session.id
     const target = this.targets.get(targetId)
     if (!target) return permissionResult(null, input, permission)
-    if (session.stepApprovedTools.delete(permission.toolUseID)) {
+    if (session.stepApprovedTools.delete(permission.toolUseID) && !permission.autoModeUnchecked) {
       if (!isClaudeRowlessCall(toolName)) {
         target.apply(
           session.mapper.toolStatus(target.context(), permission.toolUseID, 'in_progress'),
@@ -4346,10 +4346,10 @@ export class ClaudeConnection implements AgentConnection {
       return { behavior: 'allow', updatedInput: input, toolUseID: permission.toolUseID }
     }
     const blockedByStepPaths = this.isOutsideStepAllowedPaths(session, toolName, input)
-    const mcpAutoAllow = this.isAutoAllowedMcpTool(session, toolName, input)
+    const userOnly = blockedByStepPaths || permission.autoModeUnchecked
     if (
-      !blockedByStepPaths &&
-      (mcpAutoAllow ||
+      !userOnly &&
+      (this.isAutoAllowedMcpTool(session, toolName, input) ||
         (session.choices.mode === 'bypassPermissions' &&
           toolName !== 'AskUserQuestion' &&
           toolName !== 'ExitPlanMode'))
@@ -4411,7 +4411,7 @@ export class ClaudeConnection implements AgentConnection {
       targetId,
       toolName,
       input,
-      blockedByStepPaths ? { ...permission, suppressAlwaysAllowRule: true } : permission,
+      userOnly ? { ...permission, suppressAlwaysAllowRule: true } : permission,
     )
   }
 
@@ -4451,6 +4451,7 @@ export class ClaudeConnection implements AgentConnection {
             toolEntryId: entryId,
             output,
             options,
+            ...(permission.autoModeUnchecked ? { mustAsk: true as const } : {}),
             ...(plan ? { plan: typeof input.plan === 'string' ? input.plan : '' } : {}),
             ...(toolName === 'PowerShell' ? { shell: 'powershell' as const } : {}),
             ...(mcpOrigin && mcpOrigin.direct

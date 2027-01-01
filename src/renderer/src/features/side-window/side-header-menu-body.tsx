@@ -28,6 +28,7 @@ import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { cn } from '@renderer/lib/utils'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { setSideDefaultHome, sideAsked, useSidesStore, useSideWindow } from '@renderer/stores/sides'
+import { useAwayTabs } from '@renderer/stores/tab-windows'
 import { useViewStore } from '@renderer/stores/view'
 import {
   openInFloat,
@@ -68,9 +69,14 @@ export function SideHeaderMenuBody({
   const askedSides = useAskedSides(sessionId)
   const byId = useSessionsStore((s) => s.byId)
 
+  const away = useAwayTabs('side')
   const openRows = useMemo(() => {
-    const seen = new Set<string>()
-    const list: { id: string; where: 'float' | 'panel' }[] = []
+    const inWindow = [...away].filter((id) => byId[id]?.parentId === sessionId)
+    const seen = new Set<string>(inWindow)
+    const list: { id: string; where: 'float' | 'panel' | 'window' }[] = inWindow.map((id) => ({
+      id,
+      where: 'window',
+    }))
     for (const id of floats) {
       if (!seen.has(id)) {
         seen.add(id)
@@ -84,7 +90,7 @@ export function SideHeaderMenuBody({
       }
     }
     return list
-  }, [floats, panelSideIds])
+  }, [away, byId, sessionId, floats, panelSideIds])
 
   const pastSides = useMemo(() => {
     const openSet = new Set(openRows.map((row) => row.id))
@@ -119,7 +125,9 @@ export function SideHeaderMenuBody({
                 ? t('session:side.replying')
                 : where === 'float'
                   ? t('session:side.homeFloat')
-                  : t('session:side.homePanel')
+                  : where === 'window'
+                    ? t('session:side.homeWindow')
+                    : t('session:side.homePanel')
             return (
               <DropdownMenuItem
                 key={id}

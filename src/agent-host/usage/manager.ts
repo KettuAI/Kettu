@@ -138,6 +138,8 @@ export class UsageManager {
   private stats: SourceStats[] = []
   /** The last time they were asked for, and how often rows had changed by then. */
   private statsAsked: { changes: number; answered: Promise<void> } | null = null
+  /** The first read of them, without which it is not known what an agent's usage counts from. */
+  private statsRead: Promise<void> = Promise.resolve()
   /** The status every window and device has, as text; null when they may not have the same. */
   private sent: string | null = null
   private readonly summaries = new Map<string, Promise<UsageSummary>>()
@@ -247,9 +249,9 @@ export class UsageManager {
       this.unavailable = true
       return
     }
-    void store.ready.then((status) => {
+    this.statsRead = store.ready.then((status) => {
       this.unavailable = unusable(status)
-      void this.refreshStats()
+      return this.refreshStats()
     })
     void this.readEnvs(this.activeReaders.map((r) => r.agentId)).then(() => this.publish())
     this.firstTimer = setTimeout(() => {
@@ -996,7 +998,7 @@ export class UsageManager {
   }
 
   /** Whoever asks for the same while it is worked out shares the answer. */
-  summary(
+  async summary(
     dayStarts: number[],
     from: number,
     to: number,
@@ -1004,6 +1006,7 @@ export class UsageManager {
     clock?: ClockRequest,
     filter?: UsageSummaryFilter,
   ): Promise<UsageSummary> {
+    await this.statsRead
     const sources = this.sources(scope)
     const first = this.stats
       .filter((s) => sources[s.agentId] === s.source)
@@ -1111,6 +1114,7 @@ export class UsageManager {
   }
 
   async total(from: number, to: number): Promise<UsageTotal> {
+    await this.statsRead
     const { store } = this.deps
     if (!store || this.unavailable) {
       return {

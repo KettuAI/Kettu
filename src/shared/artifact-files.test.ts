@@ -1,9 +1,22 @@
 import { describe, expect, it } from 'vitest'
 import {
   artifactExportPathProblem,
+  artifactFileType,
   artifactPathProblem,
   newArtifactPathProblem,
 } from './artifact-files'
+
+it.each([
+  ['voice.OPUS', 'audio/ogg'],
+  ['voice.oga', 'audio/ogg'],
+  ['voice.aac', 'audio/aac'],
+  ['voice.flac', 'audio/flac'],
+  ['voice.weba', 'audio/webm'],
+  ['clip.webm', 'video/webm'],
+  ['voice.unknown', 'application/octet-stream'],
+])('serves the artifact file %s with the correct content type', (name, type) => {
+  expect(artifactFileType(`assets/${name}`)).toBe(type)
+})
 
 describe('artifact path validation', () => {
   it('keeps artifactPathProblem permissive for legacy stored paths while rejecting them for new writes', () => {

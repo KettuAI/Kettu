@@ -1313,6 +1313,61 @@
   color: var(--text-primary);
 }
 
+/* In the title row of the files' own window, whose height the row has already. */
+.kp-ftabs[data-titled] {
+  flex: 0 1 auto;
+  height: 100%;
+  padding: 0;
+  border-bottom: 0;
+  background: none;
+}
+.kp-ftabs[data-titled] .kp-ftab {
+  max-width: calc(220px * var(--ui-scale));
+  height: calc(30px * var(--ui-scale));
+  padding: 0 6px 0 4px;
+  -webkit-app-region: no-drag;
+}
+.kp-ftabs[data-titled='one'] .kp-ftab {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.kp-ftabs[data-titled] .kp-ftab__btn {
+  gap: calc(6px * var(--spacing-scale));
+  font-size: var(--ui-size);
+}
+.kp-ftabs[data-titled] .kp-ftab[data-selected]:not([data-dragging]) .kp-ftab__close {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+.kp-ftabs[data-titled] .kp-ftab[data-selected] .kp-ftab__dirty {
+  position: static;
+  flex: none;
+  transform: none;
+}
+.kp-ftabs__all {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  height: calc(26px * var(--ui-scale));
+  padding: 0 6px;
+  border-radius: var(--radius);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  outline: none;
+}
+.kp-ftabs__all:hover,
+.kp-ftabs__all[data-popup-open] {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.kp-ftabs__all:focus-visible {
+  outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
+  outline-offset: -2px;
+}
+
 /* Compact file/tab floating pill driven by the board's spring-pendulum drag physics. */
 .kp-file-drag-ghost {
   position: fixed;

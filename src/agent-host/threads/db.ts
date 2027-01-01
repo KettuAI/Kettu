@@ -152,6 +152,7 @@ import {
   runCommentBatchCall,
   type CommentBatchStatements,
 } from './artifact-comment-batches-db'
+/** `schema` in native/core/internal/threads/db.go names the same, since kettu-core reads the file too. */
 export const SCHEMA_VERSION = 20
 
 export { COMPRESS_ENTRY_MIN_CHARS, type EntryStorageFormat }
@@ -895,7 +896,10 @@ function prepareAll(db: DatabaseSync) {
       "SELECT pos FROM entries INDEXED BY entries_by_kind WHERE session_id = ? AND kind IN ('user', 'agent')",
     ),
     threadState: sql('SELECT next_pos, updated_at FROM threads WHERE session_id = ?'),
-    threadMarks: sql('SELECT session_id, updated_at FROM threads'),
+    threadIds: sql('SELECT session_id FROM threads'),
+    threadMarks: sql(
+      'SELECT rowid, session_id, updated_at FROM threads WHERE rowid > ? ORDER BY rowid LIMIT ?',
+    ),
     storedThreads: sql('SELECT count(*) AS n FROM threads'),
     artifactWrites: sql(ENTRY_QUERY_SQL.artifactWrites),
     linkingReplies: sql(ENTRY_QUERY_SQL.linkingReplies),
@@ -1809,14 +1813,24 @@ export class ThreadDb {
     }, null)
   }
 
-  /** When each stored thread last changed, which the search index is kept in step with. */
-  threadMarks(): Map<string, number> {
+  /** The sessions with a stored thread, from an index alone. */
+  threadIds(): string[] {
+    return this.guard((sql) => sql.threadIds.all().map((row) => String(row.session_id)), [])
+  }
+
+  /**
+   * When each stored thread last changed, which the search index is kept in step with, for the
+   * next `limit` threads after `after`. Their rows are large, so all at once take seconds.
+   */
+  threadMarks(after: number, limit: number): { at: number; sessionId: string; mark: number }[] {
     return this.guard(
       (sql) =>
-        new Map(
-          sql.threadMarks.all().map((row) => [String(row.session_id), Number(row.updated_at)]),
-        ),
-      new Map(),
+        sql.threadMarks.all(after, limit).map((row) => ({
+          at: Number(row.rowid),
+          sessionId: String(row.session_id),
+          mark: Number(row.updated_at),
+        })),
+      [],
     )
   }
 

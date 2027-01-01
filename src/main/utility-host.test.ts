@@ -13,10 +13,10 @@ import {
 
 type ToChild =
   | { type: 'init'; replacesSilent?: boolean }
-  | { type: 'connect'; windowId: number }
+  | { type: 'connect'; windowId: number; early?: true }
   | { type: 'shutdown' | 'alive' | 'log' | 'keys' }
 type FromChild =
-  | { type: 'ready' | 'stopped' | 'renewing' | 'slow' | 'stuck' | 'alive' }
+  | { type: 'ready' | 'early' | 'stopped' | 'renewing' | 'slow' | 'stuck' | 'alive' }
   | { type: 'progress'; step: string }
 
 class FakeChild extends EventEmitter {
@@ -47,7 +47,7 @@ class FakeChild extends EventEmitter {
 
 class FakeWebContents extends EventEmitter {
   destroyed = false
-  readonly sent: Array<{ channel: string; ports: unknown[] }> = []
+  readonly sent: Array<{ channel: string; message: unknown; ports: unknown[] }> = []
   readonly resets: Array<{ channel: string; event: unknown }> = []
 
   constructor(readonly id: number) {
@@ -62,8 +62,8 @@ class FakeWebContents extends EventEmitter {
     return false
   }
 
-  postMessage(channel: string, _message: unknown, ports: unknown[]): void {
-    this.sent.push({ channel, ports })
+  postMessage(channel: string, message: unknown, ports: unknown[]): void {
+    this.sent.push({ channel, message, ports })
   }
 
   send(channel: string, event: unknown): void {
@@ -80,13 +80,10 @@ class FakeWebContents extends EventEmitter {
 function createFakeRuntime(options?: { pipeStreams?: boolean }): {
   runtime: UtilityHostRuntime
   children: FakeChild[]
-  forkOptions: Array<Record<string, unknown> | undefined>
 } {
   const children: FakeChild[] = []
-  const forkOptions: Array<Record<string, unknown> | undefined> = []
   const runtime: UtilityHostRuntime = {
-    fork: ((_modulePath: string, _args?: string[], forkOpts?: Record<string, unknown>) => {
-      forkOptions.push(forkOpts)
+    fork: (() => {
       const child = new FakeChild()
       if (options?.pipeStreams) {
         child.stdout = new PassThrough()
@@ -104,17 +101,17 @@ function createFakeRuntime(options?: { pipeStreams?: boolean }): {
     inspectEnv: () => ({}),
     onInspector: () => {},
   }
-  return { runtime, children, forkOptions }
+  return { runtime, children }
 }
 
 afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('UtilityHost idle auto-shutdown and execArgv', () => {
-  it('forwards execArgv, shuts down when idle with zero clients, and respawns on demand', async () => {
+describe('UtilityHost idle auto-shutdown', () => {
+  it('shuts down when idle with zero clients, and respawns on demand', async () => {
     vi.useFakeTimers()
-    const { runtime, children, forkOptions } = createFakeRuntime()
+    const { runtime, children } = createFakeRuntime()
     const exits: Array<{ clean: boolean; reason?: UtilityHostExitReason }> = []
     const host = new UtilityHostCore<ToChild, FromChild>(
       {
@@ -122,7 +119,6 @@ describe('UtilityHost idle auto-shutdown and execArgv', () => {
         channel: 'device-host',
         modulePath: '/fake/host.js',
         serviceName: 'Test Host',
-        execArgv: ['--max-old-space-size=256'],
         idleTimeoutMs: 10_000,
         isIdle: () => true,
         initMessage: () => ({ type: 'init' }),
@@ -138,7 +134,6 @@ describe('UtilityHost idle auto-shutdown and execArgv', () => {
     )
 
     host.start()
-    expect(forkOptions[0]?.execArgv).toEqual(['--max-old-space-size=256'])
     children[0]!.emitReady()
     expect(host.state).toBe('ready')
 
@@ -501,6 +496,83 @@ describe('UtilityHost that starts itself again', () => {
     expect(sent.at(-1)).toEqual({ failed: true, reason: 'projects.json is locked' })
     host.restart()
     expect(sent.at(-1)).toEqual({ failed: false })
+  })
+})
+
+describe('UtilityHost whose process answers while it still starts', () => {
+  const PANEL = 31
+
+  function start() {
+    vi.useFakeTimers()
+    const { runtime, children } = createFakeRuntime()
+    const host = new UtilityHostCore<ToChild, FromChild>(
+      {
+        label: 'test-host',
+        channel: 'agent-host',
+        modulePath: '/fake/host.js',
+        serviceName: 'Test Host',
+        initMessage: () => ({ type: 'init' }),
+        connectMessage: (windowId, _webContents, early) =>
+          early && windowId === PANEL
+            ? null
+            : { type: 'connect', windowId, ...(early ? { early } : {}) },
+        shutdownMessage: { type: 'shutdown' },
+        readyType: 'ready',
+        earlyType: 'early',
+        stoppedType: 'stopped',
+        onMessage: () => {},
+      },
+      runtime,
+    )
+    return { host, children }
+  }
+
+  const connects = (child: FakeChild): unknown[] =>
+    child.posted
+      .map(({ message }) => message as { type: string })
+      .filter(({ type }) => type === 'connect')
+
+  it('hands over each port once, and says which came early', () => {
+    const { host, children } = start()
+    const before = new FakeWebContents(30)
+    const panel = new FakeWebContents(PANEL)
+    const after = new FakeWebContents(32)
+    host.connect(before as unknown as WebContents)
+    host.connect(panel as unknown as WebContents)
+    expect(before.sent).toHaveLength(0)
+
+    children[0]!.emit('message', { type: 'early' })
+    host.connect(after as unknown as WebContents)
+    expect(before.sent).toMatchObject([{ channel: 'agent-host:port', message: { early: true } }])
+    expect(after.sent).toMatchObject([{ message: { early: true } }])
+    expect(panel.sent).toHaveLength(0)
+
+    children[0]!.emitReady()
+    expect(before.sent).toHaveLength(1)
+    expect(after.sent).toHaveLength(1)
+    expect(panel.sent).toMatchObject([{ message: null }])
+    expect(connects(children[0]!)).toEqual([
+      { type: 'connect', windowId: 30, early: true },
+      { type: 'connect', windowId: 32, early: true },
+      { type: 'connect', windowId: PANEL },
+    ])
+  })
+
+  it('tells the page when that process ends before it is ready, and waits for the next one', async () => {
+    const { host, children } = start()
+    const page = new FakeWebContents(30)
+    host.connect(page as unknown as WebContents)
+    children[0]!.emit('message', { type: 'early' })
+    children[0]!.emit('exit', 1)
+    expect(page.resets).toEqual([{ channel: 'agent-host:reset', event: { failed: false } }])
+
+    // The page asks again, as after any crash.
+    host.connect(page as unknown as WebContents)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(page.sent).toHaveLength(1)
+    children[1]!.emitReady()
+    expect(page.sent).toHaveLength(2)
+    expect(page.sent[1]).toMatchObject({ message: null })
   })
 })
 

@@ -30,26 +30,35 @@ const HOLD_MS = 450
 export function SendButton({
   disabled,
   busy = false,
+  waits = false,
   label,
   onClick,
   className,
 }: {
   disabled: boolean
   busy?: boolean
+  /** Pressed already: the message in the box goes by itself once it can. */
+  waits?: boolean
   label: string
   onClick?: () => void
   className?: string
 }) {
   return (
     <SendFace
-      state={busy ? 'sending' : 'send'}
+      state={busy || waits ? 'sending' : 'send'}
       aria-label={label}
-      aria-busy={busy || undefined}
+      aria-busy={busy || waits || undefined}
       disabled={disabled || busy}
-      onClick={onClick}
+      onClick={waits ? undefined : onClick}
       className={className}
     >
-      {busy ? <TurnDots phase="working" /> : <ArrowUpGlyph />}
+      {busy ? (
+        <TurnDots phase="working" />
+      ) : waits ? (
+        <Spinner aria-hidden role={undefined} aria-label={undefined} />
+      ) : (
+        <ArrowUpGlyph />
+      )}
     </SendFace>
   )
 }

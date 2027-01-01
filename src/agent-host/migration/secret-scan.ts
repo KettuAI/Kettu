@@ -3,7 +3,7 @@
 // migration-specific token patterns and credential path rules.
 
 import type { MigrationPlanV1, SkippedItem } from '@shared/migration-contract'
-import { secretKind } from '../memory/secrets'
+import { secretKind } from '@shared/secret-shapes'
 
 interface MigrationSecretPattern {
   name: string

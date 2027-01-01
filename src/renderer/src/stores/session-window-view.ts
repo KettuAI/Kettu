@@ -1,6 +1,7 @@
 import { readJson, removeKey, writeJson } from '@renderer/lib/storage'
 import type { ReadingPosition } from '@renderer/features/session/reading-position'
-import { ownSession } from '@renderer/lib/window-role'
+import { ownSession, ownTab } from '@renderer/lib/window-role'
+import { panelOfTab } from './tab-window-view'
 
 // What a session's window keeps of its view, apart from the main window's, and how the two hand
 // the session's side panel and reading position to each other.
@@ -24,8 +25,9 @@ const PANEL_MAPS = [
 
 type SavedView = Record<string, unknown>
 
-/** Where this window keeps its view. */
-export function viewStorageKey(): string {
+/** Where this window keeps its view; null for a tab's window, whose view nothing else goes by. */
+export function viewStorageKey(): string | null {
+  if (ownTab()) return null
   const own = ownSession()
   return own ? VIEW + own.sessionId : MAIN_VIEW_KEY
 }
@@ -55,13 +57,26 @@ function panelIn(view: SavedView, sessionId: string): SavedView {
 
 /**
  * The view this window starts from. A session's window takes the main window's preferences, with
- * the panel and the placements it was left with itself.
+ * the panel and the placements it was left with itself; a tab's window takes the preferences, and
+ * of a panel only its tab.
  */
 export function readSavedView(): SavedView {
   const main = readView(MAIN_VIEW_KEY)
+  const tab = ownTab()
+  if (tab) {
+    return {
+      ...main,
+      ...panelIn({}, ''),
+      ...panelOfTab(tab),
+      layout: undefined,
+      lastSessionId: null,
+      projectPath: tab.projectPath,
+      panelOrder: [],
+    }
+  }
   const own = ownSession()
   if (!own) return main
-  const kept = readView(viewStorageKey())
+  const kept = readView(VIEW + own.sessionId)
   return {
     ...main,
     ...placements(kept),

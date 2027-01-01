@@ -17,6 +17,7 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { awayHosts, isAway, shownHosts, sidebarHosts, useOtherHosts } from '@renderer/stores/hosts'
 import { shownProjectBotIdsKey, parseShownProjectBotIds, useBotsStore } from '@renderer/stores/bots'
+import { useLaunchLists } from '@renderer/stores/launch-lists'
 import { noProjectKey, useProjectsStore } from '@renderer/stores/projects'
 import {
   childSummaries,
@@ -376,7 +377,9 @@ export function useAutoFollowActiveSession(): void {
   const targetKnown = activeSummaryPresent || activeTaskPresent
 
   const sidebarVisible = narrow ? sidebarDrawer : !sidebarCollapsed || sidebarPeek === 'open'
-  const ready = settingsLoaded && projectsLoaded && sessionsLoaded
+  // Beneath the cover rows of other lists still come in above it.
+  const covered = useLaunchLists((s) => s.covered)
+  const ready = settingsLoaded && projectsLoaded && sessionsLoaded && !covered
 
   const lastFollowedRef = useRef<string | null>(null)
   const pendingRef = useRef<string | null>(null)

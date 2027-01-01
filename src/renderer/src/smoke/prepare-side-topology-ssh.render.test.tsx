@@ -202,7 +202,8 @@ describe('Prepare suppression, SideWindow fresh open, TopologyCard live sync, an
         request: vi.fn((method: string) => {
           if (method === 'sessions.sideOpen') return sideOpenPending
           if (method === 'sessions.sideMark') return Promise.resolve(undefined)
-          return Promise.resolve(undefined)
+          // What the new side chat's composer asks for besides.
+          return new Promise(() => {})
         }),
       },
     })

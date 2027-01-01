@@ -85,6 +85,8 @@ import {
   type SidebarRow,
 } from './sidebar-rows'
 export type { ListedRow, SidebarRow }
+import { keepSameNodes, sameNode, sameSummary } from './session-nodes'
+export { sameSummary }
 import {
   addSideActivityRoots,
   applySideIndexUpdate,
@@ -93,7 +95,6 @@ import {
   groupSideChatsByParent,
   hasActiveSideChat,
   inBotWorkTree,
-  sameSideList,
   subtreeHasMatch,
   topRootOf,
   unarchivedSidesFor,
@@ -260,38 +261,6 @@ export function projectListedSession(
   if (summary.bot?.visibility === 'bot_private') return false
   const botId = summary.bot?.botId
   return Boolean(botId && shownBotIds?.has(botId))
-}
-
-function sameJsonValue(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true
-  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
-  if (Array.isArray(a)) {
-    if (!Array.isArray(b) || a.length !== b.length) return false
-    for (let i = 0; i < a.length; i++) {
-      if (!sameJsonValue(a[i], b[i])) return false
-    }
-    return true
-  }
-  if (Array.isArray(b)) return false
-  const recA = a as Record<string, unknown>
-  const recB = b as Record<string, unknown>
-  let countA = 0
-  for (const key in recA) {
-    if (!Object.hasOwn(recA, key) || recA[key] === undefined) continue
-    countA++
-    if (!sameJsonValue(recA[key], recB[key])) return false
-  }
-  let countB = 0
-  for (const key in recB) {
-    if (!Object.hasOwn(recB, key) || recB[key] === undefined) continue
-    countB++
-  }
-  return countA === countB
-}
-
-/** Structural equality for session summaries so identical `session.summary` pushes keep `byId` stable. */
-export function sameSummary(a: SessionSummary, b: SessionSummary): boolean {
-  return sameJsonValue(a, b)
 }
 
 export interface HarnessSessionCount {
@@ -867,6 +836,30 @@ export function projectGroupSummaries(
     out.push(s)
   }
   return out
+}
+
+/**
+ * The index's own lists that `projectGroupSummaries` and `sideChatsForSummaries` read for a group,
+ * each the same one until a session in it changes: with these unchanged, so is all of the group.
+ */
+export function groupSources(
+  byId: Record<string, SessionSummary>,
+  project: Project | null,
+  hostId: string | null,
+): readonly unknown[] {
+  const { asides, byOwner, byProject, scratchByHost } = indexOf(byId)
+  if (project === null) return [asides, scratchByHost.get(hostId)]
+  return [
+    asides,
+    byOwner.get(normalizeProjectPathKey(project.path)),
+    ...projectFolders(project).map((folder) => byProject.get(normalizeProjectPathKey(folder))),
+  ]
+}
+
+/** The same for the pinned trees, whose sessions `pinnedSummaries` gives. */
+export function pinnedSources(byId: Record<string, SessionSummary>): readonly unknown[] {
+  const { asides, pinnedRelated } = indexOf(byId)
+  return [asides, pinnedRelated]
 }
 
 /** O(1) indexed lookup of sessions belonging to pinned trees. */
@@ -3263,37 +3256,6 @@ function buildTree(
 
 function isActive(summary: SessionSummary): boolean {
   return isActivelyRunning(summary)
-}
-
-/**
- * `next` with every node that shows the same as in `previous` taken from there, so a row whose
- * session did not change keeps its node and skips its render.
- */
-export function keepSameNodes(
-  previous: readonly SessionNode[],
-  next: readonly SessionNode[],
-): SessionNode[] {
-  const before = new Map(previous.map((node) => [node.summary.id, node]))
-  return next.map((node) => {
-    const old = before.get(node.summary.id)
-    return old && sameNode(old, node) ? old : node
-  })
-}
-
-function sameNode(a: SessionNode, b: SessionNode): boolean {
-  return (
-    a.summary === b.summary &&
-    a.permissionCount === b.permissionCount &&
-    a.running === b.running &&
-    a.latestAt === b.latestAt &&
-    a.own.permissionCount === b.own.permissionCount &&
-    a.own.running === b.own.running &&
-    a.subagents.length === b.subagents.length &&
-    a.subagents.every((agent, i) => agent === b.subagents[i]) &&
-    sameSideList(a.sides, b.sides) &&
-    a.children.length === b.children.length &&
-    a.children.every((child, i) => sameNode(child, b.children[i]!))
-  )
 }
 
 /**

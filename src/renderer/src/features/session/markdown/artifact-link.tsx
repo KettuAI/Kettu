@@ -170,6 +170,7 @@ export function ArtifactLink({
       data-icon-gap-start={iconGapStart}
       data-icon-gap-end={iconGapEnd}
       aria-disabled={erased || undefined}
+      data-opens="pane:artifact"
       onClick={open}
       className="select-auto text-left data-[gone]:opacity-70 aria-disabled:cursor-default"
     />

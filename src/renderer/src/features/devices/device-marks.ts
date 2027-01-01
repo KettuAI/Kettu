@@ -20,6 +20,19 @@ export function markOf(device: DeviceInfo): IconSvgElement {
     : SmartPhone01Icon
 }
 
+/** The device's system and its version, such as iOS 27.3; null when that is not known. */
+export function systemOf({ platform, osVersion }: DeviceInfo): string | null {
+  return osVersion && `${platform === 'ios' ? 'iOS' : 'Android'} ${osVersion}`
+}
+
+/** What becomes of the device itself once the session disconnects it. */
+export function disconnectHint(t: TFunction<'devices'>, device: DeviceInfo): string {
+  if (device.bootedByHost) return t('more.disconnectShutsDown')
+  return device.kind === 'physical'
+    ? t('more.disconnectStaysConnected')
+    : t('more.disconnectStaysOn')
+}
+
 export interface TabStatus {
   variant: 'neutral' | 'info' | 'warning' | 'error'
   dot?: 'still' | 'live'

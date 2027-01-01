@@ -119,6 +119,7 @@ import { handleHostBridgeCall } from '../main/host-bridge'
 import { t } from '../main/i18n'
 import { createLogger } from '../main/log'
 import { safeHome } from './paths'
+import { CoreTerminalApp } from '../terminal-host/core-app'
 import { readRecallList } from '../agent-host/plugins/recall-match'
 import { protocolBridgeFailure } from '../main/native-plugins/protocol-bridge'
 import { marketCallOf } from '../main/market-api'
@@ -316,6 +317,11 @@ export class Hosts {
     this.sshPort = options.sshPort
     this.sentLocale = this.locale()
     const bundle = (name: string): string => path.join(options.bundleDir, name)
+    const corePath = coreProgram(
+      options.env,
+      process.platform,
+      path.join(options.bundleDir, '..', 'helpers'),
+    )
     this.agent = new ForkedHost<MainToHost, HostToMain>({
       log: agentLog,
       modulePath: bundle('agent-host.cjs'),
@@ -339,11 +345,7 @@ export class Hosts {
         fakeAgentPath: options.env.KETTU_FAKE_AGENT || null,
         threadWorkerPath: bundle('thread-worker.cjs'),
         usageWorkerPath: bundle('usage-worker.cjs'),
-        corePath: coreProgram(
-          options.env,
-          process.platform,
-          path.join(options.bundleDir, '..', 'helpers'),
-        ),
+        corePath,
         agyWorkerPath: bundle('agy-worker.cjs'),
         sessionRouterPath: bundle('session-router.cjs'),
         clineHostPath: bundle('cline-host.cjs'),
@@ -387,9 +389,22 @@ export class Hosts {
       onMessage: (message) => this.receive(message),
       onExit: (clean) => this.agentExited(clean),
     })
+    // Its clients come over a Unix socket, so on Windows the terminals stay in Node.js.
+    const coreTerminal =
+      corePath && process.platform !== 'win32'
+        ? new CoreTerminalApp(corePath, process.platform, options.version, options.env)
+        : null
     this.terminal = new ForkedHost<MainToTerminalHost, TerminalHostToMain>({
       log: createLogger('terminal-host'),
       modulePath: bundle('terminal-host.cjs'),
+      program: () =>
+        coreTerminal?.program
+          ? {
+              file: coreTerminal.program,
+              command: 'terminal',
+              encode: (message) => coreTerminal.toProgram(message),
+            }
+          : null,
       socketName: 'terminal-host',
       env: options.env,
       inspector: (url) => options.inspector?.('terminal-host', url),
@@ -409,6 +424,10 @@ export class Hosts {
       readyType: 'terminal-host:ready',
       stoppedType: 'terminal-host:stopped',
       onMessage: (message) => {
+        const answer = (said: object): void => {
+          this.terminal.post(said as MainToTerminalHost)
+        }
+        if (coreTerminal?.handle(message, answer)) return
         if (message.type === 'terminal-host:answer') {
           this.terminalCalls.get(message.callId)?.settle(message.answer)
         } else if (message.type === 'terminal-host:handed-back') {
@@ -431,7 +450,10 @@ export class Hosts {
           log.warn(`Ignored terminal host message "${message.type}"`)
         }
       },
-      onExit: () => this.terminalExited(),
+      onExit: (clean) => {
+        if (!clean) coreTerminal?.failed()
+        this.terminalExited()
+      },
     })
     // Mobile devices: started by the first agent call or paired device that needs one.
     this.deviceHost = new ForkedHost<MainToDeviceHost, DeviceHostToMain>({

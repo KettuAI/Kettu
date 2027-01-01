@@ -29,6 +29,7 @@ import {
   harnessOf,
   type AgentId,
   type ConfigOption,
+  type Patch,
   type PatchBatch,
   type SessionUsage,
   type StopReason,
@@ -18116,6 +18117,110 @@ describe('compaction and context synchronization', () => {
     expect(afterSwitch.session.usage?.used).toBe(0)
   })
 
+  it("counts the running turn's requests until the agent's own count replaces them", async () => {
+    const repo = path.join(dir, 'repo-running-tokens')
+    await mkdir(repo, { recursive: true })
+    const totals = (total: number) => ({
+      total,
+      input: total,
+      output: 0,
+      thought: null,
+      cacheRead: null,
+      cacheWrite: null,
+    })
+    let registeredTarget: { apply: (output: unknown) => void } | null = null
+    let endPrompt: (end: StopReason | Error, tokens: ReturnType<typeof totals> | null) => void
+    const connection = {
+      isClosed: false,
+      register: (_id: string, target: typeof registeredTarget) => {
+        registeredTarget = target
+      },
+      unregister: () => {},
+      reopen: () => {},
+      cancel: async () => {},
+      closeSession: async () => {},
+      close: () => {},
+      newSession: async () => ({ sessionId: 'running-tokens-1', config: [] }),
+      prompt: () =>
+        new Promise((resolve, reject) => {
+          endPrompt = (end, tokens) =>
+            end instanceof Error ? reject(end) : resolve({ stopReason: end, tokens, models: [] })
+        }),
+    }
+    const capabilities = {
+      resumeSession: false,
+      loadSession: false,
+      prompt: { image: false, audio: false, embeddedContext: false },
+    }
+    const runtime = { init: { capabilities }, connection }
+    const agents = {
+      name: () => 'Codex',
+      has: () => true,
+      hasContext: () => false,
+      isDisabled: () => false,
+      status: () => ({ state: 'ready', capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      runningConfig: () => ({ folder: null, chosen: null }),
+      environmentConfig: () => null,
+      signedIn: () => {},
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown) => config,
+    }
+    const { sessions } = manager({}, { agents })
+    await sessions.load()
+    const { id } = await sessions.create({ agentId: 'codex', projectPath: repo })
+    const session = async () => (await sessions.open(id)).session
+    /** A turn with one request; its total while it runs, then once it ended with that count. */
+    const turn = async (
+      input: number,
+      end: StopReason | Error,
+      own: ReturnType<typeof totals> | null,
+      meanwhile = () => {},
+    ) => {
+      endPrompt = () => {}
+      const waiting = endPrompt
+      await sessions.prompt(id, [{ type: 'text', text: 'go on' }])
+      await vi.waitFor(() => expect(endPrompt).not.toBe(waiting))
+      const seen = (await session()).usage?.tokens ?? null
+      const counts = { input, cacheRead: null, cacheWrite: null, output: 0, ms: null }
+      registeredTarget!.apply({
+        patches: [
+          {
+            op: 'session.update',
+            changes: { lastRequest: { id: input, at: Date.now(), ...counts } },
+          },
+          {
+            op: 'session.update',
+            changes: { usage: { used: input, size: 1_000, cost: null, tokens: seen } },
+          },
+        ],
+        effects: [],
+      })
+      meanwhile()
+      const running = (await session()).usage?.tokens?.total
+      endPrompt(end, own)
+      await vi.waitFor(async () => expect((await session()).status).not.toBe('running'))
+      return [running, (await session()).usage?.tokens?.total]
+    }
+
+    expect(await turn(50, 'end_turn', totals(60))).toEqual([50, 60])
+    expect(await turn(7, 'cancelled', null)).toEqual([67, 67])
+    expect(await turn(5, 'cancelled', totals(0))).toEqual([72, 72])
+    expect(await turn(3, 'end_turn', totals(8))).toEqual([75, 80])
+    expect(await turn(4, new Error('Something broke'), null)).toEqual([84, 84])
+    expect(await turn(6, 'end_turn', totals(9))).toEqual([90, 93])
+    // The same request again, before the turn sends one of its own.
+    expect(await turn(6, 'end_turn', totals(2))).toEqual([93, 95])
+    // What the host clears takes the count along.
+    const host = sessions as unknown as {
+      live: Map<string, unknown>
+      update(live: unknown, changes: object): void
+    }
+    const clear = () => host.update(host.live.get(id), { usage: null })
+    expect(await turn(7, 'end_turn', totals(9), clear)).toEqual([undefined, 9])
+  })
+
   it('preserves usage.autoCompactWindow across turn totals, context breakdown reads, and compaction pending (#7257)', async () => {
     const repo = path.join(dir, 'repo-compact-window')
     await mkdir(repo, { recursive: true })
@@ -35899,6 +36004,47 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
     }
   })
 
+  it('tries a turn again that fails while it still compacts, but none that had compacted', async () => {
+    const repo = path.join(dir, 'repo-retry-compacting')
+    await mkdir(repo, { recursive: true })
+    for (const status of ['in_progress', 'completed'] as const) {
+      const harness = createMultiAccountHarness(1_800_000_000_000)
+      harness.setPromptHandler(async (_agentId, _acpId, _blocks, target) => {
+        // As the connection shows it: running from the start, and failed when its prompt does.
+        const compaction = { kind: 'compaction' as const, summary: '' }
+        const show = (patch: Patch) => target?.apply({ patches: [patch], effects: [] })
+        if (harness.promptCalls.length > 1) {
+          show({ op: 'entry.add', entry: { ...compaction, id: 'c:2', status: 'in_progress' } })
+          show({ op: 'entry.update', id: 'c:2', changes: { status: 'completed' } })
+          return { stopReason: 'end_turn', tokens: null, models: [] }
+        }
+        show({ op: 'entry.add', entry: { ...compaction, id: 'c:1', status } })
+        if (status === 'in_progress') {
+          show({ op: 'entry.update', id: 'c:1', changes: { status: 'failed' } })
+        }
+        throw new AgentRequestError(
+          'agent_error',
+          'Error 429, Message: Too many concurrent requests for this API key. Please retry later.',
+        )
+      })
+      const { sessions } = harness.makeManager({ concurrencyRetryBackoffMs: 10 })
+      try {
+        await sessions.load()
+        const prompt = [{ type: 'text' as const, text: '/compact' }]
+        const { id } = await sessions.create({ agentId: 'antigravity', projectPath: repo, prompt })
+        const reason = status === 'in_progress' ? 'end_turn' : 'failed'
+        await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe(reason))
+        expect(harness.promptCalls).toHaveLength(status === 'in_progress' ? 2 : 1)
+        const dividers = (await sessions.open(id)).entries.flatMap((entry) =>
+          entry.kind === 'compaction' ? [entry.status] : [],
+        )
+        expect(dividers).toEqual(status === 'in_progress' ? ['failed', 'completed'] : [status])
+      } finally {
+        sessions.shutdown()
+      }
+    }
+  })
+
   it('never switches accounts on content restrictions or concurrency/transient rate limits, and handles concurrency with a single cancellable retry on the original account (#7359)', async () => {
     const repo = path.join(dir, 'repo-strict-no-switch')
     await mkdir(repo, { recursive: true })
@@ -53248,6 +53394,164 @@ describe('model wait and Antigravity stream retry visibility (#6811)', () => {
     } finally {
       connection.close()
       await rm(agyHome, RM_TEMP_OPTIONS).catch(() => {})
+    }
+  })
+})
+
+describe('generic ACP background work', () => {
+  it('does not hold a generic ACP bot work session for background command metadata', async () => {
+    let nextSession = 0
+    let client!: { notify(method: string, params: unknown): Promise<void> }
+    const app = agent({ name: 'Qoder ACP' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentInfo: { name: 'Qoder ACP', version: '1.0.0' },
+        agentCapabilities: {},
+        authMethods: [],
+      }))
+      .onRequest(methods.agent.session.new, () => ({ sessionId: `qoder-${++nextSession}` }))
+      .onRequest(methods.agent.session.prompt, async (ctx) => {
+        client = ctx.client as unknown as typeof client
+        await client.notify(methods.client.session.update, {
+          sessionId: `qoder-${nextSession}`,
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'background-command',
+            title: 'npm run dev',
+            kind: 'execute',
+            status: 'in_progress',
+            rawInput: { command: 'npm run dev', run_in_background: true },
+          },
+        })
+        await client.notify(methods.client.session.update, {
+          sessionId: `qoder-${nextSession}`,
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'background-command',
+            status: 'completed',
+            rawInput: { command: 'npm run dev', run_in_background: true },
+          },
+        })
+        await client.notify(methods.client.session.update, {
+          sessionId: `qoder-${nextSession}`,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'Finished the command.' },
+          },
+        })
+        return { stopReason: 'end_turn' }
+      })
+      .onNotification(methods.agent.session.cancel, () => {})
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'qoder',
+      name: 'Qoder',
+    })
+    const init = await connection.initialize('1.0.0')
+    const runtime = { agentId: 'qoder' as const, init, connection }
+    const diagnostics = new Diagnostics()
+    const { sessions } = manager(
+      {},
+      {
+        diagnostics,
+        settings: { startedSessions: { reports: 10 } } as never,
+        agents: {
+          name: () => 'Qoder',
+          has: () => true,
+          isDisabled: () => false,
+          assertEnabled: () => {},
+          signedIn: () => {},
+          authRequired: () => {},
+          offersFullAccess: () => false,
+          status: () => ({ capabilities: init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          restoreConfig: (_agentId: string, config: unknown[]) => config,
+          runningConfig: () => null,
+          sessionsChanged: () => {},
+        },
+      },
+    )
+    try {
+      await sessions.load()
+      const bot = {
+        id: 'bot-qoder',
+        name: 'Qoder Bot',
+        handle: 'qoder-bot',
+        agentId: 'qoder' as const,
+        model: null,
+        effort: null,
+        description: '',
+        instructions: '',
+        grants: [],
+        limits: { maxConcurrent: 2, maxDaily: null, maxUnattendedRounds: 6 },
+        paused: false,
+        mainSessionId: null,
+        createdAt: 1,
+        updatedAt: 1,
+      }
+      const main = await sessions.createBotMainSession({
+        bot: bot as never,
+        workspaceDir: dir,
+        workspaceScoped: false,
+        title: 'Qoder Bot Main',
+      })
+      const work = await sessions.createBotWorkSession({
+        projectPath: dir,
+        agentId: 'qoder',
+        model: null,
+        prompt: 'Run the development command',
+        title: 'Qoder background command',
+        level: 'commands',
+        worktree: false,
+        bot: {
+          botId: bot.id,
+          botName: bot.name,
+          botHandle: bot.handle,
+          role: 'work',
+          requestId: 'req-qoder-bg',
+        },
+        from: {
+          sessionId: main.sessionId,
+          title: 'Qoder Bot Main',
+        },
+      })
+      await vi.waitFor(() => expect(sessions.summary(work.sessionId).status).toBe('ready'))
+      await vi.waitFor(async () => {
+        const snapshot = await sessions.open(main.sessionId)
+        const delivered = snapshot.entries.find((entry) => entry.kind === 'user' && entry.from)
+        expect(delivered).toBeDefined()
+        if (!delivered || delivered.kind !== 'user') throw new Error('Expected a delivered report')
+        const deliveredText = delivered.content
+          .filter((item) => item.type === 'text')
+          .map((item) => item.text)
+          .join('\n')
+        expect(deliveredText).toContain('has ended.')
+        expect(deliveredText).toContain('Read its reply with get_session.')
+        expect(deliveredText).not.toContain('not idle')
+        expect(deliveredText).not.toContain('background work')
+      })
+      const workSnapshot = await sessions.open(work.sessionId)
+      expect(
+        workSnapshot.entries.some(
+          (entry) => entry.kind === 'agent' && entry.markdown.includes('Finished the command.'),
+        ),
+      ).toBe(true)
+      expect(sessions.summary(work.sessionId).stillRunning).toBeNull()
+      expect(sessions.summary(work.sessionId).workPending).toBeUndefined()
+      expect(diagnostics.agentEvents('qoder')).not.toContainEqual(
+        expect.objectContaining({
+          event: 'session held',
+          detail: expect.stringContaining(`${work.sessionId}: background`),
+        }),
+      )
+    } finally {
+      sessions.shutdown()
+      await sessions.flush()
+      connection.close()
     }
   })
 })
