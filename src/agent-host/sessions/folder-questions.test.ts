@@ -359,6 +359,9 @@ describe('a card about a folder that waits for an answer', () => {
       },
     })
     unknownReload.set('removed-work', { ...question, entryId: 'entry:removed' })
+    state = 'active'
+    unknownReload.pruneStale()
+    expect(unknownReload.asks('removed-work')).toBe('here')
     state = 'unknown'
     unknownReload.pruneStale()
     expect(unknownReload.asks('removed-work')).toBeUndefined()
@@ -375,7 +378,7 @@ describe('a card about a folder that waits for an answer', () => {
     let state: BotWorkRequestState = 'active'
     let release: (() => void) | null = null
     let gate: Promise<void> | null = null
-    const { sessions, cards, asks } = await launch({
+    const { sessions, cards, asks, stop } = await launch({
       botWorkRequestState: () => state,
       promptGate: () => gate ?? undefined,
     })
@@ -409,6 +412,10 @@ describe('a card about a folder that waits for an answer', () => {
     expect(asks(sessionId)).toEqual([false])
     expect(await cards(sessionId)).toMatchObject([{ decision: 'timeout' }])
     expect(sessions.pendingBotWorkFolderQuestionIds()).toEqual([])
+    await stop()
+    const restarted = await launch({ botWorkRequestState: () => 'unknown' })
+    expect(restarted.asks(sessionId)).toEqual([false])
+    expect(restarted.sessions.pendingBotWorkFolderQuestionIds()).toEqual([])
   })
 
   it('keeps a fresh card while a finished Bot work session is continued', async () => {

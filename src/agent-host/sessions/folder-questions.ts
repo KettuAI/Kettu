@@ -189,8 +189,9 @@ export class FolderQuestions {
   private staleBotWork(sessionId: string, record: SessionRecord): boolean {
     if (record.origin !== 'bot_work') return false
     if (this.host.botWorkSessionActive?.(sessionId)) return false
-    if (record.worktree?.removed !== undefined) return true
-    return this.host.botWorkRequestState?.(sessionId) === 'terminal'
+    const state = this.host.botWorkRequestState?.(sessionId)
+    if (state === 'active') return false
+    return state === 'terminal' || record.worktree?.removed !== undefined
   }
 
   /** Drops stale Bot work questions in one batch and settles their live cards without re-touching. */
