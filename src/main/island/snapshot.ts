@@ -45,7 +45,7 @@ const RENAME_RETRIES = 5
 const MAX_HOST_NAME_CHARS = 80
 const MAX_PROJECT_NAME_CHARS = 80
 const MAX_TITLE_CHARS = 120
-const ORIGINS = new Set(['user', 'subagent', 'routine', 'task', 'bot_main', 'bot_work'])
+const ORIGINS = new Set(['user', 'subagent', 'routine', 'task', 'bot_main', 'bot_work'] as const)
 const MAX_MODEL_CHARS = 120
 const MAX_ACTIVITY_CHARS = 80
 const MAX_IDENT_CHARS = 40
@@ -191,14 +191,13 @@ const TOKEN_PREFIX_RE =
   /\b(?:sk|pk|rk|ghp|gho|ghu|ghs|ghr|github_pat|glpat|xox[baprs]|AIza|AKIA)[-_A-Za-z0-9]{8,}\b/g
 const SECRET_KV_RE =
   /\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|secret|password|passwd|token)\s*[:=]\s*\S+/gi
-const QUOTED_PATH =
-  /(["'])(?:file:\/|[a-z]:[\\/]|~[\\/]|\\\\(?:(?!\1)[^\\\p{Cc}])+\\|\/+(?:(?!\1)[^/\p{Cc}])+\/)[^\p{Cc}]*?\1/giu
-const FILE_OR_DRIVE =
-  /(?:(?<![a-z])file:\/+|[a-z]:\\|(?<![a-z])[a-z]:\/(?!\/))[^\s"'<>|]+(?<![),;\]])/
+const QUOTED = /"[^"\p{Cc}]*"|(?:(?<!\w)|(?='(?:file:|[a-z]:|[~\\/])))'[^'\p{Cc}]*'/giu
+const QUOTED_PATH = /^(?:file:\/|[a-z]:[\\/]|~[\\/]|\\\\[^\\]+\\|\/+[^/]+\/)/i
+const FILE_OR_DRIVE = /(?:[a-z]:\\|(?<![a-z])(?:file:\/+|[a-z]:\/(?!\/)))[^\s"'<>|]+(?<![),;\]])/
 const UNC_PATH_RE = /\\\\[^\s"'\\]+\\[^\s"']+/g
 const HOME_PATH = /(?<![\w./-])~[\\/][^\s"'<>|]+(?<![),;\]])/
 const UNIX_PATH = /(?:(?<![\w.:/~%#?&@+-])|(?<=:)(?!\/\/))\/+[^/\s"'<>|]+\/[^\s"'<>|]+(?<![),;\]])/
-const PATHS = [/(https?:\/\/[^\s"'<>|]+)/, FILE_OR_DRIVE, HOME_PATH, UNIX_PATH]
+const PATHS = [/(https?:\/\/[^\s"'<>|]+)/, UNC_PATH_RE, FILE_OR_DRIVE, HOME_PATH, UNIX_PATH]
 const PATH_RE = new RegExp(PATHS.map((r) => r.source).join('|'), 'gi')
 
 /**
@@ -207,14 +206,13 @@ const PATH_RE = new RegExp(PATHS.map((r) => r.source).join('|'), 'gi')
  */
 function sanitizeText(raw: string, maxChars: number): string {
   let text = raw
-    .replace(QUOTED_PATH, '')
+    .replace(QUOTED, (s) => (QUOTED_PATH.test(s.slice(1, -1)) ? ' ' : s))
     .replace(CONTROL_CHARS_RE, ' ')
     .replace(BEARER_RE, '')
     .replace(TOKEN_PREFIX_RE, '')
     .replace(SECRET_KV_RE, '')
     .replace(EMAIL_RE, '')
-    .replace(UNC_PATH_RE, '')
-    .replace(PATH_RE, '$1')
+    .replace(PATH_RE, (m, url, i, s) => url ?? (/[),;\]]/.test(s[i + m.length]) ? '' : ' '))
     .replace(/\s+/g, ' ')
     .trim()
   if (text.length > maxChars) {
