@@ -15,6 +15,7 @@ import (
 	"github.com/kettuai/kettu/native/core/internal/files"
 	"github.com/kettuai/kettu/native/core/internal/pipe"
 	"github.com/kettuai/kettu/native/core/internal/search"
+	"github.com/kettuai/kettu/native/core/internal/terminal/serve"
 	"github.com/kettuai/kettu/native/core/internal/usage/logs"
 	"github.com/kettuai/kettu/native/core/internal/usage/readers"
 	"github.com/kettuai/kettu/native/core/internal/usage/service"
@@ -28,12 +29,20 @@ const (
 	protocol = 1
 	// memoryLimit is where the collector starts to work harder; it is no hard end.
 	memoryLimit = 256 << 20
+	// cores is how many the program works on at once at most.
+	cores = 2
 )
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "--version" {
-		fmt.Println(version)
-		return
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "--version":
+			fmt.Println(version)
+			return
+		case "terminal":
+			runTerminals()
+			return
+		}
 	}
 	limitUse()
 	followZone()
@@ -65,6 +74,17 @@ func main() {
 	}
 	ending.Wait()
 	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+// runTerminals runs the shells of Kettu's terminals instead, in a process of its own: what goes wrong
+// elsewhere must not end them, and they must not wait for it. They take turns on one core, as a
+// second one is woken for every key and does nothing for it.
+func runTerminals() {
+	runtime.GOMAXPROCS(1)
+	if err := serve.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -124,11 +144,11 @@ func end(name string, running part) {
 // limitUse keeps the program out of the way of the agents and the interface: it works on two cores
 // at most, on one where there are few, and gives memory back early.
 func limitUse() {
-	cores := 2
+	most := cores
 	if runtime.NumCPU() <= 4 {
-		cores = 1
+		most = 1
 	}
-	runtime.GOMAXPROCS(cores)
+	runtime.GOMAXPROCS(most)
 	debug.SetGCPercent(100)
 	debug.SetMemoryLimit(memoryLimit)
 }

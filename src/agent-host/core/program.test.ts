@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { answeringCore } from '../testing/core-script'
-import { coreEnv, CoreProgram, type CoreMessage } from './program'
+import { coreEnv } from '@shared/core-program'
+import { CoreProgram, type CoreMessage } from './program'
 
 describe.skipIf(process.platform === 'win32')('CoreProgram', () => {
   it('runs all services in one program, which ends with the last of them', async () => {

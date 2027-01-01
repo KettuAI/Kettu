@@ -1,33 +1,36 @@
 # kettu-core
 
-A small Go program that does background work of Kettu's hosts in a process of its own. For now it reads the agents' usage logs and keeps the usage database, in place of the usage worker in `src/agent-host/usage`, it lists the files of projects and watches their folders, in place of `FilesService.list` and `FilesWatches` in `src/agent-host`, and it keeps the index that conversations are searched in, in place of `src/agent-host/search`. It ships with the app and the daemon, switched off: only `KETTU_CORE=1` in their environment turns it on.
+A small Go program that does background work of Kettu's hosts in a process of its own. For now it reads the agents' usage logs and keeps the usage database, in place of the usage worker in `src/agent-host/usage`, it lists the files of projects and watches their folders, in place of `FilesService.list` and `FilesWatches` in `src/agent-host`, and it keeps the index that conversations are searched in, in place of `src/agent-host/search`. A second one of its processes runs the terminals, in place of `src/terminal-host`. It ships with the app and the daemon, switched off: only `KETTU_CORE=1` in their environment turns it on.
 
 ```sh
 pnpm build:core            # out/helpers/kettu-core; needs Go
 KETTU_CORE=1 pnpm dev      # an app that uses it
-pnpm test:core             # the tests of these parts in src/agent-host, run against it
+pnpm test:core             # the tests of these parts, run against it
 ```
 
 ## How it fits in
 
 The host starts it with the first service it needs (`src/agent-host/core/program.ts`) and talks to it over its standard streams, one JSON object per line, each with the service it belongs to: `usage` takes the messages of the usage worker (`src/agent-host/usage/protocol.ts`), `files` those in `src/agent-host/files/core-files.ts`, `search` those in `src/agent-host/search/core-search.ts`. A service begins with `open` and ends with `end`; the program ends when its input does. When it does not start or stops on its own, the host does all of its work until it starts again.
 
-| Folder                   | What it holds                                                             |
-| ------------------------ | ------------------------------------------------------------------------- |
-| `internal/pipe`          | The messages                                                              |
-| `internal/js`            | JSON, text and dates by JavaScript's rules, which the logs are written by |
-| `internal/sqlite`        | One connection to a database, with its statements kept ready              |
-| `internal/files`         | The lists of projects' files, and when they change                        |
-| `internal/files/watch`   | Changes in a folder, as each system tells them                            |
-| `internal/search`        | The index of conversations, and what it takes to keep it current          |
-| `internal/threads`       | Reads conversations, and the text of each entry that a search finds       |
-| `internal/fold`          | Text without case and accents, as `src/shared/search-fold.ts` makes it    |
-| `internal/priority`      | Lets a thread's work give way to everything else                          |
-| `internal/usage/logs`    | What all readers share: rows, cursors, lines of a growing log, prices     |
-| `internal/usage/readers` | One package per agent                                                     |
-| `internal/usage/store`   | The usage database                                                        |
-| `internal/usage/service` | Requests and scans                                                        |
-| `internal/readtest`      | Runs a single reader for `pnpm test:core`                                 |
+| Folder                    | What it holds                                                             |
+| ------------------------- | ------------------------------------------------------------------------- |
+| `internal/pipe`           | The messages                                                              |
+| `internal/js`             | JSON, text and dates by JavaScript's rules, which the logs are written by |
+| `internal/sqlite`         | One connection to a database, with its statements kept ready              |
+| `internal/files`          | The lists of projects' files, and when they change                        |
+| `internal/files/watch`    | Changes in a folder, as each system tells them                            |
+| `internal/search`         | The index of conversations, and what it takes to keep it current          |
+| `internal/threads`        | Reads conversations, and the text of each entry that a search finds       |
+| `internal/fold`           | Text without case and accents, as `src/shared/search-fold.ts` makes it    |
+| `internal/priority`       | Lets a thread's work give way to everything else                          |
+| `internal/usage/logs`     | What all readers share: rows, cursors, lines of a growing log, prices     |
+| `internal/usage/readers`  | One package per agent                                                     |
+| `internal/usage/store`    | The usage database                                                        |
+| `internal/usage/service`  | Requests and scans                                                        |
+| `internal/readtest`       | Runs a single reader for `pnpm test:core`                                 |
+| `internal/terminal`       | The terminals: their shells, output, titles, what agents do in them       |
+| `internal/terminal/pty`   | Pseudo-terminals and the process table of each system                     |
+| `internal/terminal/serve` | The way to the desktop app and to the daemon                              |
 
 ## Changing a log reader
 
@@ -53,3 +56,15 @@ What a search finds is decided twice, in `src/agent-host/search` with `src/share
 - Raise `format` in `internal/search` when text is kept or folded in another way. The index is then made again.
 
 Add a test to `src/agent-host/search/core-search.test.ts`, which compares both with the same writes.
+
+## Changing the terminals
+
+`kettu-core terminal` is the whole terminal host in a process of its own: a crash of the other services must not end anyone's shell. They exist twice, in `src/terminal-host` and in `internal/terminal`, and do the same.
+
+- `Host` in `internal/terminal` runs one thing at a time, under one lock. What may take long, such as reading the process table, gives the lock up meanwhile (`wait`).
+- `src/terminal-host/core-app.ts` is the app's side: the shell to start, its environment, the texts in the user's language and the log stay in TypeScript.
+- The desktop app passes the windows' messages on in its main process (`src/main/core-terminal.ts`), as lines of JSON one way and frames the other. The daemon's clients connect to the program itself, over a Unix socket. On Windows the daemon keeps the host in Node.js, and so does the desktop app before build 18309, whose pseudo-consoles do not work well enough.
+- Once the program stopped on its own, the next terminals run in Node.js until the app starts again.
+- macOS tells the name of a program far slower than its number. Ask for the name only when another program came to the foreground.
+
+Add a test for what the terminals do to `src/terminal-host`, and one for the way to them to `src/main/core-terminal.test.ts` or `src/daemon/core-terminals.test.ts`.

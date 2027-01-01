@@ -4,6 +4,7 @@
 // the host does all of that work itself until it starts again.
 
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { coreEnv } from '@shared/core-program'
 import type { LogFn } from '../storage'
 
 /** Raised with `protocol` in native/core/main.go. */
@@ -31,27 +32,6 @@ export interface CoreService {
   send(message: object): void
   /** Ends the service, and the program with its last one. Its listener is not called any more. */
   close(): Promise<void>
-}
-
-/**
- * The zone this process reads times in: its name or, where TZ names none, such as `CST-8`, its
- * offset. Every system reads such a TZ in its own way, so the program is told instead.
- */
-function zone(): string {
-  const name: string | undefined = Intl.DateTimeFormat().resolvedOptions().timeZone
-  if (name && /^[a-z]/i.test(name) && name !== 'Etc/Unknown') return name
-  const minutes = -new Date().getTimezoneOffset()
-  const two = (value: number): string => String(Math.trunc(Math.abs(value))).padStart(2, '0')
-  return `${minutes < 0 ? '-' : '+'}${two(minutes / 60)}:${two(minutes % 60)}`
-}
-
-/** The program needs nothing of the environment but its home, its temporary folder and the time. */
-export function coreEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { TZ: zone() }
-  for (const name of ['HOME', 'USERPROFILE', 'TMPDIR', 'TEMP', 'TMP', 'SYSTEMROOT', 'LANG']) {
-    if (process.env[name] !== undefined) env[name] = process.env[name]
-  }
-  return env
 }
 
 /** Calls `line` with each whole line of a stream, however it is cut into chunks. */
