@@ -259,11 +259,22 @@ function cents(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
 }
 
-/** Proto3 can omit a zero remaining balance. Never infer room if neither reading is present. */
-function budgetLeft(limit: number, used: number | null, remaining: number | null): number | null {
-  const inferred = used !== null && used >= 0 ? limit - used : null
-  if (remaining === null && inferred === null) return null
-  return Math.max(0, Math.min(remaining ?? limit, inferred ?? limit))
+/** Only the Dashboard API encodes int64 amounts as decimal strings. */
+function protoAmount(value: unknown): unknown {
+  return typeof value === 'string' && /^-?\d+$/.test(value) ? Number(value) : value
+}
+
+/** Proto3 can omit zero balances. Only missing readings may be inferred from the other fields. */
+function budgetLeft(limit: number | null, used: unknown, remaining: unknown): number | null {
+  if (typeof remaining === 'number' && Number.isFinite(remaining) && remaining <= 0) return 0
+  if (limit === null) return null
+  const spent = cents(used)
+  const left = cents(remaining)
+  if (used != null && spent === null) return null
+  if (remaining != null && left === null) return null
+  if (limit === Infinity) return left ?? Infinity
+  if (spent === null && left === null) return null
+  return Math.max(0, Math.min(left ?? limit, limit - (spent ?? 0)))
 }
 
 /** A website budget must be enabled to grant spending, even when it has no cap. */
@@ -271,13 +282,8 @@ function summaryLeft(value: unknown): number | null {
   const spend = object(value)
   if (!spend) return null
   if (spend.enabled === false || spend.limit === 0) return 0
-  const remaining = typeof spend.remaining === 'number' ? number(spend.remaining) : null
-  if (remaining !== null && remaining <= 0) return 0
-  if (spend.enabled !== true) return null
-  if (spend.remaining != null && remaining === null) return null
-  if (spend.limit === null) return remaining ?? Infinity
-  const limit = cents(spend.limit)
-  return limit === null ? null : budgetLeft(limit, cents(spend.used), remaining)
+  const limit = spend.limit === null ? Infinity : cents(spend.limit)
+  return budgetLeft(spend.enabled === true ? limit : null, spend.used, spend.remaining)
 }
 
 /** Omitted budgets impose no constraint. A reported but unreadable budget still counts. */
@@ -339,14 +345,14 @@ function percent(value: unknown): number | null {
  */
 function onDemandLeft(value: unknown, ...budgets: (number | null)[]): number | null {
   const spend = object(value)
-  for (const [cap, used, remaining] of [
+  if (value != null && !spend) budgets.push(null)
+  for (const fields of [
     [spend?.individualLimit, spend?.individualUsed, spend?.individualRemaining],
     [spend?.pooledLimit, spend?.pooledUsed, spend?.pooledRemaining],
   ]) {
-    const limit = number(cap)
-    if (limit !== null && limit > 0) {
-      budgets.push(budgetLeft(limit, number(used), number(remaining)))
-    }
+    const [limit, used, remaining] = fields.map(protoAmount)
+    if (limit == null || limit === 0) continue
+    budgets.push(budgetLeft(cents(limit), used, remaining))
   }
   // One exhausted budget is decisive. Otherwise every applicable cap must report room.
   if (budgets.some((left) => left !== null && left <= 0)) return 0

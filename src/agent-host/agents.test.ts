@@ -6632,6 +6632,15 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
     },
   )
 
+  it('restores Cursor coverage on the first refill after a refusal at zero', async () => {
+    const { agents, start, read, covered } = await cursorSpending()
+    read(start, { individualLimit: 5000, individualRemaining: 0 })
+    agents.noteLimitRejected('cursor', start + 1)
+    expect(covered()).toEqual([])
+    read(start + 2, { individualLimit: 5000, individualRemaining: 500 })
+    expect(covered()).toEqual(['auto', 'other_models'])
+  })
+
   it('keeps a Cursor refusal in force across unchanged unlimited readings', async () => {
     const { agents, start, apply, covered } = await cursorSpending()
     const report = (at: number, extraUsageLeft: number) =>

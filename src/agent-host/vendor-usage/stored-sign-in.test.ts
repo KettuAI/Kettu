@@ -161,7 +161,7 @@ describe('Cursor Enterprise usage with the CLI sign-in', () => {
       period?: object
       plan?: object
       summary?: object
-      status?: number
+      status?: number | 'offline'
     } = {},
   ) {
     let secret = options.secret ?? token
@@ -178,6 +178,7 @@ describe('Cursor Enterprise usage with the CLI sign-in', () => {
         return Response.json(options.period ?? period)
       }
       if (url === web) {
+        if (options.status === 'offline') throw new TypeError('fetch failed')
         if (options.status === 302)
           return Response.redirect('https://www.cursor.com/api/usage-summary')
         return Response.json(options.summary ?? summary, { status: options.status ?? 200 })
@@ -272,6 +273,14 @@ describe('Cursor Enterprise usage with the CLI sign-in', () => {
   const exhausted = { ...overall, used: overall.limit }
   const team = { enabled: true, limit: 500, used: 200 }
 
+  it('does not substitute a team spending cap for a disabled member allowance', async () => {
+    const individualUsage = { overall: { enabled: false, used: 0, limit: null, remaining: null } }
+    const { usage } = read({
+      summary: { ...summary, individualUsage, teamUsage: { onDemand: team } },
+    })
+    await expect(usage).rejects.toThrow('Cursor sent no plan usage')
+  })
+
   it('keeps the tighter API cap when the website omits the team budget', async () => {
     const spendLimitUsage = {
       pooledLimit: '50000',
@@ -324,6 +333,9 @@ describe('Cursor Enterprise usage with the CLI sign-in', () => {
     [{ limit: 500, used: 100 }, undefined],
     [{ enabled: 'true', limit: null, remaining: 125 }, undefined],
     [{ ...team, remaining: '0' }, undefined],
+    [{ ...team, used: 'bad', remaining: 125 }, undefined],
+    [{ enabled: true, limit: null, used: -1 }, undefined],
+    [{ enabled: false }, 0],
     [{ enabled: true, limit: null, remaining: 125 }, 125],
     [{ enabled: true, limit: null, remaining: 0 }, 0],
     [{ limit: null, remaining: 0 }, 0],
@@ -345,6 +357,18 @@ describe('Cursor Enterprise usage with the CLI sign-in', () => {
     [{ pooledLimit: '500', pooledUsed: '400' }, 100],
     [{ individualLimit: 500, individualUsed: 0, individualRemaining: 0 }, 0],
     [{ individualLimit: 500, individualUsed: -1 }, undefined],
+    [{ individualLimit: 500, individualUsed: 100, individualRemaining: 'bad' }, undefined],
+    [{ individualLimit: 500, individualUsed: 'bad', individualRemaining: 125 }, undefined],
+    [{ individualLimit: 'bad', individualRemaining: 125 }, undefined],
+    [{ pooledLimit: '500', pooledUsed: '100', pooledRemaining: 'bad' }, undefined],
+    [{ pooledLimit: '500', pooledUsed: -1, pooledRemaining: '125' }, undefined],
+    [{ pooledLimit: -1, pooledRemaining: '125' }, undefined],
+    [{ pooledLimit: '500', pooledRemaining: '0x10' }, undefined],
+    [{ individualLimit: 0, pooledLimit: '0', pooledRemaining: '0' }, 300],
+    ['bad', undefined],
+    [{ pooledLimit: '500', pooledUsed: '400', pooledRemaining: null }, 100],
+    [{ pooledLimit: '500', pooledUsed: 'bad', pooledRemaining: '0' }, 0],
+    [{ individualLimit: 'bad', pooledLimit: '500', pooledUsed: 500 }, 0],
   ] as const)('combines API spending with the team budget (%j)', async (spendLimitUsage, left) => {
     const { usage } = read({
       period: { spendLimitUsage },
@@ -460,8 +484,8 @@ describe('Cursor Enterprise usage with the CLI sign-in', () => {
     },
   )
 
-  it.each([302, 401, 403, 500])(
-    'does not renew or reject a valid CLI sign-in on web HTTP %i',
+  it.each([302, 401, 403, 500, 'offline'] as const)(
+    'does not renew or reject a valid CLI sign-in on website failure (%s)',
     async (status) => {
       const echo = { error: `WorkosCursorSessionToken=user_test%3A%3A${token}` }
       const { usage, fetch, renew } = read({ status, summary: echo })
