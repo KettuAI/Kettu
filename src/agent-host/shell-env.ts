@@ -20,10 +20,10 @@ import { harnessOf, type AgentId } from '@shared/agents'
 import { readsSocksProxy } from '@shared/socks-support'
 import { powerShellScriptArgs } from '@shared/windows-shell'
 import {
+  commandLookup,
   deleteEnv,
   findCommand,
   getEnv,
-  isExecutableFile,
   pathEntries,
   type Env,
 } from './find-command'
@@ -764,7 +764,7 @@ export interface NodeProbe {
 
 /** Finds `node` and `npm` and asks `node --version`, with the agent environment. */
 export async function probeNode(env: Env, platform: Platform): Promise<NodeProbe> {
-  const lookup = { platform, env, isExecutable: (file: string) => isExecutableFile(file, platform) }
+  const lookup = commandLookup(platform, env)
   const [nodePath, npmPath] = await Promise.all([
     findCommand('node', lookup),
     findCommand('npm', lookup),
