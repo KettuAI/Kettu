@@ -152,6 +152,7 @@ import {
   runCommentBatchCall,
   type CommentBatchStatements,
 } from './artifact-comment-batches-db'
+/** `schema` in native/core/internal/threads/db.go names the same, since kettu-core reads the file too. */
 export const SCHEMA_VERSION = 20
 
 export { COMPRESS_ENTRY_MIN_CHARS, type EntryStorageFormat }

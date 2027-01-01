@@ -48,8 +48,8 @@ const CHROMIUM_CACHE_DIRS = [
 // Active files (main.log, agent-host.log, daemon.log, service-output.log) never match.
 const ROTATED_LOG_RE = /^.+\.[1-9]\d*\.log(?:\.gz)?$/
 
-// Matches search-1.db, search-2.db-wal, search-3.db-shm, etc.
-const SEARCH_INDEX_FILE_RE = /^search-([1-9]\d*)\.db(?:-wal|-shm)?$/
+// Matches search-1.db, search-2.db-wal, search-3.db-shm, etc. and search-core.db, the one of kettu-core.
+const SEARCH_INDEX_FILE_RE = /^search-([1-9]\d*|core)\.db(?:-wal|-shm)?$/
 
 // Matches versioned desktop update packages (aligned with src/main/update-cache.ts).
 const VERSION_IN_FILENAME_RE = /Kettu-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)-/
@@ -1024,7 +1024,7 @@ export function createStorageCleanupService(options: StorageCleanupOptions): Adm
     for (const name of entries) {
       const match = SEARCH_INDEX_FILE_RE.exec(name)
       if (!match) continue
-      const formatVersion = Number(match[1])
+      const formatVersion = match[1] === 'core' ? SEARCH_INDEX_FORMAT : Number(match[1])
       if (!Number.isSafeInteger(formatVersion) || formatVersion > SEARCH_INDEX_FORMAT) continue
       const full = path.join(stateDir, name)
       const st = await lstatOutcome(full, fsOps)

@@ -168,12 +168,7 @@ export class Indexer {
     this.closeIndex(true)
   }
 
-  /** The mark of a session's thread before a write, which `written` needs. */
-  markBefore(sessionId: string): number | null {
-    return this.db.threadState(sessionId)?.updatedAt ?? null
-  }
-
-  /** Applies a write that was committed; `before` is `markBefore` from just ahead of it. */
+  /** Applies a write that was committed; `before` is when the thread had last changed ahead of it. */
   written(sessionId: string, change: ThreadWrite, before: number | null): void {
     this.guard(() => {
       if (this.excluded.has(sessionId)) {

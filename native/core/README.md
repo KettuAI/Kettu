@@ -1,16 +1,16 @@
 # kettu-core
 
-A small Go program that does background work of Kettu's hosts in a process of its own. For now it reads the agents' usage logs and keeps the usage database, in place of the usage worker in `src/agent-host/usage`, and it lists the files of projects and watches their folders, in place of `FilesService.list` and `FilesWatches` in `src/agent-host`. It ships with the app and the daemon, switched off: only `KETTU_CORE=1` in their environment turns it on.
+A small Go program that does background work of Kettu's hosts in a process of its own. For now it reads the agents' usage logs and keeps the usage database, in place of the usage worker in `src/agent-host/usage`, it lists the files of projects and watches their folders, in place of `FilesService.list` and `FilesWatches` in `src/agent-host`, and it keeps the index that conversations are searched in, in place of `src/agent-host/search`. It ships with the app and the daemon, switched off: only `KETTU_CORE=1` in their environment turns it on.
 
 ```sh
 pnpm build:core            # out/helpers/kettu-core; needs Go
 KETTU_CORE=1 pnpm dev      # an app that uses it
-pnpm test:core             # the tests of usage and file lists in src/agent-host, run against it
+pnpm test:core             # the tests of these parts in src/agent-host, run against it
 ```
 
 ## How it fits in
 
-The host starts it with the first service it needs (`src/agent-host/core/program.ts`) and talks to it over its standard streams, one JSON object per line, each with the service it belongs to: `usage` takes the messages of the usage worker (`src/agent-host/usage/protocol.ts`), `files` those in `src/agent-host/files/core-files.ts`. A service begins with `open` and ends with `close`; the program ends when its input does. When it does not start or stops on its own, the host does all of its work until it starts again.
+The host starts it with the first service it needs (`src/agent-host/core/program.ts`) and talks to it over its standard streams, one JSON object per line, each with the service it belongs to: `usage` takes the messages of the usage worker (`src/agent-host/usage/protocol.ts`), `files` those in `src/agent-host/files/core-files.ts`, `search` those in `src/agent-host/search/core-search.ts`. A service begins with `open` and ends with `close`; the program ends when its input does. When it does not start or stops on its own, the host does all of its work until it starts again.
 
 | Folder                   | What it holds                                                             |
 | ------------------------ | ------------------------------------------------------------------------- |
@@ -19,6 +19,9 @@ The host starts it with the first service it needs (`src/agent-host/core/program
 | `internal/sqlite`        | One connection to a database, with its statements kept ready              |
 | `internal/files`         | The lists of projects' files, and when they change                        |
 | `internal/files/watch`   | Changes in a folder, as each system tells them                            |
+| `internal/search`        | The index of conversations, and what it takes to keep it current          |
+| `internal/threads`       | Reads conversations, and the text of each entry that a search finds       |
+| `internal/fold`          | Text without case and accents, as `src/shared/search-fold.ts` makes it    |
 | `internal/priority`      | Lets a thread's work give way to everything else                          |
 | `internal/usage/logs`    | What all readers share: rows, cursors, lines of a growing log, prices     |
 | `internal/usage/readers` | One package per agent                                                     |
@@ -39,3 +42,14 @@ They exist twice as well, in `src/agent-host/files.ts` and in `internal/files`, 
 - Nothing is kept where changes are not told, as on network drives.
 
 Add a test for a list to `src/agent-host/files.test.ts`, and one for what has to be noticed between two lists to `src/agent-host/files/core-files.test.ts`.
+
+## Changing the search
+
+What a search finds is decided twice, in `src/agent-host/search` with `src/shared/search-fold.ts` and here, and has to be the same. The index is not: this program keeps one of its own, `search-core.db`, and has no index of words.
+
+- The folded text lies in blocks of 64 KB. What the user and the agents wrote is stored as it is, and a search reads all of it, which takes a few milliseconds. Tool calls and thoughts are most of the text, are found in their own conversation only, and are compressed.
+- The host alone writes `threads.db`. It tells the program which entries it wrote, and when the conversation had changed before and after. Where those do not join up with what the index holds, and after a start, the program reads the conversation in again.
+- `schema` in `internal/threads` names the version of `threads.db` the program reads. Raise it with `SCHEMA_VERSION` in `src/agent-host/threads/db.ts`, once what changed is read here as well.
+- Raise `format` in `internal/search` when text is kept or folded in another way. The index is then made again.
+
+Add a test to `src/agent-host/search/core-search.test.ts`, which compares both with the same writes.

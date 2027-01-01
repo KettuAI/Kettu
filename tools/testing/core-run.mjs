@@ -1,4 +1,4 @@
-// Runs the tests of usage and file lists with kettu-core doing the work, from out/core-tests:
+// Runs the tests of usage, file lists and search with kettu-core doing the work, from out/core-tests:
 // `pnpm test:core`.
 
 import { spawnSync } from 'node:child_process'
@@ -14,6 +14,9 @@ const result = spawnSync(
     'src/agent-host/files.test.ts',
     'src/agent-host/files/',
     'src/agent-host/core/',
+    'src/agent-host/search/core-search.test.ts',
+    'src/agent-host/threads/store.test.ts',
+    'src/agent-host/sessions/bot-work-search.test.ts',
     ...process.argv.slice(2),
   ],
   {

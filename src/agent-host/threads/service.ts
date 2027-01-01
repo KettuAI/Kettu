@@ -9,6 +9,7 @@ import { IndexReads } from '../search/reads'
 import { startWalFolding, type WalFoldingOptions } from '../wal'
 import { ThreadDb, ThreadDbError } from './db'
 import { DiffCompactor, type DiffCompactorOptions } from './diff-compactor'
+import type { WriteMarks } from './model'
 import type { ThreadReply, ThreadRequest, ThreadWorkerData } from './protocol'
 import { prepareTransferable } from './transfer'
 
@@ -29,6 +30,7 @@ export function startThreadService(
     storage,
     deferSearchIndex,
     excludedSearchSessions,
+    searchInCore,
     coordinateSearchReader,
     suspendSearchReader,
   }: ThreadWorkerData,
@@ -69,16 +71,14 @@ export function startThreadService(
       reply({ type: 'searchReader', action, token })
     })
   }
-  if (db) {
+  const openSearch = (threads: ThreadDb, excluded: string[] | undefined): void => {
     try {
       if (!reader) {
         const index = SearchIndex.open(indexFile, log)
         SearchIndex.removeObsolete(path.dirname(file))
         const indexerOptions: IndexerOptions = {
           ...indexing,
-          ...(excludedSearchSessions !== undefined
-            ? { excludedSessionIds: excludedSearchSessions }
-            : {}),
+          ...(excluded !== undefined ? { excludedSessionIds: excluded } : {}),
           beforeRebuild: async () => {
             await indexing?.beforeRebuild?.()
             await controlSearchReader('suspend')
@@ -88,14 +88,17 @@ export function startThreadService(
             await indexing?.afterRebuild?.()
           },
         }
-        indexer = new Indexer(db, index, indexFile, log, indexerOptions)
-        if (!deferSearchIndex) indexer.start()
+        indexer = new Indexer(threads, index, indexFile, log, indexerOptions)
+        if (!deferSearchIndex || excluded !== undefined) indexer.start()
       }
-      reads = new IndexReads(indexFile, db, log, indexer)
+      reads = new IndexReads(indexFile, threads, log, indexer)
       if (reader && suspendSearchReader) reads.suspend()
     } catch (error) {
       log('error', `Search is unavailable, its index did not open: ${(error as Error).message}`)
     }
+  }
+  if (db) {
+    if (!searchInCore) openSearch(db, excludedSearchSessions)
     if (!reader) {
       diffCompactor = new DiffCompactor(db, log, compaction)
       diffCompactor.start()
@@ -165,6 +168,11 @@ export function startThreadService(
         code: 'unavailable',
         text: { key: 'threadDb.notOpen' },
       })
+      return
+    }
+    if (request.op === 'openSearchIndex') {
+      if (!indexer) openSearch(db, request.excludedSessionIds)
+      reply({ type: 'result', id: request.id, value: null })
       return
     }
     if (request.op === 'rebuildSearchIndex') {
@@ -245,6 +253,7 @@ function run(
   db: ThreadDb,
   request: Exclude<
     ThreadRequest,
+    | { op: 'openSearchIndex' }
     | { op: 'rebuildSearchIndex' }
     | { op: 'bots' }
     | { op: 'searchReaderAck' }
@@ -302,6 +311,7 @@ function runPlain(
     | { op: 'load' }
     | { op: 'window' }
     | { op: 'blob' }
+    | { op: 'openSearchIndex' }
     | { op: 'rebuildSearchIndex' }
     | { op: 'bots' }
     | { op: 'searchReaderAck' }
@@ -343,14 +353,19 @@ function runPlain(
     case 'history':
       return db.history(request.sessionId, request.before, request.limit, request.cutAt)
     case 'write': {
-      const before = indexer?.markBefore(request.sessionId) ?? null
+      const mark = (): number | null => db.threadState(request.sessionId)?.updatedAt ?? null
+      const before = mark()
       const normalized = db.writeNormalized(request.sessionId, request.change)
-      indexer?.written(
-        request.sessionId,
-        normalized ? { ...request.change, entries: normalized } : request.change,
-        before,
-      )
-      return null
+      if (indexer) {
+        indexer.written(
+          request.sessionId,
+          normalized ? { ...request.change, entries: normalized } : request.change,
+          before,
+        )
+        return null
+      }
+      const after = mark()
+      return after === null ? null : ({ before, after } satisfies WriteMarks)
     }
     case 'remove': {
       const sent = db.remove(request.sessionIds)
