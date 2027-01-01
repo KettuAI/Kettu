@@ -86,7 +86,6 @@ export interface UtilityHostRuntime {
       serviceName: string
       stdio: 'pipe'
       env: NodeJS.ProcessEnv
-      execArgv?: string[]
     },
   ): UtilityProcess
   windowIdOf(webContents: WebContents): number
@@ -100,8 +99,6 @@ export interface HostProcess {
   label: string
   modulePath: string
   serviceName: string
-  /** Optional Node/V8 arguments passed to `utilityProcess.fork` (e.g. heap ceiling). */
-  execArgv?: string[]
   /** Optional extra environment variables merged into the forked process environment. */
   env?: Record<string, string | undefined>
 }
@@ -200,7 +197,6 @@ export function forkHost(host: HostProcess, runtime: UtilityHostRuntime): Utilit
     serviceName: host.serviceName,
     stdio: 'pipe',
     env: { ...env, ...runtime.inspectEnv() },
-    ...(host.execArgv?.length ? { execArgv: host.execArgv } : {}),
   })
 }
 
