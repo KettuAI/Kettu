@@ -6,6 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AgentId } from '@shared/agents'
 import {
   botChannelChat,
   botChatCeiling,
@@ -21,6 +22,7 @@ import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { BotChannelReplyEntry, FromChannel, ThreadEntry, UserContent } from '@shared/thread'
 import type { PluginHookReply } from '@shared/plugin-host'
 import { OutboundFiles, type OutboundFile } from '../plugin-runtime/outbound-files'
+import { AgentManager } from '../agents'
 import { agentGone } from '../agent-manager/errors'
 import { HostError, invalidParams } from '../errors'
 import { setLocale } from '../i18n'
@@ -566,6 +568,18 @@ describe('channel chats of a Bot', () => {
     throw new Error('expected assertBotAgentUsable to throw')
   }
 
+  const disabledError = (agentId: AgentId): Error => {
+    try {
+      AgentManager.prototype.assertEnabled.call(
+        { isDisabled: () => true, name: (id: string) => id },
+        agentId,
+      )
+    } catch (error) {
+      return error as Error
+    }
+    throw new Error('expected AgentManager.assertEnabled to throw')
+  }
+
   it('commits 24h dedup only on permanent agent errors and keeps warn logs in toChat', async () => {
     const { botId, say } = await botWithTelegram()
     const attempt = async (err: Error, dedupId: string) => {
@@ -613,6 +627,17 @@ describe('channel chats of a Bot', () => {
     expect(
       pluginUnknown.logs.some((line) => line.includes('skipping 24h dedup to allow retry')),
     ).toBe(true)
+    const externalUnknown = await attempt(
+      invalidParams('Unknown external agent', {
+        reason: 'agent_unknown',
+        agentId: 'external~muse-0123456789ab',
+      }),
+      'p-external-unknown',
+    )
+    expect(externalUnknown.res).toEqual([false, true, 'routed'])
+    expect(
+      externalUnknown.logs.some((line) => line.includes('skipping 24h dedup to allow retry')),
+    ).toBe(true)
     const mismatchedGone = await attempt(
       invalidParams('Mismatched code', { reason: 'agent_gone', agentId: 'claude-code' }),
       'p-mismatch-gone',
@@ -631,6 +656,21 @@ describe('channel chats of a Bot', () => {
       'p-missing-agent-id',
     )
     expect(missingAgentId.res).toEqual([false, true, 'routed'])
+    const emptyAgentId = await attempt(
+      invalidParams('Unknown agent x', { reason: 'agent_unknown', agentId: '' }),
+      'p-empty-agent-id',
+    )
+    expect(emptyAgentId.res).toEqual([false, true, 'routed'])
+    expect(
+      emptyAgentId.logs.some((line) => line.includes('skipping 24h dedup to allow retry')),
+    ).toBe(true)
+    const assertDisabledErr = disabledError('claude-code')
+    const assertDisabled = await attempt(assertDisabledErr, 'r-assert-disabled')
+    expect(assertDisabled.first.reason).toBe(assertDisabledErr.message)
+    expect(assertDisabled.res).toEqual([false, true, 'routed'])
+    expect(
+      assertDisabled.logs.some((line) => line.includes('skipping 24h dedup to allow retry')),
+    ).toBe(true)
     const settings = hostSettings()
     const disabled = await attempt(
       usableError({ ...settings, disabledAgents: ['claude-code'] }),

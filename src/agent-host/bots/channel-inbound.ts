@@ -1,7 +1,7 @@
 // Where a channel's messages go: the Bot's chat that holds what they are about, or for an app many
 // Bots share, a work session of their own. Each carries who wrote it and what they may do.
 
-import { pluginAgent } from '@shared/agents'
+import { isExternalAgent, pluginAgent } from '@shared/agents'
 import { BOT_OWNER_ROLE } from '@shared/bot-channel-roles'
 import {
   BOT_CHAT_TITLE_CHARS,
@@ -155,7 +155,14 @@ function permanentTag(error: unknown): { permanent?: true } {
     (error.code === 'agent_unavailable' && reason === 'agent_gone') ||
     (error.code === 'invalid_params' && reason === 'agent_unknown')
   if (!permanent) return {}
-  if (typeof agentId !== 'string' || pluginAgent(agentId) !== null) return {}
+  if (
+    typeof agentId !== 'string' ||
+    !agentId ||
+    pluginAgent(agentId) !== null ||
+    isExternalAgent(agentId)
+  ) {
+    return {}
+  }
   return { permanent: true }
 }
 
@@ -211,7 +218,7 @@ export class ChannelInbound {
       try {
         answer = await this.hand(message, message, true, work)
       } catch (error) {
-        const reason = (error as Error).message
+        const reason = error instanceof Error ? error.message : String(error)
         host.log('warn', `A message that waited for work ${requestId} was not taken: ${reason}`)
         answer = { accepted: false, reply: t('bot.channel.reply.notHandled'), reason }
       }
