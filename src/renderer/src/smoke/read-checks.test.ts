@@ -17,6 +17,12 @@ describe('checks card ratios (#14381)', () => {
     'Updated tests 12/31 12:00',
     'Updated tests 12/31',
     'Tests 12/31 12:00',
+    'Next check: 12/31 12:00',
+    'Last test: 12/31 09:30',
+    'Scheduled tests: 12/31 12:00',
+    'Expires 12/2026',
+    'FY 2026/2027',
+    'Updated 2/29',
     'Next run 4/5 testsuite',
     '03/04 at noon',
     'Updated 12/31, ready',
@@ -32,6 +38,12 @@ describe('checks card ratios (#14381)', () => {
     '12/31 failed',
     '5/6 passed',
     '12/31 项目上线',
+    '12/31 个人安排',
+    '12/31 条件触发',
+    '12/31 项下任务',
+    '12/31 check-in',
+    '12/31 tests/unit',
+    '12/31 checks.ts',
     '编号A46/48',
     'Dates:2026/12/31',
     'Dates:12/31/2026',
@@ -41,6 +53,31 @@ describe('checks card ratios (#14381)', () => {
     const rows = checks(detail)
     expect(rows[0]).toMatchObject({ state: 'ok', detail, aside: '', parts: null })
     expect(countChecks(rows)).toEqual({ ok: 1, bad: 0, warn: 0, wait: 0 })
+  })
+
+  it.each([
+    'GET http://localhost:80/200 OK',
+    'GET http://tests:80/200 OK',
+    'ports:80/443',
+    'status:200/204',
+    'err:400/500',
+    'line:15/20',
+    'line,15/20',
+  ])('keeps "%s" as ordinary detail', (detail) => {
+    expect(checks(detail)[0]).toMatchObject({ state: 'ok', detail, aside: '', parts: null })
+  })
+
+  it('sums dates, explicit counts and real ratios across rows (#14381)', () => {
+    const source = `| Name | State | Detail | Count |
+|---|---|---|---|
+| Server | pass | Next check: 12/31 12:00 | |
+| API | pass | GET http://localhost:80/200 OK | 3 |
+| Tests | pass | Tests:4/5 | |
+| Cache | warn | Expires 12/2026 | 2 |
+| Lint | 0/0 failed | | |
+| Build | pending | FY 2026/2027 | |`
+    const rows = readChecks(parseReplyCard('checks', source, true))
+    expect(countChecks(rows)).toEqual({ ok: 8, bad: 2, warn: 2, wait: 1 })
   })
 
   it('preserves explicit counts and the stated result beside a date', () => {
@@ -72,8 +109,31 @@ describe('checks card ratios (#14381)', () => {
     expect(countChecks(rows)).toEqual({ ok: 0, bad: 0, warn: 0, wait: 0, [expected]: 1 })
   })
 
+  it('keeps the State column when the detail also starts with a status word', () => {
+    expect(checks('Passed 12/31', '0/0 failed')[0]).toMatchObject({
+      state: 'bad',
+      parts: null,
+      detail: 'Passed 12/31',
+    })
+  })
+
+  it.each([
+    ['0/0 failed', 'bad'],
+    ['0/0 pass', 'ok'],
+    ['0/0 tests failed', 'bad'],
+    ['7/6 checks failed', 'bad'],
+    ['7/6 pass', 'ok'],
+    ['0/0', 'wait'],
+  ])('keeps the state after an invalid ratio in "%s"', (state, expected) => {
+    const rows = checks('', state)
+    expect(rows[0]).toMatchObject({ state: expected, parts: null, aside: '' })
+    expect(countChecks(rows)).toEqual({ ok: 0, bad: 0, warn: 0, wait: 0, [expected]: 1 })
+  })
+
   it.each([
     ['46/48', 46, 2],
+    ['Updated 2/30', 2, 28],
+    ['Updated 4/31', 4, 27],
     ['4/5', 4, 1],
     ['12/15 tests', 12, 3],
     ['4/5 tests.', 4, 1],
