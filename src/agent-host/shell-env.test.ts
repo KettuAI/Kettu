@@ -5,8 +5,10 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { Platform } from '@shared/platform'
 import type { AgentProxySettings, ProxySettings } from '@shared/settings'
+import { GROK } from './agents/grok'
 import { KIRO } from './agents/kiro'
 import { TRAE } from './agents/trae'
+import { configLocations } from './agent-details'
 import { configFolders } from './catalog'
 import type { Env } from './find-command'
 import {
@@ -548,6 +550,43 @@ describe('EnvironmentService added agents with folder-made variables', () => {
     expect(service.agentEnv('kiro').KIRO_TEST_DB_PATH).toBe('/shell/kiro.sqlite3')
     expect(service.agentEnv('trae').TRAECLI_HOME).toBe('/shell/trae-cli')
     expect(service.agentEnv().KIRO_HOME).toBe('/shell/kiro')
+  })
+
+  it("keeps an added Grok agent's GROK_HOME in its own folder, over the shell's", async () => {
+    const service = createEnvService({
+      platform: 'darwin',
+      baseEnv: {
+        PATH: '/usr/bin',
+        GROK_HOME: '/shell/grok',
+      },
+    })
+    await service.ready()
+    service.setConfigFolders(
+      configFolders([GROK], {
+        agents: {},
+        addedAgents: [
+          { id: 'grok~work', name: 'Work', configDir: '/agents/grok~work', created: true },
+        ],
+      }),
+    )
+
+    expect(service.agentEnv('grok~work').GROK_HOME).toBe('/agents/grok~work')
+    expect(service.agentEnv('grok').GROK_HOME).toBe('/shell/grok')
+    expect(service.agentEnv().GROK_HOME).toBe('/shell/grok')
+
+    const locations = configLocations(
+      'grok',
+      (name) => (name === 'GROK_HOME' ? '/shell/grok' : undefined),
+      '/Users/alice',
+      'darwin',
+      '/agents/grok~work',
+    )
+    expect(locations[0]).toEqual({
+      id: 'folder',
+      candidates: ['/agents/grok~work'],
+      env: null,
+      chosen: true,
+    })
   })
 
   it('replaces every letter case of a folder-made variable on Windows', () => {

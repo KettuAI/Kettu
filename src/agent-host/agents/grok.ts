@@ -1,3 +1,4 @@
+import { CONFIG_VARIABLES } from '@shared/settings'
 import { parsePlainVersion } from '../agent-updates'
 import type { AgentDefinition } from '../catalog'
 
@@ -44,4 +45,6 @@ export const GROK: AgentDefinition = {
       parse: parsePlainVersion,
     },
   },
+  // GROK_HOME moves ~/.grok (auth.json, config.toml, sessions, and caches) per added agent.
+  configVariable: CONFIG_VARIABLES.grok,
 }
