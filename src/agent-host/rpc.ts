@@ -58,6 +58,8 @@ export interface PortHubDeps {
   broadcasted?(event: HostEvent): void
   /** Notifies when in-flight RPC request count changes. */
   onRequestActivity?(activeRequests: number): void
+  /** Whether nobody can see the window or the device of a port, told as it opens and changes. */
+  hidden?(portId: string, hidden: boolean): void
   log(level: 'info' | 'warn' | 'error', message: string): void
 }
 
@@ -397,6 +399,7 @@ export class PortHub {
         interactive: { limit: DEVICE_INTERACTIVE_RUNNING, running: 0, waiting: [] },
         shared: new Map(),
       })
+      this.deps.hidden?.(portId, false)
     } else if (typeof windowId === 'number' && Number.isSafeInteger(windowId) && windowId > 0) {
       this.windowIds.set(portId, windowId)
       const pacer = new PatchPacer(
@@ -411,6 +414,8 @@ export class PortHub {
       const pace = this.windowPaces.get(windowId) ?? 0
       if (pace > 0) pacer.setPace(pace)
       this.pacers.set(portId, pacer)
+      // The menu bar panel's port, which takes only some events, stays open while nobody sees it.
+      if (!events) this.deps.hidden?.(portId, pace > 0)
     }
     channel.onMessage((data) => void this.receive(portId, channel, data))
     channel.onClose(() => {
@@ -433,7 +438,9 @@ export class PortHub {
     if (next === 0) this.windowPaces.delete(windowId)
     else this.windowPaces.set(windowId, next)
     for (const [portId, wid] of this.windowIds) {
-      if (wid === windowId) this.pacers.get(portId)?.setPace(next)
+      if (wid !== windowId) continue
+      this.pacers.get(portId)?.setPace(next)
+      this.deps.hidden?.(portId, next > 0)
     }
   }
 
@@ -586,7 +593,14 @@ export class PortHub {
     channel: PortChannel<FromPort<HostEvent>>,
     data: unknown,
   ): Promise<void> {
-    const message = data as Partial<Record<'type' | 'id' | 'method' | 'params' | 'cause', unknown>>
+    const message = data as Partial<
+      Record<'type' | 'id' | 'method' | 'params' | 'cause' | 'ms', unknown>
+    >
+    // A device asks for a pace while it is in the background, and for none in the foreground.
+    if (message?.type === 'pace' && this.devices.has(portId)) {
+      this.deps.hidden?.(portId, typeof message.ms === 'number' && message.ms > 0)
+      return
+    }
     if (typeof message !== 'object' || message === null || message.type !== 'request') {
       this.deps.log('warn', `Port ${portId} sent a message that is not a request`)
       return

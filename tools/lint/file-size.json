@@ -17,7 +17,7 @@
   "src/agent-host/dsh/connection.ts": 3100,
   "src/agent-host/files.ts": 3200,
   "src/agent-host/git/events.ts": 2250,
-  "src/agent-host/git/service.ts": 3200,
+  "src/agent-host/git/service.ts": 3150,
   "src/agent-host/host.ts": 13500,
   "src/agent-host/marketplace/extension-tools.ts": 2600,
   "src/agent-host/marketplace/publish-tools.ts": 2600,
