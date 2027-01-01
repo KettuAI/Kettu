@@ -242,9 +242,7 @@ export class ConfigWatch {
       !coldUncached &&
       slot.def.id === 'grok' &&
       slot.init === null &&
-      meta.config !== undefined &&
-      (!meta.config.some((option) => option.category === 'thought_level') ||
-        (meta.levels !== undefined && Object.keys(meta.levels).length === 0))
+      this.hasIncompleteGrokLevels(meta)
     const agyCatalogContradictsLimits =
       !coldUncached &&
       slot.def.id === 'antigravity' &&
@@ -429,6 +427,25 @@ export class ConfigWatch {
     return config
   }
 
+  private hasIncompleteGrokLevels(meta: {
+    config?: readonly ConfigOption[]
+    levels?: Readonly<Record<string, ConfigOption>>
+    noLevels?: readonly string[]
+  }): boolean {
+    if (!meta.config) return false
+    if (!meta.config.some((option) => option.category === 'thought_level')) return true
+    if (!meta.levels) return false
+    if (Object.keys(meta.levels).length === 0) return true
+    const modelOption = meta.config.find(
+      (option) => option.category === 'model' && option.type === 'select',
+    )
+    if (!modelOption?.choices?.length) return false
+    const knownNoLevels = new Set(meta.noLevels ?? [])
+    return modelOption.choices.some(
+      (choice) => !meta.levels![choice.value] && !knownNoLevels.has(choice.value),
+    )
+  }
+
   private needsInitOptionsBackfill(slot: Slot, runtime: AgentRuntime): boolean {
     const initial = runtime.init.initialConfig
     if (!initial || initial.length === 0) return false
@@ -436,13 +453,24 @@ export class ConfigWatch {
     const meta = this.host.hooks().optionsMeta?.(slot.id)
     if (!meta) return false
     const initialHasEffort = initial.some((option) => option.category === 'thought_level')
-    if (initialHasEffort && !meta.config?.some((option) => option.category === 'thought_level')) {
-      return true
-    }
+    const cachedHasEffort = Boolean(
+      meta.config?.some((option) => option.category === 'thought_level'),
+    )
+    if (initialHasEffort && !cachedHasEffort) return true
     const initialLevels = runtime.init.initialModelLevels
-    if (initialLevels && meta.levels) {
-      for (const [modelId, level] of Object.entries(initialLevels)) {
-        if (level && !meta.levels[modelId]) return true
+    if (initialLevels) {
+      const activeModel = initial.find((option) => option.category === 'model')?.value
+      if (
+        typeof activeModel === 'string' &&
+        initialLevels[activeModel] === null &&
+        cachedHasEffort
+      ) {
+        return true
+      }
+      if (meta.levels) {
+        for (const [modelId, level] of Object.entries(initialLevels)) {
+          if (level ? !meta.levels[modelId] : Boolean(meta.levels[modelId])) return true
+        }
       }
     }
     return false
