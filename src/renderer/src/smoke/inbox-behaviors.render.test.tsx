@@ -11,6 +11,7 @@
 // - Shared projection avoids redundant rebuilds across consumers and handles 300 messages smoothly
 // - `agentInboxSenderKey` (1-arg host signature) vs `inboxSenderHostKey` (host-scoped)
 
+import { useLayoutEffect } from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as sharedAgentInbox from '@shared/agent-inbox'
@@ -2820,7 +2821,8 @@ describe('Inbox review fixes (items 2–13)', () => {
       expect(useSessionsStore.getState().byId[r4PreMainId]?.attention).toBe('none')
       expect(useViewStore.getState().inboxBotId).toBe(r4PreBotId)
 
-      // Returning to the post-mount sender via store state still keeps it unread until active input.
+      // Returning to the post-mount sender via store state still keeps it unread until active input,
+      // and unrelated sidebar resets (usage / routines / artifacts) must NOT acknowledge it.
       act(() => {
         useInboxUiStore
           .getState()
@@ -2830,11 +2832,119 @@ describe('Inbox review fixes (items 2–13)', () => {
       expect(markReadSpy).not.toHaveBeenCalledWith('r4-post-new-1', false)
       expect(useViewStore.getState().inboxBotId).toBeNull()
 
+      act(() => {
+        useViewStore.setState((s) => ({
+          sidebarResetSeq: {
+            ...s.sidebarResetSeq,
+            usage: s.sidebarResetSeq.usage + 1,
+            routines: s.sidebarResetSeq.routines + 1,
+            artifacts: s.sidebarResetSeq.artifacts + 1,
+          },
+        }))
+      })
+      await settle()
+      expect(markReadSpy).not.toHaveBeenCalledWith('r4-post-new-1', false)
+      expect(useAgentInboxStore.getState().byId['r4-post-new-1']?.unread).toBe(true)
+      expect(useViewStore.getState().inboxBotId).toBeNull()
+
       fireEvent.keyDown(document.body, { key: 'r' })
       await settle()
       expect(markReadSpy).toHaveBeenCalledWith('r4-post-new-1', false)
       expect(useSessionsStore.getState().byId[r4PostMainId]?.attention).toBe('none')
       expect(useViewStore.getState().inboxBotId).toBe(r4PostBotId)
+
+      // Same-ID report reposted after opening render but before passive `useEffect` subscribes,
+      // followed by window focus without Inbox input, stays unread until user acts in Inbox.
+      cleanup()
+      markReadSpy.mockClear()
+      const mountGapBotId = 'mount-gap-bot'
+      const mountGapMainId = 'mount-gap-main'
+      const openingReport = makeItem({
+        id: 'mount-gap-rep-1',
+        sessionId: mountGapMainId,
+        botId: mountGapBotId,
+        sender: { kind: 'bot', id: mountGapBotId },
+        title: 'Initial already-read report at opening render',
+        unread: false,
+        createdAt: 1_000,
+        updatedAt: 1_000,
+      })
+      useBotsStore.setState({
+        byId: {
+          [mountGapBotId]: {
+            ...bot,
+            id: mountGapBotId,
+            name: 'Mount Gap Bot',
+            mainSessionId: mountGapMainId,
+            unread: false,
+          },
+        },
+        loaded: true,
+        loadedHosts: { '': true },
+      })
+      useSessionsStore.setState({
+        byId: {
+          [mountGapMainId]: {
+            ...baseSession,
+            id: mountGapMainId,
+            bot: { botId: mountGapBotId, botName: 'Mount Gap Bot', role: 'main' },
+            attention: 'none',
+          },
+        },
+        loaded: true,
+        error: null,
+      })
+      useAgentInboxStore.setState({
+        byId: { [openingReport.id]: openingReport },
+        hosts: { [openingReport.id]: null },
+        supportsV2ByHost: { local: true },
+        loadedHosts: { local: true },
+        loaded: true,
+      })
+      useViewStore.setState({ main: { kind: 'overview' }, inboxBotId: null })
+      useInboxUiStore
+        .getState()
+        .selectSender(inboxSenderHostKey(null, { kind: 'bot', id: mountGapBotId }))
+      function RepostBeforePassiveEffect() {
+        useLayoutEffect(() => {
+          useAgentInboxStore.getState().receive(
+            {
+              item: {
+                ...openingReport,
+                title: 'Same-ID repost before passive effect subscribed',
+                unread: true,
+                times: 2,
+                updatedAt: 2_000,
+              },
+            },
+            null,
+          )
+        }, [])
+        return null
+      }
+      render(
+        <TooltipProvider>
+          <InboxPage embedded />
+          <RepostBeforePassiveEffect />
+        </TooltipProvider>,
+      )
+      await settle()
+      expect(markReadSpy).not.toHaveBeenCalledWith('mount-gap-rep-1', false)
+      expect(useViewStore.getState().inboxBotId).toBeNull()
+
+      act(() => {
+        window.dispatchEvent(new Event('blur'))
+        window.dispatchEvent(new Event('focus'))
+      })
+      await settle()
+      expect(markReadSpy).not.toHaveBeenCalledWith('mount-gap-rep-1', false)
+      expect(useAgentInboxStore.getState().byId['mount-gap-rep-1']?.unread).toBe(true)
+      expect(useViewStore.getState().inboxBotId).toBeNull()
+
+      fireEvent.keyDown(document.body, { key: 'r' })
+      await settle()
+      expect(markReadSpy).toHaveBeenCalledWith('mount-gap-rep-1', false)
+      expect(useViewStore.getState().inboxBotId).toBe(mountGapBotId)
     } finally {
       delete kettuTarget['hosts']
     }
