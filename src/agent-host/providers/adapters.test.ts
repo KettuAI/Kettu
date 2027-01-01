@@ -3221,6 +3221,12 @@ describe('Factory Droid customModels discovery', () => {
             provider: 'generic-chat-completion-api',
             extraHeaders: { Authorization: '${UNSET_BARE_AUTH_ENV}' },
           },
+          {
+            model: 'overlong-url-model',
+            baseUrl: `https://ep-overlong.example.com/${'a'.repeat(2050)}`,
+            apiKey: 'sk-overlong-9999',
+            provider: 'generic-chat-completion-api',
+          },
         ],
       }),
       'utf8',

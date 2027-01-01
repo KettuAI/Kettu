@@ -1311,8 +1311,7 @@ export class AgentManager {
         slot.zcodeConfigFingerprint = null
         await this.readZCodeSignIn(slot)
       } else if (slot.def.id === 'droid' && (!prev || prev.configDir !== added.configDir)) {
-        this.usageLimits.resetDroidConfigDir(slot)
-        await this.usageLimits.syncDroidLocalConfig(slot)
+        await this.usageLimits.syncDroidLocalConfig(slot, { resetConfigDir: true })
       }
     }
     // Turning an agent off stops its process and deletes nothing.
@@ -1444,7 +1443,6 @@ export class AgentManager {
       .then(() => {
         if (slot.runtime?.connection.isClosed) {
           slot.runtime = null
-          slot.droidRuntimeKeyToken = null
           slot.startedAt = 0
         }
       })
@@ -2006,7 +2004,6 @@ export class AgentManager {
           if (started) {
             if (slot.runtime === started) {
               slot.runtime = null
-              slot.droidRuntimeKeyToken = null
               slot.startedAt = 0
             }
             this.configWatch.clearOpenCodeRuntimeState(slot)
@@ -5256,7 +5253,6 @@ export class AgentManager {
   private clearReleasedRuntime(slot: Slot): string | null {
     slot.launched = null
     slot.runtime = null
-    slot.droidRuntimeKeyToken = null
     this.deps.diagnostics.releaseAgent(slot.id)
     slot.startedAt = 0
     slot.terminatingLaunched = null
@@ -5417,6 +5413,7 @@ export class AgentManager {
       account: (account) => {
         if (slot.runGeneration !== generation) return
         if (slot.def.id === 'codex' && (slot.codexRestartPending || runsOnOldAccount(slot))) return
+        if (this.usageLimits.isDroidRuntimeKeyStale(slot)) return
         this.setAccount(slot, account)
       },
       gatewayModels: async () => (await this.deps.gateways?.offered(agentId)) ?? null,
@@ -5487,6 +5484,7 @@ export class AgentManager {
         })
       },
       authState: (state) => {
+        if (slot.runGeneration !== generation) return
         if (state === 'authenticated' || state === 'not_required') {
           const before = accountSnapshot(slot)
           const droidAuth = this.usageLimits.noteDroidAuthState(slot, state)
@@ -5506,7 +5504,9 @@ export class AgentManager {
         if (state === 'unauthenticated') {
           this.guardAuthFlip(slot, () => {
             const before = accountSnapshot(slot)
-            if (this.usageLimits.noteDroidAuthState(slot, state) !== true) {
+            const droidAuth = this.usageLimits.noteDroidAuthState(slot, state)
+            if (droidAuth === 'stale') return
+            if (droidAuth !== true) {
               slot.signIn = 'required'
               slot.account = null
               this.emit(slot)
@@ -6735,6 +6735,7 @@ export class AgentManager {
         const emptyDevinModels = slot.def.id === 'devin' && !hasModelOption(setup.config)
 
         try {
+          if (this.usageLimits.isDroidRuntimeKeyStale(slot)) return null
           if (
             isKiro &&
             (isKiroCollapsedModelList(cachedConfig, effectiveConfig) ||

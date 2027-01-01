@@ -5,6 +5,7 @@ import path from 'node:path'
 import {
   isLoopbackUrl,
   PROVIDER_MAX_MODELS,
+  PROVIDER_MAX_URL_CHARS,
   type DiscoveredConfigProvider,
   type ProviderAuthKind,
   type ProviderProtocol,
@@ -229,7 +230,9 @@ export async function scanDroidDiscoveredProviders(
   for (const entry of read.entries) {
     if (!isValidModelId(entry.model)) continue
     const rawUrl = entry.baseUrl?.trim() ?? ''
-    if (!rawUrl || isOfficialFactoryEndpoint(rawUrl)) continue
+    if (!rawUrl || rawUrl.length > PROVIDER_MAX_URL_CHARS || isOfficialFactoryEndpoint(rawUrl)) {
+      continue
+    }
     let parsedUrl: URL
     try {
       parsedUrl = new URL(rawUrl)
@@ -240,7 +243,6 @@ export async function scanDroidDiscoveredProviders(
     // Reject URLs embedding plaintext username/password or query-string credentials so secrets never leak via baseUrl.
     if (entry.hasUrlCredentials || parsedUrl.username !== '' || parsedUrl.password !== '') {
       if (parsedUrl.password) registerDroidUrlSecret(parsedUrl.password)
-      if (parsedUrl.username) registerDroidUrlSecret(parsedUrl.username)
       continue
     }
 

@@ -171,7 +171,9 @@ export function isDroidRuntimeKeyStale(
   host: Pick<DroidConfigSyncHost, 'deps' | 'openCodeEnv'>,
   slot: Slot,
 ): boolean {
-  if (slot.def.id !== 'droid' || slot.droidRuntimeKeyToken === null) return false
+  if (slot.def.id !== 'droid' || slot.runtime === null || slot.droidRuntimeKeyToken === null) {
+    return false
+  }
   const current = currentDroidFactoryKeyToken(host, slot)
   return slot.droidRuntimeKeyToken !== '' && slot.droidRuntimeKeyToken !== current
 }
@@ -785,6 +787,7 @@ async function runImportDroidCustomModelsSerial(
     .optionsSeen(slot.id, built.config, host.deps.reportsDir, built.modelLevels, undefined, {
       ...(externalConfigChanged ? { externalConfigChanged: true } : {}),
     })
+  slot.droidCatalogSeq++
   if (built.favoriteModels.length > 0) {
     host.hooks().seedPinnedModels?.(slot.id, built.favoriteModels)
   }
@@ -815,7 +818,7 @@ async function stopIdleDroidIfChanged(
 export function syncDroidLocalConfig(
   host: DroidConfigSyncHost,
   slot: Slot,
-  options?: { stopIdleOnChange?: boolean },
+  options?: { stopIdleOnChange?: boolean; resetConfigDir?: boolean },
 ): Promise<{ hasCustomModels: boolean; changed: boolean }> {
   return enqueueDroidSlotOp(slot, () => runSyncDroidLocalConfigSerial(host, slot, options))
 }
@@ -823,9 +826,10 @@ export function syncDroidLocalConfig(
 async function runSyncDroidLocalConfigSerial(
   host: DroidConfigSyncHost,
   slot: Slot,
-  options?: { stopIdleOnChange?: boolean },
+  options?: { stopIdleOnChange?: boolean; resetConfigDir?: boolean },
 ): Promise<{ hasCustomModels: boolean; changed: boolean }> {
   if (slot.def.id !== 'droid') return { hasCustomModels: false, changed: false }
+  if (options?.resetConfigDir) resetDroidConfigDir(slot)
 
   if (!isDroidAvailable(slot)) {
     slot.droidCustomModelsCount = 0
@@ -855,6 +859,7 @@ async function runSyncDroidLocalConfigSerial(
       : (parsedPrevLiveFp?.customIds ?? null)
   const prevCount = slot.droidCustomModelsCount
   const nextCount = read.settings.customModels.length
+  slot.droidObservedSettingsFp = read.fingerprint
   slot.droidParsedSettings = read.settings
   slot.droidAppliedSettingsJson = nextSettingsJson
   slot.droidCustomModelsCount = nextCount
@@ -1017,9 +1022,10 @@ export function noteDroidRuntimeAuthState(
   state: 'authenticated' | 'unauthenticated' | 'not_required' | 'unknown',
 ): boolean | 'stale' {
   if (slot.def.id !== 'droid') return false
+  const runtimeToken = slot.runtime !== null ? slot.droidRuntimeKeyToken : null
   if (state === 'authenticated') {
     const currentToken = currentDroidFactoryKeyToken(host, slot)
-    const launchToken = slot.droidRuntimeKeyToken ?? currentToken
+    const launchToken = runtimeToken ?? currentToken
     if (launchToken !== '' && launchToken !== currentToken) {
       return 'stale'
     }
@@ -1052,6 +1058,10 @@ export function noteDroidRuntimeAuthState(
     return cleared
   }
   if (state === 'unauthenticated') {
+    const currentToken = currentDroidFactoryKeyToken(host, slot)
+    if (runtimeToken !== null && runtimeToken !== currentToken) {
+      return 'stale'
+    }
     slot.droidAuthEpoch++
     slot.authenticatedRun = null
     slot.droidAuthenticatedKeyToken = null
@@ -1063,7 +1073,7 @@ export function noteDroidRuntimeAuthState(
       slot.account = null
     }
     slot.droidNoPlanConfirmed = true
-    slot.droidConfirmedNoPlanKey = currentDroidFactoryKeyToken(host, slot)
+    slot.droidConfirmedNoPlanKey = currentToken
     notifyDroidReconcilers(slot)
     if (isDroidAvailable(slot)) {
       void syncDroidLocalConfig(host, slot).catch(() => {})
@@ -1106,7 +1116,9 @@ export async function probeDroidRuntimeOptions(
         if (options?.strict) throw new HostError('agent_error', error.message)
         return null
       }
-      noteDroidRuntimeAuthState(host, slot, 'unauthenticated')
+      if (noteDroidRuntimeAuthState(host, slot, 'unauthenticated') === 'stale') {
+        return null
+      }
       const fallback = await importDroidCustomModels(host, slot, log)
       if (fallback) return fallback
       host.authRequired?.(slot.id, { error })
@@ -1115,6 +1127,7 @@ export async function probeDroidRuntimeOptions(
     host.noteNetworkError?.(slot.id, error)
     throw error
   }
+  if (isDroidRuntimeKeyStale(host, slot)) return null
   if (!config) {
     if (options?.strict) {
       throw new HostError(

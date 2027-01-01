@@ -57,11 +57,13 @@ function isAuthoritativeEmptyFactoryLimits(value: unknown): boolean {
   if ('limits' in root && root.limits != null) {
     const limitsObj = object(root.limits)
     if (!limitsObj) return false
-    if ('standard' in limitsObj && limitsObj.standard != null) {
-      const standard = object(limitsObj.standard)
+    for (const [tierKey, tierVal] of Object.entries(limitsObj)) {
+      if (tierVal == null) continue
+      if (tierKey !== 'standard') return false
+      const standard = object(tierVal)
       if (!standard) return false
-      for (const [key] of WINDOWS) {
-        if (standard[key] != null) return false
+      for (const windowVal of Object.values(standard)) {
+        if (windowVal != null) return false
       }
     }
   }

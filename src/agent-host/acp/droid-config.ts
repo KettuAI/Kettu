@@ -65,6 +65,10 @@ export interface DroidConfigLocateOptions {
   home?: string
   platform?: Platform
   chosen?: string | null
+  fs?: {
+    stat?: typeof stat
+    readFile?: typeof readFile
+  }
 }
 
 export type DroidCustomProvider = 'anthropic' | 'openai' | 'generic-chat-completion-api'
@@ -428,6 +432,12 @@ function deleteHeaderInsensitive(record: Record<string, string>, target: string)
   }
 }
 
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'prototype', 'constructor'])
+
+function isUnsafeObjectKey(key: string): boolean {
+  return UNSAFE_OBJECT_KEYS.has(key)
+}
+
 function readHeadersRecord(
   entry: Record<string, unknown>,
   options: DroidConfigLocateOptions,
@@ -446,7 +456,9 @@ function readHeadersRecord(
     for (const [k, v] of Object.entries(field)) {
       const key = k.trim()
       const rawVal = nonEmptyString(v)
-      if (!key || !rawVal) continue
+      if (!key || !rawVal || isUnsafeObjectKey(key) || isUnsafeObjectKey(key.toLowerCase())) {
+        continue
+      }
       const lower = key.toLowerCase()
       deleteHeaderInsensitive(out, lower)
       if (lower === 'authorization') {
@@ -590,9 +602,9 @@ function parseDroidSettingsInternal(
     if (!rawId && !rawModel) continue
 
     const model = (rawModel ?? rawId!.replace(/^custom:/i, '')).trim()
-    if (!model || hasControlOrLoneSurrogate(model)) continue
+    if (!model || hasControlOrLoneSurrogate(model) || isUnsafeObjectKey(model)) continue
     const id = rawId ?? (model.startsWith('custom:') ? model : `custom:${model}`)
-    if (/^custom:$/i.test(id) || hasControlOrLoneSurrogate(id)) continue
+    if (/^custom:$/i.test(id) || hasControlOrLoneSurrogate(id) || isUnsafeObjectKey(id)) continue
     if (isKettuManagedModelValue(id) || isKettuManagedModelValue(model)) continue
 
     const displayName =
@@ -681,10 +693,11 @@ function isMissingFsError(error: unknown): boolean {
 export async function droidSettingsState(
   options: DroidConfigLocateOptions = {},
 ): Promise<{ fingerprint: string; mtimeMs: number; exists: boolean; path: string | null }> {
+  const statFn = options.fs?.stat ?? stat
   const candidates = resolveDroidSettingsPaths(options)
   for (const candidate of candidates) {
     try {
-      const info = await stat(candidate)
+      const info = await statFn(candidate)
       if (!info.isFile()) continue
       return {
         fingerprint: `droid:${candidate}:${info.mtimeMs}:${info.size}`,
@@ -692,8 +705,14 @@ export async function droidSettingsState(
         exists: true,
         path: candidate,
       }
-    } catch {
-      continue
+    } catch (error) {
+      if (isMissingFsError(error)) continue
+      return {
+        fingerprint: `droid:error:${candidate}`,
+        mtimeMs: 0,
+        exists: false,
+        path: candidate,
+      }
     }
   }
   return {
@@ -733,43 +752,13 @@ export async function readDroidSettings(
 export async function readDroidSettingsWithSecrets(
   options: DroidConfigLocateOptions = {},
 ): Promise<DroidSettingsSecretReadResult> {
+  const statFn = options.fs?.stat ?? stat
+  const readFileFn = options.fs?.readFile ?? readFile
   const candidates = resolveDroidSettingsPaths(options)
   for (const candidate of candidates) {
+    let info: Awaited<ReturnType<typeof stat>>
     try {
-      const info = await stat(candidate)
-      if (!info.isFile()) continue
-      if (info.size > MAX_DROID_SETTINGS_BYTES) {
-        return {
-          settings: emptyParsedDroidSettings(),
-          entries: [],
-          path: candidate,
-          fingerprint: `droid:${candidate}:${info.mtimeMs}:${info.size}`,
-          exists: true,
-          mtimeMs: info.mtimeMs,
-          error: true,
-        }
-      }
-      const content = await readFile(candidate, 'utf8')
-      const { settings, entries, parseError } = parseDroidSettingsInternal(content, options)
-      if (parseError) {
-        return {
-          settings,
-          entries: [],
-          path: candidate,
-          fingerprint: `droid:${candidate}:${info.mtimeMs}:${info.size}`,
-          exists: true,
-          mtimeMs: info.mtimeMs,
-          error: true,
-        }
-      }
-      return {
-        settings,
-        entries,
-        path: candidate,
-        fingerprint: `droid:${candidate}:${info.mtimeMs}:${info.size}`,
-        exists: true,
-        mtimeMs: info.mtimeMs,
-      }
+      info = await statFn(candidate)
     } catch (error) {
       if (isMissingFsError(error)) continue
       return {
@@ -781,6 +770,54 @@ export async function readDroidSettingsWithSecrets(
         mtimeMs: 0,
         error: true,
       }
+    }
+    if (!info.isFile()) continue
+    const statFp = `droid:${candidate}:${info.mtimeMs}:${info.size}`
+    if (info.size > MAX_DROID_SETTINGS_BYTES) {
+      return {
+        settings: emptyParsedDroidSettings(),
+        entries: [],
+        path: candidate,
+        fingerprint: statFp,
+        exists: true,
+        mtimeMs: info.mtimeMs,
+        error: true,
+      }
+    }
+    let content: string
+    try {
+      content = await readFileFn(candidate, 'utf8')
+    } catch (error) {
+      if (isMissingFsError(error)) continue
+      return {
+        settings: emptyParsedDroidSettings(),
+        entries: [],
+        path: candidate,
+        fingerprint: statFp,
+        exists: true,
+        mtimeMs: info.mtimeMs,
+        error: true,
+      }
+    }
+    const { settings, entries, parseError } = parseDroidSettingsInternal(content, options)
+    if (parseError) {
+      return {
+        settings,
+        entries: [],
+        path: candidate,
+        fingerprint: statFp,
+        exists: true,
+        mtimeMs: info.mtimeMs,
+        error: true,
+      }
+    }
+    return {
+      settings,
+      entries,
+      path: candidate,
+      fingerprint: statFp,
+      exists: true,
+      mtimeMs: info.mtimeMs,
     }
   }
   return {
@@ -896,6 +933,7 @@ export function buildDroidCustomModelsOptions(
   const activeModelId = resolvePreferredCustomModelId(customModels, settings.defaultModel)
   const modelLevels: Record<string, ConfigOption | null> = {}
   for (const model of customModels) {
+    if (isUnsafeObjectKey(model.id)) continue
     modelLevels[model.id] = buildEffortOptionForCustomModel(model, settings.defaultReasoningEffort)
   }
 
@@ -936,6 +974,21 @@ export function buildDroidCustomModelsOptions(
   return { config, modelLevels, favoriteModels }
 }
 
+function enrichCustomModelChoice(choice: ConfigChoice, configured: DroidCustomModel): ConfigChoice {
+  const enriched = toCustomModelChoice(configured)
+  const next: ConfigChoice = {
+    ...choice,
+    name: enriched.name,
+    modelId: enriched.modelId,
+  }
+  if (enriched.description) {
+    next.description = enriched.description
+  } else {
+    delete next.description
+  }
+  return next
+}
+
 /**
  * Enriches or appends `customModels` from `.factory/settings.json` into a plan-backed or existing
  * `ConfigOption[]` while keeping all official Factory models and the active selection intact.
@@ -960,13 +1013,7 @@ export function mergeDroidCustomModelsIntoConfig(
     const configured = byId.get(choice.value)
     if (configured) {
       seen.add(choice.value)
-      const enriched = toCustomModelChoice(configured)
-      choices.push({
-        ...choice,
-        name: enriched.name,
-        modelId: enriched.modelId,
-        ...(enriched.description ? { description: enriched.description } : {}),
-      })
+      choices.push(enrichCustomModelChoice(choice, configured))
       continue
     }
     // Drop removed `custom:*` (or previously tracked custom) entries while keeping official models.
@@ -1016,7 +1063,7 @@ export function extractDroidFactoryModelLevels(
       return
     }
     const value = nonEmptyString(item.value)
-    if (!value || isKettuManagedModelValue(value)) return
+    if (!value || isUnsafeObjectKey(value) || isKettuManagedModelValue(value)) return
     if (allowedModelIds && !allowedModelIds.has(value)) return
     const meta = isRecord(item._meta) ? item._meta : null
     const factory = isRecord(meta?.factory) ? meta.factory : null
@@ -1103,13 +1150,7 @@ export function reconcileDroidNoPlanSessionConfig(
     const configured = byId.get(choice.value)
     if (!configured) continue
     seen.add(choice.value)
-    const enriched = toCustomModelChoice(configured)
-    choices.push({
-      ...choice,
-      name: enriched.name,
-      modelId: enriched.modelId,
-      ...(enriched.description ? { description: enriched.description } : {}),
-    })
+    choices.push(enrichCustomModelChoice(choice, configured))
   }
 
   for (const model of settings.customModels) {
@@ -1703,10 +1744,8 @@ export class DroidSessionConfig {
     const settings = read.error ? (this.activeSettings() ?? read.settings) : read.settings
     if (!read.error) {
       this.cachedSettings = read.settings
-      hooks.noteDroidSettings?.(read.settings, read.fingerprint)
-    } else if (read.exists) {
-      hooks.noteDroidSettings?.(settings, read.fingerprint)
     }
+    hooks.noteDroidSettings?.(settings, read.fingerprint)
     this.rememberKnownCustomModels(settings)
 
     const markIfChangedDuringOpen = (res: ConfigOption[]): ConfigOption[] => {
@@ -1725,7 +1764,6 @@ export class DroidSessionConfig {
       planFlag === true ||
       (planFlag === null &&
         options.hidden === 'options' &&
-        settings.customModels.length > 0 &&
         hasOfficialDroidChoices(config, settings, this.knownCustomIds))
     ) {
       return markIfChangedDuringOpen(

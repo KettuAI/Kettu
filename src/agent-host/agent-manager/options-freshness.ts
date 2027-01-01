@@ -491,11 +491,11 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
         }
         throw error
       }))
-    const staleRuntimeKey = wasRunning && host.usageLimits.isDroidRuntimeKeyStale(slot)
+    const staleBeforeAuth = host.usageLimits.isDroidRuntimeKeyStale(slot)
     if (
       wasRunning &&
       force &&
-      !staleRuntimeKey &&
+      !staleBeforeAuth &&
       runtime.init.capabilities.authStatus &&
       runtime.connection.readAuthStatus
     ) {
@@ -506,9 +506,11 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
       ).catch(() => {})
     }
     const afterStart = await host.usageLimits.inspectDroidConfig(slot, computeRuntime)
-    const keylessRequired = (slot.signIn as string) === 'required' && !hasFactoryKey
+    const staleRuntimeKey = host.usageLimits.isDroidRuntimeKeyStale(slot)
+    const hasKeyNow = host.usageLimits.hasDroidFactoryKey(slot)
+    const keylessRequired = (slot.signIn as string) === 'required' && !hasKeyNow
     if (
-      (slot.droidNoPlanConfirmed || keylessRequired || (staleRuntimeKey && !hasFactoryKey)) &&
+      (slot.droidNoPlanConfirmed || keylessRequired || (staleRuntimeKey && !hasKeyNow)) &&
       afterStart.planState === 'no-plan' &&
       afterStart.hasCustomModels
     ) {
@@ -575,12 +577,13 @@ export const DROID_OPTIONS_FRESHNESS: OptionsFreshness = {
     try {
       const runtime = shouldStart ? await host.ensureReady(slot.id) : slot.runtime
       const afterStart = await host.usageLimits.inspectDroidConfig(slot, computeRuntime)
+      const staleRuntimeKey = host.usageLimits.isDroidRuntimeKeyStale(slot)
       if (afterStart.planState === 'no-plan' && afterStart.hasCustomModels) {
         const imported = await host.usageLimits.importDroidCustomModels(slot, log)
         if (imported) watch.forgetOptionsFailures(slot)
         return imported
       }
-      if (!runtime || (slot.signIn as string) === 'required') return null
+      if (!runtime || (slot.signIn as string) === 'required' || staleRuntimeKey) return null
       if (!runtime.connection.unpromptedSessions) {
         slot.genericOptionsUnsupportedFingerprint = afterStart.fingerprint
         return await watch.readInitOrMarkUnread(slot, runtime, undefined, null, 'background')

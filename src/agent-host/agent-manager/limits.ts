@@ -1137,7 +1137,6 @@ export class UsageLimits {
     droidSync.isDroidRuntimeKeyStale(this.host, slot)
   noteDroidRuntimeStarted = (slot: Slot, env: Env) =>
     droidSync.noteDroidRuntimeStarted(this.host, slot, env)
-  resetDroidConfigDir = (slot: Slot) => droidSync.resetDroidConfigDir(slot)
   resetDroidCredentials = (slot: Slot, options?: { logout?: boolean }) =>
     droidSync.resetDroidCredentials(this.host, slot, options)
   onDroidLogout = (slot: Slot) => this.syncDroidLocalConfig(slot)
@@ -1163,8 +1162,10 @@ export class UsageLimits {
   ) => droidSync.inspectDroidConfig(this.droidSyncHost(compute), slot)
   importDroidCustomModels = (slot: Slot, log: (message: string) => void) =>
     droidSync.importDroidCustomModels(this.droidSyncHost(), slot, log)
-  syncDroidLocalConfig = (slot: Slot, options?: { stopIdleOnChange?: boolean }) =>
-    droidSync.syncDroidLocalConfig(this.droidSyncHost(), slot, options)
+  syncDroidLocalConfig = (
+    slot: Slot,
+    options?: { stopIdleOnChange?: boolean; resetConfigDir?: boolean },
+  ) => droidSync.syncDroidLocalConfig(this.droidSyncHost(), slot, options)
   probeDroidOptions = (
     slot: Slot,
     runtime: AgentRuntime,

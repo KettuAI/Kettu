@@ -50,6 +50,7 @@ async function setupHarness(options: {
   deletes?: boolean
   detected?: boolean
   version?: string
+  enableAuthStatus?: boolean
   beforeDetect?: (dir: string) => Promise<void>
 }) {
   const dir = await tempFolder(`kettu-freshness-${options.def.id}-`)
@@ -64,6 +65,17 @@ async function setupHarness(options: {
     models: ['m-1', 'm-2'] as string[],
     empty: false,
     fail: null as null | 'auth_required' | 'network',
+    authStatus: null as
+      | null
+      | (() =>
+          | Promise<{
+              state: 'authenticated' | 'unauthenticated' | 'not_required' | 'unknown'
+              accounts?: Array<{ active?: boolean; label: string; email?: string }>
+            }>
+          | {
+              state: 'authenticated' | 'unauthenticated' | 'not_required' | 'unknown'
+              accounts?: Array<{ active?: boolean; label: string; email?: string }>
+            }),
   }
   const counts = {
     launches: 0,
@@ -114,13 +126,13 @@ async function setupHarness(options: {
 
   const deletes = options.deletes ?? true
   const version = options.version ?? '2.0.0'
-  const app = () =>
-    agent({ name: options.def.id })
+  const app = () => {
+    const base = agent({ name: options.def.id })
       .onRequest(methods.agent.initialize, () => ({
         protocolVersion: 1,
         agentInfo: { name: options.def.id, version },
         agentCapabilities: {
-          auth: { logout: {} },
+          auth: { logout: {}, ...(options.enableAuthStatus ? { status: {} } : {}) },
           sessionCapabilities: { close: {}, list: {}, ...(deletes ? { delete: {} } : {}) },
         },
         authMethods: [],
@@ -137,6 +149,13 @@ async function setupHarness(options: {
       })
       .onRequest(methods.agent.session.delete, () => ({}))
       .onRequest(methods.agent.session.close, () => ({}))
+    if (options.enableAuthStatus) {
+      base.onRequest(methods.agent.auth.status, async () =>
+        vendor.authStatus ? await vendor.authStatus() : { state: 'authenticated' },
+      )
+    }
+    return base
+  }
 
   const driver: AgentDriver = {
     kind: 'process',
@@ -988,6 +1007,144 @@ describe('generic options freshness path', () => {
       expect(h.models()).toEqual(['custom:post-logout'])
     } finally {
       h.counts.liveSessions = 0
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it('guards Droid readBackground, mid-auth key removal, stale account hooks, and keyless-to-key unauthenticated replies', async () => {
+    const h = await setupHarness({
+      def: DROID,
+      enableAuthStatus: true,
+      beforeDetect: async (dir) => {
+        await mkdir(path.join(dir, '.factory'), { recursive: true })
+        await writeFile(
+          path.join(dir, '.factory', 'settings.json'),
+          JSON.stringify({
+            customModels: [
+              {
+                id: 'custom:fallback-safe',
+                model: 'deepseek-v3',
+                displayName: 'Safe Fallback',
+                baseUrl: 'https://relay.example.com/v1',
+                provider: 'generic-chat-completion-api',
+              },
+            ],
+          }),
+          'utf8',
+        )
+      },
+    })
+    h.vendor.models = ['claude-opus-4-6', 'gpt-5.4']
+
+    const internal = h.agents as unknown as {
+      slots: Map<
+        string,
+        {
+          signIn: string
+          account: { kind: string; label?: string } | null
+          runtime: {
+            connection: { readAuthStatus?: (opts?: { force?: boolean }) => Promise<void> }
+          } | null
+          droidNoPlanConfirmed: boolean
+          droidConfigFingerprint: string | null
+          limits: Map<string, unknown>
+        }
+      >
+      usageLimits: {
+        hasDroidPlan: (slot: unknown) => boolean
+      }
+    }
+    const slot = internal.slots.get('droid')!
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({
+            limits: {
+              standard: { fiveHour: { usedPercent: 15, windowEnd: '2027-12-31T00:00:00Z' } },
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+    )
+
+    try {
+      // 1. Launch Droid WITH keyA while liveSessions keeps the runtime alive.
+      h.extraEnv.FACTORY_API_KEY = 'fk-key-a-live'
+      h.counts.liveSessions = 1
+      h.vendor.authStatus = () => ({
+        state: 'authenticated',
+        accounts: [{ active: true, label: 'Factory Pro', email: 'pro@example.com' }],
+      })
+      expect(await h.agents.refreshOptions('droid')).toBe('read')
+      expect(h.models()).toEqual(['claude-opus-4-6', 'gpt-5.4', 'custom:fallback-safe'])
+
+      // 2. Rotate to keyB while runtime stays on keyA: readBackground must NOT probe keyA's runtime
+      //    even when keyB has a plan, and an auth/status report carrying an account from the stale
+      //    runtime must NOT restore slot.account or re-enable hasDroidPlan once limits are absent.
+      h.extraEnv.FACTORY_API_KEY = 'fk-key-b-rotated'
+      await h.agents.agentEnvChanged('droid')
+      slot.droidConfigFingerprint = 'droid:live:stale-trigger'
+      const openedBeforeBg = h.counts.opened
+      await h.agents.readOptions('droid')
+      expect(h.counts.opened).toBe(openedBeforeBg)
+
+      slot.limits.clear()
+      await slot.runtime?.connection.readAuthStatus?.({ force: true })
+      expect(slot.account).toBeNull()
+      expect(internal.usageLimits.hasDroidPlan(slot)).toBe(false)
+
+      // 3. CodeRabbit 5110279537: Remove FACTORY_API_KEY DURING the forced `readAuthStatus` wait.
+      //    `readFirst` must recompute staleness after the wait, skip probing, and fall back to customModels.
+      h.extraEnv.FACTORY_API_KEY = 'fk-key-a-live'
+      const openedBeforeMidRemove = h.counts.opened
+      h.vendor.authStatus = async () => {
+        delete h.extraEnv.FACTORY_API_KEY
+        await h.agents.agentEnvChanged('droid')
+        return {
+          state: 'authenticated',
+          accounts: [{ active: true, label: 'Stale Pro', email: 'stale@example.com' }],
+        }
+      }
+      expect(await h.agents.refreshOptions('droid')).toBe('read')
+      expect(h.counts.opened).toBe(openedBeforeMidRemove)
+      expect(slot.account?.label).toBe('Custom models')
+      expect(internal.usageLimits.hasDroidPlan(slot)).toBe(false)
+      expect(h.models()).toEqual(['custom:fallback-safe'])
+
+      // 4. CodeRabbit 5110279532: Stop and relaunch KEYLESS, then add a subscribed FACTORY_API_KEY
+      //    while liveSessions keeps the keyless runtime alive. `unauthenticated` from `auth/status`
+      //    and `auth_required` from `session/new` must be rejected as stale without clearing limits,
+      //    confirming no-plan, or forcing sign-out.
+      h.counts.liveSessions = 0
+      await h.agents.agentEnvChanged('droid')
+      h.vendor.authStatus = () => ({ state: 'unauthenticated' })
+      h.vendor.fail = 'auth_required'
+      await h.agents.ensureReady('droid')
+      h.counts.liveSessions = 1
+
+      h.extraEnv.FACTORY_API_KEY = 'fk-new-subscribed-key'
+      await h.agents.agentEnvChanged('droid')
+      await h.agents.refreshOptions('droid')
+      expect(slot.limits.size).toBe(1)
+      expect(internal.usageLimits.hasDroidPlan(slot)).toBe(true)
+      expect(slot.droidNoPlanConfirmed).toBe(false)
+      expect(slot.signIn).not.toBe('required')
+
+      // Valid keyless OAuth `authenticated` on that same keyless runtime is still accepted.
+      h.vendor.authStatus = () => ({
+        state: 'authenticated',
+        accounts: [{ active: true, label: 'Factory OAuth', email: 'oauth@example.com' }],
+      })
+      await slot.runtime?.connection.readAuthStatus?.({ force: true })
+      expect(slot.account?.label).toBe('Factory OAuth')
+      expect(internal.usageLimits.hasDroidPlan(slot)).toBe(true)
+    } finally {
+      h.counts.liveSessions = 0
+      delete h.extraEnv.FACTORY_API_KEY
+      await h.agents.stopAll()
+      await (slot as unknown as { limitsRun: Promise<unknown> | null }).limitsRun?.catch(() => {})
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      await (slot as unknown as { limitsRun: Promise<unknown> | null }).limitsRun?.catch(() => {})
       fetchSpy.mockRestore()
     }
   })

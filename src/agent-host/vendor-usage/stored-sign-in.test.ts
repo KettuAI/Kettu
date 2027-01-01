@@ -1523,10 +1523,12 @@ describe('Factory Droid stored usage and no-plan customModels fallback', () => {
       billingQueried: true,
     })
 
-    // Unrecognized / malformed billing responses (including non-numeric window values) throw UsageReadError.
+    // Unrecognized / malformed billing responses (including non-numeric window values or unknown
+    // non-null plan tiers) throw UsageReadError rather than misclassifying as no-plan.
     for (const badPayload of [
       { unexpected: 'gateway-error' },
       { limits: { standard: { fiveHour: { usedPercent: 'unavailable' } } } },
+      { limits: { enterprise: { daily: { usedPercent: 5 } } } },
       { extraUsageBalanceCents: 'invalid' },
     ]) {
       await expect(

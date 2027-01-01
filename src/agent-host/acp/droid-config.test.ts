@@ -30,6 +30,7 @@ import {
   buildDroidCustomModelsOptions,
   droidConfigWatchTargets,
   DroidSessionConfig,
+  droidSettingsState,
   extractDroidFactoryModelLevels,
   isOfficialFactoryEndpoint,
   mergeDroidCustomModelsIntoConfig,
@@ -1271,6 +1272,141 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
     await recordObservedDroidOptions(host, brokenSlot)
     expect((await inspectDroidConfig(host, brokenSlot)).stale).toBe(false)
 
+    // Case E2 (Must-Fix 1): Unreadable `.factory/settings.json` (`EACCES` on `readFile` after `stat`
+    // succeeds, or `EACCES` on `stat` itself) aligns `droidSettingsState` and `readDroidSettings`
+    // fingerprints and still reports `read.fingerprint` from `DroidSessionConfig.onSessionOpened`.
+    await writeFile(settingsFile, JSON.stringify({ customModels: [] }), 'utf8')
+    const eaccesErr = Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
+    const readFailLocate = {
+      env: { [HOST_HOME_VAR]: root },
+      home: root,
+      platform: HOST_PLATFORM,
+      fs: {
+        readFile: (async () => {
+          throw eaccesErr
+        }) as unknown as NonNullable<
+          import('./droid-config').DroidConfigLocateOptions['fs']
+        >['readFile'],
+      },
+    }
+    const readFailState = await droidSettingsState(readFailLocate)
+    const readFailRes = await readDroidSettings(readFailLocate)
+    expect(readFailState.exists).toBe(true)
+    expect(readFailRes.exists).toBe(true)
+    expect(readFailRes.error).toBe(true)
+    expect(readFailRes.fingerprint).toBe(readFailState.fingerprint)
+
+    const statFailLocate = {
+      env: { [HOST_HOME_VAR]: root },
+      home: root,
+      platform: HOST_PLATFORM,
+      fs: {
+        stat: (async () => {
+          throw eaccesErr
+        }) as unknown as NonNullable<
+          import('./droid-config').DroidConfigLocateOptions['fs']
+        >['stat'],
+      },
+    }
+    const statFailState = await droidSettingsState(statFailLocate)
+    const statFailRes = await readDroidSettings(statFailLocate)
+    expect(statFailState.exists).toBe(false)
+    expect(statFailState.fingerprint).toBe(`droid:error:${settingsFile}`)
+    expect(statFailRes.exists).toBe(false)
+    expect(statFailRes.error).toBe(true)
+    expect(statFailRes.fingerprint).toBe(statFailState.fingerprint)
+
+    let notedErrorFp: string | null = null
+    const errSessionCfg = new DroidSessionConfig(() => ({
+      home: root,
+      env: { [HOST_HOME_VAR]: root },
+      platform: HOST_PLATFORM,
+      droidConfigOptions: () => statFailLocate,
+      hasDroidPlan: () => true,
+      noteDroidSettings: (_settings, fp) => {
+        notedErrorFp = fp ?? null
+      },
+      log: () => {},
+    }))
+    await errSessionCfg.onSessionOpened(
+      's-stat-eacces',
+      cachedConfig,
+      {},
+      async (_opt, _val, cur) => cur ?? [],
+    )
+    expect(notedErrorFp).toBe(statFailState.fingerprint)
+    errSessionCfg.clear()
+
+    // Case I (Must-Fix 2): `syncDroidLocalConfig` updates `slot.droidObservedSettingsFp` from `fpA`
+    // to `fpB` so a subsequent `recordObservedDroidOptions` does not revert `droidConfigFingerprint`.
+    await writeFile(
+      settingsFile,
+      JSON.stringify({
+        customModels: [
+          { id: 'local-obs-a', model: 'obs-a', baseUrl: 'https://relay.example.com/v1' },
+        ],
+      }),
+      'utf8',
+    )
+    const obsSyncSlot = makeSlot(true)
+    obsSyncSlot.account = { kind: 'account', label: 'Factory Pro', email: 'pro@example.com' }
+    const fpObsA = (
+      await readDroidSettings({
+        env: { [HOST_HOME_VAR]: root },
+        home: root,
+        platform: HOST_PLATFORM,
+      })
+    ).fingerprint
+    obsSyncSlot.droidObservedSettingsFp = fpObsA
+    obsSyncSlot.droidParsedSettings = parseDroidSettingsContent(
+      JSON.stringify({
+        customModels: [
+          { id: 'local-obs-a', model: 'obs-a', baseUrl: 'https://relay.example.com/v1' },
+        ],
+      }),
+    )
+    obsSyncSlot.droidAppliedCustomIds = new Set(['local-obs-a'])
+    cachedConfig = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'claude-opus-4-6',
+        choices: [
+          { value: 'claude-opus-4-6', name: 'Claude Opus 4.6' },
+          { value: 'local-obs-a', name: 'obs-a' },
+        ],
+      },
+    ]
+    cachedFingerprint = formatDroidLiveFingerprint(fpObsA, null, ['local-obs-a'])
+    obsSyncSlot.droidConfigFingerprint = cachedFingerprint
+
+    await writeFile(
+      settingsFile,
+      JSON.stringify({
+        customModels: [
+          {
+            id: 'local-obs-b-updated',
+            model: 'obs-b-updated',
+            baseUrl: 'https://relay.example.com/v1',
+          },
+        ],
+      }),
+      'utf8',
+    )
+    const fpObsB = (
+      await readDroidSettings({
+        env: { [HOST_HOME_VAR]: root },
+        home: root,
+        platform: HOST_PLATFORM,
+      })
+    ).fingerprint
+    await syncDroidLocalConfig(host, obsSyncSlot)
+    expect(obsSyncSlot.droidObservedSettingsFp).toBe(fpObsB)
+    await recordObservedDroidOptions(host, obsSyncSlot)
+    expect((await inspectDroidConfig(host, obsSyncSlot)).stale).toBe(false)
+
     // Case F (Suggestion): Signed-out slot with no custom models reports `stale: false`.
     await writeFile(settingsFile, JSON.stringify({ customModels: [] }), 'utf8')
     const signedOutEmpty = makeSlot(true)
@@ -1352,14 +1488,16 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
     await writeFile(
       settingsFile,
       JSON.stringify({
-        customModels: [{ id: 'local-b', model: 'm-b', baseUrl: 'https://relay.example.com/v1' }],
+        customModels: [
+          { id: 'local-b-updated', model: 'm-b-updated', baseUrl: 'https://relay.example.com/v1' },
+        ],
       }),
       'utf8',
     )
     const syncB = syncDroidLocalConfig(host, raceSlot)
     const staleObsA = recordObservedDroidOptions(host, raceSlot)
     await Promise.all([syncB, staleObsA])
-    expect([...raceSlot.droidAppliedCustomIds]).toEqual(['local-b'])
+    expect([...raceSlot.droidAppliedCustomIds]).toEqual(['local-b-updated'])
 
     await writeFile(settingsFile, JSON.stringify({ customModels: [] }), 'utf8')
     await syncDroidLocalConfig(host, raceSlot)
@@ -2003,11 +2141,62 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
     expect(oversized.exists).toBe(true)
     expect(oversized.settings.customModels).toEqual([])
 
-    // Rejects custom model IDs containing unpaired UTF-16 surrogates or control characters,
-    // and falls back empty-suffix `"custom:"` to `custom:${model}`.
+    // Rejects custom model IDs containing unpaired UTF-16 surrogates, control characters, or
+    // prototype-polluting object keys, and falls back empty-suffix `"custom:"` to `custom:${model}`.
     const badUnicode = parseDroidSettingsContent(
-      '{"customModels":[{"id":"local-\\ud800","model":"qwen","baseUrl":"https://relay.example.com/v1"},{"id":"custom:","model":"gpt-4o","baseUrl":"https://relay.example.com/v1"},{"id":"local-ok","model":"qwen-ok","baseUrl":"https://relay.example.com/v1"}]}',
+      '{"customModels":[{"id":"local-\\ud800","model":"qwen","baseUrl":"https://relay.example.com/v1"},{"id":"__proto__","model":"bad-proto","baseUrl":"https://relay.example.com/v1"},{"id":"constructor","model":"bad-ctor","baseUrl":"https://relay.example.com/v1"},{"id":"custom:","model":"gpt-4o","baseUrl":"https://relay.example.com/v1","extraHeaders":{"__proto__":"polluted","X-Safe":"ok"}},{"id":"local-ok","model":"qwen-ok","baseUrl":"https://relay.example.com/v1"}]}',
     )
     expect(badUnicode.customModels.map((m) => m.id)).toEqual(['custom:gpt-4o', 'local-ok'])
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined()
+
+    // Re-enriching custom models clears stale `description` when `baseUrl` is removed, and
+    // `planFlag === null` hidden options probes prune deleted custom choices when `customModels` is empty.
+    const noUrlSettings = parseDroidSettingsContent(
+      JSON.stringify({ customModels: [{ id: 'custom:gpt-4o', model: 'gpt-4o' }] }),
+    )
+    const staleDescConfig: ConfigOption[] = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'custom:gpt-4o',
+        choices: [
+          { value: 'claude-opus-4-6', name: 'Claude Opus 4.6' },
+          { value: 'custom:gpt-4o', name: 'Old', description: 'old-host.example.com' },
+        ],
+      },
+    ]
+    const mergedCleared = mergeDroidCustomModelsIntoConfig(staleDescConfig, noUrlSettings)
+    expect(
+      mergedCleared
+        .find((o) => o.category === 'model')
+        ?.choices?.find((c) => c.value === 'custom:gpt-4o'),
+    ).not.toHaveProperty('description')
+    const noPlanCleared = reconcileDroidNoPlanSessionConfig(staleDescConfig, noUrlSettings).config
+    expect(
+      noPlanCleared
+        .find((o) => o.category === 'model')
+        ?.choices?.find((c) => c.value === 'custom:gpt-4o'),
+    ).not.toHaveProperty('description')
+
+    await writeFile(settingsFile, JSON.stringify({ customModels: [] }), 'utf8')
+    const unknownPlanCfg = new DroidSessionConfig(() => ({
+      home: root,
+      env: { [HOST_HOME_VAR]: root },
+      platform: HOST_PLATFORM,
+      hasDroidPlan: () => null,
+      log: () => {},
+    }))
+    const prunedHidden = await unknownPlanCfg.onSessionOpened(
+      's-hidden-prune',
+      staleDescConfig,
+      { hidden: 'options' },
+      async (_opt, _val, cur) => cur ?? [],
+    )
+    expect(prunedHidden.find((o) => o.category === 'model')?.choices?.map((c) => c.value)).toEqual([
+      'claude-opus-4-6',
+    ])
+    unknownPlanCfg.clear()
   })
 })
