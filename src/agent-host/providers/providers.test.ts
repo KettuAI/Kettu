@@ -1548,6 +1548,25 @@ describe('a saved key and the addresses it was entered for (#9003, #9080)', () =
     }
   })
 
+  it.each([true, false])('persists route edits with updates %s', async (followPresetUpdates) => {
+    const dir = await makeTempDir()
+    const [old, to] = loadBundledProviderManifest().presets.find((p) => p.id === 'qunaapi')!.routes!
+    const saved = { kind: 'preset', presetId: 'qunaapi', routeId: old!.id, followPresetUpdates }
+    const providers = [{ ...saved, id: 'pinned', name: 'Pinned', endpoints: to!.endpoints }]
+    if (followPresetUpdates) providers.push({ ...saved, id: 'move', name: 'Move', endpoints: OLD })
+    const file = path.join(dir, 'state', 'providers.json')
+    await mkdir(path.dirname(file))
+    await writeFile(file, JSON.stringify({ version: 1, providers }))
+    const { library } = await open(dir, new Map())
+    expect(JSON.parse(await readFile(file, 'utf8')).providers[0].routeId).toBe(to!.id)
+    if (followPresetUpdates) {
+      expect(library.get('move')?.endpoints).toEqual(old!.endpoints)
+      expect((await library.update('move', { endpoints: to!.endpoints })).routeId).toBe(to!.id)
+    }
+    const view = (await open(dir, new Map())).library.get(followPresetUpdates ? 'move' : 'pinned')
+    expect(view).toMatchObject({ routeId: to!.id, endpoints: to!.endpoints })
+  })
+
   it('takes the route of a synced provider, given or found by its address', async () => {
     const { library } = await open(await makeTempDir(), new Map())
     const preset = loadBundledProviderManifest().presets.find((p) => (p.routes?.length ?? 0) > 1)!
@@ -1568,6 +1587,13 @@ describe('a saved key and the addresses it was entered for (#9003, #9080)', () =
       endpoints: second!.endpoints,
     })
     expect(library.get('routed')?.endpointsModified).toBeUndefined()
+    const check = async (routeId: string, endpoints: typeof preset.endpoints, want = routeId) => {
+      await library.syncUpsertStructure(item('sync', endpoints, { presetId, routeId }))
+      expect.soft(library.get('sync')?.routeId).toBe(want)
+      expect((await library.update('routed', { routeId, endpoints })).routeId).toBe(want)
+    }
+    await check(second!.id, first!.endpoints, first!.id)
+    await check('future', { chat: `${first!.endpoints.chat}/custom` })
   })
 })
 

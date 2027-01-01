@@ -682,13 +682,12 @@ export function inferPresetRoute(
 ): ProviderPresetRoute | null {
   const routes = preset.routes
   if (!routes || routes.length === 0) return null
-  if (preferredRouteId) {
-    const byId = routes.find((r) => r.id === preferredRouteId)
-    if (byId) return byId
-  }
+  const preferred = preferredRouteId ? routes.find((r) => r.id === preferredRouteId) : undefined
+  if (preferred && endpointsMatchRoute(endpoints, preferred.endpoints)) return preferred
   for (const route of routes) {
     if (endpointsMatchRoute(endpoints, route.endpoints)) return route
   }
+  if (preferred) return preferred
   const currentHosts = new Set<string>()
   for (const proto of PROVIDER_PROTOCOLS) {
     const h = endpointHostOf(endpoints[proto])
