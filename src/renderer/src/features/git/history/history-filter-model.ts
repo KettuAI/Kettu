@@ -61,10 +61,13 @@ const DATE_PRESETS: readonly HistoryFilterDatePreset[] = ['7d', '30d', '90d']
 
 /** Sanitizes user-typed filter text to stay within host validation bounds without control chars. */
 export function sanitizeFilterText(raw: string, allowTab = false): string {
-  const cleaned = raw.replace(allowTab ? STRIP_PICKAXE_CONTROL_RE : STRIP_CONTROL_RE, ' ').trim()
-  return cleaned.length > GIT_GRAPH_FILTER_MAX_VALUE_LENGTH
-    ? cleaned.slice(0, GIT_GRAPH_FILTER_MAX_VALUE_LENGTH).trim()
-    : cleaned
+  // Only pickaxe values can still contain tabs after control character removal.
+  const cleaned = raw
+    .replace(allowTab ? STRIP_PICKAXE_CONTROL_RE : STRIP_CONTROL_RE, ' ')
+    .replace(/^[^\S\t]+/, '')
+    .slice(0, GIT_GRAPH_FILTER_MAX_VALUE_LENGTH)
+    .replace(/[^\S\t]+$/, '')
+  return cleaned.trim() ? cleaned : ''
 }
 
 /** Computes a minute-quantized lower-bound Unix ms timestamp for a relative date preset. */
@@ -306,22 +309,21 @@ type PrefixedDraft =
   | { kind: 'message'; value: string }
   | { kind: 'text'; value: string }
 
-function parsePrefixedDraft(trimmed: string): PrefixedDraft | null {
+function parsePrefixedDraft(trimmed: string, draft = trimmed): PrefixedDraft | null {
   const match =
     /^(author|作者|path|路径|msg|message|说明|text|code|diff|改动|-s)[:：]\s*(.+)$/i.exec(trimmed)
   if (!match) return null
   const prefix = match[1]!.toLowerCase()
-  const value = sanitizeFilterText(
-    match[2]!,
-    prefix === 'text' || prefix === 'code' || prefix === '-s',
-  )
+  const value = sanitizeFilterText(match[2]!)
   if (!value) return null
   if (prefix === 'author' || prefix === '作者') return { kind: 'author', value }
   if (prefix === 'path' || prefix === '路径') return { kind: 'path', value }
   if (prefix === 'msg' || prefix === 'message' || prefix === '说明') {
     return { kind: 'message', value }
   }
-  return { kind: 'text', value }
+  // Read the pickaxe value from the original draft before tabs become spaces.
+  const text = sanitizeFilterText(draft.slice(draft.search(/[:：]/) + 1), true)
+  return { kind: 'text', value: text }
 }
 
 function matchingDatePresets(query: string): HistoryFilterDatePreset[] {
@@ -404,7 +406,7 @@ export function buildHistoryFilterSuggestions(
   }
 
   if (trimmed.length > 0) {
-    const prefixed = parsePrefixedDraft(trimmed)
+    const prefixed = parsePrefixedDraft(trimmed, draft)
     if (prefixed) {
       if (prefixed.kind === 'author') {
         const needle = prefixed.value.toLowerCase()
@@ -423,13 +425,14 @@ export function buildHistoryFilterSuggestions(
           name: prefixed.value,
           email: prefixed.value.includes('@') ? prefixed.value : '',
         })
-      } else {
+      } else if (prefixed.value) {
         pushFilter({ kind: prefixed.kind, value: prefixed.value }, 'offer')
       }
     } else {
       pushFilter({ kind: 'message', value: trimmed }, 'offer')
       pushFilter({ kind: 'path', value: trimmed }, 'offer')
-      pushFilter({ kind: 'text', value: trimmed }, 'offer')
+      const text = sanitizeFilterText(draft, true)
+      if (text) pushFilter({ kind: 'text', value: text }, 'offer')
 
       // Matching authors (primary authors and co-authors seen in this repository).
       const needle = trimmed.toLowerCase()
