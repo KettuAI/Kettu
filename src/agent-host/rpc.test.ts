@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { REMOVED_PLUGIN_METHODS, type HostEvent } from '@shared/agent-host'
+import type { HostEvent } from '@shared/agent-host'
 import type { PortChannel } from '@shared/port-channel'
 import type { PortDevice } from '@shared/remote/device'
+import { REMOVED_PLUGIN_METHODS } from '@shared/removed-methods'
 import type { DiffContent, ToolEntry } from '@shared/thread'
 import {
   DEVICE_INTERACTIVE_RUNNING,

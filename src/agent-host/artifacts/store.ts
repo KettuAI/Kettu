@@ -57,6 +57,7 @@ import type {
 } from './model'
 import type { Declaration, RuntimeCallName, RuntimeCalls } from './runtime/calls'
 
+const FIRST_PURGE_MS = 60_000
 const PURGE_EVERY_MS = 24 * 60 * 60 * 1000
 /** Comparisons kept; versions never change, so each pair is worked out once while it is here. */
 const KEPT_CHANGES = 200
@@ -225,7 +226,7 @@ export class ArtifactStore {
   private readonly soon = new Map<string, ReturnType<typeof setTimeout>>()
   /** The writing place each artifact's ports last heard of, so only a move is sent. */
   private readonly writingSent = new Map<string, string>()
-  private timer: ReturnType<typeof setInterval> | null = null
+  private timer: ReturnType<typeof setTimeout> | null = null
   /** The canvas page each port shows each artifact at. */
   private readonly views = new Map<string, Map<string, string | null>>()
   /** The canvas documents clients are working on, with their changes not yet in a version. */
@@ -482,17 +483,23 @@ export class ArtifactStore {
     }
   }
 
-  /** The purge now and every 24 hours, until `stop`. */
+  /**
+   * The purge, which keeps the database busy and nobody waits for, once the app has long opened
+   * and every 24 hours, until `stop`.
+   */
   start(): void {
     if (this.timer) return
-    void this.purge()
     void this.commentBatchesTracker.reconcile()
-    this.timer = setInterval(() => void this.purge(), this.deps.purgeEveryMs ?? PURGE_EVERY_MS)
+    this.timer = setTimeout(() => {
+      void this.purge()
+      this.timer = setInterval(() => void this.purge(), this.deps.purgeEveryMs ?? PURGE_EVERY_MS)
+      this.timer.unref?.()
+    }, FIRST_PURGE_MS)
     this.timer.unref?.()
   }
 
   stop(): void {
-    if (this.timer) clearInterval(this.timer)
+    if (this.timer) clearTimeout(this.timer)
     this.timer = null
   }
 

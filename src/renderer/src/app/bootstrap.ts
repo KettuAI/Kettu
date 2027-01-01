@@ -63,6 +63,7 @@ import {
   setHostWindowHidden,
   subscribeWindowBlurred,
 } from '@renderer/lib/page-visibility'
+import { afterLaunch, launchBegins } from '@renderer/lib/launch-shown'
 import { followCauses, noteCause } from '@renderer/lib/request-cause'
 import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
 import { initScreenWindows } from '@renderer/stores/screen-windows-init'
@@ -1158,7 +1159,12 @@ export function bootstrap(): Promise<unknown> {
   recoveredFromPageCrash = consumePageRecoveryHash(window.location, window.history)
   if (recoveredFromPageCrash) clearLayoutForPageRecovery()
   document.documentElement.dataset.platform = platform
-  if (!isWeb) followCauses()
+  launchBegins()
+  if (!isWeb) {
+    followCauses()
+    // This computer's host put off what nobody waits for until then.
+    afterLaunch(() => void host('launch.shown', undefined).catch(() => {}))
+  }
   syncScrollbarStyles()
   installScrollbars()
   installFocusVisibleAncestors()

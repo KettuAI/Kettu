@@ -712,6 +712,7 @@ import { projectOwnSkills } from './project-skills'
 import { startEnvironment } from './host/environment'
 import { FirstRequests } from './host/first-requests'
 import { type HostOptions, harnessesFolder } from './host/options'
+import { LaunchWork } from './host/launch-work'
 import {
   createProviderRunsGate,
   loadStartupStores,
@@ -1435,6 +1436,7 @@ export class AgentHost {
   })
   /** Settles once initial workflow task loading has completed (immediately unless bounded past ready). */
   private tasksReady: Promise<void> = Promise.resolve()
+  private readonly launchWork = new LaunchWork((message) => writeLog('warn', 'host', message))
   private waitForProviderRuns: () => Promise<void> = () => Promise.resolve()
   private stopping: Promise<void> | null = null
   private readonly stopStorageWatch: () => void
@@ -1493,7 +1495,13 @@ export class AgentHost {
           log('warn', `Cannot look for device tools: ${(error as Error).message}`),
       )
     const ready = (): Promise<void> => this.env.ready()
-    this.execRunner = createExec(() => this.env.agentEnv() as NodeJS.ProcessEnv, { ready })
+    const commandReady = async (pool: 'network' | 'gh'): Promise<void> => {
+      if (pool === 'gh') await this.launchWork.turn('github')
+      await ready()
+    }
+    this.execRunner = createExec(() => this.env.agentEnv() as NodeJS.ProcessEnv, {
+      ready: commandReady,
+    })
     const resolveSystemProxy: SystemProxyResolver | undefined =
       options.resolveSystemProxy || options.canResolveSystemProxy
         ? (url) => this.resolveSystemProxy(url)
@@ -3309,6 +3317,7 @@ export class AgentHost {
         this.usage.record(recordHidden(agentId, turn, sessionId, Date.now())),
       launcher: options.launcher ?? processLauncher(platform),
       settings: () => this.settings,
+      launchWork: this.launchWork,
       gateways: this.gateways,
       toolPlugins: () => this.pluginHooks.wants('session.beforeTool'),
       reportsDir: path.join(options.userDataPath, 'agent-reports'),
@@ -5191,6 +5200,7 @@ export class AgentHost {
         this.pluginWorkspace.saw(event)
       },
       onRequestEnd: (method) => this.housekeeping.noteRequest(method),
+      requested: (method, cause) => this.launchWork.requested(method, cause),
       log,
     })
     this.housekeeping = createHostHousekeeping({
@@ -5258,7 +5268,7 @@ export class AgentHost {
       typeof options.git === 'function'
         ? options.git({
             env: this.env.agentEnv() as NodeJS.ProcessEnv,
-            ready,
+            ready: commandReady,
             followsPullRequests: () => this.pluginHooks.wants('session.pullRequestChanged'),
             log: (level, message) => log(level, `git: ${message}`),
           })
@@ -5374,11 +5384,9 @@ export class AgentHost {
     await startup.run('plugin-domains', () => host.pluginDomains.start(startedUp.promise))
     // Not before the start is over: its first read goes over every thread, and what the start asks
     // of the same worker would wait for it.
-    void startedUp.promise
-      .then(() => host.sessions.syncSearchIndexExclusions())
-      .catch((error: unknown) => {
-        writeLog('warn', 'host', `Could not sync initial search index exclusions: ${String(error)}`)
-      })
+    void startedUp.promise.then(() =>
+      host.launchWork.later('search', () => host.sessions.syncSearchIndexExclusions()),
+    )
     if (!piPermissionModesEnabled(host.settings)) host.agentOptions.dropModeOption('pi')
     const { value: interruptedIds } = await startup.bounded(
       'interrupted-sessions',
@@ -5543,6 +5551,7 @@ export class AgentHost {
     host.attachments.sent.start()
     host.agents.startLimitReads()
     void host.agents.removeAntigravityUsageServer()
+    host.launchWork.started()
     const agentsDetected = host.agents.detectAll()
     startPostReadyAgents({
       agentsDetected,
@@ -10569,6 +10578,7 @@ export class AgentHost {
     }
     this.housekeeping.dispose()
     this.folderChange.dispose()
+    this.launchWork.stop()
     this.stopping ??= (async () => {
       for (const controller of this.activeWorkflowPlans.values()) controller.abort()
       this.activeWorkflowPlans.clear()
@@ -11686,6 +11696,7 @@ export class AgentHost {
       'sessions.outputs': ({ sessionId }) => sessions.outputs(sessionId),
       'sessions.outlineTitles': ({ sessionId }) => sessions.outlineTitles(sessionId),
       'sessions.translateThought': (params) => this.translateThought(params),
+      'launch.shown': () => this.launchWork.begin(),
       'sessions.watch': ({ sessionId }, { portId }) => {
         sessions.watch(sessionId, portId)
         const page = sessions.browserSession(sessionId)
