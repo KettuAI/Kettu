@@ -30,6 +30,8 @@ export interface SessionWindowView {
   main: { kind: string } | null
   projectPath: string | null
   settings: { section: string | null; item: string | null; row?: string } | null
+  /** What opens in the side panel of a session, asked for from the window of one of its tabs. */
+  panel?: { sessionId: string; projectPath: string; open: { kind: string } }
 }
 
 export interface SessionWindowsPart {
@@ -151,12 +153,26 @@ export function parseSessionWindowView(value: unknown): SessionWindowView | null
       ...(at ? { row: at } : {}),
     }
   }
-  if (view === null && page === null) return null
+  const panel = parsePanel(plain['panel'])
+  if (view === null && page === null && panel === null) return null
   return {
     main: view,
     projectPath: typeof projectPath === 'string' ? projectPath.slice(0, PATH_LIMIT) : null,
     settings: page,
+    ...(panel ? { panel } : {}),
   }
+}
+
+/** Of plain data, which the receiving page reads as its own code sent it. */
+function parsePanel(value: unknown): NonNullable<SessionWindowView['panel']> | null {
+  if (typeof value !== 'object' || value === null) return null
+  const { open, ...session } = value as Record<string, unknown>
+  const target = parseSessionWindowTarget(session)
+  if (!target || typeof open !== 'object' || open === null) return null
+  const { kind } = open as Record<string, unknown>
+  return typeof kind === 'string' && KIND.test(kind)
+    ? { ...target, open: open as { kind: string } }
+    : null
 }
 
 /** The preload argument for a session's window. */

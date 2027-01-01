@@ -254,6 +254,12 @@
     transform: none;
   }
 }
+/* It is open in a window of its own, which the card leads to. */
+.k-art__window {
+  display: grid;
+  flex: none;
+  color: var(--text-tertiary);
+}
 .k-art__more {
   position: absolute;
   top: 11px;

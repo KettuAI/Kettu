@@ -62,6 +62,7 @@ import { SidebarList, SidebarNotices } from '@renderer/features/sidebar/app-side
 import { GroupFolderDialog } from '@renderer/features/sidebar/group-folder-dialog'
 import { SidebarHeadActions } from '@renderer/features/sidebar/sidebar-head-actions'
 import { WindowBottom } from '@renderer/features/theme-components/window-bottom'
+import { TabWorkbench } from '@renderer/features/tab-window/tab-workbench'
 import { useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
 import { useArchiveQuestion } from '@renderer/features/sidebar/archive-confirm-model'
 import { useRestartQuestion } from '@renderer/features/sidebar/restart-model'
@@ -82,7 +83,7 @@ import {
 import { onThemeStyleChange } from '@renderer/lib/theme-style'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { uiScale } from '@renderer/lib/ui-scale'
-import { ownSession } from '@renderer/lib/window-role'
+import { isMainWindow, ownTab } from '@renderer/lib/window-role'
 import { cn } from '@renderer/lib/utils'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useGitStore } from '@renderer/stores/git'
@@ -305,8 +306,8 @@ function AppMonitors() {
 }
 
 export function App() {
-  // A session's own window shows its session alone; what the app asks or tells is the main one's.
-  const own = ownSession() !== null
+  // A session's or a tab's own window shows that alone; what the app asks or tells is the main one's.
+  const own = !isMainWindow()
   const settingsOpen = useViewStore((s) => s.settings.open)
   const workbench = useRef<HTMLDivElement>(null)
   useCoverGuard(workbench, settingsOpen)
@@ -477,7 +478,9 @@ export function App() {
             >
               {/* One drag scope for the sidebar and the main area: a session's row drags into
                   the split. */}
-              <SplitDragProvider>{own ? <SessionWorkbench /> : <Workbench />}</SplitDragProvider>
+              <SplitDragProvider>
+                {ownTab() ? <TabWorkbench /> : own ? <SessionWorkbench /> : <Workbench />}
+              </SplitDragProvider>
             </div>
             {settingsLoaded && (
               <PartBoundary>

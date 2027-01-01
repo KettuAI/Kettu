@@ -2,7 +2,6 @@ import { useRef, useState } from 'react'
 import { ComputerTerminal01Icon, PlusSignIcon } from '@hugeicons/core-free-icons'
 import { useDefaultLayout } from 'react-resizable-panels'
 import { useTranslation } from 'react-i18next'
-import { useShallow } from 'zustand/react/shallow'
 import { useSessionBotWorkReadOnly } from '@renderer/stores/bots'
 import {
   ResizableHandle,
@@ -15,7 +14,7 @@ import { layoutStorage } from '@renderer/lib/storage'
 import {
   createTerminal,
   focusTerminalSide,
-  terminalsOf,
+  useDockedTerminals,
   useTerminalsStore,
   type TerminalSide,
   type TerminalState,
@@ -38,7 +37,7 @@ export function TerminalPanel({ projectPath, panel }: { projectPath: string; pan
   const { t } = useTranslation(['terminal', 'common'])
   const sessionId = panelSession(panel)
   const readOnly = useSessionBotWorkReadOnly(sessionId)
-  const list = useTerminalsStore(useShallow((s) => terminalsOf(s.byId, panel, s.order[panel])))
+  const list = useDockedTerminals(panel)
   const activeId = useTerminalsStore((s) => s.active[panel])
   const rightId = useTerminalsStore((s) => s.split[panel] ?? null)
   const side = useTerminalsStore((s) => s.focusedSide[panel] ?? 'left')

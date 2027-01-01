@@ -117,12 +117,13 @@ import { triggerOnDemandHostWake } from './host-wake'
 import { normalizeOpenSessionId } from '@renderer/lib/host-session-routing'
 import { ensureSessionStorageMigrated } from '@renderer/lib/session-storage-migration'
 import { writeRaw } from '@renderer/lib/storage'
-import { ownSession } from '@renderer/lib/window-role'
+import { isMainWindow, ownTab } from '@renderer/lib/window-role'
 import { dropFormDrafts, newBotDraftKey } from '@renderer/stores/form-drafts'
 import { resetArtifactsListState, useArtifactsStore } from '@renderer/stores/artifacts'
 import { detachPendingPane, reconcilePendingPanes } from '@renderer/stores/pending-sessions'
 import { readSavedView, viewStorageKey } from '@renderer/stores/session-window-view'
 import { showOwnWindow } from '@renderer/stores/session-windows'
+import { isAwayTab, showTabWindow } from '@renderer/stores/tab-windows'
 import { useSettingsStore } from '@renderer/stores/settings-store'
 import {
   botOfPanel,
@@ -1120,6 +1121,11 @@ export function flushPersistedView(): void {
     clearTimeout(saveTimer)
     saveTimer = undefined
   }
+  saveView()
+}
+
+function saveView(): void {
+  if (KEY === null) return
   const text = serializePersistedView(useViewStore.getState())
   if (text === lastSavedViewJson) return
   if (writeRaw(KEY, text)) lastSavedViewJson = text
@@ -1180,9 +1186,7 @@ useViewStore.subscribe((state, previous) => {
   clearTimeout(saveTimer)
   saveTimer = setTimeout(() => {
     saveTimer = undefined
-    const text = serializePersistedView(useViewStore.getState())
-    if (text === lastSavedViewJson) return
-    if (writeRaw(KEY, text)) lastSavedViewJson = text
+    saveView()
   }, 300)
 })
 
@@ -1797,7 +1801,7 @@ export function shownLayoutSessions(
     settings: Pick<ViewStore['settings'], 'open'>
   },
 ): string[] {
-  if (state.settings.open || !sessionsShown(state.main)) return []
+  if (state.settings.open || !sessionsShown(state.main) || ownTab()) return []
   // Before the split has measured its box, every pane counts, so a launch marks nothing unread.
   const panes = new Set(state.visiblePanes.length ? state.visiblePanes : paneOrder(state.layout))
   return allPanes(state.layout).flatMap((pane) =>
@@ -1852,8 +1856,8 @@ export function guardViewChange(
   proceed: () => void,
   options?: { leavesSettings?: boolean; leavesMain?: boolean },
 ): boolean {
-  // Another view of a session's window opens in the main window, so nothing is left here.
-  if (ownSession()) {
+  // Another view than a window's own opens in the main window, so nothing is left here.
+  if (!isMainWindow()) {
     proceed()
     return true
   }
@@ -1875,6 +1879,7 @@ export function openSession(
 ): void {
   const sessionId = normalizeOpenSessionId(rawId, projectPath)
   if (showOwnWindow(sessionId)) return
+  if (ownTab()?.sessionId === sessionId) return window.kettu.tabWindows?.showSession()
   const before = useViewStore.getState()
   const leavesMain = before.main.kind !== 'session' || before.main.sessionId !== sessionId
   guardViewChange(
@@ -3400,6 +3405,7 @@ export function openArtifact(
   id: string,
   { history = false, page, slide }: { history?: boolean; page?: string; slide?: number } = {},
 ): void {
+  if (showTabWindow('artifact', id, page ?? slide)) return
   guardViewChange(() => {
     useViewStore.setState((s) => {
       const sideArtifactPage = { ...s.sideArtifactPage }
@@ -4498,6 +4504,7 @@ export function openDoc(
   { preview = false, fromPanel = false }: OpenDocOptions = {},
 ): DocTab | null {
   const key = docKey(target)
+  if (target.kind === 'artifact' && showTabWindow('artifact', target.id)) return null
   let replaced: DocTab | null = null
   let consumedNewTab = false
   useViewStore.setState((s) => {
@@ -4754,12 +4761,13 @@ export function closeDoc(panel: string, key: string): void {
     const order = (s.sideOrder[panel] ?? []).filter(
       (other) =>
         other === key ||
-        !isDocKind(other.slice(0, other.indexOf(':')) as SidePane) ||
-        open.has(other),
+        (!isAwayTab(other) &&
+          (!isDocKind(other.slice(0, other.indexOf(':')) as SidePane) || open.has(other))),
     )
     const index = order.indexOf(key)
+    const near = left.find((other) => !isAwayTab(docKey(other)))
     const fallback =
-      (left[0] ? docKey(left[0]) : undefined) ??
+      (near ? docKey(near) : undefined) ??
       (s.sideTabs[panel]?.[0] ? `${s.sideTabs[panel][0]}:` : undefined)
     const next = (index < 0 ? undefined : (order[index + 1] ?? order[index - 1])) ?? fallback
     if (!next) return { sideDocs, sideDoc, ...emptySidePanelState(s, panel) }
@@ -4844,6 +4852,7 @@ export function showArtifactPage(
   pageId: string,
   options: OpenDocOptions = { preview: true },
 ): void {
+  if (showTabWindow('artifact', id, pageId)) return
   openArtifactTab(panel, id, options)
   useViewStore.setState((s) => ({
     sideArtifactPage: {
@@ -4868,7 +4877,7 @@ export function openSessionWithArtifact(sessionId: string, projectPath: string, 
   if (showOwnWindow(sessionId, { artifactId: id })) return
   guardViewChange(() => {
     openSession(sessionId, projectPath)
-    openArtifactTab(sessionId, id)
+    if (!ownTab()) openArtifactTab(sessionId, id)
   })
 }
 
