@@ -249,6 +249,7 @@ export interface AgentSessionHooks {
     program?: string | null
     hasModelOption?: boolean
     config?: readonly ConfigOption[]
+    levels?: Readonly<Record<string, ConfigOption>>
   } | null
   /** Persists the external config fingerprint reflected in `agentId`'s cached options. */
   optionsFingerprintSeen?(agentId: AgentId, fingerprint: string): void

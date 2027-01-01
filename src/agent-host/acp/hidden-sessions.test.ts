@@ -15,7 +15,7 @@ import {
   removesHiddenSessions,
   removesHiddenSessionsForVersion,
 } from './hidden-sessions'
-import { initModelConfig, mergeInitConfig } from './init-models'
+import { initModelConfig, initModelOptions, mergeInitConfig } from './init-models'
 import { AcpV2Connection } from './v2/connection'
 
 describe('Devin unprompted hidden-session probing (#6684)', () => {
@@ -334,6 +334,67 @@ describe('Grok ACP initialize _meta.modelState discovery (#13475)', () => {
       { value: 'grok-4.7', name: 'Grok 4.7' },
     ])
     expect(merged.find((option) => option.id === 'reasoning_effort')?.value).toBe('high')
+
+    const withMetaEfforts = initModelOptions(
+      {
+        model_state: {
+          current_model_id: 'grok-4.7',
+          available_models: [
+            {
+              model_id: 'grok-4.7',
+              name: 'Grok 4.7',
+              _meta: {
+                supports_reasoning_effort: true,
+                reasoning_effort: 'medium',
+                reasoning_efforts: [
+                  { id: 'xhigh', label: 'Extra High' },
+                  { id: 'medium', label: 'Medium', default: true },
+                ],
+              },
+            },
+            {
+              model_id: 'grok-plain',
+              name: 'Grok Plain',
+              _meta: { supports_reasoning_effort: false },
+            },
+          ],
+        },
+      },
+      'grok',
+    )!
+    const refreshedWithEfforts = mergeInitConfig(
+      existing,
+      withMetaEfforts.initialConfig,
+      withMetaEfforts.initialModelLevels,
+    )
+    expect(
+      refreshedWithEfforts
+        .find((option) => option.category === 'thought_level')
+        ?.choices?.map((c) => c.value),
+    ).toEqual(['xhigh', 'medium'])
+    expect(withMetaEfforts.initialModelLevels?.['grok-plain']).toBeNull()
+
+    const plainDefault = initModelOptions(
+      {
+        modelState: {
+          currentModelId: 'grok-plain',
+          availableModels: [
+            {
+              modelId: 'grok-plain',
+              name: 'Grok Plain',
+              _meta: { supportsReasoningEffort: false },
+            },
+          ],
+        },
+      },
+      'grok',
+    )!
+    const mergedPlain = mergeInitConfig(
+      existing,
+      plainDefault.initialConfig,
+      plainDefault.initialModelLevels,
+    )
+    expect(mergedPlain.some((option) => option.category === 'thought_level')).toBe(false)
   })
 })
 

@@ -3949,6 +3949,7 @@ export class SessionManager {
           program: deps.options?.programOf(agentId) ?? null,
           hasModelOption: hasModelOption(entry.config),
           config: entry.config,
+          levels: entry.levels,
         }
       },
       optionsFingerprintSeen: (agentId, fingerprint) => {

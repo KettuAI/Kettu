@@ -183,7 +183,7 @@ import { resolveCrowMcpSessionError } from '../crow-mcp'
 import { nameDevinModels } from '../devin-models'
 import { forkPointMeta, forksAtMessage } from '../fork-point'
 import { removeUnpromptedOmpSession } from '../../omp/hidden-session'
-import { initModelConfig } from '../init-models'
+import { initModelOptions } from '../init-models'
 import {
   describeHiddenDeniedTool,
   hiddenPermissionRecoveryPrompt,
@@ -2278,7 +2278,7 @@ export class AcpV2Connection implements AgentConnection {
       session?.fork != null &&
       (forksAtMessage(init.info) ||
         acpDeclaresForkAtMessage(session.fork, (caps as { _meta?: unknown })._meta ?? init._meta))
-    const initialConfig = initModelConfig(init._meta, this.hooks.agentId)
+    const initialOptions = initModelOptions(init._meta, this.hooks.agentId)
     const result: AgentInit = {
       protocolVersion: init.protocolVersion,
       name: init.info.title ?? init.info.name ?? null,
@@ -2312,7 +2312,7 @@ export class AcpV2Connection implements AgentConnection {
         },
       },
       authMethods,
-      ...(initialConfig ? { initialConfig } : {}),
+      ...(initialOptions ?? {}),
       raw: init.capabilities ?? null,
     }
     this.version = result.version
