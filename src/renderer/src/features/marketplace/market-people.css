@@ -46,7 +46,7 @@
 button.mkt-by:hover {
   color: var(--ink);
 }
-button.mkt-by:hover > span:last-child {
+button.mkt-by:hover > .mkt-by-name {
   text-decoration: underline;
   text-underline-offset: 3px;
   text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);

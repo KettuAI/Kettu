@@ -306,12 +306,6 @@ export function FileDragOverlay() {
   const overComposer = useFileDragStore((s) => s.overComposer)
   const settling = useFileDragStore((s) => s.settling)
 
-  useEffect(() => {
-    if (!dragging) return
-    document.body.classList.add('kb-drag-active')
-    return () => document.body.classList.remove('kb-drag-active')
-  }, [dragging])
-
   if (typeof document === 'undefined') return null
   if (!dragging && !settling) return null
 

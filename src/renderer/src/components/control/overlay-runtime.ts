@@ -128,7 +128,6 @@ function applyOverlayAppearance(appearance: OverlayAppearance, fade = false): vo
   root.style.setProperty('--code-line-height-offset', `${Math.round(codeOffset * 1.7)}px`)
   root.style.setProperty('--code-ligatures', codeLigatures ? 'normal' : 'none')
   root.dataset.conversationWidth = conversationWidth
-  root.dataset.reduceMotion = reduceMotion
   syncReduceMotionStyles(reduceMotion)
   invalidateThemeNoMotion()
   root.style.setProperty('--zoom', String(zoom))
