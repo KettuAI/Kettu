@@ -29,10 +29,11 @@ async function start() {
   await writeFile(path.join(sdkDir, 'package.json'), JSON.stringify({ version: '0.3.355' }))
   const sdk = new FakeClaudeSdk()
   sdk.script = () => {}
+  const connections: ClaudeConnection[] = []
   const driver: HostedDriver = {
     kind: 'hosted',
-    connect: (context) =>
-      new ClaudeConnection(
+    connect: (context) => {
+      const connection = new ClaudeConnection(
         {
           ...context,
           spec: { ...context.spec, command: path.join(sdkDir, 'sdk.mjs') },
@@ -41,7 +42,10 @@ async function start() {
           spawn: () => new FakeChild() as never,
         },
         async () => sdk,
-      ),
+      )
+      connections.push(connection)
+      return connection
+    },
   }
   const host = await startTestHost({
     fakeAs: ['claude-code'],
@@ -76,7 +80,7 @@ async function start() {
     return sdk.queries.findLast((query) => query.inputs.length > 0)!
   }
   const total = () => window.thread(id).session.usage?.tokens?.total
-  return { host, window, id, prompt, total }
+  return { host, window, id, prompt, total, connections }
 }
 
 /** One request of the main thread, from its start to its end. */
@@ -93,8 +97,14 @@ function request(query: FakeQuery, input: number, output: number): void {
   }
 }
 
-/** The result of a turn, with what the process has used in all. */
-function result(query: FakeQuery, inputTokens: number, outputTokens: number, error = ''): void {
+/** The result of a turn, with what the process has used in all and, when that differs, the turn. */
+function result(
+  query: FakeQuery,
+  inputTokens: number,
+  outputTokens: number,
+  error = '',
+  turn = [inputTokens, outputTokens],
+): void {
   const used = { inputTokens, outputTokens, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 }
   query.emit({
     type: 'result',
@@ -104,7 +114,7 @@ function result(query: FakeQuery, inputTokens: number, outputTokens: number, err
     stop_reason: error === '' ? 'end_turn' : null,
     terminal_reason: 'completed',
     total_cost_usd: 0,
-    usage: { input_tokens: inputTokens, output_tokens: outputTokens },
+    usage: { input_tokens: turn[0], output_tokens: turn[1] },
     modelUsage: { 'claude-opus-5-6': { ...used, contextWindow: 200_000 } },
     session_id: query.sessionId,
   } as unknown as SdkMessage)
@@ -153,26 +163,73 @@ it('keeps them when the turn that takes their count fails', async () => {
   const third = await prompt('And on')
   request(third, 400, 40)
   await window.until(() => total() === 770)
-  result(third, 700, 70)
+  // With its subagents the third turn used more than all before it.
+  result(third, 1_300, 130)
   await window.untilStatus(id, 'ready')
-  expect(total()).toBe(770)
+  expect(total()).toBe(1_430)
 })
 
-it('keeps them when the session closes before their count comes', async () => {
-  const { host, window, id, prompt, total } = await stopped()
-  const sessions = host.host.sessions as unknown as {
-    live: Map<string, unknown>
-    letGo(live: unknown): Promise<void>
-  }
-  await sessions.letGo(sessions.live.get(id))
-  // The session goes on in a new process, which counts from there.
+type Stopped = Awaited<ReturnType<typeof stopped>>
+
+it.each<[string, (session: Stopped) => unknown]>([
+  [
+    'the session closes',
+    ({ host, id }) => {
+      const sessions = host.host.sessions as unknown as {
+        live: Map<string, unknown>
+        letGo(live: unknown): Promise<void>
+      }
+      return sessions.letGo(sessions.live.get(id))
+    },
+  ],
+  [
+    'Claude Code stops',
+    async ({ window, id, connections }) => {
+      connections[0]!.close()
+      await window.untilStatus(id, 'closed')
+    },
+  ],
+])('keeps them when %s before their count comes', async (_, end) => {
+  const session = await stopped()
+  const { window, id, prompt, total } = session
+  await end(session)
+  // The session goes on in a new process, which counts from there, here with its subagents.
   const second = await prompt('Go on')
   request(second, 200, 20)
   await window.until(() => total() === 330)
-  result(second, 200, 20)
+  result(second, 500, 50)
   await window.untilStatus(id, 'ready')
-  expect(total()).toBe(330)
+  expect(total()).toBe(660)
 })
+
+it.each([
+  // It crashed, so the next one goes on from nothing it left.
+  ['lost', 200, 20],
+  // It left its totals in the log, with those of the turn that was stopped.
+  ['found', 350, 35],
+])(
+  "counts them once when the session's own process ends first and their count is %s",
+  async (_, input, output) => {
+    const { window, id, prompt, total } = await start()
+    const query = await prompt('Hello')
+    request(query, 50, 5)
+    result(query, 50, 5)
+    await window.untilStatus(id, 'ready')
+    await prompt('Go')
+    request(query, 100, 10)
+    await window.until(() => total() === 165)
+    await window.request('sessions.cancel', { sessionId: id })
+    await window.untilStatus(id, 'ready')
+    query.close()
+    const second = await prompt('Go on')
+    expect(second).not.toBe(query)
+    request(second, 200, 20)
+    await window.until(() => total() === 385)
+    result(second, input, output, '', [200, 20])
+    await window.untilStatus(id, 'ready')
+    expect(total()).toBe(385)
+  },
+)
 
 it('takes no request after a compaction for the one before it', async () => {
   const { window, id, prompt, total } = await start()

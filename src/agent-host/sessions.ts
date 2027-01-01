@@ -9274,6 +9274,7 @@ export class SessionManager {
       live.connection.unregister(live.record.acpSessionId, live.target)
     }
     live.connection = connection
+    live.untold = undefined // A new process does not tell of it any more.
     live.connectionAgentId = live.record.agentId
     live.commandsGeneration = this.skillGenOf(live.record.agentId)
     this.idleHolds.syncIdleRelease()
@@ -18115,7 +18116,6 @@ export class SessionManager {
     this.backgroundTasks.clearExtensionUi(live)
     this.backgroundTasks.clearPendingConfig(live)
     live.agentTurn = false
-    live.openCount = undefined
     live.agyPoisonedProcess = false
     live.agyCompletedSubagentIds.clear()
     this.libraryChanges.clearHint(live)
@@ -21102,8 +21102,8 @@ export class SessionManager {
   ): string | null {
     const first = !turn.ended
     turn.ended = true
-    // It came with a prompt that failed, unless that never went out.
-    if (stopReason === null && turn.promptDispatched) live.openCount = undefined
+    // What was still to be told came with a prompt that failed, unless that never went out.
+    if (stopReason === null && turn.promptDispatched) live.untold = undefined
     // After the caller sets the session's status, which the plugins read with the summary.
     if (first && this.deps.plugins?.wants('session.turnEnded')) {
       const durationMs = Math.max(0, this.now() - turn.startedAt)
@@ -21395,10 +21395,7 @@ export class SessionManager {
       updatedAt: now,
     }
     const turnTokens = models.length > 0 ? sumModelTokens(models, tokens) : tokens
-    const counted = turn.counted ?? live.openCount
-    // Claude Code counts a turn that ended before its result with the next one.
-    const later = !turnTokens && live.connection && harnessOf(live.record.agentId) === 'claude-code'
-    live.openCount = later ? counted : undefined
+    const sessionTokens = tokensAfterTurn(live, turn, turnTokens)
     if (
       stopReason === 'end_turn' &&
       harnessOf(live.record.agentId) === 'codex' &&
@@ -21446,7 +21443,7 @@ export class SessionManager {
           ? { autoCompactWindow: usage.autoCompactWindow }
           : {}),
         cost: usage?.cost ?? null,
-        tokens: tokensAfterTurn(counted, usage?.tokens ?? null, turnTokens),
+        tokens: sessionTokens,
         ...(cache ? { cache } : {}),
         ...(pending ? { pending: true } : {}),
       }

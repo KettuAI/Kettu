@@ -882,8 +882,8 @@ export interface Live {
   contextRevision: number
   contextFailures: number
   contextReadAt: number
-  /** The requests of a turn that ended before its own count, while that may come with the next's. */
-  openCount?: Turn['counted']
+  /** The session's tokens before each turn whose count Claude Code has yet to tell. */
+  untold?: (TokenTotals | null)[]
   /** Incremented whenever the agent directly reports usage or rewinds it; prevents stale context reads from reverting it. */
   usageVersion: number
   /** The usageVersion that the current `context.breakdown` was measured against. */

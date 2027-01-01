@@ -645,11 +645,12 @@ describe('compacting an idle session before its prompt cache expires (#9167)', (
         },
       ],
     ])('keeps the tokens of that turn when the compaction %s', async (_, end) => {
-      const { h, id, total } = await stopped({ 'turn 2': 220 }, async () => end())
+      // With its subagents the second turn uses more than the first.
+      const { h, id, total } = await stopped({ 'turn 2': 500 }, async () => end())
       expect(await total()).toBe(110)
       await h.sessions.queue(id, say('turn 2'))
       await h.ready(id, 2)
-      expect(await total()).toBe(330)
+      expect(await total()).toBe(610)
     })
 
     it('counts them once when the compaction is stopped too, and they come with the next', async () => {

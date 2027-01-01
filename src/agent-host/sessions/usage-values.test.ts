@@ -22,9 +22,9 @@ const request = (at: number, input: number, output: number | null = 0, id?: numb
 })
 
 /** A session in a turn that started at 1,000; `apply` gives its total after these changes. */
-function session(before: SessionUsage | null) {
+function session(before: SessionUsage | null, agentId = 'claude-code') {
   const live = {
-    record: { origin: 'user' },
+    record: { origin: 'user', agentId },
     replaying: false,
     turn: { startedAt: 1_000, ended: false },
     thread: { session: { usage: before } },
@@ -37,8 +37,22 @@ function session(before: SessionUsage | null) {
     }
     return tokens()?.total
   }
-  const after = (own: TokenTotals) => tokensAfterTurn(live.turn!.counted, tokens(), own)
-  return { live, tokens, apply, after }
+  /** The tokens this count would leave if the turn ended with it. */
+  const after = (own: TokenTotals): TokenTotals => {
+    const { untold } = live
+    const left = tokensAfterTurn(live, live.turn!, own)!
+    live.untold = untold
+    return left
+  }
+  /** Ends the turn with this count, or before it came, and starts the next one. */
+  const end = (own: number | null, stopped = own === null) => {
+    live.turn!.cancelRequested = stopped
+    const left = tokensAfterTurn(live, live.turn!, own === null ? null : totals(own))
+    live.thread.session.usage = usage(left)
+    live.turn = { startedAt: live.turn!.startedAt + 1_000, ended: false } as unknown as Live['turn']
+    return left?.total
+  }
+  return { live, tokens, apply, after, end }
 }
 
 describe("the running turn's requests in the session's tokens", () => {
@@ -66,18 +80,41 @@ describe("the running turn's requests in the session's tokens", () => {
   })
 
   it('goes on from a turn whose own count comes with the next one', () => {
-    const { live, apply, after } = session(usage(totals(100)))
+    const { apply, after, end } = session(usage(totals(100)))
     expect(apply(request(1_000, 50))).toBe(150)
-    live.openCount = live.turn!.counted
-    live.turn = { startedAt: 2_000, ended: false } as unknown as Live['turn']
+    expect(end(null)).toBe(150)
     // Until this turn makes a request, the session's tokens are what they are.
     expect(apply({ usage: usage(totals(140)) }, { usage: usage(totals(150)) })).toBe(150)
     expect(apply(request(2_000, 7))).toBe(157)
     expect(after(totals(60)).total).toBe(160)
+    // Less than what is shown cannot hold both, as when the count was lost with its process.
+    expect(after(totals(7)).total).toBe(157)
+    expect(after(totals(9)).total).toBe(159)
     // What is cleared is over for both.
     expect(apply({ usage: null })).toBeUndefined()
     expect(apply(request(2_100, 3))).toBe(3)
     expect(after(totals(4)).total).toBe(4)
+  })
+
+  // Each turn: its requests, the count it ends with, what the session has then, and whether it was
+  // stopped with that count. One without a count was stopped before it came.
+  type Turns = [requests: number[], own: number | null, total: number, stopped?: true][]
+  const STOPPED: Turns[number] = [[110], null, 110]
+  it.each<[string, Turns]>([
+    ['a stopped turn and its own', [STOPPED, [[220], 330, 330], [[440], 440, 770]]],
+    ['only its own, the other lost', [STOPPED, [[220], 220, 330], [[440], 440, 770]]],
+    ['the second of two, the first lost', [STOPPED, [[220], null, 330], [[440], 660, 770]]],
+    ['nothing', [STOPPED, [[220], 0, 330], [[440], 770, 770]]],
+    ['its first part', [STOPPED, [[220, 330], 330, 660, true], [[440], 770, 1_100]]],
+    ['only a stopped turn', [STOPPED, [[90], 110, 200, true], [[440], 530, 640]]],
+    ['its first part, the other lost', [STOPPED, [[20, 30], 20, 160, true], [[440], 470, 600]]],
+    ['its first part, the rest lost', [STOPPED, [[220, 90], 330, 420, true], [[440], 440, 860]]],
+  ])('finds out what a count of Claude Code holds: %s', (_, turns) => {
+    const { live, apply, end } = session(null)
+    for (const [requests, own, total, stopped] of turns) {
+      for (const input of requests) apply(request(live.turn!.startedAt, input))
+      expect(end(own, stopped)).toBe(total)
+    }
   })
 
   it('leaves what the agent does not count as it was once the turn has ended', () => {
@@ -100,7 +137,9 @@ describe("the running turn's requests in the session's tokens", () => {
     expect(apply(request(1_000, Number.NaN), request(1_000, 5, Number.NaN))).toBe(100)
     expect(apply(request(1_000, -5), request(1_000, 5, -1))).toBe(100)
     expect(apply(request(1_000, Infinity), request(1_000, 5, Infinity))).toBe(100)
+    // Nor do they take away what is counted.
     expect(apply(request(1_000, 5))).toBe(105)
+    expect(apply({ ...request(1_000, Number.NaN), usage: usage(totals(100)) })).toBe(105)
   })
 
   it('starts over once the tokens are cleared', () => {
@@ -163,10 +202,11 @@ describe("the running turn's requests in the session's tokens", () => {
   })
 
   it("gives way to the agent's own count, unless that is zero", () => {
-    const { live, apply, after } = session(usage(totals(100)))
+    const { live, apply, after } = session(usage(totals(100)), 'codex')
     expect(after(totals(30)).total).toBe(130)
     apply(request(1_000, 50), request(2_000, 7))
     expect(after(totals(60)).total).toBe(160)
+    expect(after(totals(40)).total).toBe(140)
     expect(after(totals(0)).total).toBe(157)
     // Other changes of the usage meanwhile keep the count.
     const cache = { lastRequestAt: 2_000, ttl: null }
