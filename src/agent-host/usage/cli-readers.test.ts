@@ -989,6 +989,37 @@ describe('Kimi Code reader (#8436)', () => {
       cacheRead: 50,
     })
   })
+
+  it('reads the project from state.json as Kimi Code writes it', async () => {
+    const home = tempDir()
+    const sessDir = path.join(home, '.kimi-code', 'sessions', 'ws-1', 'ksess-state')
+    const mainDir = path.join(sessDir, 'agents', 'main')
+    mkdirSync(mainDir, { recursive: true })
+    writeFileSync(
+      path.join(sessDir, 'state.json'),
+      JSON.stringify({ cwd: '/repo/kimi-state', title: 'Kimi state session' }),
+      'utf8',
+    )
+    const lines = [
+      JSON.stringify({
+        type: 'context.append_loop_event',
+        time: 1797760900,
+        event: {
+          type: 'step.end',
+          messageId: 'km-state-1',
+          model: 'kimi-k2.5',
+          usage: { inputOther: 10, output: 5, inputCacheRead: 0, inputCacheCreation: 0 },
+        },
+      }),
+    ]
+    writeFileSync(path.join(mainDir, 'wire.jsonl'), `${lines.join('\n')}\n`, 'utf8')
+
+    const scan = createScanContext(home)
+    expect(await kimiReader.scan(scan.ctx)).toBe(true)
+    expect(scan.rows.find((r) => r.key === 'kimi:agent-loop:km-state-1')).toMatchObject({
+      project: '/repo/kimi-state',
+    })
+  })
 })
 
 describe('MiniMax Code SQLite reader (#8436)', () => {
