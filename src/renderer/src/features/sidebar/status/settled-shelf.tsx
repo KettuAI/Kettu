@@ -2,6 +2,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown01Icon, InboxCheckIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { isOutOfReach } from '@renderer/lib/covered'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useViewStore } from '@renderer/stores/view'
 import { moveRowFocus } from '../sidebar-group-actions'
@@ -45,6 +46,14 @@ function scrollShelfBy(body: HTMLElement, by: number): void {
 
 // Past the row's edge, so its focus ring shows whole too: the shelf's --shelf-ring-room.
 const RING_ROOM = 3
+
+/** The shelf's first row the keyboard can reach: a session, a task or Show more. */
+function firstKeyRow(body: HTMLElement): HTMLElement | null {
+  for (const row of body.querySelectorAll<HTMLElement>('[data-sidebar-row]')) {
+    if (!isOutOfReach(row)) return row
+  }
+  return null
+}
 
 /** Scrolls only the shelf, never the page, so `row` is in view. */
 function scrollShelfTo(body: HTMLElement, row: HTMLElement, room = 0): void {
@@ -105,6 +114,7 @@ function SettledShelfBody() {
     observer.observe(side)
     return () => observer.disconnect()
   }, [shelfEl])
+  const headRef = useRef<HTMLButtonElement>(null)
   const restoring = useRef(false)
   useLayoutEffect(() => {
     if (!open || !restoring.current || !listEl) return
@@ -153,9 +163,17 @@ function SettledShelfBody() {
         aria-expanded={open}
         title={toggleLabel}
         onClick={() => toggle(!open)}
+        ref={headRef}
         onKeyDown={(event) => {
           if (event.key === 'ArrowRight' && !open) toggle(true)
           else if (event.key === 'ArrowLeft' && open) toggle(false)
+          // Under the Classic list the rows hold no Tab stop, so the arrows lead into them.
+          else if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
+            const row = listEl && firstKeyRow(listEl)
+            if (!row) return
+            event.preventDefault()
+            row.focus()
+          }
         }}
         className="kettu-status-shelf__head"
       >
@@ -173,7 +191,13 @@ function SettledShelfBody() {
           ref={setListEl}
           className="kettu-status-shelf__body"
           role="presentation"
-          onKeyDown={moveRowFocus}
+          onKeyDown={(event) => {
+            const up = event.key === 'ArrowUp' && !event.defaultPrevented
+            if (up && document.activeElement === firstKeyRow(event.currentTarget)) {
+              event.preventDefault()
+              headRef.current?.focus()
+            } else moveRowFocus(event)
+          }}
           // Focus scrolls a row that is half in view no further, which would cut its ring.
           onFocus={(event) => {
             const row = event.target
