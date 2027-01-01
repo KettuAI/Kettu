@@ -32,6 +32,7 @@ import { InboxSenderList, InboxUndoBannerBar } from './inbox-sidebar-list'
 import { useInboxUiStore } from './inbox-store'
 import { RequestBar } from './request-bar'
 import { useInboxSenders } from './senders-model'
+import { useInboxAutoRead } from './use-inbox-auto-read'
 
 const BotWorkbench = lazyPart(() => import('@renderer/features/bots/bot-workbench'))
 
@@ -171,8 +172,9 @@ export default function InboxPage({ embedded = false }: { embedded?: boolean } =
   )
 
   // Tell `view` whenever a Bot is visibly open inside Inbox; in a narrow window, only after drilling in.
+  const canAutoRead = useInboxAutoRead(!narrow || narrowOpened ? selectedSender : null)
   const visibleInboxBotId =
-    (!narrow || narrowOpened) && selectedSender?.sender.kind === 'bot' && selectedSender.bot
+    canAutoRead && selectedSender?.sender.kind === 'bot' && selectedSender.bot
       ? selectedSender.bot.id
       : null
   useLayoutEffect(() => {
@@ -201,7 +203,7 @@ export default function InboxPage({ embedded = false }: { embedded?: boolean } =
   // Auto-mark-read ONLY while the window is in the foreground and the user hasn't manually
   // marked this sender unread while staying on it. Marks both Inbox items and the session read.
   useEffect(() => {
-    if (!inForeground) return
+    if (!inForeground || !canAutoRead) return
     if (!selectedSender) return
     if (narrow && !narrowOpened) return
     if (heldUnreadSenderKey === selectedSender.key) return
@@ -221,7 +223,7 @@ export default function InboxPage({ embedded = false }: { embedded?: boolean } =
     if (sessionNeedsRead && selectedSender.sessionId) {
       void markSessionUnread(selectedSender.sessionId, false).catch(() => {})
     }
-  }, [inForeground, selectedSender, narrow, narrowOpened, heldUnreadSenderKey])
+  }, [inForeground, canAutoRead, selectedSender, narrow, narrowOpened, heldUnreadSenderKey])
 
   // Keyboard navigation: Up/Down change sender in visual group order, R focuses Reply.
   useEffect(() => {

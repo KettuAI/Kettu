@@ -88,6 +88,7 @@ import {
   setInboxShownBot,
 } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
+import { useInboxAutoRead } from '@renderer/features/inbox/use-inbox-auto-read'
 import type { OverviewInboxItem, OverviewInboxModel } from './overview-inbox-model'
 import './overview-inbox.css'
 
@@ -311,9 +312,10 @@ export function OverviewInboxView({
   // Report visible reading-pane sender key accurately so Back on narrow windows stops suppressing
   // toasts for that sender (#12868), and report visible Bot id to `view` store.
   const readingVisible = (!narrow || narrowOpened) && selectedItem !== null
+  const canAutoRead = useInboxAutoRead(readingVisible ? selectedItem?.sender : null)
   const visibleSenderKey = readingVisible ? (selectedItem?.senderKey ?? null) : null
   const visibleBotId =
-    readingVisible &&
+    canAutoRead &&
     selectedItem?.readerKind === 'inbox' &&
     selectedItem.sender?.sender.kind === 'bot' &&
     selectedItem.sender.bot
@@ -337,7 +339,7 @@ export function OverviewInboxView({
     if (autoReadTriedRef.current.selectionKey !== selectionKey) {
       autoReadTriedRef.current = { selectionKey, ids: new Set() }
     }
-    if (!inForeground || !readingVisible || !selectedItem?.sender) return
+    if (!inForeground || !canAutoRead || !readingVisible || !selectedItem?.sender) return
     const sender = selectedItem.sender
     if (heldUnreadSenderKey === sender.key) return
 
@@ -362,7 +364,7 @@ export function OverviewInboxView({
       tried.add(sessionReadKey)
       void markSessionUnread(sender.sessionId, false).catch(() => {})
     }
-  }, [inForeground, readingVisible, selectedItem, heldUnreadSenderKey])
+  }, [inForeground, canAutoRead, readingVisible, selectedItem, heldUnreadSenderKey])
 
   // Keyboard navigation: ArrowUp / ArrowDown step across visual list order, R focuses reply.
   useEffect(() => {

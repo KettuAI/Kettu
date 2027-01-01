@@ -1977,4 +1977,91 @@ describe('Inbox review fixes (items 2–13)', () => {
     }
     expect(computeInboxBadge(parityInput).badge).toEqual(buildInboxSenders(parityInput).badge)
   })
+
+  it('#14146: mounted Inbox does not auto-read background Bot arrivals until user interacts inside Inbox', async () => {
+    const bot = useBotsStore.getState().byId['release-bot']!
+    const mainId = bot.mainSessionId ?? 'bot-main-14146'
+    useSessionsStore.setState((s) => ({
+      byId: {
+        ...s.byId,
+        [mainId]: {
+          ...s.byId['finished']!,
+          id: mainId,
+          origin: 'bot_main',
+          bot: { botId: bot.id, botName: bot.name, role: 'main' },
+          attention: 'none',
+        },
+      },
+    }))
+    useAgentInboxStore.setState({
+      byId: {},
+      hosts: {},
+      supportsV2ByHost: { local: true },
+      loadedHosts: { local: true },
+      loaded: true,
+    })
+    useViewStore.setState({ main: { kind: 'overview' }, inboxBotId: null })
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const markReadSpy = vi
+      .spyOn(useAgentInboxStore.getState(), 'markRead')
+      .mockResolvedValue(undefined)
+
+    const { container } = render(
+      <TooltipProvider>
+        <InboxPage embedded />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    // Bot turn finishes in background and emits an asynchronous completion report while Inbox is mounted.
+    const arrived = makeItem({
+      id: 'bot-bg-report-1',
+      sessionId: mainId,
+      botId: bot.id,
+      sender: { kind: 'bot', id: bot.id },
+      kind: 'report',
+      renderKind: 'report',
+      title: 'Deployment verification finished',
+      unread: true,
+    })
+    act(() => {
+      useBotsStore.setState((s) => ({
+        byId: { ...s.byId, [bot.id]: { ...bot, unread: true } },
+      }))
+      useSessionsStore.setState((s) => ({
+        byId: {
+          ...s.byId,
+          [mainId]: { ...s.byId[mainId]!, attention: 'unread' },
+        },
+      }))
+      useAgentInboxStore.setState((s) => ({
+        ...s,
+        byId: { [arrived.id]: arrived },
+        hosts: { [arrived.id]: null },
+      }))
+    })
+    await settle()
+
+    // Must not clear Bot/session unread or expose inboxBotId before user interacts with Inbox.
+    expect(markReadSpy).not.toHaveBeenCalled()
+    expect(useSessionsStore.getState().byId[mainId]?.attention).toBe('unread')
+    expect(useViewStore.getState().inboxBotId).toBeNull()
+
+    // Clicking inside the sidebar Activity panel must ALSO not trigger Inbox auto-read.
+    const fakeActivity = document.createElement('div')
+    fakeActivity.setAttribute('data-sidebar-activity-view', '')
+    document.body.appendChild(fakeActivity)
+    fireEvent.pointerDown(fakeActivity)
+    await settle()
+    expect(markReadSpy).not.toHaveBeenCalled()
+    expect(useViewStore.getState().inboxBotId).toBeNull()
+    fakeActivity.remove()
+
+    // Clicking inside the Inbox sheet acknowledges the item and marks it + the session read.
+    const sheet = container.querySelector('.k-ib-sheet')!
+    fireEvent.pointerDown(sheet)
+    await settle()
+    expect(useViewStore.getState().inboxBotId).toBe(bot.id)
+    expect(markReadSpy).toHaveBeenCalledWith('bot-bg-report-1', false)
+  })
 })
