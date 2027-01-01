@@ -1,5 +1,5 @@
 // `kettu-core` (native/core), the program that does parts of the host's work that need no
-// JavaScript: usage and the lists of a project's files. It runs while one of its services is open and
+// JavaScript: usage, the lists of a project's files and the search index. It runs while one of its services is open and
 // takes one JSON object per line on its standard streams. When it does not start or stops on its own,
 // the host does all of that work itself until it starts again.
 

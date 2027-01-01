@@ -1,7 +1,7 @@
-// Runs the tests of usage and of file lists against `kettu-core` (native/core) instead of the
+// Runs the tests of usage, of file lists and of the search against `kettu-core` (native/core) instead of the
 // TypeScript they were written for, so that both do the same: `pnpm test:core`. Each reader in
 // src/agent-host/usage/readers keeps its interface and hands its scans to the program, and so does
-// `FilesService` with its lists.
+// `FilesService` with its lists; each `ThreadStore` has the program keep its search index.
 
 import { resolve } from 'node:path'
 import type { Plugin } from 'vite'
@@ -9,11 +9,13 @@ import type { Plugin } from 'vite'
 const READER = /[\\/]src[\\/]agent-host[\\/]usage[\\/]readers[\\/](?!index)[\w-]+\.ts$/
 const WORKER = /[\\/]src[\\/]agent-host[\\/]testing[\\/]usage-worker\.ts$/
 const FILES = /[\\/]src[\\/]agent-host[\\/]files\.ts$/
+const THREADS = /[\\/]src[\\/]agent-host[\\/]threads[\\/]store\.ts$/
 const EXPORTED = /^export const (\w+Reader): LogReader = /gm
 
 export function coreInTests(): Plugin {
   const bridge = resolve('src/agent-host/testing/usage-core.ts')
   const filesBridge = resolve('src/agent-host/testing/files-core.ts')
+  const program = resolve('src/agent-host/testing/core-program.ts')
   return {
     name: 'kettu:test-core',
     enforce: 'pre',
@@ -31,6 +33,16 @@ ${code.replace('export class FilesService {', 'class OwnFilesService {')}
 export class FilesService extends OwnFilesService {
   list(root, background) {
     return listInCore(this.deps, this.limits, root, () => super.list(root, background))
+  }
+}
+`
+      }
+      if (THREADS.test(id)) {
+        return `import { coreProgram } from '${program}'
+${code.replace('export class ThreadStore {', 'class OwnThreadStore {')}
+export class ThreadStore extends OwnThreadStore {
+  constructor(options) {
+    super({ core: coreProgram(), ...options })
   }
 }
 `

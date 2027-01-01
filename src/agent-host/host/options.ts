@@ -95,7 +95,7 @@ export interface HostOptions {
   threadWorker?: ThreadWorkerFactory
   /** Starts the worker that owns the usage database; without it no usage is kept. */
   usageWorker?: UsageWorkerFactory
-  /** `kettu-core`, which lists and watches projects' files; this process does without it. */
+  /** `kettu-core`, which lists and watches projects' files and keeps the search index. */
   core?: CoreProgram
   /** 可选跨机调度桥覆盖（测试可直接直连另一台 TestHost，无需经过 Electron 主进程）。 */
   hostBridge?: (call: HostBridgeCall) => Promise<HostBridgeAnswer>

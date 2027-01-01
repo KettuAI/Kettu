@@ -30,15 +30,11 @@ const (
 )
 
 const (
-	incremental = 2 // PRAGMA auto_vacuum's value for INCREMENTAL.
 	// ReclaimPages is how many free pages one step gives back, so that queries are not held up.
 	ReclaimPages = 500
 	// After this many rows written, free pages are given back if there are enough of them.
 	reclaimRows = 500
 	reclaimFree = 64
-	foldBytes   = 8 << 20 // A write-ahead log over this is folded into the database.
-	closeWaitMs = 250     // How long the fold of a close waits for a reader.
-
 )
 
 // DB is the usage database. It is not safe for use by several goroutines at once.
@@ -126,7 +122,7 @@ func (s *DB) prepare(db *sqlite.DB) error {
 		if err := upgrade(db, version); err != nil {
 			return err
 		}
-		if _, err := reclaim(db, ReclaimPages); err != nil {
+		if _, err := db.Reclaim(ReclaimPages); err != nil {
 			return err
 		}
 	}
@@ -545,7 +541,7 @@ func (s *DB) Write(rows []logs.Row, cursor *logs.Cursor, totals *logs.SessionTot
 			if err != nil || free < reclaimFree {
 				return err
 			}
-			_, err = reclaim(db, ReclaimPages)
+			_, err = db.Reclaim(ReclaimPages)
 			return err
 		})
 	}
@@ -1024,90 +1020,31 @@ func (s *DB) ClearRecord() error {
 	return err
 }
 
-// Reclaimed is how many free pages there were before and after giving some back.
-type Reclaimed struct {
-	Before, After int64
-	// Possible is false for a database made without incremental vacuum.
-	Possible bool
-}
-
 // Reclaim gives up to `pages` free pages back to the file system.
-func (s *DB) Reclaim(pages int) (result Reclaimed, err error) {
+func (s *DB) Reclaim(pages int) (result sqlite.Reclaimed, err error) {
 	err = s.guard(func(db *sqlite.DB) error {
-		result, err = reclaim(db, pages)
+		result, err = db.Reclaim(pages)
 		return err
 	})
 	return result, err
-}
-
-func reclaim(db *sqlite.DB, pages int) (Reclaimed, error) {
-	mode, err := db.Pragma("auto_vacuum")
-	if err != nil {
-		return Reclaimed{}, err
-	}
-	free, err := db.Pragma("freelist_count")
-	result := Reclaimed{Before: free, After: free, Possible: mode == incremental}
-	if err != nil || !result.Possible || free <= 0 {
-		return result, err
-	}
-	if err := db.Script(fmt.Sprintf("PRAGMA incremental_vacuum(%d)", max(1, pages))); err != nil {
-		return result, err
-	}
-	result.After, err = db.Pragma("freelist_count")
-	return result, err
-}
-
-func checkpoint(db *sqlite.DB, mode string) (complete bool, err error) {
-	err = db.Each("PRAGMA wal_checkpoint("+mode+")", func(v []any) error {
-		complete = sqlite.Int(v[0]) == 0 && sqlite.Int(v[2]) >= sqlite.Int(v[1])
-		return nil
-	})
-	return complete, err
-}
-
-func withBusyTimeout(db *sqlite.DB, ms int64, run func() error) error {
-	before, err := db.Pragma("busy_timeout")
-	if err != nil {
-		return err
-	}
-	if err := db.Script(fmt.Sprintf("PRAGMA busy_timeout = %d", ms)); err != nil {
-		return err
-	}
-	return errors.Join(run(), db.Script(fmt.Sprintf("PRAGMA busy_timeout = %d", before)))
 }
 
 // CheckpointPassive copies what it can of the write-ahead log into the database, so that pages
 // given back leave the file.
 func (s *DB) CheckpointPassive() error {
-	return s.guard(func(db *sqlite.DB) error {
-		_, err := checkpoint(db, "PASSIVE")
-		return err
-	})
+	return s.guard((*sqlite.DB).CheckpointPassive)
 }
 
 // FoldWAL copies the write-ahead log into the database and empties it once it is large. It waits
 // for no other connection: with a reader in the way the next call tries again.
 func (s *DB) FoldWAL() error {
-	return s.guard(func(db *sqlite.DB) error {
-		info, err := os.Stat(s.file + "-wal")
-		if err != nil || info.Size() <= foldBytes {
-			return nil
-		}
-		return withBusyTimeout(db, 0, func() error {
-			complete, err := checkpoint(db, "PASSIVE")
-			if err != nil || !complete {
-				return err
-			}
-			_, err = checkpoint(db, "TRUNCATE")
-			return err
-		})
-	})
+	return s.guard(func(db *sqlite.DB) error { return db.FoldWAL(s.file) })
 }
 
 // ShrinkMemory gives back SQLite's unused page cache.
 func (s *DB) ShrinkMemory() {
 	if s.db != nil {
-		_ = s.db.Script("PRAGMA shrink_memory") // Only a saving; the next query works either way.
+		s.db.ShrinkMemory()
 	}
 }
 
@@ -1118,12 +1055,9 @@ func (s *DB) Close() error {
 	if db == nil {
 		return nil
 	}
-	_, err := reclaim(db, ReclaimPages)
+	_, err := db.Reclaim(ReclaimPages)
 	if err == nil {
-		err = withBusyTimeout(db, closeWaitMs, func() error {
-			_, err := checkpoint(db, "TRUNCATE")
-			return err
-		})
+		err = db.FoldToClose()
 	}
 	return errors.Join(err, db.Close())
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/kettuai/kettu/native/core/internal/files"
 	"github.com/kettuai/kettu/native/core/internal/pipe"
+	"github.com/kettuai/kettu/native/core/internal/search"
 	"github.com/kettuai/kettu/native/core/internal/usage/logs"
 	"github.com/kettuai/kettu/native/core/internal/usage/readers"
 	"github.com/kettuai/kettu/native/core/internal/usage/service"
@@ -102,6 +103,13 @@ func start(request *pipe.Request, out *pipe.Writer) part {
 			os.Exit(1)
 		}
 		return files.Open(out, limits)
+	case "search":
+		var options search.Options
+		if err := request.Read(&options); err != nil {
+			fmt.Fprintln(os.Stderr, "the search index cannot be opened:", err)
+			os.Exit(1)
+		}
+		return search.Open(out, options)
 	}
 	fmt.Fprintf(os.Stderr, "there is no service %q\n", request.Service)
 	return nil
@@ -121,7 +129,7 @@ func limitUse() {
 		cores = 1
 	}
 	runtime.GOMAXPROCS(cores)
-	debug.SetGCPercent(50)
+	debug.SetGCPercent(100)
 	debug.SetMemoryLimit(memoryLimit)
 }
 

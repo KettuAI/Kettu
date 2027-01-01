@@ -324,6 +324,12 @@ export interface ThreadWrite {
   expectEmpty?: boolean
 }
 
+/** When a thread last changed before a write, null without one, and after it. */
+export interface WriteMarks {
+  before: number | null
+  after: number
+}
+
 export interface StoredBlob {
   hash: string
   mime: string

@@ -2462,6 +2462,7 @@ export class AgentHost {
           file: path.join(options.userDataPath, 'state', 'threads.db'),
           contentDir,
           createWorker: options.threadWorker,
+          ...(options.core ? { core: options.core } : {}),
           deferSearchIndex: true,
           log,
         })

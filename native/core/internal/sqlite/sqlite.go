@@ -142,7 +142,7 @@ func (db *DB) Each(text string, row func(values []any) error, values ...any) err
 	found := make([]any, len(names))
 	into := make([]any, len(names))
 	for i := range found {
-		into[i] = &found[i]
+		into[i] = column{&found[i]}
 	}
 	for rows.Next() {
 		if err := rows.Scan(into...); err != nil {
@@ -193,6 +193,15 @@ func (db *DB) All(text string, values ...any) ([]Row, error) {
 		all = append(all, row)
 	}
 	return all, rows.Err()
+}
+
+// column takes a value as the driver gives it. The driver makes a new one for each row, so it need
+// not be copied again, as it would be for a plain pointer.
+type column struct{ to *any }
+
+func (c column) Scan(value any) error {
+	*c.to = value
+	return nil
 }
 
 func untimed(names []string, values []any) error {

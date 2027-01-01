@@ -66,7 +66,7 @@ const tool = (
 })
 
 function commitWrite(db: ThreadDb, indexer: Indexer, sessionId: string, change: ThreadWrite): void {
-  const before = indexer.markBefore(sessionId)
+  const before = db.threadState(sessionId)?.updatedAt ?? null
   db.write(sessionId, change)
   indexer.written(sessionId, change, before)
 }
