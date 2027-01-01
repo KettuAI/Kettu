@@ -28,7 +28,7 @@ import type { BotManagerDeps } from './manager-deps'
 import { queuedBotIds } from './queue-drainer'
 import type { RequestLedger } from './request-ledger'
 import { elevateWorkPermission, levelForMode, workPermissionCeiling } from './request-worker'
-import type { WriterProbe } from './webhook-fields'
+import { inTurn, type WriterProbe } from './webhook-fields'
 
 /** Clears any lingering waiting/escalation pointers on a Bot work request; true if anything changed. */
 export function clearWorkEscalationState(request: BotRequest): boolean {
@@ -150,6 +150,8 @@ export interface WorkLifecycleHost {
   ): BotGrantLevel | null
   /** The work changing files in the same folder that `work` must wait for. */
   writerAhead(work: WriterProbe): BotRequest | null
+  /** The last step of a raise under way, by session. */
+  readonly raises: Map<string, Promise<unknown>>
   findLatestRequestForSession(
     targetHostId: string | null,
     sessionId: string,
@@ -398,6 +400,15 @@ export async function canElevateWorkOrder(
   return ready?.allowed() ?? false
 }
 
+/** One at a time for a session, as an order may go back to its old level until it is saved. */
+function raiseInTurn(
+  host: WorkLifecycleHost,
+  { targetHostId, sessionId }: WorkRaise,
+  step: () => Promise<boolean>,
+): Promise<boolean> {
+  return inTurn(host.raises, `${targetHostId ?? ''}\0${sessionId}`, step)
+}
+
 /**
  * Keeps a session within its order around a raise. `start` has it note what it goes back to before
  * it is switched, so that it runs nothing above its order whatever comes in between; false when it
@@ -405,7 +416,15 @@ export async function canElevateWorkOrder(
  * `mode` back at the order's level; false when it cannot be, and a session here then runs nothing
  * until it is.
  */
-export async function keepWorkToOrder(
+export function keepWorkToOrder(
+  host: WorkLifecycleHost,
+  step: 'start' | 'undo',
+  params: WorkRaise,
+): Promise<boolean> {
+  return raiseInTurn(host, params, () => keepToOrderNow(host, step, params))
+}
+
+async function keepToOrderNow(
   host: WorkLifecycleHost,
   step: 'start' | 'undo',
   { targetHostId, sessionId, agentId, mode }: WorkRaise,
@@ -422,10 +441,11 @@ export async function keepWorkToOrder(
  * Elevates a read-only work order in place, and its session with it, after `switch_session_agent`
  * switches the mode. False when the order may not go that far: neither has changed then.
  */
-export async function elevateWorkOrder(
-  host: WorkLifecycleHost,
-  params: WorkRaise,
-): Promise<boolean> {
+export function elevateWorkOrder(host: WorkLifecycleHost, params: WorkRaise): Promise<boolean> {
+  return raiseInTurn(host, params, () => elevateNow(host, params))
+}
+
+async function elevateNow(host: WorkLifecycleHost, params: WorkRaise): Promise<boolean> {
   const { callerSessionId, targetHostId, sessionId, agentId, mode } = params
   const ready = await readyRaise(host, callerSessionId, targetHostId, sessionId, params)
   // Nothing is awaited from here until the order has changed.
@@ -438,12 +458,17 @@ export async function elevateWorkOrder(
     return (await sessions.lowerBotWork?.(sessionId, asked, 'covered')) !== false
   }
   const { level, scope, requestedMode, inPlace, updatedAt } = request
-  const before = { level, scope, requestedMode, inPlace, updatedAt }
-  const restore = () => Object.assign(request, before)
+  const before = { level, scope, requestedMode, inPlace }
   elevateWorkPermission(request, { agentId, mode, maxLevel: 'full' })
   if (!request.worktree) request.inPlace = true
   // A follow-up may just have put the order back to work; undoing that goes by the time it set.
   if (request.status !== 'running') request.updatedAt = host.now()
+  const raisedAt = request.updatedAt
+  const restore = () => {
+    Object.assign(request, before)
+    // A follow-up may have put it back to work since.
+    if (request.updatedAt === raisedAt) request.updatedAt = updatedAt
+  }
   // The order first: cut short in between, the session has less than its order, never more.
   try {
     await host.persistRequests()

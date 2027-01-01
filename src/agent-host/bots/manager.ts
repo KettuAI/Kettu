@@ -681,6 +681,7 @@ export class BotManager {
   private loaded = false
   /** Singleflight promise for concurrent `load()` callers so startup never runs twice or clears live state. */
   private loadPromise: Promise<void> | null = null
+  private readonly raises = new Map<string, Promise<unknown>>()
   /** Coalesces and serializes atomic writes to bots-requests.json and bots-handoffs.json. */
   private readonly requestsWriter = new CoalescedWriter(() => this.writeRequestsToStorage())
   private readonly handoffsWriter = new CoalescedWriter(() => this.writeHandoffsToStorage())
@@ -3341,6 +3342,7 @@ export class BotManager {
       targets: this.targets,
       userSessionLevel: (...args) => this.userSessionLevel(...args),
       writerAhead: (work) => this.writerAhead(work),
+      raises: this.raises,
       pendingReports: this.pendingReports,
       reportTimers: this.reportTimers,
       readingWorkReply: this.readingWorkReply,

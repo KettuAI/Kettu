@@ -10,12 +10,13 @@ import { readHoldOf } from '@shared/bot-read-agents'
 import type { BotGrantLevel } from '@shared/bots'
 import type { PermissionScope } from '@shared/routines'
 import type { ConfigOption } from '@shared/thread'
+import { settledWithin } from '../agent-manager/timings'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import { levelForMode } from '../bots/request-worker'
 import { isRanked, safeUnrankedModeFrom } from '../started-mode'
 import type { SessionRecord } from '../storage'
-import type { SessionManagerDeps } from './deps'
+import type { SessionManagerDeps, SessionTimings } from './deps'
 import type { Live } from './live'
 import { isTakeoverCarry } from './fork'
 import { storedModeOfRecord } from './native-caller'
@@ -24,6 +25,7 @@ import { isOutsideWork } from './read-hold'
 /** What it needs of the session manager. */
 export interface BotLevelsHost {
   readonly deps: SessionManagerDeps
+  readonly timings: Pick<SessionTimings, 'raiseWaitMs'>
   readonly live: Map<string, Live>
   recordOf(sessionId: string): SessionRecord
   revive(sessionId: string): Promise<Live>
@@ -316,13 +318,23 @@ export class BotLevels {
   /**
    * Why a turn must not run in a Bot's work session: it went further than its work for a raise that
    * was not made, as when the host stopped meanwhile, and cannot be put back now that its agent is
-   * there.
+   * there. Also when its agent takes too long over the mode, such as one that hangs.
    */
   async refusesTurn(live: Live): Promise<HostError | null> {
+    let over = false
+    let refusal: HostError | null = new HostError('busy', t('session.workLevelPending'))
+    const answered = this.putBackForTurn(live, () => over).then((answer) => void (refusal = answer))
+    await settledWithin(answered, this.host.timings.raiseWaitMs)
+    over = true
+    return refusal
+  }
+
+  /** Waits out a raise and undoes one that was not made, unless the turn is `over` by then. */
+  private async putBackForTurn(live: Live, over: () => boolean): Promise<HostError | null> {
     await this.holds.get(live.id)
     return this.oneByOne(live.id, async () => {
       const { botWorkRaise: raise, botWorkPermission: held } = live.record
-      if (!raise) return null
+      if (!raise || over()) return null
       // Its work may have been lowered further since.
       const level = minGrantLevel(raise.level, held?.level)
       if (await this.undoRaise(live.id, level, true)) return null

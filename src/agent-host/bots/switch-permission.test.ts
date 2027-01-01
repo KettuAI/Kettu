@@ -23,7 +23,7 @@ import type { ScratchFolders } from '../scratch'
 import { SessionTools } from '../session-tools'
 import type { SessionToolsDeps } from '../session-tools/types'
 import { SessionManager } from '../sessions'
-import type { SessionEvents } from '../sessions/deps'
+import type { SessionEvents, SessionTimings } from '../sessions/deps'
 import type { Live } from '../sessions/live'
 import { returnedFile, sessionsFile } from '../storage'
 import { BotManager } from './manager'
@@ -64,7 +64,7 @@ afterEach(async () => {
 
 type Host = Awaited<ReturnType<typeof startHost>>
 
-async function startHost() {
+async function startHost(timings: Partial<SessionTimings> = {}) {
   const config = (agentId: AgentId, id = ''): ConfigOption[] => {
     const modes = MODES[agentId]!
     if (modes.length === 0) return []
@@ -177,6 +177,7 @@ async function startHost() {
     } as unknown as Projects,
     scratch: { contains: () => false } as unknown as ScratchFolders,
     file: sessionsFile(dir, () => {}),
+    timings,
     returned: returnedFile(dir, () => {}),
     portOpen: () => true,
     threads: null,
@@ -333,9 +334,12 @@ async function startHost() {
 }
 
 /** Stops the host and starts another on the same files, with the same work. */
-async function restart(work: Awaited<ReturnType<Host['deliver']>>) {
+async function restart(
+  work: Awaited<ReturnType<Host['deliver']>>,
+  timings?: Partial<SessionTimings>,
+) {
   await stop?.()
-  const host = await startHost()
+  const host = await startHost(timings)
   return { ...host, work: host.workIn(work.bot.id, work.orderId, work.mainId, work.id) }
 }
 
@@ -1005,3 +1009,92 @@ it('raises the session when a stop had left only its order raised', async () => 
   )
   expect(record).toMatchObject({ botWorkPermission: { level: 'full' } })
 })
+
+it('fails a message that waits too long for an agent that hangs over the mode of a raise', async () => {
+  const h = await startHost({ raiseWaitMs: 100 })
+  const work = await h.deliver('full', 'plan')
+  let take: (() => void) | undefined
+  h.hooks.beforeMode = () => new Promise<void>((resolve) => (take = resolve))
+  const asked = work.change({ mode: 'full-access' })
+  await vi.waitFor(() => expect(take).toBeDefined())
+  await h.sessions.queue(work.id, [{ type: 'text', text: 'Too early' }])
+  await vi.waitFor(() => expect(h.sessions.summary(work.id).error).toContain('still changing'))
+  expect(h.liveOf(work.id).thread.session.status).toBe('ready')
+  expect(await work.level()).toBe('read')
+
+  // The raise itself goes on once the agent answers after all.
+  h.hooks.beforeMode = undefined
+  take!()
+  expect((await asked).isError).toBeUndefined()
+  await h.sessions.queue(work.id, [{ type: 'text', text: 'Go on' }])
+  await vi.waitFor(() =>
+    expect(h.seen.find((item) => item.text.includes('Go on'))).toMatchObject({
+      mode: 'bypassPermissions',
+      level: 'full',
+    }),
+  )
+  expect(h.seen.some((item) => item.text.includes('Too early'))).toBe(false)
+})
+
+it('fails a message whose agent hangs as it is put back after a raise cut short', async () => {
+  const first = await startHost()
+  const before = await first.deliver('full', 'plan')
+  first.hooks.stopsHere = true
+  first.hooks.beforeRaise = () => first.bots.update(before.bot.id, { grants: [] })
+  await before.change({ mode: 'full-access' })
+
+  const { work, seen, sessions, hooks, liveOf } = await restart(before, { raiseWaitMs: 100 })
+  let take: (() => void) | undefined
+  hooks.beforeMode = () => new Promise<void>((resolve) => (take = resolve))
+  await sessions.queue(work.id, [{ type: 'text', text: 'Too early' }])
+  await vi.waitFor(() => expect(sessions.summary(work.id).error).toContain('still changing'))
+  hooks.beforeMode = undefined
+  take!()
+  await vi.waitFor(() => expect(liveOf(work.id).record).not.toHaveProperty('botWorkRaise'))
+  await sessions.queue(work.id, [{ type: 'text', text: 'Look again' }])
+  await vi.waitFor(() =>
+    expect(seen.find((item) => item.text.includes('Look again'))).toMatchObject({
+      mode: 'default',
+      level: 'read',
+    }),
+  )
+  expect(seen.some((item) => item.text.includes('Too early'))).toBe(false)
+})
+
+it.each([
+  { saves: false, text: undefined },
+  { saves: false, text: 'Fix it' },
+  { saves: true, text: 'Fix it' },
+])(
+  'waits for a raise that is being saved before the next one (saves: $saves, text: $text)',
+  async ({ saves, text }) => {
+    const h = await startHost()
+    const work = await h.deliver('full', 'plan')
+    const inner = h.bots as unknown as Record<'persistRequests', () => Promise<void>>
+    let finish: (() => void) | undefined
+    vi.spyOn(inner, 'persistRequests').mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          finish = saves ? resolve : () => reject(new Error('The disk is full'))
+        }),
+    )
+    const first = work.change({ mode: 'full-access' }).catch((error: Error) => error)
+    await vi.waitFor(() => expect(finish).toBeDefined())
+    let answered = false
+    const second = work.change({ mode: 'full-access', text }).finally(() => (answered = true))
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(answered).toBe(false)
+
+    finish!()
+    if (!saves) expect(await first).toMatchObject({ message: 'The disk is full' })
+    expect((await second).isError).toBe(saves ? undefined : true)
+    expect(await work.level()).toBe(saves ? 'full' : 'read')
+    expect(await h.sessions.toolMode(work.id)).toMatchObject({
+      id: saves ? 'bypassPermissions' : 'default',
+    })
+    // Without a message that runs, the order is as finished as before.
+    if (!saves) expect((await work.orderNow()).status).toBe('delivered')
+    if (saves) await vi.waitFor(() => expect(h.seen.at(-1)).toMatchObject({ level: 'full' }))
+    expect(h.seen.some((item) => item.text.includes('Fix it'))).toBe(saves)
+  },
+)

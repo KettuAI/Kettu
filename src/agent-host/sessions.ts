@@ -1976,6 +1976,7 @@ export class SessionManager {
     })
     this.botLevels = new BotLevels({
       deps: this.deps,
+      timings: this.timings,
       live: this.live,
       recordOf: (sessionId) => this.recordOf(sessionId),
       revive: (sessionId) => this.revive(sessionId),

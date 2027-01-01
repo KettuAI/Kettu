@@ -121,6 +121,8 @@ export interface SessionTimings {
   steerSettleMs: number
   /** How long `letGo()` waits for `connection.closeSession()` before detaching locally. */
   closeSessionTimeoutMs: number
+  /** How long a message waits for its Bot work session to be raised, or put back after that. */
+  raiseWaitMs: number
   /** How long a restart, or the next attach after one, waits for the agent's old process to exit. */
   restartExitMs: number
   /** A changed thread is stored at most this long after its change; a turn's end stores it at once. */
@@ -180,6 +182,8 @@ export const SESSION_TIMINGS: SessionTimings = {
   cancelFallbackMs: 10_000,
   steerSettleMs: 5_000,
   closeSessionTimeoutMs: 5_000,
+  // An agent the session moves to may take a minute to start alone.
+  raiseWaitMs: 2 * 60_000,
   restartExitMs: 20_000,
   checkpointMs: 5_000,
   releaseHiddenMs: 60_000,
