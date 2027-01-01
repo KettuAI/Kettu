@@ -21,3 +21,20 @@ it('replays embedded and linked files with delimiters in their names', () => {
     { type: 'text', text: after },
   ])
 })
+
+it.each([
+  ['[draft.txt', 'file:///repo/%5Bdraft.txt'],
+  ['draft (final.txt', 'file:///repo/draft%20(final.txt'],
+])('replays a file with an unmatched opening delimiter in %s', (name, uri) => {
+  const [input] = userInputs([{ type: 'resource_link', name, uri }])
+  if (input?.type !== 'text') throw new Error('Expected a file link')
+  const text = `See ${input.text} and [@next](file:///repo/next) now`
+  const parts = parseReplayedText(text, 'u', [], { patches: [], effects: [] })
+  expect(parts).toMatchObject([
+    { type: 'text', text: 'See ' },
+    { ref: { attachment: { name, uri, sent: 'linked' } } },
+    { type: 'text', text: ' and ' },
+    { ref: { attachment: { name: 'next', uri: 'file:///repo/next' } } },
+    { type: 'text', text: ' now' },
+  ])
+})

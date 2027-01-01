@@ -22,8 +22,11 @@ export function appendContent(
   return out
 }
 
-// Codex writes literal bracket pairs in labels and leaves parentheses unescaped in file URIs.
-const FILE_LINK = /\[@((?:[^[\]\r\n]|\[[^[\]\r\n]*\])*)\]\(((?:[^()\r\n]|\([^()\r\n]*\))+)\)/g
+// Codex leaves opening delimiters unescaped. Prefer pairs, then fall back to the first
+// closing delimiter in each field. A URI ends before whitespace or the next file link.
+const LINK_LABEL = /(?:[^[\]\r\n]|\[[^[\]\r\n]*\])*|[^\]\r\n]*/
+const LINK_URI = /(?:[^()\r\n]|\([^()\r\n]*\)(?!\s|\[@))+|[^)\r\n]+/
+const FILE_LINK = new RegExp(String.raw`\[@(${LINK_LABEL.source})\]\((${LINK_URI.source})\)`, 'g')
 const CONTEXT_AFTER = /^\s*<context ref="([^"]*)">[\s\S]*?<\/context>/
 const CONTEXT_ONLY = /^\s*<context ref="([^"]*)">[\s\S]*?<\/context>\s*$/
 const DATA_IMAGE = /^data:([^;,]+);base64,([\s\S]+)$/
