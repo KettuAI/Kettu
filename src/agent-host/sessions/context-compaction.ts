@@ -346,7 +346,7 @@ export class ContextCompaction {
         const failed =
           [...run.entryIds].some((id) => {
             const entry = live.thread.byId[id]
-            return entry?.kind === 'compaction' && entry.status === 'failed'
+            return entry?.kind === 'compaction' && ['failed', 'cancelled'].includes(entry.status)
           }) || failedCompactions().some((id) => !failedBefore.has(id))
         if (result.stopReason === 'end_turn' && !failed) {
           outcome = 'succeeded'
@@ -396,7 +396,7 @@ export class ContextCompaction {
   }
 
   /** Ends only the dividers belonging to `run` that did not finish, which no turn's end does. */
-  private endBackgroundCompactions(
+  endBackgroundCompactions(
     live: Live,
     run: ProactiveCompactRun,
     outcome: 'failed' | 'aborted',
