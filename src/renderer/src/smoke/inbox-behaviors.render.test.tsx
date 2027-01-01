@@ -2696,6 +2696,145 @@ describe('Inbox review fixes (items 2–13)', () => {
       })
       await settle()
       expect(useViewStore.getState().inboxBotId).toBe(lateHydrateBotId)
+
+      // Disconnected remote host (with skewed clock) connecting AFTER Inbox mounts: reports created
+      // after Inbox opened stay unread (and revoke sender session/Bot auto-ack even alongside an
+      // older pre-mount report on that sender) until user action, whereas senders with only
+      // pre-mount reports are acknowledged.
+      markReadSpy.mockClear()
+      const REMOTE_HOST_4 = 'e'.repeat(32)
+      const SKEW_MS = 3_600_000
+      const r4PostBotRaw = 'r4-post-bot'
+      const r4PreBotRaw = 'r4-pre-bot'
+      const r4PostBotId = botKey(REMOTE_HOST_4, r4PostBotRaw)
+      const r4PreBotId = botKey(REMOTE_HOST_4, r4PreBotRaw)
+      const r4PostMainId = sessionKey(REMOTE_HOST_4, 'r4-post-main')
+      const r4PreMainId = sessionKey(REMOTE_HOST_4, 'r4-pre-main')
+      const postMountHostAt = Date.now() + SKEW_MS + 50
+      const preMountHostAt = Date.now() + SKEW_MS - 60_000
+      const r4OlderOnPostSender = makeItem({
+        id: 'r4-post-older-1',
+        sessionId: 'r4-post-main',
+        botId: r4PostBotRaw,
+        sender: { kind: 'bot', id: r4PostBotRaw },
+        title: 'Older pre-mount report on post-mount sender',
+        unread: false,
+        createdAt: preMountHostAt,
+        updatedAt: preMountHostAt,
+      })
+      const r4PostMountReport = makeItem({
+        id: 'r4-post-new-1',
+        sessionId: 'r4-post-main',
+        botId: r4PostBotRaw,
+        sender: { kind: 'bot', id: r4PostBotRaw },
+        title: 'Report created while remote host was disconnected after Inbox opened',
+        unread: true,
+        createdAt: postMountHostAt,
+        updatedAt: postMountHostAt,
+      })
+      const r4PreMountReport = makeItem({
+        id: 'r4-pre-only-1',
+        sessionId: 'r4-pre-main',
+        botId: r4PreBotRaw,
+        sender: { kind: 'bot', id: r4PreBotRaw },
+        title: 'Report created before Inbox opened while offline',
+        unread: true,
+        createdAt: preMountHostAt,
+        updatedAt: preMountHostAt,
+      })
+      kettuTarget['hosts'] = {
+        request: vi.fn(async (h: string, method: string) => {
+          if (h === REMOTE_HOST_4 && method === 'agentInbox.list') {
+            return {
+              items: [r4PostMountReport, r4OlderOnPostSender, r4PreMountReport],
+              muted: [],
+              now: Date.now() + SKEW_MS + 100,
+            }
+          }
+          if (method === 'agentInbox.markRead') {
+            return { item: { ...r4PreMountReport, unread: false } }
+          }
+          return {}
+        }),
+      }
+      act(() => {
+        useViewStore.setState({ inboxBotId: null })
+        useInboxUiStore
+          .getState()
+          .selectSender(inboxSenderHostKey(REMOTE_HOST_4, { kind: 'bot', id: r4PostBotRaw }))
+        useSessionsStore.getState().setAll(
+          [
+            {
+              ...baseSession,
+              id: r4PostMainId,
+              bot: { botId: r4PostBotRaw, botName: 'R4 Post Bot', role: 'main' },
+              attention: 'unread',
+            },
+            {
+              ...baseSession,
+              id: r4PreMainId,
+              bot: { botId: r4PreBotRaw, botName: 'R4 Pre Bot', role: 'main' },
+              attention: 'unread',
+            },
+          ],
+          REMOTE_HOST_4,
+        )
+        useBotsStore.setState((s) => ({
+          byId: {
+            ...s.byId,
+            [r4PostBotId]: {
+              ...bot,
+              id: r4PostBotId,
+              name: 'R4 Post Bot',
+              mainSessionId: r4PostMainId,
+              unread: true,
+            },
+            [r4PreBotId]: {
+              ...bot,
+              id: r4PreBotId,
+              name: 'R4 Pre Bot',
+              mainSessionId: r4PreMainId,
+              unread: true,
+            },
+          },
+          loadedHosts: { ...s.loadedHosts, [REMOTE_HOST_4]: true },
+        }))
+      })
+      await act(async () => {
+        await useAgentInboxStore.getState().load(REMOTE_HOST_4)
+      })
+      await settle()
+      expect(markReadSpy).not.toHaveBeenCalledWith('r4-post-new-1', false)
+      expect(useAgentInboxStore.getState().byId['r4-post-new-1']?.unread).toBe(true)
+      expect(useSessionsStore.getState().byId[r4PostMainId]?.attention).toBe('unread')
+      expect(useViewStore.getState().inboxBotId).toBeNull()
+
+      // Pre-mount report from the same newly connected remote host IS acknowledged.
+      act(() => {
+        useInboxUiStore
+          .getState()
+          .selectSender(inboxSenderHostKey(REMOTE_HOST_4, { kind: 'bot', id: r4PreBotRaw }))
+      })
+      await settle()
+      expect(markReadSpy).toHaveBeenCalledWith('r4-pre-only-1', false)
+      expect(useSessionsStore.getState().byId[r4PreMainId]?.attention).toBe('none')
+      expect(useViewStore.getState().inboxBotId).toBe(r4PreBotId)
+
+      // Returning to the post-mount sender via store state still keeps it unread until active input.
+      act(() => {
+        useInboxUiStore
+          .getState()
+          .selectSender(inboxSenderHostKey(REMOTE_HOST_4, { kind: 'bot', id: r4PostBotRaw }))
+      })
+      await settle()
+      expect(markReadSpy).not.toHaveBeenCalledWith('r4-post-new-1', false)
+      expect(useViewStore.getState().inboxBotId).toBeNull()
+
+      fireEvent.keyDown(document.body, { key: 'r' })
+      await settle()
+      expect(markReadSpy).toHaveBeenCalledWith('r4-post-new-1', false)
+      expect(useSessionsStore.getState().byId[r4PostMainId]?.attention).toBe('none')
+      expect(useViewStore.getState().inboxBotId).toBe(r4PostBotId)
     } finally {
       delete kettuTarget['hosts']
     }

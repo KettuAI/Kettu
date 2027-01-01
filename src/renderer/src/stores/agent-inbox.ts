@@ -48,6 +48,8 @@ interface HostLoad {
 
 /** The load each host is in, which a later one of the host takes over from. */
 const loads = new Map<string | null, HostLoad>()
+const [sy, sq] = [new Map<string | null, [number, number]>(), { n: 0 }]
+export const inboxSync = (h?: string | null) => (h === void 0 ? [++sq.n, 0] : sy.get(h) || [0, 0])
 
 interface AgentInboxStore extends AgentInboxStoreState {
   /** Local host completed initial load (even if empty or unsupported). */
@@ -90,6 +92,7 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
 
   load(hostId = null) {
     const pages = new AgentInboxPageLoad(hostId)
+    const n = ++sq.n
     const load: HostLoad = { pages, done: Promise.resolve({ ok: true }) }
     loads.set(hostId, load)
     const taken = () => loads.get(hostId) !== load
@@ -108,6 +111,7 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
             ...(cursor !== undefined ? { cursor } : {}),
           })
           if (taken()) return other()
+          if (!cursor) sy.set(hostId, [n, result.now ? result.now - Date.now() : 0])
           cursor = result.nextCursor
           for (const item of result.items) learnAgentInboxHost(item.id, hostId)
           // The first page shows at once, and the rest fills in below it.

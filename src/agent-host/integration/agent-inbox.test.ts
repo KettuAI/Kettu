@@ -646,16 +646,19 @@ it('keeps ordinary user sessions out of Inbox while preserving turn-ended notice
   expect(await modernPhone.request('agentInbox.list', { status: 'all', finished: true })).toEqual({
     items: [],
     muted: [],
+    now: expect.any(Number),
   })
   expect(
     await pairedComputer.request('agentInbox.list', { status: 'all', finished: true }),
   ).toEqual({
     items: [],
     muted: [],
+    now: expect.any(Number),
   })
   expect(await legacyPhone.request('agentInbox.list', { status: 'all' })).toEqual({
     items: [],
     muted: [],
+    now: expect.any(Number),
   })
 
   // 1. Hide the ordinary user session -> finished turn adds NOTHING to Inbox, yet still sets

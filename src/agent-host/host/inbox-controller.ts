@@ -92,7 +92,7 @@ export class HostInboxController {
 
   list(params: HostParams<'agentInbox.list'>, portId: string) {
     if (params.finished === true) this.finishedPorts.add(portId)
-    return this.deps.store.read(params)
+    return { ...this.deps.store.read(params), now: Date.now() }
   }
 
   isSenderMuted(sender: AgentInboxSender): boolean {

@@ -4810,7 +4810,9 @@ export interface HostContract
       cursor?: string
       finished?: true
     }
-    result: { items: AgentInboxItem[]; nextCursor?: string; muted?: AgentInboxSender[] }
+    result: { items: AgentInboxItem[]; nextCursor?: string; now?: number } & {
+      muted?: AgentInboxSender[]
+    }
   }
   'agentInbox.mute': {
     params: { sender: AgentInboxSender; muted: boolean }
