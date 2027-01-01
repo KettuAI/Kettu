@@ -649,7 +649,14 @@ export class FlowChanges {
         }
       }
       if (alreadyMerged) continue
-      if (entry.cut && canResumeRound && this.goBackTo(task, entry.cut)) continue
+      if (entry.cut && canResumeRound && this.goBackTo(task, entry.cut)) {
+        if (entry.ahead) {
+          for (const [aheadStepId, held] of Object.entries(entry.ahead)) {
+            if (!(aheadStepId in task.ahead)) task.ahead[aheadStepId] = structuredClone(held)
+          }
+        }
+        continue
+      }
       if (downstream.has(entry.stepId)) {
         for (const laneId of entry.arrivals) {
           this.host.activate(task, entry.stepId, laneId, {
@@ -658,6 +665,10 @@ export class FlowChanges {
             userInput: entry.userInput ?? null,
           })
         }
+        if (entry.launch) {
+          const waiting = task.waiting.find((w) => w.stepId === entry.stepId)
+          if (waiting && !waiting.launch) waiting.launch = structuredClone(entry.launch)
+        }
         continue
       }
       const existing = task.waiting.find((w) => w.stepId === entry.stepId)
@@ -665,6 +676,7 @@ export class FlowChanges {
         for (const laneId of entry.arrivals) {
           if (!existing.arrivals.includes(laneId)) existing.arrivals.push(laneId)
         }
+        if (entry.launch && !existing.launch) existing.launch = structuredClone(entry.launch)
         existing.heldAtStart = true
       } else {
         task.waiting.push({
@@ -676,6 +688,7 @@ export class FlowChanges {
           ...(entry.userInput ? { userInput: structuredClone(entry.userInput) } : {}),
           blocked: null,
           heldAtStart: true,
+          ...(entry.launch ? { launch: structuredClone(entry.launch) } : {}),
           picker: null,
         })
       }

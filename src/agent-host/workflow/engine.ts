@@ -6660,10 +6660,18 @@ export class TaskEngine implements TaskSessionHooks {
       if (round.id === except || !LIVE.has(round.state) || !reached.has(round.stepId)) continue
       if (captureBeside && !isOwnLane(round.lane)) {
         const cut = cutOf(round)
+        const ahead: Record<string, HeldPick & { roundId: string | null }> = {}
+        for (const [aheadStepId, held] of Object.entries(task.ahead)) {
+          if (held.roundId === round.id && reached.has(aheadStepId)) {
+            ahead[aheadStepId] = structuredClone(held)
+          }
+        }
         beside.push({
           stepId: round.stepId,
           arrivals: [round.lane, ...(round.merge?.lanes ?? [])],
           ...(cut ? { cut } : {}),
+          ...(Object.keys(ahead).length > 0 ? { ahead } : {}),
+          ...(!cut && round.launch ? { launch: structuredClone(round.launch) } : {}),
           sentBack: round.sentBack,
           retryNote: round.retryNote,
           ...(round.userInput ? { userInput: structuredClone(round.userInput) } : {}),
@@ -6715,6 +6723,7 @@ export class TaskEngine implements TaskSessionHooks {
             stepId: waiting.stepId,
             arrivals: droppedBeside,
             ...(waiting.cut ? { cut: waiting.cut } : {}),
+            ...(waiting.launch ? { launch: structuredClone(waiting.launch) } : {}),
             sentBack: waiting.sentBack,
             retryNote: waiting.retryNote,
             ...(waiting.userInput ? { userInput: structuredClone(waiting.userInput) } : {}),

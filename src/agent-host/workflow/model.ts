@@ -201,6 +201,10 @@ export interface CutBranch {
   /** The lanes it was reached from. */
   arrivals: string[]
   cut?: CutRound
+  /** Accepted picks made by the cut picking round before `stopFrom` cleared `task.ahead`. */
+  ahead?: Record<string, HeldPick & { roundId: string | null }>
+  /** Unanswered remote launch request identity preserved across capture and restore. */
+  launch?: RemoteLaunch
   sentBack: SentBack | null
   retryNote: string | null
   userInput?: StepUserInput | null
@@ -609,6 +613,9 @@ function isCutBranch(value: unknown): value is CutBranch {
     isString(value.stepId) &&
     isStringList(value.arrivals) &&
     (value.cut === undefined || isCutRound(value.cut)) &&
+    (value.ahead === undefined ||
+      (isRecord(value.ahead) && Object.values(value.ahead).every(isHeld))) &&
+    (value.launch === undefined || isRemoteLaunch(value.launch)) &&
     (value.sentBack === null || isSentBack(value.sentBack)) &&
     isNullableString(value.retryNote) &&
     (value.userInput === undefined || value.userInput === null || isStepUserInput(value.userInput))

@@ -1827,6 +1827,92 @@ describe("changing a finished step's outcome", () => {
     ).toEqual(['back', 'join'])
     expect(queued.record().waiting.find((w) => w.stepId === 'back')?.heldAtStart).toBe(true)
   })
+
+  it('preserves accepted picker ahead choices and unanswered remote launch identity across send-back undo (#14761)', async () => {
+    const pickFlow = flow({
+      plan: { arrows: [['Done', ['front', 'back']]] },
+      front: {
+        arrows: [
+          ['Done', 'join'],
+          ['Back to the plan', 'plan', 1],
+        ],
+      },
+      back: { arrows: [['Done', 'x']] },
+      x: { arrows: [['Done', 'y']] },
+      y: { arrows: [['Done', 'join']] },
+      join: { arrows: [['Done', '!done']] },
+    })
+
+    // Case 1: cut picking round preserves accepted task.ahead choices.
+    const picker = await open({ workflow: pickFlow })
+    await picker.start()
+    await picker.report('plan')
+    const backRec = picker.record().rounds.find((r) => r.stepId === 'back')!
+    const aheadX = {
+      by: { agentId: 'codex' as const, model: 'gpt-5', effort: null },
+      pickedBy: {
+        kind: 'agent' as const,
+        stepId: 'back',
+        roundId: backRec.id,
+        agentId: 'claude-code' as const,
+      },
+      reason: 'best fit',
+      roundId: backRec.id,
+    }
+    backRec.state = 'picking'
+    backRec.picks = { needed: ['x', 'y'], made: ['x'], refusals: 0 }
+    picker.record().ahead.x = aheadX
+    const picker2 = await picker.again()
+    await picker2.report('front', 'Back to the plan')
+    expect(picker2.record().ahead.x).toBeUndefined()
+    await picker2.change('front', 'Done')
+    expect(picker2.round('back')).toMatchObject({ state: 'picking', heldByUser: 'stopped' })
+    expect(picker2.record().ahead.x).toEqual(aheadX)
+
+    // Case 2: dropped remote waiting entry preserves unanswered launch identity.
+    const remoteSplit = flow({
+      plan: { arrows: [['Done', ['front', 'back']]] },
+      front: {
+        arrows: [
+          ['Done', 'join'],
+          ['Back to the plan', 'plan', 1],
+        ],
+      },
+      back: { arrows: [['Done', 'join']] },
+      join: { arrows: [['Done', '!done']] },
+    })
+    const remote = await open({ workflow: remoteSplit, workingLimit: 1 })
+    await remote.start()
+    await remote.report('plan')
+    const launch = {
+      requestId: 'req-123',
+      hostId: 'mac-mini',
+      sessionId: null,
+      baseLastTurnAt: null,
+      note: 'initial launch',
+    }
+    const backRound = remote.record().rounds.find((r) => r.stepId === 'back')!
+    backRound.state = 'stopped'
+    backRound.endedAt = 2_000
+    remote.record().waiting.push({
+      stepId: 'back',
+      since: 2_000,
+      arrivals: [backRound.lane],
+      sentBack: null,
+      retryNote: null,
+      blocked: { kind: 'host_offline', host: 'mac-mini', hostId: 'mac-mini' },
+      launch,
+      picker: null,
+    })
+    const remote2 = await remote.again()
+    await remote2.report('front', 'Back to the plan')
+    expect(remote2.record().waiting.find((w) => w.stepId === 'back')).toBeUndefined()
+    await remote2.change('front', 'Done')
+    expect(remote2.record().waiting.find((w) => w.stepId === 'back')).toMatchObject({
+      heldAtStart: true,
+      launch,
+    })
+  })
 })
 
 describe('what is stored of the changes', () => {
@@ -1860,22 +1946,46 @@ describe('what is stored of the changes', () => {
       expect(taskRecordOf({ ...good, ...bad }), JSON.stringify(bad)).toBeNull()
     }
 
+    const ahead = {
+      x: {
+        by: { agentId: 'codex' as const, model: 'gpt-5', effort: null },
+        pickedBy: {
+          kind: 'agent' as const,
+          stepId: 'back',
+          roundId: 'r-1',
+          agentId: 'claude-code' as const,
+        },
+        reason: 'fit',
+        roundId: 'r-1',
+      },
+    }
+    const launch = {
+      requestId: 'req-1',
+      hostId: 'mac-mini',
+      sessionId: null,
+      baseLastTurnAt: null,
+      note: null,
+    }
     const cutBeside = [
-      { stepId: 'back', arrivals: ['back~2'], cut, sentBack: null, retryNote: null },
+      { stepId: 'back', arrivals: ['back~2'], cut, ahead, launch, sentBack: null, retryNote: null },
     ]
     const withBeside = {
       ...stored,
       rounds: stored.rounds.map((r, i) => (i === 0 ? { ...r, cutBeside } : r)),
     }
     expect(taskRecordOf(withBeside)).toEqual(withBeside)
-    expect(
-      taskRecordOf({
-        ...stored,
-        rounds: stored.rounds.map((r, i) =>
-          i === 0 ? { ...r, cutBeside: [{ ...cutBeside[0]!, arrivals: 'bad' }] } : r,
-        ),
-      }),
-    ).toBeNull()
+    for (const badEntry of [
+      { ...cutBeside[0]!, arrivals: 'bad' },
+      { ...cutBeside[0]!, ahead: { x: { roundId: 1 } } },
+      { ...cutBeside[0]!, launch: { requestId: '', hostId: 'mac-mini' } },
+    ]) {
+      expect(
+        taskRecordOf({
+          ...stored,
+          rounds: stored.rounds.map((r, i) => (i === 0 ? { ...r, cutBeside: [badEntry] } : r)),
+        }),
+      ).toBeNull()
+    }
   })
 })
 
