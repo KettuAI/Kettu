@@ -484,6 +484,8 @@ export class Diagnostics {
   private logRing = new Ring<LogEntry>(LOG_ENTRIES)
   private listeners = new Set<(entry: LogEntry) => void>()
   private readonly now: () => number
+  /** When the last message to or from any agent passed. */
+  heardAt = 0
 
   constructor(private readonly options: DiagnosticsOptions = {}) {
     this.now = options.now ?? Date.now
@@ -520,12 +522,13 @@ export class Diagnostics {
   }
 
   traffic(agentId: AgentId, direction: 'in' | 'out', message: unknown): void {
+    const now = this.now()
+    this.heardAt = now
     const buffers = this.buffers(agentId)
     const verbose = verboseRecords()
     if (!verbose && !this.options.mirrorTraffic) {
       const delta = streamDeltaInfo(message)
       if (delta) {
-        const now = this.now()
         const method = methodOf(message)
         const pending = buffers.pendingDelta
         if (pending && pending.direction === direction && pending.kind === delta.kind) {
@@ -550,7 +553,7 @@ export class Diagnostics {
     this.flushPendingDelta(buffers)
     const { stored, size, parsed } = serializeBoundedTraffic(message, MESSAGE_PREVIEW_CHARS)
     const method = methodOf(message)
-    buffers.traffic.push({ at: this.now(), direction, method, size, json: stored })
+    buffers.traffic.push({ at: now, direction, method, size, json: stored })
     if (verbose) {
       buffers.trafficFile.write('traffic', method ?? 'message', {
         direction,

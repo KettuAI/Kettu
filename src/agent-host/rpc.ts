@@ -56,8 +56,8 @@ export interface PortHubDeps {
   closed(portId: string): void
   /** Sees every event broadcast, whether or not a port is open. */
   broadcasted?(event: HostEvent): void
-  /** Notifies when in-flight RPC request count changes. */
-  onRequestActivity?(activeRequests: number): void
+  /** A request of this method was answered, whatever the answer. */
+  onRequestEnd?(method: string): void
   /** Whether nobody can see the window or the device of a port, told as it opens and changes. */
   hidden?(portId: string, hidden: boolean): void
   log(level: 'info' | 'warn' | 'error', message: string): void
@@ -686,7 +686,6 @@ export class PortHub {
       rpcOpRing.finish(ringToken, performance.now(), errorCode)
     }
     this.activeRequests++
-    this.deps.onRequestActivity?.(this.activeRequests)
     try {
       let ran = arrived
       const run = (): Promise<Outcome> => {
@@ -762,7 +761,7 @@ export class PortHub {
     } finally {
       finishRing()
       this.activeRequests--
-      this.deps.onRequestActivity?.(this.activeRequests)
+      this.deps.onRequestEnd?.(method)
     }
   }
 
