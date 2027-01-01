@@ -9,6 +9,7 @@ import {
   P2P_DATA_LABEL,
   P2P_FEATURE,
   P2P_LABEL,
+  P2P_OPEN_TIMEOUT_MS,
   P2pBackoff,
   P2pPunchError,
   PeerOffer,
@@ -47,6 +48,7 @@ interface InflightPunch {
   initialTaken: boolean
   waiters: number
   abortedByAllWaiters: boolean
+  timedOutByAllWaiters: boolean
   readonly promise: Promise<{ offer: PeerOffer; initialTransport: Transport }>
 }
 
@@ -288,7 +290,7 @@ export class PeerConnector {
         system,
         label,
         send,
-        ...(params.timeoutMs !== undefined ? { timeoutMs: params.timeoutMs } : {}),
+        timeoutMs: Math.max(P2P_OPEN_TIMEOUT_MS, params.timeoutMs ?? 0),
       })
       this.offers.set(offer.id, offer)
 
@@ -298,6 +300,7 @@ export class PeerConnector {
         initialTaken: false,
         waiters: 0,
         abortedByAllWaiters: false,
+        timedOutByAllWaiters: false,
         promise: offer.opened.then(
           (initialTransport) => {
             if (this.inflight === created) this.inflight = null
@@ -325,8 +328,11 @@ export class PeerConnector {
             if (this.inflight === created) this.inflight = null
             this.offers.delete(offer.id)
             if (!isClosed() && !created.abortedByAllWaiters) {
-              const reason: P2pFailureReason =
-                error instanceof P2pPunchError ? error.reason : 'ice_failed'
+              const reason: P2pFailureReason = created.timedOutByAllWaiters
+                ? 'timeout'
+                : error instanceof P2pPunchError
+                  ? error.reason
+                  : 'ice_failed'
               this.lastFailure = reason
               this.backoff.recordFailure(reason)
               this.options.punched?.(false, reason)
@@ -370,7 +376,10 @@ export class PeerConnector {
             if (settledWait) return
             settledWait = true
             entry.waiters--
-            // Preserve the shared punch and any other waiters when a shorter per-call timeout expires.
+            if (entry.waiters <= 0) {
+              entry.timedOutByAllWaiters = true
+              entry.offer.close()
+            }
             reject(new P2pPunchError('timeout', 'P2P punch timed out for this request'))
           }, budget)
           ;(waitTimer as unknown as { unref?: () => void }).unref?.()

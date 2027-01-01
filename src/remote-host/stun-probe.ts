@@ -372,7 +372,7 @@ export class StunProber {
   /** Probes `urls` over UDP (or returns a fresh cached / in-flight result). */
   probe(
     urls: readonly string[],
-    runOptions?: { shouldCache?: () => boolean },
+    runOptions?: { shouldCache?: () => boolean; timeoutMs?: number; retryAfterMs?: number },
   ): Promise<StunProbeSnapshot> {
     if (urls.length === 0) {
       return Promise.resolve({ ranked: [], nat: 'unknown', samples: [] })
@@ -381,10 +381,20 @@ export class StunProber {
     if (this.cached && this.cached.key === key && this.now() - this.cached.at < this.ttlMs) {
       return Promise.resolve(this.cached.snapshot)
     }
-    if (this.inflight && this.inflight.key === key && !runOptions?.shouldCache) {
+    if (
+      this.inflight &&
+      this.inflight.key === key &&
+      !runOptions?.shouldCache &&
+      runOptions?.timeoutMs === undefined
+    ) {
       return this.inflight.promise
     }
-    const promise = probeStunServers(urls, this.options).then((snapshot) => {
+    const probeOptions: StunProbeOptions = {
+      ...this.options,
+      ...(runOptions?.timeoutMs !== undefined ? { timeoutMs: runOptions.timeoutMs } : {}),
+      ...(runOptions?.retryAfterMs !== undefined ? { retryAfterMs: runOptions.retryAfterMs } : {}),
+    }
+    const promise = probeStunServers(urls, probeOptions).then((snapshot) => {
       if (!runOptions?.shouldCache || runOptions.shouldCache()) {
         this.cached = { key, at: this.now(), snapshot }
       }
@@ -620,14 +630,13 @@ export class StunPool {
         const probedSet = new Set(candidates.map((u) => u.toLowerCase()))
         if (currentCandidates.some((u) => !probedSet.has(u.toLowerCase()))) {
           this.prober.invalidate()
-          snapshot = await probeStunServers(currentCandidates, {
-            ...this.options.probeOptions,
+          snapshot = await this.prober.probe(currentCandidates, {
+            shouldCache: isPolicySame,
             timeoutMs: Math.min(
               this.options.probeOptions?.timeoutMs ?? DEFAULT_STUN_PROBE_TIMEOUT_MS,
               500,
             ),
             retryAfterMs: 0,
-            now: this.now,
           })
           currentCandidates = this.candidates()
           if (currentCandidates.length === 0) return { stun: [] }

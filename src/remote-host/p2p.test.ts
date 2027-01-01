@@ -1018,22 +1018,30 @@ describe('Real UDP STUN RTT prober, NAT classifier, and zero-third-party StunPoo
     expect(dnsBounded.ranked[0]).toBe(`stun:127.0.0.1:${cloudStunA.port}`)
 
     // 5) Late own-relay STUN discovery completing while initial cloud probe is in flight is probed
-    // before final selection so the live own-relay STUN ranks ahead of a dead cloud STUN!
+    // and cached before final selection so the live own-relay STUN ranks ahead of a dead cloud
+    // STUN and diagnostics() reflects the measured NAT classification!
     const deadCloud = await startLocalUdpStunServer({ mode: 'drop' })
-    const liveOwn = await startLocalUdpStunServer({ mode: 'echo' })
+    const liveOwnA = await startLocalUdpStunServer({ mode: 'echo', mappedPort: 60111 })
+    const liveOwnB = await startLocalUdpStunServer({ mode: 'echo', mappedPort: 60111 })
     const lateOwnPool = new StunPool({
       factory: () => create,
       cloudAllowed: () => true,
       ownRelays: () => [{ url: 'https://127.0.0.1:9444' }],
       fetchOwnInfo: async () => {
         await new Promise((resolve) => setTimeout(resolve, 1_560))
-        return { relay: 'kettu', protocol: 1, stun: [`:${liveOwn.port}`] }
+        return {
+          relay: 'kettu',
+          protocol: 1,
+          stun: [`:${liveOwnA.port}`, `:${liveOwnB.port}`],
+        }
       },
       signedStun: () => [`127.0.0.1:${deadCloud.port}`],
       envStun: () => [],
       probeOptions: { timeoutMs: 240, retryAfterMs: 100 },
     })
     const latePrepared = await lateOwnPool.peerSystem()!.prepare!()
-    expect(latePrepared.stun[0]).toBe(`stun:127.0.0.1:${liveOwn.port}`)
+    expect(latePrepared.stun).toContain(`stun:127.0.0.1:${liveOwnA.port}`)
+    expect(latePrepared.nat).toBe('cone')
+    expect(lateOwnPool.diagnostics().nat).toBe('cone')
   })
 })

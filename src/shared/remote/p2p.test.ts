@@ -845,6 +845,43 @@ describe('PeerConnector, ControlP2pUpgrader, and manual preferred-relay vs P2P c
     expect(pc.closed).toBe(false)
     ctrlTransport.close()
     expect(pc.closed).toBe(true)
+
+    // Reverse order: a shorter 4s Data Lane request starts the punch FIRST, and a 15s Control Lane
+    // request coalesces onto it. Expiring the 4s request must NOT destroy the shared punch!
+    const shortFirst = connector.open({
+      label: P2P_DATA_LABEL,
+      features: ['p2p', 'p2p-data'],
+      system: sys,
+      send: () => {},
+      isClosed: () => false,
+      timeoutMs: 4_000,
+    })
+    const longSecond = connector.open({
+      label: P2P_LABEL,
+      features: ['p2p', 'p2p-data'],
+      system: sys,
+      send: () => {},
+      isClosed: () => false,
+      timeoutMs: 15_000,
+    })
+    await flush()
+    expect(sys.peers).toHaveLength(2)
+    const pc2 = sys.peers[1]!
+
+    vi.advanceTimersByTime(4_000)
+    await expect(shortFirst).rejects.toMatchObject({ reason: 'timeout' })
+    expect(pc2.closed).toBe(false)
+
+    vi.advanceTimersByTime(2_000)
+    pc2.connectionState = 'connected'
+    pc2.channels[0]!.open()
+    await flush()
+    pc2.channels[1]!.open()
+    const ctrlTransport2 = await longSecond
+    await flush()
+    expect(pc2.closed).toBe(false)
+    ctrlTransport2.close()
+    expect(pc2.closed).toBe(true)
   })
 
   it('arms the 5-minute SLOWER_P2P_RECHECK_MS timer after clearing controller when P2P measures slower', async () => {
