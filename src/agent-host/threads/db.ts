@@ -500,7 +500,10 @@ const MAINTENANCE_STATE = `
   ) STRICT, WITHOUT ROWID;
 `
 
-/** What brings a database of the version before each key up to it; a new one runs them all. */
+/**
+ * What brings a database of the version before each key up to it; a new one runs them all. No
+ * session opens until they are done: new data about entries goes beside them (entry-table.ts).
+ */
 const MIGRATIONS: Record<number, string> = {
   2: ARTIFACTS,
   3: ROUTINE_RUNS,
