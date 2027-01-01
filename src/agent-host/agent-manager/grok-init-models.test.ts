@@ -14,6 +14,7 @@ import { AgentManager } from '../agents'
 import { GROK } from '../agents/grok'
 import { Diagnostics } from '../diagnostics'
 import type { AgentDriver } from '../driver'
+import { quotePosix } from '../quote'
 import { EnvironmentService } from '../shell-env'
 import type { JsonFile } from '../storage'
 import { tempFolder } from '../testing/temp'
@@ -309,7 +310,7 @@ describe('Grok initialize _meta.modelState options discovery (#13475)', () => {
     const addedDevice = agents
       .status('grok~work')
       .authMethods.find((method) => method.id === 'grok-device-login')
-    expect(addedDevice?.command).toContain(`GROK_HOME=${addedDir}`)
+    expect(addedDevice?.command).toContain(`GROK_HOME=${quotePosix(addedDir)}`)
     expect(addedDevice?.command).toContain('login --device-auth')
 
     const defaultDevice = agents
