@@ -9,7 +9,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentProvidersConfig } from '@shared/agent-providers'
 import type { ModelProvider } from '@shared/providers'
-import type { AgentId, ConfigOption, ThreadEntry } from '@shared/thread'
+import type { AgentId, ConfigOption, SessionUsage, ThreadEntry } from '@shared/thread'
 import { agentOptionsFile, AgentOptionsStore } from '../agent-options'
 import type { AgentManager } from '../agents'
 import { configBackupsLedgerFile, SealedConfigBackups } from '../config-backup'
@@ -28,6 +28,7 @@ import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
 import type { SessionEvents } from './deps'
 import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
+import type { ThreadWrite } from '../threads/model'
 
 const tempDirs: string[] = []
 const managers: SessionManager[] = []
@@ -144,6 +145,7 @@ interface RecordedPrompt {
 }
 
 async function createMultiHarness(params?: {
+  reportCost?: boolean
   providers?: ModelProvider[]
   agentConfigs?: Partial<Record<AgentId, AgentProvidersConfig>>
   seedSessions?: (repoDir: string) => SessionRecord[]
@@ -153,6 +155,7 @@ async function createMultiHarness(params?: {
       entries: ThreadEntry[]
       setAside?: ThreadEntry[]
       config?: ConfigOption[]
+      usage?: SessionUsage
     }
   >
 }) {
@@ -268,6 +271,11 @@ async function createMultiHarness(params?: {
         const target = targets.get(sessionId)
         if (target) {
           const ctx = target.context()
+          if (params?.reportCost && (agentId === 'claude-code' || agentId === 'opencode')) {
+            const cost = { amount: 3, currency: 'USD' }
+            const usage = { used: 100, size: 200_000, cost, tokens: null }
+            target.apply({ patches: [{ op: 'session.update', changes: { usage } }], effects: [] })
+          }
           target.apply({
             patches: [
               {
@@ -321,7 +329,7 @@ async function createMultiHarness(params?: {
       head: { agentId: AgentId; acpSessionId: string; projectPath: string }
       entries: { pos: number; entry: ThreadEntry }[]
       setAside: { pos: number; entry: ThreadEntry }[]
-      session: { config: ConfigOption[]; commands: []; usage: null }
+      session: { config: ConfigOption[]; commands: []; usage: SessionUsage | null }
     }
   >()
   for (const [sid, seed] of Object.entries(params?.seedThreads ?? {})) {
@@ -339,7 +347,7 @@ async function createMultiHarness(params?: {
       },
       entries,
       setAside,
-      session: { config: seed.config ?? [], commands: [], usage: null },
+      session: { config: seed.config ?? [], commands: [], usage: seed.usage ?? null },
     })
   }
 
@@ -358,6 +366,7 @@ async function createMultiHarness(params?: {
     await file.flush()
   }
 
+  const writes: ThreadWrite[] = []
   const sessions = new SessionManager({
     platform: 'darwin',
     agents: {
@@ -397,7 +406,9 @@ async function createMultiHarness(params?: {
         const s = stored.get(id)
         return s ? { ...s, left: [], from: 0 } : null
       },
-      write: async () => {},
+      write: async (_id: string, change: ThreadWrite) => {
+        writes.push(change)
+      },
       remove: async () => {},
       flush: async () => {},
       close: () => {},
@@ -415,6 +426,7 @@ async function createMultiHarness(params?: {
 
   return {
     sessions,
+    writes,
     repoDir,
     prompts,
     rewinds,
@@ -427,6 +439,199 @@ async function createMultiHarness(params?: {
 }
 
 describe('dangling deleted-provider recovery across harnesses (#12785)', () => {
+  it.each(['claude-code', 'opencode'] as const)(
+    'clears and keeps ignoring totals after %s loses a provider (#13097)',
+    async (agentId) => {
+      const id = 'removed'
+      const h = await createMultiHarness({
+        reportCost: true,
+        seedSessions: (projectPath) => [
+          {
+            id,
+            agentId,
+            projectPath,
+            acpSessionId: 'native',
+            title: 'Removed provider',
+            createdAt: 1,
+            updatedAt: 1,
+            lastViewedAt: 1,
+            parentId: null,
+            origin: 'user',
+            description: null,
+            branch: null,
+            provider: {
+              providerId: 'deleted',
+              model: 'deleted-model',
+              protocol: agentId === 'claude-code' ? 'anthropic' : 'chat',
+            },
+          },
+        ],
+        seedThreads: {
+          [id]: {
+            entries: [{ kind: 'user', id: 'e:1', content: [{ type: 'text', text: 'Start' }] }],
+            config: makeConfig(agentId, 'deleted-model', ['deleted-model']),
+            usage: { used: 42, size: 100_000, tokens: null, cost: { amount: 8, currency: 'USD' } },
+          },
+        },
+      })
+      await h.sessions.setConfigOption(
+        id,
+        'model',
+        agentId === 'claude-code' ? 'claude-sonnet-4-6' : 'openai/gpt-5',
+      )
+      const cleared = await h.sessions.open(id)
+      expect(cleared.session.provider).toBeNull()
+      expect.soft(cleared.session.usage?.cost).toBeNull()
+      expect
+        .soft(cleared.entries)
+        .toContainEqual(expect.objectContaining({ kind: 'notice', runsOn: { providerId: null } }))
+      await h.sessions['checkpoints'].flushed(h.sessions['live'].get(id)!)
+      expect(h.writes.some((change) => change.session?.usage?.cost === null)).toBe(true)
+      expect(
+        h.writes
+          .flatMap((change) => change.entries)
+          .some(({ entry }) => entry.kind === 'notice' && entry.runsOn?.providerId === null),
+      ).toBe(true)
+      await h.sessions.prompt(id, [{ type: 'text', text: 'Continue' }])
+      await vi.waitFor(() => expect(h.prompts).toHaveLength(1))
+      expect((await h.sessions.open(id)).session.usage).toMatchObject({ used: 100, cost: null })
+    },
+  )
+
+  it.each([100_000, 200_000])(
+    'drops a managed provider total on switch and reload from a %i window (#13097)',
+    async (size) => {
+      const id = 'managed-switch'
+      const model = 'claude-sonnet-4-6'
+      const relay = makeProvider('relay', 'Relay', model)
+      const official = makeProvider('official', 'Anthropic', model)
+      official.endpoints.anthropic = 'https://api.anthropic.com'
+      const providers = [relay, official]
+      const target = { providerId: official.id, model, protocol: 'anthropic' as const }
+      const legacyUsage = {
+        used: 42,
+        size,
+        tokens: null,
+        cost: { amount: 8, currency: 'USD' },
+      }
+      const load = (providerId: string, entries: ThreadEntry[]) =>
+        createMultiHarness({
+          reportCost: true,
+          providers,
+          agentConfigs: {
+            'claude-code': {
+              bindings: providers.map((p) => ({ providerId: p.id, mainModel: model })),
+            },
+          },
+          seedSessions: (projectPath) => [
+            {
+              id,
+              projectPath,
+              agentId: 'claude-code',
+              acpSessionId: 'native',
+              provider: { ...target, providerId },
+              title: 'Managed switch',
+              createdAt: 1,
+              updatedAt: 1,
+              lastViewedAt: 1,
+              parentId: null,
+              origin: 'user',
+              description: null,
+              branch: null,
+            },
+          ],
+          seedThreads: {
+            [id]: { entries, usage: legacyUsage },
+          },
+        })
+      const first = await load(relay.id, [
+        { kind: 'user', id: 'e:1', content: [{ type: 'text', text: 'Start' }] },
+        { kind: 'agent', id: 'e:2', markdown: 'Done', attachments: [], streaming: false },
+      ])
+      await first.sessions.setProvider(id, target, true)
+      const switched = await first.sessions.open(id)
+      expect(switched.session.provider?.providerId).toBe(official.id)
+      expect.soft(switched.session.usage).toMatchObject({ used: 42, size: 200_000, cost: null })
+
+      // A pre-fix snapshot may still carry the first provider's total.
+      const restored = await load(official.id, switched.entries)
+      await restored.sessions.attachEarly(id)
+      expect(legacyUsage.cost).toEqual({ amount: 8, currency: 'USD' })
+      expect
+        .soft((await restored.sessions.open(id)).session.usage)
+        .toMatchObject({ used: 42, cost: null })
+      for (const h of [first, restored]) {
+        await h.sessions.prompt(id, [{ type: 'text', text: 'Continue' }])
+        await vi.waitFor(() => expect(h.prompts).toHaveLength(1))
+        expect
+          .soft((await h.sessions.open(id)).session.usage)
+          .toMatchObject({ used: 100, cost: null })
+      }
+    },
+  )
+
+  it.each(['deleted source', 'stored takeover', 'provider switch'] as const)(
+    'ignores a partial Claude total after %s (#13097)',
+    async (scenario) => {
+      const stored = scenario === 'stored takeover'
+      const switching = scenario === 'provider switch'
+      const gateway = makeProvider('gateway', 'Gateway', 'custom-model')
+      const id = 'deleted-source'
+      const entries: ThreadEntry[] = [
+        { kind: 'user', id: 'e:1', content: [{ type: 'text', text: 'Start' }] },
+        { kind: 'agent', id: 'e:2', markdown: 'Done', attachments: [], streaming: false },
+      ]
+      if (stored) {
+        entries.push({
+          kind: 'takeover',
+          id: 'e:3',
+          agentId: 'claude-code',
+          turns: 1,
+          omitted: 0,
+          carried: '',
+          after: null,
+        })
+      }
+      const h = await createMultiHarness({
+        reportCost: true,
+        providers: [gateway],
+        agentConfigs: {
+          'claude-code': { bindings: [{ providerId: gateway.id, mainModel: 'custom-model' }] },
+        },
+        seedSessions: (projectPath) => [
+          {
+            id,
+            projectPath,
+            agentId: stored || switching ? 'claude-code' : 'codex',
+            acpSessionId: 'native-id',
+            title: 'Handoff',
+            createdAt: 1,
+            updatedAt: 1,
+            lastViewedAt: 1,
+            parentId: null,
+            origin: 'user',
+            description: null,
+            branch: null,
+            provider: stored
+              ? undefined
+              : switching
+                ? { providerId: gateway.id, model: 'custom-model', protocol: 'anthropic' }
+                : { providerId: 'deleted', model: 'custom-gpt', protocol: 'responses' },
+          },
+        ],
+        seedThreads: { [id]: { entries } },
+      })
+      const content = [{ type: 'text' as const, text: 'Continue' }]
+      if (switching) await h.sessions.setProvider(id, null, true)
+      if (stored || switching) await h.sessions.prompt(id, content)
+      else await h.sessions.switchAgent({ sessionId: id, agentId: 'claude-code', content })
+      await vi.waitFor(() => expect(h.prompts[0]?.agentId).toBe('claude-code'))
+      const snapshot = await h.sessions.open(id)
+      expect(snapshot.entries.some((entry) => entry.kind === 'takeover')).toBe(!switching)
+      expect(snapshot.session.usage?.cost).toBeNull()
+    },
+  )
+
   it('allows setConfigOption and switchAgent (with pending rewind + summarize) on a Codex session after its provider is deleted', async () => {
     const h = await createMultiHarness({
       providers: [],

@@ -5525,6 +5525,10 @@ export class SessionManager {
     if (live.replaying) this.replays.note(live, patches)
     for (const rawPatch of patches) {
       let patch = endThinking(live.thread.session, rawPatch)
+      if (patch.op === 'session.update' && patch.changes.usage?.cost && live.costFromTurns) {
+        const usage = { ...patch.changes.usage, cost: null }
+        patch = { ...patch, changes: { ...patch.changes, usage } }
+      }
       if (patch.op === 'entry.add') {
         if (!patch.entry || typeof patch.entry !== 'object') {
           this.deps.diagnostics.log('warn', `Session ${live.id}: skipped malformed entry.add patch`)
@@ -8516,8 +8520,13 @@ export class SessionManager {
 
   /** Notes what a patch changed for the next checkpoint. */
   private track(live: Live, patch: Patch): void {
+    if (patch.op === 'entry.add' || patch.op === 'entry.update') {
+      const entry = patch.op === 'entry.add' ? patch.entry : live.thread.byId[patch.id]
+      if (entry?.kind === 'notice' && entry.runsOn != null) live.costFromTurns = true
+    }
     switch (patch.op) {
       case 'entry.add':
+        if (patch.entry.kind === 'takeover') live.costFromTurns = true
         if (!live.positions.has(patch.entry.id)) live.positions.set(patch.entry.id, live.nextPos++)
         live.dirty.add(patch.entry.id)
         live.emptyReplay = false
@@ -8545,6 +8554,7 @@ export class SessionManager {
         break
       case 'thread.truncate':
         trackTruncate(live, patch.id)
+        if (!live.partial && !live.replaying && !this.userMessages(live)) live.costFromTurns = false
         break
     }
   }
@@ -15478,6 +15488,8 @@ export class SessionManager {
     const now = this.now()
     let settledBotTarget = false
     for (const { pos, entry } of entries) {
+      if (entry.kind === 'takeover') live.costFromTurns = true
+      if (entry.kind === 'notice' && entry.runsOn != null) live.costFromTurns = true
       const shown = settled(entry, now, this.folderQuestions.entryOf(live.id))
       if (shown !== entry) {
         live.dirty.add(entry.id)
@@ -15514,6 +15526,8 @@ export class SessionManager {
       subagent,
       swarm,
     } = stored.session ?? {}
+    const clearCost = usage && live.costFromTurns
+    if (clearCost && (usage.cost || stored.costCleared)) live.sessionDirty = true
     const isSubagent = live.record.origin === 'subagent'
     const staleSubagent = !isSubagent && subagent != null
     const restoredConfig = this.deps.agents.restoreConfig(live.record.agentId, config, live.record)
@@ -15528,7 +15542,7 @@ export class SessionManager {
           this.deps.options?.get(live.record.agentId)?.config ?? [],
         ),
         commands,
-        usage,
+        usage: clearCost ? { ...usage, cost: null } : usage,
         subagent: isSubagent ? (subagent ?? live.thread.session.subagent) : null,
         ...(swarm ? { swarm } : {}),
         ...storedContext(context),
@@ -17132,6 +17146,7 @@ export class SessionManager {
       }
     }
     if (prevPid !== nextPid) {
+      live.costFromTurns ||= hasTurns
       delete live.record.cache
       live.lastCacheSample = null
     }
@@ -17144,10 +17159,12 @@ export class SessionManager {
       live.contextOverflowNoticeShown = false
       live.agyAutoCompact = createAgyAutoCompactState()
     }
+    const usage = live.thread.session.usage
     this.update(live, {
       provider: live.record.provider ? { ...live.record.provider } : null,
       pendingProvider: null,
       ...(nextConfig ? { config: nextConfig } : {}),
+      ...(hasTurns && prevPid !== nextPid && usage?.cost ? { usage } : {}),
       ...(prevPid !== nextPid ? { cacheDrop: null } : {}),
       ...(modelChanged ? contextAfterSwitch(this.deps, live) : {}),
     })
@@ -17955,6 +17972,7 @@ export class SessionManager {
       }
       applySwitchedSuggestRoute(record, this.suggestions.wantsPromptSuggestions(record))
       this.sides.onHandOver(live, agentId)
+      live.costFromTurns = true
       if (earlier.length > 0) record.earlier = earlier
       record.carry = {
         entryId,
@@ -18039,8 +18057,8 @@ export class SessionManager {
         provider: record.provider ? { ...record.provider } : null,
         config: this.takeoverConfig.previewTakeoverConfig(agentId, cached, record.carry),
         commands: [],
-        // The totals stay the session's; the context is the new agent's, unknown until it reports.
-        usage: usage ? { used: 0, size: 0, cost: usage.cost, tokens: usage.tokens } : null,
+        // Tokens span agents, but the new agent's cost only covers its own turns.
+        usage: usage ? { used: 0, size: 0, cost: null, tokens: usage.tokens } : null,
         context: undefined,
         // The new agent says whether it reports background tasks once it attaches.
         background: undefined,
@@ -23492,6 +23510,12 @@ export class SessionManager {
             live,
           )
           if (!cleared && (live.closing || this.live.get(sessionId) !== live)) return
+          if (cleared && (live.partial || this.userMessages(live))) {
+            const name = this.deps.agents.name(live.record.agentId)
+            this.emit(live, [providerLine(live.thread, this.nextId(live), null, name)])
+            const { usage } = live.thread.session
+            if (usage?.cost) this.update(live, { usage })
+          }
         } else if (
           codexModelSwitch &&
           !live.record.provider &&

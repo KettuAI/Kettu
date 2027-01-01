@@ -160,6 +160,7 @@ export type ThreadRequest =
 
 /** 大线程 `load` 响应的分片原始 UTF-8 JSON 数组载荷，经 Transferable 零拷贝回传后在宿主侧逐片解析。 */
 export interface EncodedThreadLoad {
+  costCleared?: boolean
   sessionId: string
   head: ThreadHead
   session: StoredSession
