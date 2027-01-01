@@ -132,9 +132,11 @@ function checkName(item: Json): string {
   return workflow && workflow !== name ? `${workflow} / ${name}` : name
 }
 
-function httpsUrl(value: unknown): string | null {
+/** `value` when it is an https address without a user name or password in it, else null. */
+export function httpsUrl(value: unknown): string | null {
   const url = text(value)
-  return url.startsWith('https://') ? url : null
+  const parsed = URL.parse(url)
+  return parsed?.protocol === 'https:' && !parsed.username && !parsed.password ? url : null
 }
 
 // A run that has not started reports 0001-01-01, which is not a time worth showing.

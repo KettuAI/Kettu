@@ -1,4 +1,4 @@
-import { useState, type KeyboardEvent, type MouseEvent } from 'react'
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
@@ -21,6 +21,7 @@ import { isMod } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { GitButton, GitIconButton } from '../parts/button'
+import { hasUnsentDraft, previewLine } from '@shared/discussion-preview'
 import { PrCommentMarkdown } from './pr-comment-markdown'
 import {
   discussionDraftKey,
@@ -41,18 +42,27 @@ function authorDisplay(comment: PullRequestDiscussionComment, fallback: string):
   return comment.author?.name?.trim() || comment.author?.login || fallback
 }
 
-function previewLine(body: string): string {
-  return body.replace(/\s+/g, ' ').trim()
-}
-
 export interface PrDiscussionThreadProps {
   projectPath: string
+  /** The host whose account reads avatars, when it is not the project's. */
+  hostId?: string | null
   prUrl: string
   thread: PullRequestDiscussionThread
   /** Shows the file path and line header (used in the discussions list view, omitted inline in diffs). */
   showLocation?: boolean
   /** Starts resolved threads folded to a single compact row (used inline in diff views). */
   foldWhenResolved?: boolean
+  /**
+   * Whether a resolved thread is unfolded, when its owner keeps that itself, as a view that
+   * outlives this thread's own rows does; left out, the thread keeps it.
+   */
+  expanded?: boolean
+  onExpandedChange?: (expanded: boolean) => void
+  /**
+   * Where the reply is drafted and how it is sent, when not through the project's own pull
+   * request, as from an issue or pull request tab. The draft stays when sending throws.
+   */
+  reply?: { draftKey: string; send: (body: string) => Promise<void> }
   /** Opens the thread's file in a diff tab when clicking the location header. */
   onOpenLocation?: (thread: PullRequestDiscussionThread) => void
   /** Inserts this thread into the session composer without sending it. */
@@ -66,10 +76,14 @@ export interface PrDiscussionThreadProps {
  */
 export function PrDiscussionThread({
   projectPath,
+  hostId: givenHostId,
   prUrl,
   thread,
   showLocation = false,
   foldWhenResolved = false,
+  expanded: givenExpanded,
+  onExpandedChange,
+  reply,
   onOpenLocation,
   onHandOff,
   className,
@@ -77,13 +91,18 @@ export function PrDiscussionThread({
   const { t } = useTranslation(['git', 'common'])
   const now = useNow()
   const sessionId = useLinkSessionId()
-  const hostId = hostOfPath(projectPath)
-  const draftKey = discussionDraftKey(projectPath, prUrl, thread.id)
+  const hostId = givenHostId !== undefined ? givenHostId : hostOfPath(projectPath)
+  const draftKey = reply?.draftKey ?? discussionDraftKey(projectPath, prUrl, thread.id)
   const draft = usePrDiscussionsStore((state) => state.drafts[draftKey] ?? '')
   const setDraft = usePrDiscussionsStore((state) => state.setDraft)
   const clearDraft = usePrDiscussionsStore((state) => state.clearDraft)
 
-  const [expanded, setExpanded] = useState(!foldWhenResolved || !thread.resolved)
+  const [ownExpanded, setOwnExpanded] = useState(!foldWhenResolved || !thread.resolved)
+  const expanded = givenExpanded ?? ownExpanded
+  const setExpanded = (next: boolean): void => {
+    if (givenExpanded === undefined) setOwnExpanded(next)
+    onExpandedChange?.(next)
+  }
   const [replyOpen, setReplyOpen] = useState(draft.length > 0)
   const [replyBusy, setReplyBusy] = useState(false)
   const [replyError, setReplyError] = useState<string | null>(null)
@@ -91,6 +110,17 @@ export function PrDiscussionThread({
   const [resolveError, setResolveError] = useState<string | null>(null)
 
   const isReplyVisible = replyOpen || draft.length > 0
+  // A reply opened by hand shows whole, its buttons too, in whatever scrolls around it.
+  const replyBox = useRef<HTMLDivElement>(null)
+  const revealReplyRef = useRef(false)
+  useLayoutEffect(() => {
+    if (!isReplyVisible || !revealReplyRef.current) return
+    revealReplyRef.current = false
+    const box = replyBox.current
+    if (!box) return
+    box.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    box.querySelector('textarea')?.focus({ preventScroll: true })
+  }, [isReplyVisible])
   const canToggleResolve = thread.resolved ? thread.canUnresolve : thread.canResolve
   const lineLabel = discussionLineLabel(thread)
   const firstComment = thread.comments[0]
@@ -105,7 +135,14 @@ export function PrDiscussionThread({
     setReplyBusy(true)
     setReplyError(null)
     try {
-      await replyToPullRequestDiscussion(projectPath, prUrl, thread.id, draft)
+      if (reply) {
+        const sent = draft
+        await reply.send(sent)
+        // Words typed while it was on its way stay.
+        if (usePrDiscussionsStore.getState().drafts[draftKey] === sent) clearDraft(draftKey)
+      } else {
+        await replyToPullRequestDiscussion(projectPath, prUrl, thread.id, draft)
+      }
       setReplyOpen(false)
     } catch (err) {
       // Keep the user's text in `draft` so they can retry or copy it without losing work.
@@ -168,6 +205,11 @@ export function PrDiscussionThread({
           {extraReplies > 0 && (
             <span className="shrink-0 text-caption text-tertiary tabular">
               {t('pane.pr.discussions.replyCount', { count: extraReplies })}
+            </span>
+          )}
+          {hasUnsentDraft(draft) && (
+            <span className="kg-disc__tag kg-disc__tag--draft">
+              {t('pane.pr.discussions.draftTag')}
             </span>
           )}
           <span className="shrink-0 text-caption text-tertiary">
@@ -276,6 +318,23 @@ export function PrDiscussionThread({
             </div>
           )
         })}
+        {thread.moreComments && (
+          <p className="text-small text-tertiary">
+            {t('pane.pr.discussions.moreReplies')}
+            {firstComment?.url && (
+              <>
+                {' '}
+                <button
+                  type="button"
+                  className="kg-pr-md__link"
+                  onClick={(event) => openExternal(firstComment.url!, event)}
+                >
+                  {t('pane.pr.discussions.openOnGitHub')}
+                </button>
+              </>
+            )}
+          </p>
+        )}
       </div>
 
       {resolveError && (
@@ -292,6 +351,7 @@ export function PrDiscussionThread({
             onClick={() => {
               setReplyOpen(true)
               setReplyError(null)
+              revealReplyRef.current = true
             }}
           />
         )}
@@ -316,7 +376,7 @@ export function PrDiscussionThread({
       </div>
 
       {isReplyVisible && (
-        <div className="kg-disc__reply">
+        <div ref={replyBox} className="kg-disc__reply">
           <textarea
             value={draft}
             rows={2}

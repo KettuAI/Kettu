@@ -234,6 +234,37 @@ describe('GitHub PR discussion parsing and CLI arguments', () => {
     expect(second!.comments[0]!.body.endsWith('…')).toBe(true)
   })
 
+  it('says when a thread has more replies than were read', () => {
+    const node = (id: string, comments: Record<string, unknown>) => ({
+      id,
+      path: 'src/a.ts',
+      line: 3,
+      comments: {
+        nodes: [{ id: `${id}-c`, body: 'hi', createdAt: '2026-12-01T00:00:00Z' }],
+        ...comments,
+      },
+    })
+    const parsed = mapGithubDiscussions(
+      {
+        data: {
+          repository: {
+            pullRequest: {
+              url: GITHUB_PR.url,
+              reviewThreads: {
+                nodes: [
+                  node('T1', { pageInfo: { hasNextPage: true } }),
+                  node('T2', { pageInfo: { hasNextPage: false } }),
+                ],
+              },
+            },
+          },
+        },
+      },
+      GITHUB_PR.url,
+    )
+    expect(parsed.threads.map((thread) => thread.moreComments ?? false)).toEqual([true, false])
+  })
+
   it('rejects a GitHub GraphQL response whose PR URL does not match the expected PR', () => {
     expect(() =>
       mapGithubDiscussions(

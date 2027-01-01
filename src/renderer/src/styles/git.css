@@ -89,7 +89,19 @@
   opacity: 0;
 }
 .kg-row__counts {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
   pointer-events: none;
+}
+/* A file's review conversations, before its line counts. */
+.kg-row__comments {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale));
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
 }
 
 /* A section's name over its rows. */
@@ -712,6 +724,14 @@
 .kg-disc__collapse:is(:hover, :focus-visible) {
   background: var(--bg-hover);
 }
+/* In a pull request's tab, a resolved thread's fold is as tall as a control, so it is easy to hit. */
+[data-ref-thread] .kg-disc__collapse {
+  height: var(--control-height);
+}
+[data-ref-thread] .kg-disc__collapse:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--control-on);
+}
 .kg-disc__tag {
   flex: none;
   height: calc(18px * var(--ui-scale));
@@ -721,6 +741,20 @@
   background: var(--git-select-idle);
   font-size: var(--text-caption);
   color: var(--text-tertiary);
+}
+/* A folded thread with a reply written and not sent says so, quietly, before its state. */
+.kg-disc__tag--draft {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(4px * var(--spacing-scale));
+  color: var(--text-secondary);
+}
+.kg-disc__tag--draft::before {
+  content: '';
+  width: calc(5px * var(--ui-scale));
+  height: calc(5px * var(--ui-scale));
+  border-radius: var(--radius-pill);
+  background: var(--attention-dot);
 }
 .kg-disc__comments {
   display: flex;
@@ -1524,4 +1558,197 @@
 .kg-max-pr-left {
   width: var(--kg-p-left, calc(340px * var(--ui-scale)));
   background: var(--git-bar);
+}
+
+/* An issue's or pull request's tab: its title, which folds away while a view scrolls down, the
+   views of a pull request on one line, and its diffs with the review threads on their lines. */
+.kg-ref-title {
+  display: grid;
+  flex: none;
+  grid-template-rows: 1fr;
+  border-bottom: var(--git-line-width) solid var(--git-line);
+  transition:
+    grid-template-rows var(--duration-slow) var(--ease-fold),
+    opacity var(--duration-md) ease,
+    border-color var(--duration-md) ease;
+}
+.kg-ref-title[data-folded] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  border-bottom-color: transparent;
+}
+@media (prefers-reduced-motion: reduce) {
+  .kg-ref-title {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] .kg-ref-title {
+  transition: none;
+}
+.kg-ref-branch {
+  padding: 0 calc(4px * var(--spacing-scale));
+  border-radius: var(--radius-sm);
+  background: var(--bg-code-inline);
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-secondary);
+}
+.kg-ref-size {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  border-radius: var(--radius-sm);
+  color: var(--text-tertiary);
+  outline: none;
+}
+.kg-ref-size:hover {
+  color: var(--text-primary);
+}
+.kg-ref-size:focus-visible {
+  box-shadow: 0 0 0 2px var(--control-on);
+}
+.kg-ref-tabs {
+  display: flex;
+  flex: none;
+  align-items: stretch;
+  height: calc(34px * var(--ui-scale));
+  padding-inline: calc(8px * var(--spacing-scale));
+  border-bottom: var(--git-line-width) solid var(--git-line);
+}
+.kg-ref-tabs__list[data-slot] {
+  height: 100%;
+  max-width: 100%;
+  padding: 0;
+  justify-content: flex-start;
+}
+.kg-ref-tabs [data-slot='tabs-trigger'] {
+  flex: none;
+  min-width: 0;
+  padding-inline: calc(6px * var(--spacing-scale));
+  font-size: var(--text-control);
+}
+/* The line of the chosen view lies on the bar's own edge. */
+.kg-ref-tabs [data-slot='tabs-trigger']::after {
+  bottom: calc(-1 * var(--git-line-width));
+}
+.kg-ref-tabs__count {
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+/* A file's row over its diff, which runs from edge to edge between two hairlines. */
+.kg-ref-file__body {
+  margin-top: calc(2px * var(--spacing-scale));
+  margin-bottom: calc(6px * var(--spacing-scale));
+  border-block: var(--git-line-width) solid var(--git-line);
+}
+.kg-ref-file[data-viewed] .kg-row__main {
+  opacity: 0.6;
+}
+/* Not viewed yet, the mark waits for the pointer; viewed or changed since, it stays. */
+.kg-ref-viewed:not([data-mark]) {
+  opacity: 0;
+}
+.kg-row:is(:hover, :focus-within) .kg-ref-viewed {
+  opacity: 1;
+}
+/* The open file pinned over the list while its diff is being read. */
+.kg-ref-stuck {
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  z-index: 2;
+  isolation: isolate;
+  background: var(--bg-app);
+  border-bottom: var(--git-line-width) solid var(--git-line);
+}
+.kg-tree [data-muted] .kg-row__main {
+  opacity: 0.55;
+}
+/* Long text in the conversation folds to a few screens, fading out under its last lines. */
+.kg-ref-clamp {
+  max-height: calc(360px * var(--ui-scale));
+  overflow: hidden;
+}
+.kg-ref-clamp--over {
+  mask-image: linear-gradient(
+    to bottom,
+    currentColor calc(100% - 48px * var(--ui-scale)),
+    transparent
+  );
+}
+/* Where a review thread is, which shows it in the diff. */
+.kg-ref-loc {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: calc(5px * var(--spacing-scale));
+  height: calc(20px * var(--ui-scale));
+  padding-inline: calc(6px * var(--spacing-scale));
+  border-radius: var(--radius-sm);
+  background: var(--git-select-idle);
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+  outline: none;
+}
+.kg-ref-loc:hover {
+  color: var(--text-primary);
+}
+.kg-ref-loc:focus-visible {
+  box-shadow: 0 0 0 2px var(--control-on);
+}
+.kg-ref-live {
+  animation: kg-ref-live var(--duration-breath) ease-in-out infinite;
+}
+@keyframes kg-ref-live {
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kg-ref-live {
+    animation: none;
+  }
+}
+:root[data-reduce-motion='always'] .kg-ref-live {
+  animation: none;
+}
+.kg-ref-diff-wait {
+  --kg-ref-line: calc(18px * var(--ui-scale));
+  background: var(--bg-app);
+}
+.kg-ref-note {
+  background: var(--bg-surface);
+  border-block: var(--git-line-width) solid var(--git-line);
+  font-family: var(--font-sans);
+  line-height: normal;
+  white-space: normal;
+}
+.kg-ref-note .kg-disc,
+.kg-ref-note .kg-disc-folded {
+  border: 0;
+}
+/* Side by side, the threads lie over both sides of the diff, each over the slot kept for it under
+   its line, and show once that slot is found. */
+.kg-ref-slot {
+  display: block;
+}
+.kg-ref-over {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+.kg-ref-note--over {
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  visibility: hidden;
+  pointer-events: auto;
+}
+.kg-disc__actions:empty {
+  display: none;
 }

@@ -2306,6 +2306,7 @@
     "sessionHintGeneric": "The session’s agent can see and use it",
     "writtenBy": "Written by {{agent}} in <title>{{title}}</title>",
     "openIn": "Open in {{browser}}",
+    "openBeside": "Open beside the session",
     "openInSession": "Open in session browser",
     "opensIn": "{{url}} · opens in {{browser}}",
     "opensInSession": "{{url}} · opens in the session browser",

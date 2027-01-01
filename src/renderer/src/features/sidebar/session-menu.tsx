@@ -84,6 +84,7 @@ import { mapWslPathToWindows } from '@shared/wsl-path'
 import { OpenInEditorMenu } from '@renderer/features/files/open-in-editor-menu'
 import { isLocalProject } from '@renderer/features/files/operations'
 import { useLocalWslDistroForPath } from '@renderer/features/files/wsl-local'
+import { handleReferenceClick } from '@renderer/features/git/open-reference'
 import { PrIcon } from '@renderer/features/git/pr-icon'
 import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { modelName } from '@renderer/features/session/conversation-markdown'
@@ -828,7 +829,14 @@ export function SessionMenuItems({
             <DropdownMenuItem
               key={name}
               {...props}
-              render={<a {...sessionLinkProps(pr.url, id)} />}
+              render={
+                <a
+                  {...sessionLinkProps(pr.url, id)}
+                  onClick={(event) =>
+                    void handleReferenceClick(event, pr.url, id, { fromApp: true })
+                  }
+                />
+              }
             >
               <PrIcon state={pr.state} />
               {t('row.openPullRequest', { number: pr.number })}
@@ -845,7 +853,17 @@ export function SessionMenuItems({
               </DropdownMenuSubTrigger>
               <DropdownMenuSubContent className="w-80">
                 {prs.map((pr) => (
-                  <DropdownMenuItem key={pr.url} render={<a {...sessionLinkProps(pr.url, id)} />}>
+                  <DropdownMenuItem
+                    key={pr.url}
+                    render={
+                      <a
+                        {...sessionLinkProps(pr.url, id)}
+                        onClick={(event) =>
+                          void handleReferenceClick(event, pr.url, id, { fromApp: true })
+                        }
+                      />
+                    }
+                  >
                     <PrIcon state={pr.state} />
                     <span className="shrink-0 text-tertiary tabular-nums">
                       {pr.repo}#{pr.number}

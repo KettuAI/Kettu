@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionPullRequest, SessionSummary } from '@shared/agent-host'
@@ -8,6 +8,7 @@ import { ReferenceHoverCard } from '@renderer/features/git/gh-reference'
 import { PrIcon } from '@renderer/features/git/pr-icon'
 import { prStateText } from '@renderer/features/git/pr-text'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
+import { canOpenReferenceTab, handleReferenceClick } from '@renderer/features/git/open-reference'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { shortAgo } from '@renderer/lib/format'
 import { useNow } from '@renderer/lib/use-now'
@@ -125,7 +126,7 @@ export function PullRequestsBadge({
       {prs.length > 1 && prs.length}
     </>
   )
-  const badge = (
+  const badgeOf = (onClick?: (event: MouseEvent<HTMLSpanElement>) => void) => (
     // As an image, its label goes into the name of the row's button around it.
     <span
       ref={self}
@@ -133,11 +134,13 @@ export function PullRequestsBadge({
       aria-label={label}
       data-kettu-slot="row-badge"
       data-pr-badge=""
+      onClick={onClick}
       className="relative inline-flex h-5 shrink-0 items-center gap-[3px] rounded-[5px] px-[3px] text-[calc(12px*var(--ui-scale))] font-normal text-tertiary tabular-nums hover:bg-selected data-popup-open:bg-selected"
     >
       {content}
     </span>
   )
+  const badge = badgeOf()
   const change = (open: boolean) => {
     setListOpen(open)
     if (open) onOpen()
@@ -145,13 +148,18 @@ export function PullRequestsBadge({
   }
   if (prs.length === 1) {
     const pr = prs[0]!
+    const owner = resolveSession(pr)
     return (
       <ReferenceHoverCard
         reference={referenceOf(pr)}
-        sessionId={resolveSession(pr)}
+        sessionId={owner}
         hostId={hostId}
         side="right"
-        trigger={badge}
+        // A click shows the pull request beside its session, or with a modifier in the browser.
+        trigger={badgeOf((event) => {
+          if (event.button === 0 && canOpenReferenceTab(pr.url, owner))
+            handleReferenceClick(event, pr.url, owner, { fromApp: true })
+        })}
         onOpenChange={(open) => {
           if (open) onOpen()
           onPopupOpenChange?.(open)
@@ -215,7 +223,7 @@ function PrList({
       <ul className="flex flex-col">
         {listed.map((pr) => (
           <li key={pr.url}>
-            <PrListItem pr={pr} sessionId={sessionIdOf(pr)} hostId={hostId} />
+            <PrListItem pr={pr} sessionId={sessionIdOf(pr)} hostId={hostId} onOpen={onClose} />
           </li>
         ))}
       </ul>
@@ -247,10 +255,12 @@ function PrListItem({
   pr,
   sessionId,
   hostId,
+  onOpen,
 }: {
   pr: SessionPullRequest
   sessionId: string | null
   hostId: string | null
+  onOpen: () => void
 }) {
   const now = useNow()
   const reference = useMemo(() => referenceOf(pr), [pr])
@@ -273,6 +283,9 @@ function PrListItem({
       trigger={
         <a
           {...sessionLinkProps(pr.url, sessionId)}
+          onClick={(event) =>
+            void handleReferenceClick(event, pr.url, sessionId, { onOpen, fromApp: true })
+          }
           className="flex h-8 min-w-0 items-center gap-2 rounded-lg px-2 text-small text-primary no-underline outline-none hover:bg-hover focus-ring data-popup-open:bg-hover"
         >
           <PrIcon state={state} size={14} />

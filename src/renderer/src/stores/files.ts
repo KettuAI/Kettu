@@ -1386,7 +1386,14 @@ function release(
   tab: DocTab,
   options: { allowDirty?: boolean } = {},
 ): void {
-  if (tab.kind === 'artifact' || tab.kind === 'plugin' || tab.kind === 'side') return
+  if (
+    tab.kind === 'artifact' ||
+    tab.kind === 'plugin' ||
+    tab.kind === 'side' ||
+    tab.kind === 'ref'
+  ) {
+    return
+  }
   if (heldElsewhere(projectPath, docKey(tab), panel)) {
     if (tab.kind === 'file' && hasUnsavedEdits(findFile(projectPath, tab.id))) {
       pinFileAcrossPanels(projectPath, tab.id)

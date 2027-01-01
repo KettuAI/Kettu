@@ -2,6 +2,14 @@
 
 import type { AutoFixContext } from '@shared/autofix'
 import type {
+  ReferencePullChecks,
+  ReferencePullFiles,
+  ReferencePullThreads,
+  ReferenceThread,
+  ReferenceThreadItem,
+  ReferenceThreadPage,
+} from '@shared/git-thread'
+import type {
   DiffRevertOutcome,
   DiffUndoRevertOutcome,
   PartialFileCommit,
@@ -347,6 +355,23 @@ export interface GitServiceApi {
   issue(url: string, fresh?: boolean): Promise<IssueLookup>
   /** Details for a pull request stack reference; `url` matches GITHUB_STACK_URL. */
   stack(url: string, fresh?: boolean): Promise<PullRequestStackLookup>
+  /** A github.com issue's or pull request's description and latest comments. */
+  referenceThread(url: string, fresh?: boolean): Promise<ReferenceThread>
+  referenceThreadPage(url: string, before: string): Promise<ReferenceThreadPage>
+  /** A github.com pull request's changed files, read-only. */
+  referencePullFiles(url: string, fresh?: boolean): Promise<ReferencePullFiles>
+  /** The review threads on a github.com pull request's lines, read-only. */
+  referencePullThreads(url: string, fresh?: boolean): Promise<ReferencePullThreads>
+  /** The checks of a github.com pull request's latest commit. */
+  referencePullChecks(url: string, fresh?: boolean): Promise<ReferencePullChecks>
+  commentOnReference(url: string, body: string, account: string): Promise<ReferenceThreadItem>
+  /** Replies to a review thread of a github.com pull request as `account`, never resolving it. */
+  replyToReferenceThread(
+    url: string,
+    threadId: string,
+    body: string,
+    account: string,
+  ): Promise<PullRequestDiscussionComment>
   /** Lists recent issues/PRs of `owner/repo` or searches them by number or title. */
   searchReferences(
     owner: string,

@@ -167,6 +167,10 @@ export const SideChatPane = lazyPart(
   () => import('@renderer/features/side-window/side-chat-pane'),
   used('pane:side'),
 )
+export const ReferencePane = lazyPart(
+  () => import('@renderer/features/git/ref-pane/reference-pane'),
+  used('pane:ref'),
+)
 
 export const PARTS: Readonly<Record<PartName, readonly LazyPartHandle[]>> = {
   overview: [OverviewPage],
@@ -198,6 +202,7 @@ export const PARTS: Readonly<Record<PartName, readonly LazyPartHandle[]>> = {
   'pane:artifact': [ArtifactViewer],
   'pane:plugin': [PluginPane],
   'pane:side': [SideChatPane],
+  'pane:ref': [ReferencePane],
   // The blank tab comes with what the window loads soon after its start.
   'pane:surfaces': [],
   'model-picker': [UnifiedHead, EffortControl, EffortAmbientGlow],

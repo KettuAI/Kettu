@@ -511,6 +511,7 @@ import type {
   MemoryScope,
 } from './memory'
 import type { GitDiscussionsContract } from './git-discussions'
+import { GIT_REFERENCE_METHODS, type GitThreadContract } from './git-thread'
 import { GIT_COMMIT_ACTION_METHODS } from './git'
 import type {
   BranchList,
@@ -2363,6 +2364,7 @@ export interface HostContract
     DiagramEmbedContract,
     GitDiffContract,
     GitDiscussionsContract,
+    GitThreadContract,
     GitSwitchContract,
     GitStashContract,
     GitCommitActionContract,
@@ -5817,12 +5819,7 @@ export const HOST_METHODS = [
   'git.stashPop',
   'git.stashDrop',
   ...GIT_COMMIT_ACTION_METHODS,
-  'git.pullRequest',
-  'git.issue',
-  'git.stack',
-  'git.searchReferences',
-  'git.watchReferences',
-  'git.avatarUrl',
+  ...GIT_REFERENCE_METHODS,
   'git.commitAuthorAvatars',
   'git.currentPullRequest',
   'git.tools',

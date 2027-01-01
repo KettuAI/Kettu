@@ -141,6 +141,9 @@
     "collapse": "隐藏侧边面板",
     "open": "显示侧边面板"
   },
+  "markdown": {
+    "image": "图片"
+  },
   "toc": {
     "title": "目录",
     "short": "目录",

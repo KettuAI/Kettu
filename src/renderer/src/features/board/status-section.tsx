@@ -4,6 +4,7 @@ import { FlashIcon } from '@hugeicons/core-free-icons'
 import { isAutoFixEligible } from '@shared/autofix'
 import { ReferenceHoverCard } from '@renderer/features/git/gh-reference'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
+import { canOpenReferenceTab, handleReferenceClick } from '@renderer/features/git/open-reference'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { cn } from '@renderer/lib/utils'
@@ -316,13 +317,15 @@ export const BoardStatusRow = memo(function BoardStatusRow({
       </span>
     ) : undefined
 
+  // A plain click opens the conversation beside the session where it can, else in the browser.
+  const inTab = canOpenReferenceTab(reference.url, sessionId)
   const rowElement = (
     <div
       className="kb-item kb-status-item"
       data-rank={entry.priorityTier}
       data-dragging={dragging || undefined}
       draggable={false}
-      title={t('status.dragHint')}
+      title={inTab ? t('status.dragHintTab') : t('status.dragHint')}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={clearLongPress}
@@ -334,7 +337,11 @@ export const BoardStatusRow = memo(function BoardStatusRow({
             {...linkProps}
             draggable={false}
             className="kb-hit"
-            aria-label={t('status.openExternal', { ref: `${refNum} ${title}` })}
+            aria-label={
+              inTab
+                ? t('status.open', { ref: `${refNum} ${title}` })
+                : t('status.openExternal', { ref: `${refNum} ${title}` })
+            }
             onClick={(event) => {
               if (suppressClick.current || isBoardClickSuppressed()) {
                 suppressClick.current = false
@@ -343,7 +350,7 @@ export const BoardStatusRow = memo(function BoardStatusRow({
                 event.stopPropagation()
                 return
               }
-              linkProps.onClick(event)
+              if (!handleReferenceClick(event, reference.url, sessionId)) linkProps.onClick(event)
             }}
           />
         }

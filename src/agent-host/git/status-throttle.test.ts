@@ -298,6 +298,41 @@ describe('createExec dedicated git status pool, queue budget, and priority', () 
     await runner.killAll()
   })
 
+  it('never starts a command with less than its timeout left before its deadline', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(0)
+    const harness = createFakeProcessHarness(() => 50)
+    let environmentWait = 0
+    const runner = createExec(() => ({}), {
+      platform: 'darwin',
+      control: harness.control,
+      runFile: harness.runFile,
+      ready: async () => {
+        vi.setSystemTime(Date.now() + environmentWait)
+      },
+    })
+    const post = (deadlineMs: number) =>
+      runner.exec('gh', ['api', '-X', 'POST', 'repos/a/b/issues/1/comments'], {
+        timeoutMs: 30_000,
+        queueTimeoutMs: 30_000,
+        deadlineMs,
+      })
+    // Already short of a whole run.
+    expect(await post(20_000)).toMatchObject({ failure: 'timeout' })
+    // The wait for the environment took what a whole run needed.
+    environmentWait = 15_000
+    const late = await post(Date.now() + 40_000)
+    expect(late).toMatchObject({ failure: 'timeout' })
+    expect(late.durationMs).toBeUndefined()
+    expect(harness.events).toEqual([])
+    // With a whole run left it starts.
+    environmentWait = 0
+    const inTime = post(Date.now() + 40_000)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(await inTime).toMatchObject({ failure: null, code: 0 })
+    await runner.killAll()
+  })
+
   it('killAll() terminates descendant processes on POSIX and reports killed (#6923)', async () => {
     const childPid = 41_001
     const grandchildPid = 41_002

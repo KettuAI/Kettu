@@ -1606,6 +1606,20 @@ html[data-window-translucent] .ui-as-side {
   /* A theme's code face for the interface has no italic bundled. */
   font-synthesis-style: auto;
 }
+/* An image of untrusted Markdown, never fetched: a quiet mark with its words. */
+.md-image-mark {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: calc(4px * var(--spacing-scale));
+  padding-inline: calc(6px * var(--spacing-scale));
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  vertical-align: middle;
+  text-decoration: none;
+}
 
 /* The frame for code, shell output, SVG and diagrams in a reply: a soft tinted sunken well with
    no harsh outer border or drop shadow, a quiet 32 px header without a divider line, and actions

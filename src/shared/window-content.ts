@@ -39,6 +39,7 @@ const SIDE_KINDS = [
   'board',
   'swarm',
   'side',
+  'ref',
 ] as const
 
 export type WindowMainKind = (typeof MAIN_KINDS)[number]

@@ -1,5 +1,5 @@
-// Who the host lets merge a pull request or answer/resolve its discussions: the user's own window
-// or paired device, and no other port.
+// Who the host lets merge a pull request, answer/resolve its discussions or comment on an issue or
+// pull request: the user's own window or paired device, and no other port.
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PortDevice } from '@shared/remote/device'
@@ -38,6 +38,24 @@ async function setup() {
             id: 'c1',
             author: null,
             body: 'ok',
+            createdAt: 1,
+            url: null,
+          } satisfies PullRequestDiscussionComment
+        }
+      }
+      if (name === 'commentOnReference') {
+        return async (url: string, body: string) => {
+          discussionWrites.push({ kind: 'comment', url, body })
+          return { kind: 'comment', id: 'IC_1', author: null, body, createdAt: 1, url: null }
+        }
+      }
+      if (name === 'replyToReferenceThread') {
+        return async (url: string, threadId: string, body: string) => {
+          discussionWrites.push({ kind: 'thread-reply', url, threadId, body })
+          return {
+            id: 'PRRC_1',
+            author: null,
+            body,
             createdAt: 1,
             url: null,
           } satisfies PullRequestDiscussionComment
@@ -165,5 +183,92 @@ describe('answering and resolving PR discussions', () => {
 
   it('is no function of a plugin', () => {
     expect(Object.keys(HOST_FUNCTIONS).filter((name) => /discussion/i.test(name))).toEqual([])
+  })
+})
+
+describe('commenting on an issue or pull request', () => {
+  const comment = {
+    url: 'https://github.com/other/lib/issues/7',
+    body: 'Same here.',
+    account: 'me',
+  }
+
+  it("is taken from the user's window and from a paired device", async () => {
+    expect(isOtherHostMethod('git.referenceThread')).toBe(true)
+    expect(isOtherHostMethod('git.commentOnReference')).toBe(true)
+    const { host, discussionWrites } = await setup()
+    const window = new TestPort()
+    host.connect(window, null, null, 1)
+    await expect(window.request('git.commentOnReference', comment)).resolves.toMatchObject({
+      id: 'IC_1',
+      body: 'Same here.',
+    })
+    const phone = new TestPort()
+    host.connect(phone, DEVICE)
+    await expect(phone.request('git.commentOnReference', comment)).resolves.toMatchObject({
+      id: 'IC_1',
+    })
+    expect(discussionWrites).toHaveLength(2)
+  })
+
+  it.each([
+    ['a local program on the host socket', null, null],
+    ["the app's own process", null, -1],
+    ['the menu bar panel', ['agent.status'], 1],
+  ])('is refused to %s', async (_name, events, windowId) => {
+    const { host, discussionWrites } = await setup()
+    const port = new TestPort()
+    host.connect(port, null, events, windowId)
+    await expect(port.request('git.commentOnReference', comment)).rejects.toMatchObject({
+      code: 'forbidden',
+    })
+    expect(discussionWrites).toEqual([])
+  })
+
+  it('is no function of a plugin', () => {
+    expect(Object.keys(HOST_FUNCTIONS).filter((name) => /comment/i.test(name))).toEqual([])
+  })
+})
+
+describe("replying to a review thread from a pull request's tab", () => {
+  const reply = {
+    url: 'https://github.com/other/lib/pull/7',
+    threadId: 'PRRT_kwDOAbc',
+    body: 'On it.',
+    account: 'me',
+  }
+
+  it("is taken from the user's window and from a paired device", async () => {
+    expect(isOtherHostMethod('git.replyToReferenceThread')).toBe(true)
+    const { host, discussionWrites } = await setup()
+    const window = new TestPort()
+    host.connect(window, null, null, 1)
+    await expect(window.request('git.replyToReferenceThread', reply)).resolves.toMatchObject({
+      id: 'PRRC_1',
+    })
+    const phone = new TestPort()
+    host.connect(phone, DEVICE)
+    await expect(phone.request('git.replyToReferenceThread', reply)).resolves.toMatchObject({
+      id: 'PRRC_1',
+    })
+    expect(discussionWrites).toHaveLength(2)
+  })
+
+  it.each([
+    ['a local program on the host socket', null, null],
+    ["the app's own process", null, -1],
+    ['the menu bar panel', ['agent.status'], 1],
+  ])('is refused to %s', async (_name, events, windowId) => {
+    const { host, discussionWrites } = await setup()
+    const port = new TestPort()
+    host.connect(port, null, events, windowId)
+    await expect(port.request('git.replyToReferenceThread', reply)).rejects.toMatchObject({
+      code: 'forbidden',
+    })
+    expect(discussionWrites).toEqual([])
+  })
+
+  it('is no function of a plugin', () => {
+    expect(Object.keys(HOST_FUNCTIONS).filter((name) => /reply|thread/i.test(name))).toEqual([])
   })
 })

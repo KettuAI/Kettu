@@ -142,6 +142,9 @@
     "collapse": "Hide side panel",
     "open": "Show side panel"
   },
+  "markdown": {
+    "image": "Image"
+  },
   "toc": {
     "title": "Table of contents",
     "short": "Contents",

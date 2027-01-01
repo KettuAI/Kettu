@@ -111,6 +111,7 @@ import {
   FilesPanel,
   GitPane,
   PluginPane,
+  ReferencePane,
   RequestsPane,
   SideChatPane,
   SwarmPane,
@@ -194,6 +195,7 @@ const SIDE_PANE_ATTR: Record<SidePane, string> = {
   board: 'board',
   swarm: 'swarm',
   side: 'side-chat',
+  ref: 'reference',
 }
 
 // The content and the panel share one minimum width.
@@ -1121,6 +1123,16 @@ export function SidePanelArea({
                             />
                           ) : (
                             <UnavailablePane kind="side" reason="firstMessage" />
+                          )
+                        ) : held === 'ref' ? (
+                          doc?.kind === 'ref' && (
+                            <ReferencePane
+                              key={doc.id}
+                              panel={renderPanel}
+                              projectPath={renderProjectPath}
+                              url={doc.id}
+                              maximized={maximized}
+                            />
                           )
                         ) : (
                           artifactId && (

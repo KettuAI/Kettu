@@ -11,6 +11,7 @@ import { GitRowMain } from '../parts/list'
 const VERDICT_TONE = {
   approved: 'text-success',
   changes_requested: 'text-danger',
+  commented: 'text-secondary',
   pending: 'text-tertiary',
 } as const
 
@@ -21,7 +22,8 @@ export function ReviewerRow({
   url,
   onOpen,
 }: {
-  reviewer: PullRequestReviewer
+  /** A pull request's tab also names a reviewer who has only commented. */
+  reviewer: Omit<PullRequestReviewer, 'verdict'> & { verdict: keyof typeof VERDICT_TONE }
   hostId: string | null
   url: string
   onOpen: (url: string, event?: MouseEvent<HTMLElement>) => void
