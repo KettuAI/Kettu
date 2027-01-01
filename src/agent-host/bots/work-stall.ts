@@ -3,7 +3,7 @@ import {
   isBotRequestWaitingLimit,
   type Bot,
   type BotRequest,
-  type BotWorkSessionState,
+  isActiveBotRequest,
 } from '@shared/bots'
 import type { RoutineReportPolicy } from '@shared/routines'
 import type { FromSession } from '@shared/thread'
@@ -368,36 +368,46 @@ export class WorkStall {
     )
   }
 
-  limitNotice(bot: Bot, request: BotRequest, state: Partial<BotWorkSessionState>) {
-    const { agentId: agent, continuesAt: at } = request
-    if (!at || request.status !== 'running' || !Number.isFinite(new Date(at).getTime())) return
-    if (state.lastTurnContinuesAt !== at) return
-    // A switch can still show the previous worker's last turn until the next one starts.
-    const key = `${state.lastTurnEndedAt ?? agent}:${at}`
-    if (request.limitNoticeKey === key || request.archivedAt != null || request.supersededBy) return
-    request.limitNoticeKey = key
-    const hint = state.limitWindow ?? state.error
-    return () => void this.deliverWorkStallNotice(bot, request, { at, hint, agent })
+  limitNotice(bot: Bot, r: BotRequest, state: Partial<import('@shared/bots').BotWorkSessionState>) {
+    const { agentId, continuesAt: at, limitNoticeKey: prev } = r
+    const key = `${state.lastTurnEndedAt ?? agentId}:${at}`
+    if (!at || prev === key || r.status !== 'running' || r.archivedAt || r.supersededBy) return
+    r.limitNoticeKey = key
+    const replyPreview = state.limitWindow ?? state.error ?? null
+    return async (save: () => Promise<void>) => {
+      const undo = () => r.limitNoticeKey === key && Object.assign(r, { limitNoticeKey: prev })
+      await save().catch((error) => {
+        undo()
+        throw error
+      })
+      const valid = () => r.agentId === agentId && r.limitNoticeKey === key && r.continuesAt === at
+      const data = { silentMs: 0, signal: 'limit' as const, replyPreview, lingeringTasks: [] }
+      await this.deliverWorkStallNotice(bot, r, data, { valid, retry: () => undo() && save() })
+    }
   }
 
   /** Delivers a non-destructive stall notice for a still-running Bot work sub-session to its parent. */
   private async deliverWorkStallNotice(
     bot: Bot,
     request: BotRequest,
-    details: Parameters<typeof workStallNoticeText>[1],
+    details: {
+      silentMs: number
+      signal: 'reply' | 'delivery' | 'reply_and_delivery' | 'limit'
+      replyPreview: string | null
+      lingeringTasks: readonly string[]
+    },
+    wait?: { valid(): boolean; retry(): Promise<void> | false },
   ): Promise<boolean> {
-    const stale = () =>
-      this.host.disposed() ||
-      this.host.bots.get(bot.id)?.paused !== false ||
-      this.host.requests.get(request.id) !== request ||
-      !request.sessionId ||
-      request.status !== 'running' ||
-      request.archivedAt !== null ||
-      request.supersededBy ||
-      this.host.isStoppingSession(request.targetHostId, request.sessionId) ||
-      ('at' in details && (request.agentId !== details.agent || request.continuesAt !== details.at))
-    if (stale()) return false
-    const minutes = 'silentMs' in details ? Math.max(1, Math.round(details.silentMs / 60_000)) : 0
+    const live = (r = request) =>
+      !this.host.disposed() &&
+      this.host.bots.get(bot.id)?.paused === false &&
+      this.host.requests.get(r.id) === r &&
+      isActiveBotRequest(r) &&
+      !r.supersededBy &&
+      (!wait || wait.valid()) &&
+      (r.sessionId ? !this.host.isStoppingSession(r.targetHostId, r.sessionId) : false)
+    if (!live() || request.status !== 'running') return false
+    const minutes = Math.max(1, Math.round(details.silentMs / 60_000))
     const from: FromSession = {
       sessionId: request.sessionId ?? request.id,
       title: request.title,
@@ -405,7 +415,7 @@ export class WorkStall {
         ? { hostId: request.targetHostId, hostName: request.targetHostName }
         : {}),
       report: false,
-      ...(minutes && { event: { kind: 'work_stall' as const, minutes } }),
+      ...(!wait && { event: { kind: 'work_stall' as const, minutes } }),
       ...this.host.outsideMark(request),
     }
 
@@ -415,10 +425,8 @@ export class WorkStall {
       if (
         !parent ||
         BOT_TERMINAL_STATUSES.has(parent.status) ||
-        parent.status === 'paused' ||
-        parent.supersededBy ||
         !parent.sessionId ||
-        this.host.isStoppingSession(parent.targetHostId, parent.sessionId) ||
+        !live(parent) ||
         parent.archivedAt !== null ||
         !deliver
       ) {
@@ -426,8 +434,9 @@ export class WorkStall {
       }
       const text = workStallNoticeText(request, details)
       try {
-        return (await deliver(parent.sessionId, text, from)) !== false
+        return (await deliver(parent.sessionId, text, from, () => live() && live(parent))) !== false
       } catch (error: unknown) {
+        await wait?.retry()
         this.host.deps.log(
           'warn',
           `Could not deliver stall notice for Bot work ${request.id} to parent session ${parent.sessionId}: ${String(error)}`,
@@ -443,9 +452,8 @@ export class WorkStall {
     const currentBot = this.host.bots.get(bot.id)
     if (!currentBot || currentBot.paused) return false
 
-    const requestedChat =
-      (request.source.kind === 'main' && request.source.sessionId) ||
-      this.host.chatSessionOfRequest(currentBot, request)
+    const source = request.source.kind === 'main' && request.source.sessionId
+    const requestedChat = source || this.host.chatSessionOfRequest(currentBot, request)
     if (!requestedChat) return false
 
     const isSibling = requestedChat !== currentBot.mainSessionId
@@ -465,7 +473,6 @@ export class WorkStall {
       targetSessionId = fallback
     }
 
-    if (this.host.isStoppingSession(null, targetSessionId)) return false
     const rounds = this.host.unattendedRounds.get(currentBot.id) ?? 0
     if (
       currentBot.limits.maxUnattendedRounds !== null &&
@@ -493,10 +500,11 @@ export class WorkStall {
       const pushedOther = isMain ? this.host.mainTurns.enqueue(sessionId, { kind: 'other' }) : false
       if (isMain) this.host.mainTurns.arm(sessionId)
       try {
-        await this.host.deps.sessions.sendMessage(sessionId, [{ type: 'text', text }], {
+        const ok = await this.host.deps.sessions.sendMessage(sessionId, [{ type: 'text', text }], {
           kettu: true,
           from,
         })
+        if (Object.is(ok, false)) throw new Error('Notice not queued')
       } catch (error) {
         if (isMain) this.host.mainTurns.takeBackOther(sessionId, pushedOther)
         throw error
@@ -511,18 +519,18 @@ export class WorkStall {
       await sendToTarget(targetSessionId, redirected)
       return true
     } catch (error: unknown) {
-      if (stale()) {
+      if (this.host.disposed()) {
         this.host.rollbackUnattendedRound(currentBot.id, resetGen)
         return false
       }
       const latestBot = this.host.bots.get(currentBot.id)
       const shouldFallback =
+        live() &&
         isSibling &&
         redirected === undefined &&
         latestBot !== undefined &&
         !latestBot.paused &&
         latestBot.mainSessionId !== null &&
-        !this.host.isStoppingSession(null, latestBot.mainSessionId) &&
         latestBot.mainSessionId !== targetSessionId &&
         this.host.isChatSessionActive(latestBot, latestBot.mainSessionId) &&
         (!this.host.isChatSessionActive(latestBot, targetSessionId) ||
@@ -539,6 +547,7 @@ export class WorkStall {
             'warn',
             `Failed to deliver redirected stall notice for Bot work ${request.id}: ${String(fallbackError)}`,
           )
+          await wait?.retry()
           return false
         }
       }
@@ -547,6 +556,7 @@ export class WorkStall {
         'warn',
         `Failed to deliver stall notice for Bot work ${request.id}: ${String(error)}`,
       )
+      await wait?.retry()
       return false
     } finally {
       const left = (this.host.flushingReports.get(currentBot.id) ?? 1) - 1

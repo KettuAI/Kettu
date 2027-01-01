@@ -21,7 +21,7 @@ export interface RedirectedChatNote {
 function formatRedirectedChatNote(note: RedirectedChatNote): string {
   const subject = note.title ? `The original chat "${note.title}"` : 'The original chat'
   const verb = note.reason === 'removed' ? 'was removed' : 'was archived'
-  return `Note: ${subject} ${verb}. This message was redirected to the default chat.`
+  return `Note: ${subject} ${verb}; this completion report was redirected to the default chat.`
 }
 
 export function isArchivedOrMissingChatError(error: unknown): boolean {
@@ -57,31 +57,20 @@ function formatStallDuration(ms: number): string {
 
 export function workStallNoticeText(
   request: BotRequest,
-  options:
-    | { at: number; hint?: string | null; agent: string; redirected?: RedirectedChatNote }
-    | Parameters<typeof inactivityNoticeText>[1],
-): string {
-  if (!('at' in options)) return inactivityNoticeText(request, options)
-  const window = /\b(?:5[- ]hour|7[- ]day|weekly|daily|monthly)\b/i.exec(options.hint ?? '')?.[0]
-  return [
-    '[Bot work limit notice — sub-session waiting for quota reset]',
-    ...(options.redirected ? [formatRedirectedChatNote(options.redirected)] : []),
-    `- [${request.id}] "${request.title}" on ${request.targetHostName} / ${request.projectName} (sessionId=${request.sessionId}, agentId=${request.agentId})${attemptNote(request)}`,
-    `The ${window ? window + ' ' : ''}usage limit was reached. The sub-session has NOT been stopped. It will resume automatically at ${new Date(options.at).toISOString()}.`,
-    'Use switch_session_agent to continue now with another available agent or account, stop_session to cancel, or wait.',
-  ].join('\n')
-}
-
-function inactivityNoticeText(
-  request: BotRequest,
   options: {
     silentMs: number
-    signal: 'reply' | 'delivery' | 'reply_and_delivery'
+    signal: 'reply' | 'delivery' | 'reply_and_delivery' | 'limit'
     replyPreview: string | null
     lingeringTasks: readonly string[]
     redirected?: RedirectedChatNote
   },
 ): string {
+  if (options.signal === 'limit' && request.continuesAt) {
+    const window = /\b(5[- ]hour|7[- ]day|weekly|daily|monthly)\b/i.exec(options.replyPreview ?? '')
+    return `[Bot work limit notice — sub-session waiting for quota reset]
+${options.redirected ? `The original chat ${options.redirected.title ? '"' + options.redirected.title + '" ' : ''}was ${options.redirected.reason}. This notice was redirected to the default chat.\n` : ''}[${request.id}] "${request.title}" on ${request.targetHostName} / ${request.projectName} (sessionId=${request.sessionId}, agentId=${request.agentId})
+The ${window ? window[0] + ' ' : ''}usage limit was reached. Work is paused and will resume automatically at ${new Date(request.continuesAt).toISOString()}. Use switch_session_agent with another account to continue now, stop_session to cancel, or wait.`
+  }
   const duration = formatStallDuration(options.silentMs)
   const signalText =
     options.signal === 'reply_and_delivery'

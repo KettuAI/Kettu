@@ -415,6 +415,11 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
       title: 'Revision',
       ended: { agent: 'Codex', stopReason: 'end_turn' as const, completedAt: clock },
     }
+    // The second validity check runs after revive, just before queueing.
+    const valid = vi.fn().mockReturnValueOnce(true).mockReturnValue(false)
+    expect(await h.sessions.deliverBotReport(id, 'Stopped child', from, valid)).toBe(false)
+    expect(valid).toHaveBeenCalledTimes(2)
+    expect(h.sessions.pendingInterSessionOf(id)).toEqual([])
     expect(await h.sessions.deliverBotReport(id, 'Revision done', from)).toBe(true)
     const { live } = h.sessions as unknown as { live: Map<string, { interSessionTimer: unknown }> }
     await vi.waitFor(() => expect(live.get(id)?.interSessionTimer).toBeNull())
@@ -946,7 +951,7 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
     await h.bots.onRemoteEvent({ kind: 'host_online', hostId: 'far', hostName: 'Far' })
     expect(h.notices).toMatchObject([{ to: 'main-1', hostId: 'far' }])
     expect(workStateOf(remoteSummary)).toMatchObject({
-      lastTurnReason: 'limit',
+      lastTurnReason: reason,
       lastTurnContinuesAt: resetsAt,
       limitWindow: '5-hour',
     })

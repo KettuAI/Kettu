@@ -4527,14 +4527,7 @@ export class AgentHost {
         noteWorkDelegated: (sessionId) => this.sessions.noteTurnDelegatedWork(sessionId),
         sendMessage: async (sessionId, content, options) => {
           const { portId, device, ...queueOptions } = options ?? {}
-          await this.sessions.queue(
-            sessionId,
-            content,
-            portId,
-            device,
-            undefined,
-            Object.keys(queueOptions).length > 0 ? queueOptions : undefined,
-          )
+          await this.sessions.queue(sessionId, content, portId, device, undefined, queueOptions)
         },
         sendFromTool: (sessionId, text, from, now) =>
           this.sessions.sendFromTool(sessionId, text, from, now),
@@ -4599,8 +4592,7 @@ export class AgentHost {
         stopSession: async (sessionId) => {
           await this.sessions.stopFromTool(sessionId)
         },
-        deliverReport: (sessionId, text, from) =>
-          this.sessions.deliverBotReport(sessionId, text, from),
+        deliverReport: (...args) => this.sessions.deliverBotReport(...args),
         showReport: (sessionId, text, from) => this.sessions.showBotReport(sessionId, text, from),
         dropPendingReports: (sessionId, stoppedSessionIds, hostId) =>
           this.sessions.dropPendingReports(sessionId, new Set(stoppedSessionIds), hostId ?? null),

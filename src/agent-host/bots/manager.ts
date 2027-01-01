@@ -2132,7 +2132,9 @@ export class BotManager {
 
   /** Whether `sessionId` is still an open, unarchived chat session belonging to `bot`. */
   private isChatSessionActive(bot: Bot, sessionId: string): boolean {
-    if (this.retiringMainSessions.has(sessionId) || !this.openChatOf(bot, sessionId)) return false
+    if (this.retiringMainSessions.has(sessionId)) return false
+    if (this.isStoppingSession(null, sessionId)) return false
+    if (!this.openChatOf(bot, sessionId)) return false
     const state = this.deps.sessions.chatSessionState?.(sessionId, bot.id)
     if (state !== undefined) return state === 'active'
     if (this.deps.sessions.hasActiveMainSession) {
@@ -17375,7 +17377,7 @@ export class BotManager {
       (request.status !== 'running' || isBotRequestWaitingLimit(request) || newlyArchived) &&
       this.releaseStartupAutoResumeSlot(request.id)
     const hadArchivedChildOutcomes = newlyArchived && this.requestChildHandoffs.delete(request.id)
-    await this.persistRequests()
+    await (notify?.(() => this.persistRequests()) ?? this.persistRequests())
     if (hadArchivedChildOutcomes) await this.persistHandoffs()
     this.syncMainDispatchCard(bot, request)
     this.emitRequest(request)
@@ -17383,7 +17385,6 @@ export class BotManager {
     if (request.status === 'waiting_user' && prevStatus !== 'waiting_user') {
       void this.channels.notifyWaitingApproval(request)
     }
-    notify?.()
     if (newlyArchived || enteredLimitWait) {
       if (newlyArchived) await this.reconcileHandoffsForRequest(request, { allowSettle: true })
       this.refreshReleaseForRequest(this.bots.get(request.botId) ?? bot, request)

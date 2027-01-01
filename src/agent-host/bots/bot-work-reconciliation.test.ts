@@ -550,6 +550,121 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       expect(notices()[1]!.text).toContain('claude-code')
     })
 
+    it('restores the previous quota notice key when saving the next wait fails', async () => {
+      const { manager, job, wait } = await start()
+      const { sessionId } = await manager.dispatch(job)
+      const update = { ...wait, sessionId: sessionId! }
+      await manager.onLocalSessionUpdate(update)
+      const next = { ...update, lastTurnContinuesAt: clock + 7_200_000 }
+      vi.spyOn(manager['requestsWriter'], 'request').mockRejectedValueOnce(new Error('disk full'))
+      await expect(manager.onLocalSessionUpdate(next)).rejects.toThrow('disk full')
+      await manager.onLocalSessionUpdate(update)
+      expect(fake.sent.filter((m) => m.from?.sessionId === sessionId)).toHaveLength(1)
+      await manager.onLocalSessionUpdate(next)
+      expect(fake.sent.filter((m) => m.from?.sessionId === sessionId)).toHaveLength(2)
+    })
+
+    it.each(['throw', 'false'])('persists a retry after a chat send fails (%s)', async (mode) => {
+      const { manager, job, wait } = await start()
+      const { sessionId } = await manager.dispatch(job)
+      const send = vi.mocked(fake.bridge.sendMessage)
+      if (mode === 'throw') send.mockRejectedValueOnce(new Error('unavailable'))
+      else send.mockImplementationOnce(async () => false as unknown as void)
+      await manager.onLocalSessionUpdate({ ...wait, sessionId: sessionId! })
+      await manager.dispose()
+      fake.workStates.set(sessionId!, wait)
+      const restored = makeManager()
+      await restored.load()
+      await restored.workOf(job.botId)
+      await restored.workOf(job.botId)
+      expect(fake.sent.filter((m) => m.from?.sessionId === sessionId)).toHaveLength(1)
+    })
+
+    it('retries a failed parent revival but respects a dropped report', async () => {
+      const { manager, job, wait } = await start()
+      const parent = await manager.dispatch({ ...job, projectPath: '', workspace: true })
+      const child = await manager.dispatch({ ...job, parentSessionId: parent.sessionId! })
+      const update = { ...wait, sessionId: child.sessionId! }
+      const deliver = vi.mocked(fake.bridge.deliverReport!)
+      deliver.mockRejectedValueOnce(new Error('revive failed')).mockResolvedValueOnce(false)
+      await manager.onLocalSessionUpdate(update)
+      await manager.onLocalSessionUpdate(update)
+      await manager.onLocalSessionUpdate(update)
+      expect(deliver).toHaveBeenCalledTimes(2)
+      expect(fake.reports).toEqual([])
+    })
+
+    it('keeps the newer wait claimed when an older send fails late', async () => {
+      const { manager, job, wait } = await start()
+      const { sessionId } = await manager.dispatch(job)
+      const update = { ...wait, sessionId: sessionId! }
+      const started = Promise.withResolvers<void>()
+      const pending = Promise.withResolvers<void>()
+      vi.mocked(fake.bridge.sendMessage).mockImplementationOnce(() => {
+        started.resolve()
+        return pending.promise
+      })
+      const first = manager.onLocalSessionUpdate(update)
+      await started.promise
+      const next = { ...update, lastTurnContinuesAt: clock + 7_200_000 }
+      await manager.onLocalSessionUpdate(next)
+      pending.reject(new Error('late failure'))
+      await first
+      await manager.onLocalSessionUpdate(next)
+      const notices = fake.sent.filter((m) => m.from?.sessionId === sessionId)
+      expect(notices).toHaveLength(1)
+      expect(notices[0]!.text).toContain(new Date(next.lastTurnContinuesAt).toISOString())
+    })
+
+    it('rechecks a parent stopped while reviving it for a quota notice', async () => {
+      const { manager, mainId, job, wait } = await start()
+      const parent = await manager.dispatch({ ...job, projectPath: '', workspace: true })
+      const child = await manager.dispatch({ ...job, parentSessionId: parent.sessionId! })
+      const stop = {
+        callerSessionId: mainId,
+        targetHostId: null,
+        sessionId: parent.sessionId!,
+        cascade: false,
+      }
+      const reviving = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      const deliver = vi.mocked(fake.bridge.deliverReport!)
+      deliver.mockImplementationOnce(async (sessionId, text, from, valid) => {
+        reviving.resolve()
+        await resume.promise
+        if (valid && !valid()) return false
+        fake.reports.push({ sessionId, text, from })
+        return true
+      })
+      const saving = manager.onLocalSessionUpdate({ ...wait, sessionId: child.sessionId! })
+      await reviving.promise
+      const stopId = manager.beginSessionStop(stop)
+      resume.resolve()
+      await saving
+      await manager.finishSessionStop({ ...stop, stopId, sessionIds: [stop.sessionId] })
+      expect(fake.reports).toEqual([])
+    })
+
+    it('drops a wait that resumed while the parent was reviving', async () => {
+      const { manager, job, wait } = await start()
+      const parent = await manager.dispatch({ ...job, projectPath: '', workspace: true })
+      const child = await manager.dispatch({ ...job, parentSessionId: parent.sessionId! })
+      const sessionId = child.sessionId!
+      const deliver = vi.mocked(fake.bridge.deliverReport!)
+      const checks: (boolean | undefined)[] = []
+      deliver.mockImplementationOnce(async (id, text, from, valid) => {
+        checks.push(valid?.())
+        await manager.onLocalSessionUpdate({ sessionId, status: 'running', permissionCount: 0 })
+        checks.push(valid?.())
+        if (!checks.at(-1)) return false
+        fake.reports.push({ sessionId: id, text, from })
+        return true
+      })
+      await manager.onLocalSessionUpdate({ ...wait, sessionId })
+      expect(checks).toEqual([true, false])
+      expect(fake.reports).toEqual([])
+    })
+
     it('routes to the parent work session and suppresses a second wait while it stops', async () => {
       const { manager, mainId, job, wait } = await start()
       const parent = await manager.dispatch({ ...job, projectPath: '', workspace: true })

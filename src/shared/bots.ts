@@ -2321,7 +2321,6 @@ export interface BotRequest {
   cutAt?: number
   /** When its work session plans to continue after a plan usage limit resets; set while waiting. */
   continuesAt?: number
-  /** Turn and reset time of the last quota wait claimed for notification. */
   limitNoticeKey?: string
   /** When its computer came back after `cutAt`; a failure soon after still counts as the cut. */
   reconnectedAt?: number
@@ -3066,6 +3065,10 @@ export type BotRemoteEvent =
       workPending?: boolean
       /** When its last turn ended, null for none; tells a turn cut off from one that finished. */
       lastTurnEndedAt?: number | null
+      /** Terminal reason of the last turn, distinguishing stopped/cancelled turns from completed ones. */
+      lastTurnReason?: StopReason | 'failed' | 'limit' | null
+      lastTurnContinuesAt?: number | null
+      limitWindow?: string
       /** Persisted host-restart interruption marker on the session, when unresolved. */
       interrupted?: SessionInterrupted | null
       /** When the work session last reported its change ready to deliver. */
@@ -3087,8 +3090,7 @@ export type BotRemoteEvent =
       worktree?: boolean
       /** Base branch/ref of the remote worktree, when applicable. */
       baseBranch?: string | null
-    } & BotWorker &
-      Pick<BotWorkSessionState, 'lastTurnReason' | 'lastTurnContinuesAt' | 'limitWindow'>)
+    } & BotWorker)
   | { kind: 'session_removed'; hostId: string; sessionId: string }
   | ({ kind: 'handoff_settled'; hostId: string } & RemoteAgentHandoffSettledEvent)
 

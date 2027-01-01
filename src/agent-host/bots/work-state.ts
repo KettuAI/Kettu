@@ -16,7 +16,7 @@ export function plannedLimitContinueAt(
     | null
     | undefined,
 ): number | null {
-  if (!state || state.lastTurnReason !== 'limit') return null
+  if (state?.lastTurnReason !== 'limit' && state?.lastTurnReason !== 'failed') return null
   const at = state.lastTurnContinuesAt
   return typeof at === 'number' && Number.isFinite(at) ? at : null
 }
@@ -46,7 +46,7 @@ export function workStateOf(summary: SessionSummary) {
     permissionCount: summary.permissionCount,
     error: lastTurnError(summary.lastTurn) ?? summary.error ?? null,
     lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
-    lastTurnReason: continuesAt !== null ? ('limit' as const) : (summary.lastTurn?.reason ?? null),
+    lastTurnReason: summary.lastTurn?.reason ?? null,
     ...(continuesAt !== null ? { lastTurnContinuesAt: continuesAt } : {}),
     ...(summary.lastTurn?.limit && { limitWindow: summary.lastTurn.limit.label }),
     workPending: summary.workPending === true,

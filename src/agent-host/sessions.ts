@@ -26493,8 +26493,8 @@ export class SessionManager {
     return this.workReports.deliverWorkflowReport(sessionId, text, from)
   }
 
-  deliverBotReport(sessionId: string, text: string, from: FromSession): Promise<boolean> {
-    return this.workReports.deliverBotReport(sessionId, text, from)
+  deliverBotReport(...args: Parameters<WorkReports['deliverReport']>): Promise<boolean> {
+    return this.workReports.deliverReport(...args)
   }
 
   showBotReport(sessionId: string, text: string, from: FromSession): Promise<void> {
