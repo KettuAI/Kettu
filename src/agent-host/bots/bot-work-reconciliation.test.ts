@@ -550,6 +550,84 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       expect(notices()[1]!.text).toContain('claude-code')
     })
 
+    it('keeps completion reports but suppresses quota notices while the main chat stops', async () => {
+      const { manager, mainId, job, wait } = await start()
+      const waiting = await manager.dispatch({ ...job, projectPath: '', workspace: true })
+      const done = await manager.dispatch(job)
+      const stopId = manager.beginSessionStop({
+        callerSessionId: waiting.sessionId!,
+        targetHostId: null,
+        sessionId: mainId,
+        cascade: false,
+      })
+      await manager.onLocalSessionUpdate({ ...wait, sessionId: waiting.sessionId! })
+      await manager.onLocalSessionUpdate({
+        sessionId: done.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: clock + 200,
+        lastTurnReason: 'end_turn',
+        workPending: false,
+      })
+      await manager['flushMainReports'](job.botId)
+      manager.cancelSessionStop(stopId)
+      expect(fake.sent.filter((m) => m.from)).toMatchObject([
+        {
+          sessionId: mainId,
+          from: { sessionId: done.sessionId, ended: { stopReason: 'end_turn' } },
+        },
+      ])
+    })
+
+    it('adopts a remote quota wait after dispatch times out and notifies the chat once', async () => {
+      const continuesAt = clock + 3_600_000
+      const manager = makeManager({
+        remote: async ({ kind }) => {
+          if (kind === 'list_targets') {
+            const projects = [{ path: '/srv/app', name: 'app' }]
+            const target = { hostId: 'box', name: 'Box', platform: 'linux', online: true }
+            return { ok: true, data: [{ ...target, self: false, projects }] }
+          }
+          if (kind === 'dispatch_session') {
+            return { ok: false, code: 'timeout', message: 'Remote Bot bridge timed out.' }
+          }
+          if (kind !== 'find_request_session') return { ok: true, data: null }
+          const state: BotWorkSessionState = {
+            status: 'failed',
+            permissionCount: 0,
+            error: 'usage_limit',
+            lastTurnEndedAt: clock + 100,
+            lastTurnReason: 'failed',
+            lastTurnContinuesAt: continuesAt,
+            limitWindow: 'weekly',
+            workPending: false,
+          }
+          return { ok: true, data: { sessionId: 'far-1', createdAt: clock, branch: null, state } }
+        },
+      })
+      await manager.load()
+      const bot = await manager.create({
+        name: 'Far Bot',
+        handle: 'far',
+        agentId: 'claude-code',
+        grants: [{ kind: 'project', hostId: 'box', path: '/srv/app', level: 'commands' }],
+      })
+      const { sessionId } = await manager.sendMain({ botId: bot.id, text: 'Run work' })
+      const work = { targetHostId: 'box', projectPath: '/srv/app', title: 'Far', prompt: 'Go' }
+      const request = await manager.dispatch({ botId: bot.id, ...work })
+      expect(request).toMatchObject({
+        sessionId: 'far-1',
+        status: 'running',
+        continuesAt,
+        endedAt: null,
+        error: null,
+      })
+      const notices = fake.sent.filter((m) => m.from?.sessionId === 'far-1')
+      expect(notices).toMatchObject([{ sessionId, from: { report: false } }])
+      expect(notices[0]!.text).toContain('weekly usage limit')
+      expect(notices[0]!.text).toContain(new Date(continuesAt).toISOString())
+    })
+
     it('restores the previous quota notice key when saving the next wait fails', async () => {
       const { manager, job, wait } = await start()
       const { sessionId } = await manager.dispatch(job)

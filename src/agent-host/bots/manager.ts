@@ -2133,7 +2133,6 @@ export class BotManager {
   /** Whether `sessionId` is still an open, unarchived chat session belonging to `bot`. */
   private isChatSessionActive(bot: Bot, sessionId: string): boolean {
     if (this.retiringMainSessions.has(sessionId)) return false
-    if (this.isStoppingSession(null, sessionId)) return false
     if (!this.openChatOf(bot, sessionId)) return false
     const state = this.deps.sessions.chatSessionState?.(sessionId, bot.id)
     if (state !== undefined) return state === 'active'

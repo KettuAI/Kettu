@@ -15,6 +15,7 @@ export function parseRemoteRequestMatch(
     record.state && typeof record.state === 'object'
       ? (record.state as Partial<BotWorkSessionState>)
       : null
+  const { lastTurnContinuesAt, limitWindow } = rawState ?? {}
   const state: BotWorkSessionState = {
     status: typeof rawState?.status === 'string' ? rawState.status : 'running',
     permissionCount: typeof rawState?.permissionCount === 'number' ? rawState.permissionCount : 0,
@@ -22,6 +23,8 @@ export function parseRemoteRequestMatch(
     lastTurnEndedAt:
       typeof rawState?.lastTurnEndedAt === 'number' ? rawState.lastTurnEndedAt : null,
     ...(rawState?.lastTurnReason !== undefined ? { lastTurnReason: rawState.lastTurnReason } : {}),
+    ...(Number.isFinite(lastTurnContinuesAt) && { lastTurnContinuesAt }),
+    ...(typeof limitWindow === 'string' && limitWindow.trim() && { limitWindow }),
     workPending: rawState?.workPending === true,
     ...(rawState?.archivedAt !== undefined ? { archivedAt: rawState.archivedAt } : {}),
     ...(rawState?.pinnedAt !== undefined ? { pinnedAt: rawState.pinnedAt } : {}),

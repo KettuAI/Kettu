@@ -385,7 +385,6 @@ export class WorkStall {
       await this.deliverWorkStallNotice(bot, r, data, { valid, retry: () => undo() && save() })
     }
   }
-
   /** Delivers a non-destructive stall notice for a still-running Bot work sub-session to its parent. */
   private async deliverWorkStallNotice(
     bot: Bot,
@@ -407,7 +406,6 @@ export class WorkStall {
       (!wait || wait.valid()) &&
       (r.sessionId ? !this.host.isStoppingSession(r.targetHostId, r.sessionId) : false)
     if (!live() || request.status !== 'running') return false
-    const minutes = Math.max(1, Math.round(details.silentMs / 60_000))
     const from: FromSession = {
       sessionId: request.sessionId ?? request.id,
       title: request.title,
@@ -415,9 +413,10 @@ export class WorkStall {
         ? { hostId: request.targetHostId, hostName: request.targetHostName }
         : {}),
       report: false,
-      ...(!wait && { event: { kind: 'work_stall' as const, minutes } }),
+      event: { kind: 'work_stall', minutes: Math.max(1, Math.round(details.silentMs / 60_000)) },
       ...this.host.outsideMark(request),
     }
+    if (wait) delete from.event
 
     if (request.parentRequestId) {
       const parent = this.host.requests.get(request.parentRequestId)
@@ -492,6 +491,7 @@ export class WorkStall {
       sessionId: string,
       redirectNote?: RedirectedChatNote,
     ): Promise<void> => {
+      if (this.host.isStoppingSession(null, sessionId)) throw new Error('Chat is stopping')
       const text = workStallNoticeText(request, {
         ...details,
         ...(redirectNote ? { redirected: redirectNote } : {}),
