@@ -22,7 +22,8 @@ export function appendContent(
   return out
 }
 
-const FILE_LINK = /\[@([^\]]*)\]\(([^)]+)\)/g
+// Codex writes literal bracket pairs in labels and leaves parentheses unescaped in file URIs.
+const FILE_LINK = /\[@((?:[^[\]\r\n]|\[[^[\]\r\n]*\])*)\]\(((?:[^()\r\n]|\([^()\r\n]*\))+)\)/g
 const CONTEXT_AFTER = /^\s*<context ref="([^"]*)">[\s\S]*?<\/context>/
 const CONTEXT_ONLY = /^\s*<context ref="([^"]*)">[\s\S]*?<\/context>\s*$/
 const DATA_IMAGE = /^data:([^;,]+);base64,([\s\S]+)$/
