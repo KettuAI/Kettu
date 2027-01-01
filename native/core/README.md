@@ -10,7 +10,7 @@ pnpm test:core             # the tests of these parts in src/agent-host, run aga
 
 ## How it fits in
 
-The host starts it with the first service it needs (`src/agent-host/core/program.ts`) and talks to it over its standard streams, one JSON object per line, each with the service it belongs to: `usage` takes the messages of the usage worker (`src/agent-host/usage/protocol.ts`), `files` those in `src/agent-host/files/core-files.ts`, `search` those in `src/agent-host/search/core-search.ts`. A service begins with `open` and ends with `close`; the program ends when its input does. When it does not start or stops on its own, the host does all of its work until it starts again.
+The host starts it with the first service it needs (`src/agent-host/core/program.ts`) and talks to it over its standard streams, one JSON object per line, each with the service it belongs to: `usage` takes the messages of the usage worker (`src/agent-host/usage/protocol.ts`), `files` those in `src/agent-host/files/core-files.ts`, `search` those in `src/agent-host/search/core-search.ts`. A service begins with `open` and ends with `end`; the program ends when its input does. When it does not start or stops on its own, the host does all of its work until it starts again.
 
 | Folder                   | What it holds                                                             |
 | ------------------------ | ------------------------------------------------------------------------- |
