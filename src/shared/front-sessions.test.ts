@@ -152,6 +152,43 @@ describe('FrontSessionsTracker', () => {
       }),
     ).toBe(false)
   })
+
+  it('re-sends a previously acknowledged session selection when returning before an intermediate switch settles', async () => {
+    const tracker = new FrontSessionsTracker()
+    const switchToB = deferred()
+    const returnToA = deferred()
+    const send = vi
+      .fn<(ids: string[]) => Promise<void>>()
+      .mockResolvedValueOnce(undefined)
+      .mockReturnValueOnce(switchToB.promise)
+      .mockReturnValueOnce(returnToA.promise)
+
+    expect(tracker.sync({ sessionIds: ['a'], key: '1\n\0a', send })).toBe(true)
+    await Promise.resolve()
+
+    expect(tracker.sync({ sessionIds: ['b'], key: '1\n\0b', send })).toBe(true)
+    // Returning to A while B is still in flight must queue A again rather than deduplicating against acknowledgedKey.
+    expect(tracker.sync({ sessionIds: ['a'], key: '1\n\0a', send })).toBe(true)
+    expect(send).toHaveBeenCalledTimes(3)
+    expect(send).toHaveBeenNthCalledWith(3, ['a'])
+
+    // Superseded B completion does not overwrite A's in-flight/acknowledged key.
+    switchToB.resolve()
+    returnToA.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(tracker.sync({ sessionIds: ['a'], key: '1\n\0a', send })).toBe(false)
+
+    // When a later switch `A -> B` fails on `B`, `acknowledgedKey` resets to `null` so returning to `A` re-sends `A`.
+    const failedB = deferred()
+    send.mockReturnValueOnce(failedB.promise).mockResolvedValueOnce(undefined)
+    expect(tracker.sync({ sessionIds: ['b'], key: '1\n\0b', send })).toBe(true)
+    failedB.reject(new Error('partial host failure'))
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(tracker.sync({ sessionIds: ['a'], key: '1\n\0a', send })).toBe(true)
+  })
 })
 
 describe('FrontBotTracker (#7064)', () => {
@@ -279,6 +316,49 @@ describe('FrontBotTracker (#7064)', () => {
     await Promise.resolve()
     expect(calls.at(-1)).toEqual({ hostId: null, params: { botId: null } })
     expect(tracker.sync({ hostId: null, botId: null, chatSessionId: null, send })).toBe(false)
+  })
+
+  it('re-sends a previously acknowledged Bot when returning before an intermediate Bot switch settles', async () => {
+    const tracker = new FrontBotTracker()
+    const switchToB = deferred()
+    const returnToA = deferred()
+    const send = vi
+      .fn<
+        (
+          hostId: string | null,
+          params: { botId: string | null; chatSessionId?: string | null },
+        ) => Promise<void>
+      >()
+      .mockResolvedValueOnce(undefined)
+      .mockReturnValueOnce(switchToB.promise)
+      .mockReturnValueOnce(returnToA.promise)
+
+    expect(tracker.sync({ hostId: 'host-a', botId: 'bot-a', chatSessionId: null, send })).toBe(true)
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(tracker.sync({ hostId: 'host-a', botId: 'bot-b', chatSessionId: null, send })).toBe(true)
+    expect(tracker.sync({ hostId: 'host-a', botId: 'bot-a', chatSessionId: null, send })).toBe(true)
+    expect(send).toHaveBeenCalledTimes(3)
+    expect(send).toHaveBeenNthCalledWith(3, 'host-a', { botId: 'bot-a' })
+
+    switchToB.resolve()
+    returnToA.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(tracker.sync({ hostId: 'host-a', botId: 'bot-a', chatSessionId: null, send })).toBe(
+      false,
+    )
+
+    // Failing switch `bot-a -> bot-b` clears `acknowledgedKey` so returning to `bot-a` re-sends `bot-a`.
+    const failedB = deferred()
+    send.mockReturnValueOnce(failedB.promise).mockResolvedValueOnce(undefined)
+    expect(tracker.sync({ hostId: 'host-a', botId: 'bot-b', chatSessionId: null, send })).toBe(true)
+    failedB.reject(new Error('focus or bot RPC rejected'))
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(tracker.sync({ hostId: 'host-a', botId: 'bot-a', chatSessionId: null, send })).toBe(true)
   })
 })
 

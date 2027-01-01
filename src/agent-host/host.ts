@@ -4690,8 +4690,9 @@ export class AgentHost {
             ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
           }
         },
-        isSessionInFront: (sessionId) => this.sessions.showing(sessionId).length > 0,
-        shownChanged: (sessionId) => this.sessions.syncShown(sessionId),
+        isSessionInFront: (sessionId) => this.sessions.inFrontForUnread(sessionId),
+        portFocus: this.sessions.portFocus,
+        shownChanged: (sessionId, options) => this.sessions.syncShown(sessionId, options),
         markRead: (sessionId) => this.sessions.noteSeen(sessionId),
         opened: (sessionId) => this.sessions.noteOpened(sessionId),
         messaged: (sessionId) => this.sessions.dropUnreadMark(sessionId),
@@ -12035,10 +12036,10 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return sessions.discardUnqueued(sessionId, itemId)
       },
-      'sessions.steer': ({ sessionId, itemId, quickReply }) => {
+      'sessions.steer': ({ sessionId, itemId, quickReply }, { portId }) => {
         sessions.assertUserWritable(sessionId)
         return this.userSends.run(sessionId, () =>
-          sessions.steer(sessionId, itemId, quickReply ? { quickReply: true } : undefined),
+          sessions.steer(sessionId, itemId, quickReply ? { quickReply: true } : undefined, portId),
         )
       },
       'sessions.interruptSteer': ({ sessionId, entryId }) => {
@@ -12054,9 +12055,9 @@ export class AgentHost {
       },
       'sessions.sendOriginal': ({ sessionId, entryId }, { portId }) =>
         this.userSends.run(sessionId, () => sessions.sendOriginal(sessionId, entryId, portId)),
-      'sessions.sendNow': ({ sessionId, itemId }) => {
+      'sessions.sendNow': ({ sessionId, itemId }, { portId }) => {
         sessions.assertUserWritable(sessionId)
-        return this.userSends.run(sessionId, () => sessions.sendNow(sessionId, itemId))
+        return this.userSends.run(sessionId, () => sessions.sendNow(sessionId, itemId, portId))
       },
       'sessions.resumeQueue': ({ sessionId }) => {
         sessions.assertUserWritable(sessionId)

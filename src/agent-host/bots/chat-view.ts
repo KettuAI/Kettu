@@ -74,3 +74,46 @@ export class BotChatViews {
     return { chats: page.items, before: page.before }
   }
 }
+
+export async function runBotShowReadEffects(params: {
+  hasBot: boolean
+  stillSelected: () => boolean
+  shownOf: () => string | null
+  canRead: (shown: string | null) => boolean
+  clearUnread: (() => Promise<void>) | null
+  markBotSeen: () => Promise<void>
+  previous: string | null
+  opened: boolean | undefined
+  sessions: {
+    opened?(sessionId: string): void
+    markRead?(sessionId: string): void
+    shownChanged?(sessionId: string, options?: { markRead?: boolean }): void
+  }
+}): Promise<{ active: boolean; shown: string | null }> {
+  if (!params.stillSelected()) return { active: false, shown: null }
+  let shown = params.shownOf()
+  if (params.previous && params.previous !== shown) {
+    params.sessions.shownChanged?.(params.previous, { markRead: false })
+  }
+  if (!params.hasBot) return { active: false, shown }
+  let mayRead = params.canRead(shown)
+  if (mayRead && params.clearUnread) {
+    await params.clearUnread()
+    if (!params.stillSelected()) return { active: false, shown }
+    shown = params.shownOf()
+    mayRead = params.canRead(shown)
+  }
+  if (mayRead) {
+    await params.markBotSeen()
+    if (!params.stillSelected()) return { active: false, shown }
+    shown = params.shownOf()
+    mayRead = params.canRead(shown)
+  }
+  if (!params.stillSelected()) return { active: false, shown }
+  if (shown) {
+    if (mayRead && (params.opened ?? params.previous !== shown)) params.sessions.opened?.(shown)
+    if (mayRead) params.sessions.markRead?.(shown)
+    if (params.previous !== shown) params.sessions.shownChanged?.(shown, { markRead: false })
+  }
+  return { active: true, shown }
+}

@@ -440,8 +440,9 @@ export interface BotSessionBridge {
   isChatDirectlyWaiting?(sessionId: string): boolean
   /** Returns whether any client port currently shows this local session in front. */
   isSessionInFront?(sessionId: string): boolean
+  portFocus?: import('../sessions/port-focus').PortFocus
   /** Notifies SessionManager when the set of client ports showing a Bot main session changes. */
-  shownChanged?(sessionId: string): void
+  shownChanged?(sessionId: string, options?: { markRead?: boolean }): void
   /** Marks a local session as read (clears unread attention). */
   markRead?(sessionId: string): void
   /** The user opened this chat, which ends their own unread mark on it. */

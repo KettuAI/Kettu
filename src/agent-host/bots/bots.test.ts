@@ -4693,6 +4693,389 @@ describe('BotManager & BotTools', () => {
     expect((await manager.get(bot.id)).unread).toBe(false)
   })
 
+  it('guards bots.show and isBotInFront against unfocused and passive ports while preserving legacy compatibility (#14144)', async () => {
+    const { createPortFocus } = await import('../sessions/port-focus')
+    const openedSessions: string[] = []
+    const shownChangedSessions: string[] = []
+    const remotePorts = new Set<string>(['port-remote', 'port-direct', 'port-dev', 'port-legacy'])
+    const directShown = new Map<string, Set<string>>()
+    let localConnected = true
+
+    const portFocus = createPortFocus(
+      {
+        portDevice: (p) => (remotePorts.has(p) ? { id: p } : null),
+        hasLocalPort: () => localConnected,
+        showingPorts: (sid) => manager.showingPortsForMainSession(sid),
+      },
+      directShown,
+    )
+    portFocus.syncSessions('port-unfocused', new Set(), false, [])
+
+    sessions.bridge.opened = (sid) => openedSessions.push(sid)
+    const shownChangedCalls: Array<{
+      sessionId: string
+      options?: { markRead?: boolean }
+    }> = []
+    sessions.bridge.shownChanged = (sid, opts) => {
+      shownChangedSessions.push(sid)
+      shownChangedCalls.push({ sessionId: sid, options: opts })
+    }
+    sessions.bridge.portFocus = portFocus
+    sessions.bridge.isSessionInFront = (sid) => {
+      const inBot = new Set<string>(manager.showingPortsForMainSession(sid))
+      const shown = new Set<string>(inBot)
+      for (const [p, set] of directShown) if (set.has(sid)) shown.add(p)
+      const focused = [...shown].filter(
+        (p) => portFocus.isFocused(p) && portFocus.canReadSession(p, sid),
+      )
+      if (focused.length === 0) return false
+      if (localConnected) return focused.some((p) => !remotePorts.has(p))
+      return true
+    }
+
+    const bot = await manager.create({
+      name: 'Focus Guard Bot',
+      handle: 'focusguard',
+      agentId: 'claude-code',
+    })
+    const { sessionId } = await manager.sendMain({ botId: bot.id, text: 'Initial message' })
+
+    // Unfocused local port and passive modern remote port (`modern: true`) in shownBots must NOT suppress turn-end unread,
+    // while still notifying `shownChanged` so viewer and idle-release tracking attach.
+    portFocus.syncSessions('port-remote', new Set(), true, [])
+    shownChangedSessions.length = 0
+    await manager.show(bot.id, 'port-unfocused', sessionId, false)
+    await manager.show(bot.id, 'port-remote', sessionId, false)
+    expect(shownChangedSessions).toEqual([sessionId, sessionId])
+    sessions.markedRead.length = 0
+    openedSessions.length = 0
+
+    sessions.runningSessions.add(sessionId)
+    await manager.onLocalSessionUpdate({ sessionId, status: 'running', permissionCount: 0 })
+    sessions.runningSessions.delete(sessionId)
+    await manager.onLocalSessionUpdate({ sessionId, status: 'ready', permissionCount: 0 })
+    expect((await manager.get(bot.id)).unread).toBe(true)
+
+    // Reconnecting an unfocused window (or passive modern remote port, even with an unrelated active session!) preserves Bot and session unread.
+    directShown.set('port-remote', new Set(['unrelated-side-chat']))
+    portFocus.syncSessions('port-remote', new Set(['unrelated-side-chat']), true, [
+      'unrelated-side-chat',
+    ])
+    portFocus.canReadSession('port-remote', 'unrelated-side-chat', {
+      direct: true,
+      entering: true,
+      markActive: true,
+    })
+    await manager.show(bot.id, 'port-unfocused', sessionId, false)
+    await manager.show(bot.id, 'port-unfocused', sessionId, true)
+    await manager.show(bot.id, 'port-remote', sessionId, false)
+    expect((await manager.get(bot.id)).unread).toBe(true)
+    expect(sessions.markedRead).toEqual([])
+    expect(openedSessions).toEqual([])
+    directShown.delete('port-remote')
+    portFocus.syncSessions('port-remote', new Set(), true, [])
+
+    // Chat-backed Bot refocus clears `bot.unread` via `onSessionSeen` without clearing `manualUnread` (`openedSessions`).
+    await manager.onSessionSeen(sessionId)
+    expect((await manager.get(bot.id)).unread).toBe(false)
+    expect(openedSessions).toEqual([])
+
+    // Mark unread again, then explicitly open (opened: true) on a focused port -> clears both and calls sessions.opened.
+    await manager.sendMain({ botId: bot.id, text: 'Second turn' })
+    sessions.runningSessions.add(sessionId)
+    await manager.onLocalSessionUpdate({ sessionId, status: 'running', permissionCount: 0 })
+    sessions.runningSessions.delete(sessionId)
+    await manager.onLocalSessionUpdate({ sessionId, status: 'ready', permissionCount: 0 })
+    expect((await manager.get(bot.id)).unread).toBe(true)
+
+    sessions.markedRead.length = 0
+    await manager.show(bot.id, 'port-remote', sessionId, true)
+    expect((await manager.get(bot.id)).unread).toBe(false)
+    expect(sessions.markedRead).toEqual([sessionId])
+    expect(openedSessions).toEqual([sessionId])
+
+    // `dev` client (`opened: false`) opening a remote Bot with active chat `S` (`directShown` + `on: [S]`)
+    // preserves active Bot state and clears unread without calling `sessions.opened` a second time.
+    await manager.sendMain({ botId: bot.id, text: 'Dev compat turn' })
+    sessions.runningSessions.add(sessionId)
+    await manager.onLocalSessionUpdate({ sessionId, status: 'running', permissionCount: 0 })
+    sessions.runningSessions.delete(sessionId)
+    manager.portClosed('port-remote')
+    await manager.onLocalSessionUpdate({ sessionId, status: 'ready', permissionCount: 0 })
+    expect((await manager.get(bot.id)).unread).toBe(true)
+    directShown.set('port-dev', new Set([sessionId]))
+    portFocus.syncSessions('port-dev', new Set([sessionId]), true, [sessionId])
+    portFocus.canReadSession('port-dev', sessionId, {
+      direct: true,
+      entering: true,
+      markActive: true,
+    })
+    sessions.markedRead.length = 0
+    openedSessions.length = 0
+    await manager.show(bot.id, 'port-dev', sessionId, false)
+    expect((await manager.get(bot.id)).unread).toBe(false)
+    localConnected = false
+    expect(portFocus.isBotInFront('port-dev')).toBe(true)
+    localConnected = true
+    expect(sessions.markedRead).toEqual([sessionId])
+    expect(openedSessions).toEqual([])
+    await manager.show(null, 'port-dev')
+    directShown.delete('port-dev')
+
+    // Blurring a port while `BotManager.show` awaits `this.load()` reverts `state.bot`, skips unread/opened clearing, and still attaches `shownChanged`.
+    await manager.sendMain({ botId: bot.id, text: 'Blur during show load turn' })
+    sessions.runningSessions.add(sessionId)
+    await manager.onLocalSessionUpdate({ sessionId, status: 'running', permissionCount: 0 })
+    sessions.runningSessions.delete(sessionId)
+    await manager.onLocalSessionUpdate({ sessionId, status: 'ready', permissionCount: 0 })
+    expect((await manager.get(bot.id)).unread).toBe(true)
+    ;(manager as unknown as { loaded: boolean }).loaded = false
+    sessions.markedRead.length = 0
+    openedSessions.length = 0
+    shownChangedSessions.length = 0
+    portFocus.delete('port-remote')
+    portFocus.syncSessions('port-remote', new Set(), true, [])
+    const pendingBlurShow = manager.show(bot.id, 'port-remote', sessionId, true)
+    portFocus.syncSessions('port-remote', new Set(), false, [])
+    await pendingBlurShow
+    portFocus.syncSessions('port-remote', new Set([sessionId]), true, [])
+    localConnected = false
+    expect(portFocus.isBotInFront('port-remote')).toBe(false)
+    localConnected = true
+    expect((await manager.get(bot.id)).unread).toBe(true)
+    expect(sessions.markedRead).toEqual([])
+    expect(openedSessions).toEqual([])
+    expect(shownChangedSessions).toEqual([sessionId])
+    expect(shownChangedCalls.at(-1)?.options).toEqual({ markRead: false })
+    shownChangedCalls.length = 0
+    await manager.show(bot.id, 'port-remote', sessionId, true)
+    expect((await manager.get(bot.id)).unread).toBe(false)
+    await manager.show(null, 'port-remote')
+    expect(shownChangedCalls.at(-1)).toEqual({
+      sessionId,
+      options: { markRead: false },
+    })
+
+    // Losing focus during `setBotUnread` or `failures.botSeen` rechecks eligibility after each await
+    // so `botSeen`, `sessions.opened`, and `sessions.markRead` do not run while unfocused.
+    await manager.sendMain({ botId: bot.id, text: 'Blur during setBotUnread turn' })
+    sessions.runningSessions.add(sessionId)
+    await manager.onLocalSessionUpdate({ sessionId, status: 'running', permissionCount: 0 })
+    sessions.runningSessions.delete(sessionId)
+    await manager.onLocalSessionUpdate({ sessionId, status: 'ready', permissionCount: 0 })
+    expect((await manager.get(bot.id)).unread).toBe(true)
+
+    const internalMgr = manager as unknown as {
+      setBotUnread: (id: string, unread: boolean) => Promise<void>
+      failures: { botSeen: (id: string) => Promise<void> }
+    }
+    const origSetBotUnread = internalMgr.setBotUnread.bind(manager)
+    const origBotSeen = internalMgr.failures.botSeen.bind(internalMgr.failures)
+    let botSeenCalls = 0
+    internalMgr.failures.botSeen = async (id: string) => {
+      botSeenCalls++
+      return origBotSeen(id)
+    }
+    internalMgr.setBotUnread = async (id: string, unread: boolean) => {
+      await origSetBotUnread(id, unread)
+      portFocus.syncSessions('port-remote', new Set(), false, [])
+    }
+    sessions.markedRead.length = 0
+    openedSessions.length = 0
+    portFocus.delete('port-remote')
+    portFocus.syncSessions('port-remote', new Set(), true, [])
+    await manager.show(bot.id, 'port-remote', sessionId, true)
+    expect(botSeenCalls).toBe(0)
+    expect(sessions.markedRead).toEqual([])
+    expect(openedSessions).toEqual([])
+    internalMgr.setBotUnread = origSetBotUnread
+
+    internalMgr.failures.botSeen = async (id: string) => {
+      botSeenCalls++
+      await origBotSeen(id)
+      portFocus.syncSessions('port-remote', new Set(), false, [])
+    }
+    await manager.show(null, 'port-remote')
+    portFocus.delete('port-remote')
+    portFocus.syncSessions('port-remote', new Set(), true, [])
+    await manager.show(bot.id, 'port-remote', sessionId, true)
+    expect(botSeenCalls).toBe(1)
+    expect(sessions.markedRead).toEqual([])
+    expect(openedSessions).toEqual([])
+    internalMgr.failures.botSeen = origBotSeen
+    await manager.show(null, 'port-remote')
+
+    // Leaving, disconnecting, or unfocused `bots.show` passes `{ markRead: false }` to `shownChanged`
+    // so another active port on a headless host never wipes unread when a port leaves/closes.
+    await manager.show(bot.id, 'port-remote', sessionId, true)
+    shownChangedCalls.length = 0
+    manager.portClosed('port-remote')
+    expect(shownChangedCalls).toEqual([{ sessionId, options: { markRead: false } }])
+
+    // On a headless host (`!localConnected`), an actively opened remote Bot view with no chat session suppresses dispatched-work unread.
+    localConnected = false
+    manager.portClosed('port-unfocused')
+    const noChatBot = await manager.create({
+      name: 'Headless No Chat Bot',
+      handle: 'headlessnochat',
+      agentId: 'claude-code',
+    })
+    portFocus.delete('port-remote')
+    portFocus.syncSessions('port-remote', new Set(), true, [])
+    await manager.show(noChatBot.id, 'port-remote', null, true)
+    const req1 = await manager.dispatch({
+      botId: noChatBot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Headless job 1',
+      prompt: 'Check build',
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: req1.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    expect((await manager.get(noChatBot.id)).unread).toBe(false)
+
+    // Passive modern reconnect (`modern: true`, `opened: false`) does NOT suppress dispatched-work unread — including during `show()`'s pre-`load()` await
+    // and even when an unrelated session is active on that port!
+    manager.portClosed('port-remote')
+    portFocus.delete('port-remote')
+    directShown.set('port-remote', new Set(['other-active-session']))
+    portFocus.syncSessions('port-remote', new Set(['other-active-session']), true, [
+      'other-active-session',
+    ])
+    portFocus.canReadSession('port-remote', 'other-active-session', {
+      direct: true,
+      entering: true,
+      markActive: true,
+    })
+    const showPending = manager.show(noChatBot.id, 'port-remote', null, false)
+    expect(portFocus.isBotInFront('port-remote')).toBe(false)
+    await showPending
+    const req2 = await manager.dispatch({
+      botId: noChatBot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Headless job 2',
+      prompt: 'Check lint',
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: req2.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    expect((await manager.get(noChatBot.id)).unread).toBe(true)
+    directShown.delete('port-remote')
+
+    // Legacy `dev` client (`modern` unset, `opened: false`) AND older client omitting `opened` (`undefined`) on a chatless Bot both clear `bot.unread`.
+    portFocus.delete('port-dev')
+    await manager.show(noChatBot.id, 'port-dev', null, false)
+    expect((await manager.get(noChatBot.id)).unread).toBe(false)
+    await manager.show(null, 'port-dev')
+    manager.portClosed('port-remote')
+    const reqLegacy = await manager.dispatch({
+      botId: noChatBot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Headless legacy open job',
+      prompt: 'Check legacy',
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: reqLegacy.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    expect((await manager.get(noChatBot.id)).unread).toBe(true)
+    portFocus.delete('port-legacy')
+    portFocus.syncSessions('port-legacy', new Set(), true, [])
+    await manager.show(noChatBot.id, 'port-legacy', null, undefined)
+    expect((await manager.get(noChatBot.id)).unread).toBe(false)
+    await manager.show(null, 'port-legacy')
+
+    // Active blank remote Bot (`opened: true`) transitioning to its first chat (`opened: false`) stays active and clears unread,
+    // and refocusing a previously chatless Bot after another device created its first chat clears `bot.unread` without calling `sessions.opened` (preserving `manualUnread`).
+    portFocus.delete('port-remote')
+    portFocus.syncSessions('port-remote', new Set(), true, [])
+    await manager.show(noChatBot.id, 'port-remote', null, true)
+    const { sessionId: firstChatId } = await manager.sendMain({
+      botId: noChatBot.id,
+      text: 'First chat on blank bot',
+    })
+    await manager.show(noChatBot.id, 'port-remote', firstChatId, false)
+    expect(portFocus.isBotInFront('port-remote')).toBe(true)
+    portFocus.syncSessions('port-remote', new Set(), false, [])
+    const reqAway = await manager.dispatch({
+      botId: noChatBot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Job while unfocused on previously chatless bot',
+      prompt: 'Run while unfocused',
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: reqAway.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    expect((await manager.get(noChatBot.id)).unread).toBe(true)
+    openedSessions.length = 0
+    sessions.markedRead.length = 0
+    portFocus.syncSessions('port-remote', new Set(), true, [])
+    await manager.show(noChatBot.id, 'port-remote', null, false)
+    expect((await manager.get(noChatBot.id)).unread).toBe(false)
+    expect(sessions.markedRead).toEqual([firstChatId])
+    expect(openedSessions).toEqual([])
+    await manager.show(null, 'port-remote')
+
+    // Headless Bot that ALREADY has a cold chat session: passive reconnect (`opened: false`) must NOT
+    // leak through `showingPortsForMainSession` + `isSessionInFront`, while an eligible direct session view still suppresses unread.
+    manager.portClosed('port-remote')
+    portFocus.delete('port-remote')
+    portFocus.syncSessions('port-remote', new Set(), true, [])
+    await manager.show(bot.id, 'port-remote', sessionId, false)
+    expect(manager.showingPortsForMainSession(sessionId)).toEqual(['port-remote'])
+    const reqColdPassive = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Cold chat passive reconnect job',
+      prompt: 'Run check',
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: reqColdPassive.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    expect((await manager.get(bot.id)).unread).toBe(true)
+
+    // Clear unread, then keep passive `port-remote` while `port-direct` opens `sessionId` directly -> suppresses unread.
+    portFocus.delete('port-direct')
+    portFocus.syncSessions('port-direct', new Set(), true, [])
+    await manager.show(bot.id, 'port-direct', sessionId, true)
+    await manager.show(null, 'port-direct')
+    expect((await manager.get(bot.id)).unread).toBe(false)
+    directShown.set('port-direct', new Set([sessionId]))
+    portFocus.syncSessions('port-direct', new Set([sessionId]), true, [sessionId])
+    portFocus.canReadSession('port-direct', sessionId, {
+      direct: true,
+      entering: true,
+      markActive: true,
+    })
+    const reqDirectView = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Cold chat direct view job',
+      prompt: 'Run direct view check',
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: reqDirectView.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    expect((await manager.get(bot.id)).unread).toBe(false)
+  })
+
   it('tracks showingPortsForMainSession and notifies shownChanged across bots.show, ensureMainSession, resetMain, and portClosed (#3825)', async () => {
     const shownChanges: string[] = []
     sessions.bridge.shownChanged = (sid) => shownChanges.push(sid)

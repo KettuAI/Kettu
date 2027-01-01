@@ -44,6 +44,7 @@ import {
   hostAt,
   learnSessionHosts,
   probeLocalSession,
+  resolveSessionHost,
   reloadAppWindow,
   sessionHost,
 } from '@renderer/lib/host'
@@ -979,6 +980,9 @@ const frontBot = new FrontBotTracker()
 const openedSessions = new OpenedSessionsTracker()
 let lastShownTask: string | null = null
 let lastShownBot: { botId: string | null; chat: string | null } = { botId: null, chat: null }
+let pendingBotOpen: { botId: string; seq: number; inFlight: boolean } | null = null
+let botOpenSeq = 0
+let wasFocused = true
 // Keep main-window hidden state so minimized/hidden windows do not report foreground sessions.
 let windowHidden = false
 
@@ -1023,7 +1027,7 @@ function noteOpened(): string[] {
   const state = useViewStore.getState()
   const automatic = isAutomaticNavigation()
   // A hidden window keeps what it showed, so coming back opens nothing.
-  if (windowHidden && !automatic) return []
+  if ((windowHidden || isWindowUnfocused()) && !automatic) return []
   const taskId = shownTaskId(state)
   if (taskId !== lastShownTask) {
     lastShownTask = taskId
@@ -1051,11 +1055,12 @@ function noteOpened(): string[] {
  * anywhere else leaves its session or Bot unread. Every session of the split stays watched,
  * folded panes included.
  */
-function showFront(again = false): void {
+export function showFront(again = false): void {
   // The window of a tab shows no session, and leaves what the app shows to the windows that do.
   if (ownTab()) return
   const state = useViewStore.getState()
-  const activeBotId = windowHidden ? null : shownBotId(state)
+  const selectedBotId = shownBotId(state)
+  const activeBotId = windowHidden ? null : selectedBotId
   const botsState = useBotsStore.getState()
   const activeBot = activeBotId ? botsState.byId[activeBotId] : undefined
   // The Bot's page shows one of its chats, matching BotWorkbench's open-chat fallback.
@@ -1085,30 +1090,51 @@ function showFront(again = false): void {
     ...shownSides(layoutIds),
   ])
   const focused = !windowHidden && !isWindowUnfocused()
+  const flip = wasFocused !== (wasFocused = focused)
   const key =
-    sessionIds.length === 0
+    sessionIds.length === 0 && focused
       ? ''
       : `${focused ? '1' : '0'}\n${sessionIds.map((id) => `${sessionHost(id) ?? ''}\0${id}`).join('\n')}`
+  const automatic = isAutomaticNavigation()
+  if (
+    pendingBotOpen &&
+    (selectedBotId !== pendingBotOpen.botId || (automatic && selectedBotId !== lastShownBot.botId))
+  ) {
+    pendingBotOpen = null
+  }
+  if (focused && !automatic && activeBotId !== null && lastShownBot.botId !== activeBotId) {
+    pendingBotOpen = { botId: activeBotId, seq: ++botOpenSeq, inFlight: false }
+  } else if (!focused && pendingBotOpen) {
+    pendingBotOpen = { botId: pendingBotOpen.botId, seq: ++botOpenSeq, inFlight: false }
+  }
+  const botOpen = focused && activeBotId !== null && pendingBotOpen?.botId === activeBotId
+  const replayBotOpen = botOpen && !pendingBotOpen!.inFlight
   const opened = noteOpened()
   if (opened.length > 0) {
     clearOpenedMarks(opened)
     remindedSessionsOpened(opened)
   }
   const sessionsState = useSessionsStore.getState()
+  const mayClear = (id?: string, h = id ? sessionHost(id) : botHome): boolean =>
+    focused && (!(isWeb || h) || flip || (id ? opened.includes(id) : botOpen))
   const unreadShownSessions = windowHidden
     ? []
-    : sessionIds.filter((id) => unreadByItself(sessionsState.byId[id]))
+    : sessionIds.filter((id) => mayClear(id) && unreadByItself(sessionsState.byId[id]))
   const shownChatUnread =
     activeBotId !== null &&
     botMainSessionId !== null &&
     unreadByItself(sessionsState.byId[botMainSessionId])
-  frontSessions.sync({
+  let sentSessionsPromise: Promise<unknown> | null = null
+  const sentSessions = frontSessions.sync({
     sessionIds,
     key,
     unreadSessionIds: unreadShownSessions,
     openedSessionIds: opened,
-    force: again,
-    send: (ids) => host('sessions.show', { sessionIds: ids, focused, opened }),
+    force: again || flip,
+    send: (ids) => {
+      sentSessionsPromise = host('sessions.show', { sessionIds: ids, focused, opened })
+      return sentSessionsPromise
+    },
     onClearUnread: (ids) => {
       const store = useSessionsStore.getState()
       for (const id of ids) {
@@ -1124,11 +1150,58 @@ function showFront(again = false): void {
     hostId: botHome,
     botId: activeBotId,
     chatSessionId: botMainSessionId,
-    unread: botUnreadWhileShown || shownChatUnread,
-    force: again,
+    unread: mayClear() && (botUnreadWhileShown || shownChatUnread),
+    force: again || replayBotOpen || (focused && flip && !botMainSessionId && activeBotId !== null),
     // `sessions.show` tells which chat was opened.
-    send: (targetHost, params) => hostAt(targetHost, 'bots.show', { ...params, opened: false }),
+    send: (targetHost, params) => {
+      const hostSessionIds =
+        params.botId !== null
+          ? sessionIds.filter((id) => resolveSessionHost(id) === targetHost)
+          : []
+      const hasUnprobedBare =
+        targetHost === null && sessionIds.some((id) => resolveSessionHost(id) === undefined)
+      const needFocusSync =
+        params.botId !== null &&
+        (targetHost === null
+          ? !sentSessions && !hasUnprobedBare
+          : hostSessionIds.length === 0 || !sentSessions)
+      const focusPromise = needFocusSync
+        ? hostAt(targetHost, 'sessions.show', {
+            sessionIds: hostSessionIds,
+            ...(hostSessionIds.length > 0 ? { reminders: true, opened: [] } : {}),
+            focused,
+          })
+        : null
+      const openSeq =
+        params.botId !== null && botOpen && pendingBotOpen?.botId === params.botId
+          ? ++botOpenSeq
+          : null
+      if (openSeq !== null && params.botId !== null) {
+        pendingBotOpen = { botId: params.botId, seq: openSeq, inFlight: true }
+      }
+      const botPromise = hostAt(
+        targetHost,
+        'bots.show',
+        params.botId !== null ? { ...params, opened: botOpen } : params,
+      )
+      const combined = focusPromise ? Promise.all([focusPromise, botPromise]) : botPromise
+      if (openSeq !== null) {
+        const settleGate = sentSessionsPromise
+          ? Promise.all([sentSessionsPromise, combined])
+          : combined
+        void settleGate.then(
+          () => {
+            if (pendingBotOpen?.seq === openSeq) pendingBotOpen = null
+          },
+          () => {
+            if (pendingBotOpen?.seq === openSeq) pendingBotOpen.inFlight = false
+          },
+        )
+      }
+      return combined
+    },
     onClearUnread: () => {
+      if (!mayClear()) return
       if (activeBotId !== null) {
         botsState.clearUnreadLocal(activeBotId)
       }

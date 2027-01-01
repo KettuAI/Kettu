@@ -31,7 +31,7 @@ export class FrontSessionsTracker {
       input.force === true ||
       hasUnread ||
       (input.openedSessionIds?.length ?? 0) > 0 ||
-      (input.key !== this.acknowledgedKey && input.key !== this.inFlightKey)
+      input.key !== (this.inFlightKey ?? this.acknowledgedKey)
     if (!shouldSend) return false
 
     if (hasUnread) {
@@ -49,9 +49,7 @@ export class FrontSessionsTracker {
       () => {
         if (seq !== this.seq) return
         this.inFlightKey = null
-        if (this.acknowledgedKey === input.key) {
-          this.acknowledgedKey = null
-        }
+        this.acknowledgedKey = null
       },
     )
     return true
@@ -153,7 +151,7 @@ export class FrontBotTracker {
       input.force === true ||
       hasUnread ||
       staleHosts.length > 0 ||
-      (key !== this.acknowledgedKey && key !== this.inFlightKey)
+      key !== (this.inFlightKey ?? this.acknowledgedKey)
     if (!shouldSend) return false
 
     if (input.botId !== null) {
@@ -199,11 +197,7 @@ export class FrontBotTracker {
       }
       if (seq !== this.seq) return
       this.inFlightKey = null
-      if (!anyRejected) {
-        this.acknowledgedKey = key
-      } else if (this.acknowledgedKey === key) {
-        this.acknowledgedKey = null
-      }
+      this.acknowledgedKey = anyRejected ? null : key
     })
     return true
   }

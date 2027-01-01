@@ -25,6 +25,14 @@ import type {
 import { qualifyFolderAnswer, qualifyFolderChange } from './host-folder-change'
 import { hostOfPath, hostPath, onHost } from './host-paths'
 import {
+  dispatchHostShow,
+  dispatchLocalSessionShow,
+  dispatchSessionShow,
+  downgradeBotShow,
+  forgetHostShowQueue,
+  isBlurShow,
+} from './host-show-queue'
+import {
   qualifyRemoteArchivedStats,
   qualifyRemoteArtifactsList,
   qualifyRemoteBotChats,
@@ -235,6 +243,7 @@ function learnDeviceHomeHost(deviceId: string, botId: string, requestId: unknown
 
 /** The other hosts that last heard which of their sessions the window shows. */
 const showing = new Set<string>()
+const botShowing = new Set<string>()
 
 /** Deeper than any request, result or event nests. */
 const MAX_DEPTH = 64
@@ -269,6 +278,8 @@ export function forgetHostSessions(hostId: string): void {
   for (const [id, on] of botRequestHosts) if (on === hostId) botRequestHosts.delete(id)
   for (const [id, on] of deviceHomeHosts) if (on === hostId) deviceHomeHosts.delete(id)
   showing.delete(hostId)
+  botShowing.delete(hostId)
+  forgetHostShowQueue(hostId)
 }
 
 /** The other host a terminal runs on, or null for this computer's and the unknown. */
@@ -566,6 +577,13 @@ export function hostAt<M extends HostMethod>(
   method: M,
   given: HostParams<M>,
 ): Promise<HostResult<M>> {
+  const isShow = method === 'sessions.show' || method === 'bots.show'
+  const blur = isShow && isBlurShow(method, given)
+  if (isShow && hostId !== null && knownRemoteHost(hostId)) {
+    const showParams = given as { botId?: string | null; focused?: boolean } | undefined
+    if (method === 'bots.show') botShowing[showParams?.botId ? 'add' : 'delete'](hostId)
+    if (blur) showing.add(hostId)
+  }
   const params = withArtifactTypes(method, given)
   const contextSessionId =
     typeof params === 'object' &&
@@ -575,21 +593,45 @@ export function hostAt<M extends HostMethod>(
       : undefined
   if (hostId === null) {
     const cause = requestCause()
-    const asked = cause
-      ? window.kettu.agents.request(method, params, cause)
-      : window.kettu.agents.request(method, params)
-    const request = asked.then((result) => {
+    const ask = (nextParams: HostParams<M>) =>
+      cause
+        ? window.kettu.agents.request(method, nextParams, cause)
+        : window.kettu.agents.request(method, nextParams)
+    const request = (
+      method === 'sessions.show'
+        ? dispatchSessionShow(null, params as HostParams<'sessions.show'>, (next) =>
+            ask(next as HostParams<M>),
+          )
+        : isShow
+          ? dispatchHostShow(null, blur, (isSuperseded) =>
+              ask(isSuperseded() ? downgradeBotShow(method, params) : params),
+            )
+          : ask(params)
+    ).then((result) => {
       fromLocalHost(method, result, contextSessionId)
       return result
     }, rethrowPortError)
     return noteHostRequest(method, given, request)
   }
-  const request = window.kettu.hosts
-    .request(hostId, method, toHost(method, params, 0))
-    .then(
-      (result) => fromHost(hostId, method, result, contextSessionId) as HostResult<M>,
-      rethrowPortError,
-    )
+  const wire = toHost(method, params, 0)
+  const request = (
+    method === 'sessions.show'
+      ? dispatchSessionShow(hostId, wire as HostParams<'sessions.show'>, (next) =>
+          window.kettu.hosts.request(hostId, method, next),
+        )
+      : isShow
+        ? dispatchHostShow(hostId, blur, (isSuperseded) =>
+            window.kettu.hosts.request(
+              hostId,
+              method,
+              isSuperseded() ? downgradeBotShow(method, wire as HostParams<M>) : wire,
+            ),
+          )
+        : window.kettu.hosts.request(hostId, method, wire)
+  ).then(
+    (result) => fromHost(hostId, method, result, contextSessionId) as HostResult<M>,
+    rethrowPortError,
+  )
   return noteHostRequest(method, given, request)
 }
 
@@ -599,19 +641,30 @@ async function showOnHosts(
   focused?: boolean,
   opened?: string[],
 ): Promise<void> {
-  const payload = (ids: string[]): HostParams<'sessions.show'> => ({
+  const payload = (ids: string[], customOpened = opened): HostParams<'sessions.show'> => ({
     sessionIds: ids,
     ...(ids.length > 0 ? { reminders: true } : {}),
-    ...(focused !== undefined && ids.length > 0 ? { focused } : {}),
-    ...(opened !== undefined && ids.length > 0
-      ? { opened: opened.filter((id) => ids.includes(id)) }
+    ...(focused !== undefined ? { focused } : {}),
+    ...(customOpened !== undefined && ids.length > 0
+      ? { opened: customOpened.filter((id) => ids.includes(id)) }
       : {}),
   })
+  for (const id of botShowing) if (knownRemoteHost(id)) showing.add(id)
   await dispatchShowOnHosts(sessionIds, showing, {
+    hostOf: (id) => resolveSessionHost(id) ?? null,
     sendLocal: (ids) =>
-      window.kettu.agents.request('sessions.show', payload(ids)).catch(rethrowPortError),
+      dispatchLocalSessionShow({
+        ids,
+        blur: focused === false,
+        opened,
+        isKnownLocal: (id) => resolveSessionHost(id) === null,
+        probeLocal: probeLocalSession,
+        send: (kept, nextOpened) =>
+          window.kettu.agents
+            .request('sessions.show', payload(kept, nextOpened))
+            .catch(rethrowPortError),
+      }),
     sendRemote: (hostId, ids) => hostAt(hostId, 'sessions.show', payload(ids)),
-    probeLocal: probeLocalSession,
   })
 }
 

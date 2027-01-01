@@ -930,6 +930,277 @@ describe("a device's notifications", () => {
     await expect.poll(latestViewers).toEqual([])
     expect(t.server.focusedSessions(t.phone.id)).toEqual([session.id])
   })
+
+  it('clears unread when a backgrounded web/remote device returns to foreground, but not on passive network resume (#14144)', async () => {
+    const t = await setup({ resumeMs: 5_000, backgroundResumeMs: 5_000, withAgent: true })
+    const localWindow = t.agent.connect()
+    const device = await t.connect(undefined, { protocol: { min: 1, max: PROTOCOL_VERSION } })
+    const hello = (await device.first) as { resume: string }
+
+    const session = await localWindow.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: t.agent.project,
+    })
+    await localWindow.open(session.id)
+    await device.port.open(session.id)
+    await localWindow.request('sessions.show', { sessionIds: [], focused: true, opened: [] })
+
+    // 1. Web/remote page hides before blur timer fires (only `pace: BACKGROUND_PACE_MS` reaches server).
+    await device.send({ type: 'pace', ms: BACKGROUND_PACE_MS })
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
+
+    // Local desktop starts and finishes a turn while neither local window nor backgrounded page shows it.
+    await localWindow.request('sessions.prompt', {
+      sessionId: session.id,
+      content: [{ type: 'text', text: 'Turn while web tab is hidden' }],
+    })
+    await expect.poll(() => localWindow.summary(session.id)?.attention).toBe('unread')
+
+    // Returning the web/remote device to foreground (`pace: 0`) clears unread even with `opened: []`.
+    await device.send({ type: 'pace', ms: 0 })
+    await expect.poll(() => localWindow.summary(session.id)?.attention).toBe('none')
+
+    // 2. Also clears unread when a late `focused: false` arrived while backgrounded and `focused: true` follows `pace: 0`.
+    await device.send({ type: 'pace', ms: BACKGROUND_PACE_MS })
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
+    await device.port.request('sessions.show', {
+      sessionIds: [session.id],
+      focused: false,
+      opened: [],
+    })
+    await localWindow.request('sessions.prompt', {
+      sessionId: session.id,
+      content: [{ type: 'text', text: 'Second turn while hidden' }],
+    })
+    await expect.poll(() => localWindow.summary(session.id)?.attention).toBe('unread')
+
+    await device.send({ type: 'pace', ms: 0 })
+    await device.port.request('sessions.show', {
+      sessionIds: [session.id],
+      focused: true,
+      opened: [],
+    })
+    await expect.poll(() => localWindow.summary(session.id)?.attention).toBe('none')
+
+    // 3. A transient network drop/resume while `paceMs === 0` (passive reconnect) does NOT clear unread.
+    const receivedBeforeDrop = device.received()
+    device.close()
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
+    await localWindow.request('sessions.prompt', {
+      sessionId: session.id,
+      content: [{ type: 'text', text: 'Turn during transient disconnect' }],
+    })
+    await expect.poll(() => localWindow.summary(session.id)?.attention).toBe('unread')
+
+    const resumed = await t.connect(undefined, {
+      protocol: { min: 1, max: PROTOCOL_VERSION },
+      resume: { token: hello.resume, received: receivedBeforeDrop },
+    })
+    const resumedWelcome = (await resumed.first) as { resume: string; resumed?: object }
+    expect(resumedWelcome.resumed).toBeDefined()
+    await expect.poll(() => t.server.showing(t.phone.id, session.id)).toBe(true)
+    expect(localWindow.summary(session.id)?.attention).toBe('unread')
+
+    // 4. Malformed non-array `sessionIds` sent while backgrounded is still rejected by `agent-host`
+    // without wiping `DeviceSession`'s saved `shown` set, and empty `sessionIds: []` with `focused: true`
+    // while backgrounded stays `focused: false` on `agent-host`.
+    await resumed.send({ type: 'pace', ms: BACKGROUND_PACE_MS })
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
+    await expect(
+      resumed.port.request('sessions.show', { sessionIds: 'invalid' as unknown as string[] }),
+    ).rejects.toThrow()
+    await expect(
+      resumed.port.request('sessions.show', { sessionIds: [123 as unknown as string] }),
+    ).rejects.toThrow()
+    await resumed.send({ type: 'pace', ms: 0 })
+    await expect.poll(() => t.server.showing(t.phone.id, session.id)).toBe(true)
+    await resumed.send({ type: 'pace', ms: BACKGROUND_PACE_MS })
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
+    await resumed.port.request('sessions.show', { sessionIds: [], focused: true })
+    await localWindow.request('sessions.prompt', {
+      sessionId: session.id,
+      content: [{ type: 'text', text: 'Turn while backgrounded on empty show' }],
+    })
+    await expect.poll(() => localWindow.summary(session.id)?.attention).toBe('unread')
+    await resumed.send({ type: 'pace', ms: 0 })
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(true)
+    // Refocusing on an empty page does not allow a later passive `opened: []` restore to clear unread;
+    // explicitly opening `session.id` (`opened: [session.id]`) clears it.
+    await resumed.port.request('sessions.show', {
+      sessionIds: [session.id],
+      focused: true,
+      opened: [],
+    })
+    expect(localWindow.summary(session.id)?.attention).toBe('unread')
+    await resumed.port.request('sessions.show', {
+      sessionIds: [session.id],
+      focused: true,
+      opened: [session.id],
+    })
+    await expect.poll(() => localWindow.summary(session.id)?.attention).toBe('none')
+
+    // Submitting a prompt from a focused device after a passive network resume promotes it back to active for its own turn.
+    const receivedBeforePromptDrop = receivedBeforeDrop + resumed.received()
+    resumed.close()
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
+    const resumedPrompt = await t.connect(undefined, {
+      protocol: { min: 1, max: PROTOCOL_VERSION },
+      resume: { token: resumedWelcome.resume, received: receivedBeforePromptDrop },
+    })
+    const resumedPromptWelcome = (await resumedPrompt.first) as { resume: string; resumed?: object }
+    expect(resumedPromptWelcome.resumed).toBeDefined()
+    await expect.poll(() => t.server.showing(t.phone.id, session.id)).toBe(true)
+    await resumedPrompt.port.request('sessions.prompt', {
+      sessionId: session.id,
+      content: [{ type: 'text', text: 'Remote turn after passive resume' }],
+    })
+    await expect.poll(() => localWindow.summary(session.id)?.status).toBe('ready')
+    expect(localWindow.summary(session.id)?.attention).toBe('none')
+
+    // 5. Chatless Bot (`shown.size === 0`, `hostShownBot === true`) clears `bot.unread` when returning from background pace,
+    // including when backgrounded with no previously selected Bot (`shownBot === null`),
+    // while preserving `bot.unread` on passive transient network resume (`paceMs === 0`).
+    const bot = await localWindow.request('bots.create', {
+      name: 'Remote Chatless Bot',
+      handle: 'remotechatless',
+      agentId: 'fake-agent',
+      grants: [{ kind: 'project', hostId: null, path: t.agent.project, level: 'commands' }],
+    })
+    const job0 = await localWindow.request('bots.dispatch', {
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: t.agent.project,
+      worktree: false,
+      title: 'Unread before first Bot open',
+      prompt: 'Run job before device selects Bot',
+    })
+    await expect.poll(() => localWindow.summary(job0.sessionId!)?.status).toBe('ready')
+    await expect
+      .poll(async () => (await localWindow.request('bots.get', { botId: bot.id })).unread)
+      .toBe(true)
+    await resumedPrompt.send({ type: 'pace', ms: BACKGROUND_PACE_MS })
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
+    // Older client sends `sessions.show({ sessionIds: [] })` while backgrounded with `shownBot === null`.
+    await resumedPrompt.port.request('sessions.show', { sessionIds: [] })
+    await resumedPrompt.send({ type: 'pace', ms: 0 })
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(true)
+    await resumedPrompt.port.request('bots.show', { botId: bot.id, opened: true })
+    await expect
+      .poll(async () => (await localWindow.request('bots.get', { botId: bot.id })).unread)
+      .toBe(false)
+    await resumedPrompt.send({ type: 'pace', ms: BACKGROUND_PACE_MS })
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
+    // Sending `sessions.show({ sessionIds: [], focused: true })` while backgrounded rewrites to `focused: false`,
+    // and returning to foreground (`pace: 0`) with `shown.size === 0` restores `focused: true` before replaying `bots.show`.
+    await resumedPrompt.port.request('sessions.show', { sessionIds: [], focused: true })
+    const job1 = await localWindow.request('bots.dispatch', {
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: t.agent.project,
+      worktree: false,
+      title: 'Backgrounded chatless job',
+      prompt: 'Run job while away',
+    })
+    await expect.poll(() => localWindow.summary(job1.sessionId!)?.status).toBe('ready')
+    await expect
+      .poll(async () => (await localWindow.request('bots.get', { botId: bot.id })).unread)
+      .toBe(true)
+    await resumedPrompt.send({ type: 'pace', ms: 0 })
+    await expect
+      .poll(async () => (await localWindow.request('bots.get', { botId: bot.id })).unread)
+      .toBe(false)
+
+    // If another device creates the Bot's first chat and marks it manually unread while this device is backgrounded,
+    // returning to foreground clears `bot.unread` without clearing `manualUnread`.
+    await resumedPrompt.send({ type: 'pace', ms: BACKGROUND_PACE_MS })
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
+    const { sessionId: botChatId } = await localWindow.request('bots.sendMain', {
+      botId: bot.id,
+      text: 'First chat while device away',
+    })
+    await expect.poll(() => localWindow.summary(botChatId)?.status).toBe('ready')
+    await localWindow.request('sessions.markUnread', { sessionId: botChatId, unread: true })
+    expect(localWindow.summary(botChatId)?.manualUnread).toBe(true)
+    await resumedPrompt.send({ type: 'pace', ms: 0 })
+    await expect
+      .poll(async () => (await localWindow.request('bots.get', { botId: bot.id })).unread)
+      .toBe(false)
+    expect(localWindow.summary(botChatId)?.manualUnread).toBe(true)
+    expect(localWindow.summary(botChatId)?.attention).toBe('unread')
+
+    // Transient network drop (`paceMs === 0`) on a chatless Bot preserves `bot.unread` upon passive resume.
+    const bot2 = await localWindow.request('bots.create', {
+      name: 'Remote Chatless Drop Bot',
+      handle: 'remotechatlessdrop',
+      agentId: 'fake-agent',
+      grants: [{ kind: 'project', hostId: null, path: t.agent.project, level: 'commands' }],
+    })
+    await resumedPrompt.port.request('bots.show', { botId: bot2.id, opened: true })
+    const receivedBeforeBotDrop = receivedBeforePromptDrop + resumedPrompt.received()
+    resumedPrompt.close()
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
+    const job2 = await localWindow.request('bots.dispatch', {
+      botId: bot2.id,
+      targetHostId: null,
+      projectPath: t.agent.project,
+      worktree: false,
+      title: 'Transient drop chatless job',
+      prompt: 'Run job during drop',
+    })
+    await expect.poll(() => localWindow.summary(job2.sessionId!)?.status).toBe('ready')
+    await expect
+      .poll(async () => (await localWindow.request('bots.get', { botId: bot2.id })).unread)
+      .toBe(true)
+    const resumed2 = await t.connect(undefined, {
+      protocol: { min: 1, max: PROTOCOL_VERSION },
+      resume: { token: resumedPromptWelcome.resume, received: receivedBeforeBotDrop },
+    })
+    const resumedWelcome2 = (await resumed2.first) as { resumed?: object }
+    expect(resumedWelcome2.resumed).toBeDefined()
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(true)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect((await localWindow.request('bots.get', { botId: bot2.id })).unread).toBe(true)
+
+    // 6. Legacy `0.2.1` client compatibility: a `0.2.1` client omits `focused`/`opened` on empty
+    // `sessions.show({ sessionIds: [] })` and always sends `bots.show({ ..., opened: false })`.
+    // After a background/foreground `pace` round-trip, opening two unread chatless Bots (`bot3`, `bot2`)
+    // with `opened: false` clears unread on both.
+    const bot3 = await localWindow.request('bots.create', {
+      name: 'Remote Legacy First Bot',
+      handle: 'remotelegacyfirst',
+      agentId: 'fake-agent',
+      grants: [{ kind: 'project', hostId: null, path: t.agent.project, level: 'commands' }],
+    })
+    const job3 = await localWindow.request('bots.dispatch', {
+      botId: bot3.id,
+      targetHostId: null,
+      projectPath: t.agent.project,
+      worktree: false,
+      title: 'Legacy first chatless job',
+      prompt: 'Run job for legacy first Bot',
+    })
+    await expect.poll(() => localWindow.summary(job3.sessionId!)?.status).toBe('ready')
+    await expect
+      .poll(async () => (await localWindow.request('bots.get', { botId: bot3.id })).unread)
+      .toBe(true)
+    resumed2.close()
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
+    const legacy = await t.connect(undefined, { protocol: { min: 1, max: PROTOCOL_VERSION } })
+    await legacy.first
+    await legacy.port.request('sessions.show', { sessionIds: [] })
+    await legacy.send({ type: 'pace', ms: BACKGROUND_PACE_MS })
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
+    await legacy.send({ type: 'pace', ms: 0 })
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(true)
+    await legacy.port.request('bots.show', { botId: bot3.id, opened: false })
+    await expect
+      .poll(async () => (await localWindow.request('bots.get', { botId: bot3.id })).unread)
+      .toBe(false)
+    await legacy.port.request('bots.show', { botId: bot2.id, opened: false })
+    await expect
+      .poll(async () => (await localWindow.request('bots.get', { botId: bot2.id })).unread)
+      .toBe(false)
+  })
 })
 
 describe('a device session after its connection drops', () => {

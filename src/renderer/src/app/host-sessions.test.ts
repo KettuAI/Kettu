@@ -1326,3 +1326,313 @@ describe("another host's model providers (#9267)", () => {
     expect(env.state()?.configs['claude-code']).toEqual(theirs['claude-code'])
   })
 })
+
+describe('web page-visibility focus guards and bootstrap Bot focus sync (#14144)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it('ignores programmatic focus/focusin while document.hidden is true and clears blur only when visible', async () => {
+    vi.resetModules()
+    const winListeners = new Map<string, Set<() => void>>()
+    const docListeners = new Map<string, Set<() => void>>()
+    const attrs = new Set<string>()
+    let hidden = false
+    let focused = true
+
+    vi.stubGlobal('window', {
+      addEventListener: (type: string, fn: () => void) => {
+        if (!winListeners.has(type)) winListeners.set(type, new Set())
+        winListeners.get(type)!.add(fn)
+      },
+      removeEventListener: (type: string, fn: () => void) => winListeners.get(type)?.delete(fn),
+    })
+    vi.stubGlobal('document', {
+      get hidden() {
+        return hidden
+      },
+      activeElement: { tagName: 'DIV' },
+      hasFocus: () => focused,
+      documentElement: {
+        dataset: {},
+        hasAttribute: (name: string) => attrs.has(name),
+        toggleAttribute: (name: string, force?: boolean) => {
+          const on = force ?? !attrs.has(name)
+          if (on) attrs.add(name)
+          else attrs.delete(name)
+          return on
+        },
+      },
+      addEventListener: (type: string, fn: () => void) => {
+        if (!docListeners.has(type)) docListeners.set(type, new Set())
+        docListeners.get(type)!.add(fn)
+      },
+      removeEventListener: (type: string, fn: () => void) => docListeners.get(type)?.delete(fn),
+    })
+
+    const pv = await import('@renderer/lib/page-visibility')
+    const stop = pv.followWindowFocus()
+    try {
+      expect(pv.isWindowUnfocused()).toBe(false)
+
+      // Tab hides while a blur timer is queued -> immediately reports unfocused and timer cannot clear it.
+      for (const fn of winListeners.get('blur') ?? []) fn()
+      hidden = true
+      for (const fn of docListeners.get('visibilitychange') ?? []) fn()
+      expect(pv.isWindowUnfocused()).toBe(true)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(pv.isWindowUnfocused()).toBe(true)
+
+      // Programmatic `.focus()` (`focusin` / `focus`) while `document.hidden === true` must NOT flip unfocused to false.
+      for (const fn of docListeners.get('focusin') ?? []) fn()
+      for (const fn of winListeners.get('focus') ?? []) fn()
+      expect(pv.isWindowUnfocused()).toBe(true)
+
+      // Becoming visible again with document focus clears unfocused state.
+      hidden = false
+      focused = true
+      for (const fn of docListeners.get('visibilitychange') ?? []) fn()
+      expect(pv.isWindowUnfocused()).toBe(false)
+    } finally {
+      stop()
+    }
+  })
+
+  it('replays an explicit chatless Bot opening on refocus when blur superseded its queued send, while keeping unfocused updates passive', async () => {
+    vi.resetModules()
+    const storage = createQuotaStorage()
+    vi.stubGlobal('localStorage', storage)
+    let stallFirstBotShow: Promise<void> | null = null
+    let releaseStall!: () => void
+    let failNextFocusShow = false
+    const localCalls: Array<{ method: string; params: unknown }> = []
+    vi.stubGlobal('window', {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      kettu: {
+        client: 'desktop',
+        agents: {
+          request: vi.fn(async (method: string, params?: unknown) => {
+            if (method === 'sessions.show' || method === 'bots.show') {
+              localCalls.push({ method, params })
+              if (
+                method === 'sessions.show' &&
+                failNextFocusShow &&
+                (params as { focused?: boolean })?.focused === true
+              ) {
+                failNextFocusShow = false
+                throw new Error('focus sync failed')
+              }
+              if (
+                method === 'bots.show' &&
+                (params as { botId?: string })?.botId === 'bot-x' &&
+                stallFirstBotShow
+              ) {
+                await stallFirstBotShow
+              }
+            }
+            return undefined
+          }),
+        },
+        hosts: {
+          request: vi.fn(async () => undefined),
+        },
+      },
+    })
+    vi.stubGlobal('document', {
+      hidden: false,
+      activeElement: null,
+      hasFocus: () => true,
+      documentElement: {
+        dataset: {},
+        hasAttribute: () => false,
+        toggleAttribute: () => false,
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })
+
+    const [{ showFront }, { setWindowBlurred }, { useBotsStore }, { useViewStore }] =
+      await Promise.all([
+        import('@renderer/app/bootstrap'),
+        import('@renderer/lib/page-visibility'),
+        import('@renderer/stores/bots'),
+        import('@renderer/stores/view'),
+      ])
+
+    useBotsStore.setState({
+      byId: {
+        'bot-x': { id: 'bot-x', name: 'Bot X', handle: 'bot-x', mainSessionId: null } as never,
+        'bot-a': { id: 'bot-a', name: 'Bot A', handle: 'bot-a', mainSessionId: null } as never,
+      },
+      homes: { 'bot-x': null, 'bot-a': null },
+      chatShown: {},
+    })
+
+    stallFirstBotShow = new Promise<void>((resolve) => {
+      releaseStall = resolve
+    })
+
+    // 1. Actively open chatless Bot X while stalling its `bots.show` request on the host queue.
+    useViewStore.setState({ main: { kind: 'bot', botId: 'bot-x' } as never })
+    showFront()
+    await vi.waitFor(() => {
+      expect(localCalls).toContainEqual({
+        method: 'bots.show',
+        params: { botId: 'bot-x', opened: true },
+      })
+    })
+
+    // 2. Select chatless Bot A while focused; its `bots.show(..., { opened: true })` queues behind Bot X.
+    useViewStore.setState({ main: { kind: 'bot', botId: 'bot-a' } as never })
+    showFront()
+
+    // 3. Blur before Bot A's queued request runs; unfocused updates remain passive and downgrade the queued send.
+    setWindowBlurred(true)
+    showFront()
+    showFront()
+
+    stallFirstBotShow = null
+    releaseStall()
+    await vi.waitFor(() => {
+      expect(localCalls).toContainEqual({
+        method: 'bots.show',
+        params: { botId: 'bot-a', opened: false },
+      })
+    })
+    expect(localCalls).not.toContainEqual({
+      method: 'bots.show',
+      params: { botId: 'bot-a', opened: true },
+    })
+
+    // 4. If `sessions.show(focused: true)` fails while `bots.show(bot-a, opened: true)` succeeds,
+    // `pendingBotOpen` is retained until focus sync AND `bots.show` both succeed together.
+    localCalls.length = 0
+    failNextFocusShow = true
+    setWindowBlurred(false)
+    showFront()
+    await vi.waitFor(() => {
+      expect(localCalls).toContainEqual({
+        method: 'bots.show',
+        params: { botId: 'bot-a', opened: true },
+      })
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    localCalls.length = 0
+    showFront()
+    await vi.waitFor(() => {
+      expect(localCalls).toContainEqual({
+        method: 'bots.show',
+        params: { botId: 'bot-a', opened: true },
+      })
+    })
+
+    localCalls.length = 0
+    showFront(true)
+    await vi.waitFor(() => {
+      expect(localCalls).toContainEqual({
+        method: 'bots.show',
+        params: { botId: 'bot-a', opened: false },
+      })
+    })
+  })
+
+  it('does not overwrite an unprobed local Bot chat with an empty sessions.show when paired remote hosts exist', async () => {
+    vi.resetModules()
+    const storage = createQuotaStorage()
+    vi.stubGlobal('localStorage', storage)
+    let releaseProbe!: (value: { summary: { id: string } }) => void
+    const probeGate = new Promise<{ summary: { id: string } }>((resolve) => {
+      releaseProbe = resolve
+    })
+    const localCalls: Array<{ method: string; params: unknown }> = []
+    vi.stubGlobal('window', {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      kettu: {
+        client: 'desktop',
+        agents: {
+          request: vi.fn(async (method: string, params?: unknown) => {
+            localCalls.push({ method, params })
+            if (method === 'sessions.summary') return probeGate
+            return undefined
+          }),
+        },
+        hosts: {
+          request: vi.fn(async () => undefined),
+        },
+      },
+    })
+    vi.stubGlobal('document', {
+      hidden: false,
+      activeElement: null,
+      hasFocus: () => true,
+      documentElement: {
+        dataset: {},
+        hasAttribute: () => false,
+        toggleAttribute: () => false,
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })
+
+    const [{ showFront }, { followPairedRemoteHosts }, { useBotsStore }, { useViewStore }] =
+      await Promise.all([
+        import('@renderer/app/bootstrap'),
+        import('@renderer/lib/host'),
+        import('@renderer/stores/bots'),
+        import('@renderer/stores/view'),
+      ])
+
+    followPairedRemoteHosts(() => true)
+    useBotsStore.setState({
+      byId: {
+        'bot-local': {
+          id: 'bot-local',
+          name: 'Local Bot',
+          handle: 'bot-local',
+          mainSessionId: 'unprobed-bot-chat',
+          unread: true,
+        } as never,
+      },
+      homes: { 'bot-local': null },
+      chatShown: {},
+    })
+    useViewStore.setState({ main: { kind: 'bot', botId: 'bot-local' } as never })
+
+    showFront()
+    await vi.waitFor(() => {
+      expect(localCalls).toContainEqual({
+        method: 'sessions.summary',
+        params: { sessionId: 'unprobed-bot-chat' },
+      })
+    })
+    // A second non-forced sync while the bare session probe is still in flight (`!sentSessions`)
+    // must not queue an empty/truncated `sessions.show([])` either.
+    useBotsStore.setState((s) => ({
+      byId: {
+        ...s.byId,
+        'bot-local': { ...s.byId['bot-local']!, unread: false } as never,
+      },
+    }))
+    showFront()
+
+    releaseProbe({ summary: { id: 'unprobed-bot-chat' } })
+    await vi.waitFor(() => {
+      expect(localCalls).toContainEqual({
+        method: 'sessions.show',
+        params: {
+          sessionIds: ['unprobed-bot-chat'],
+          reminders: true,
+          focused: true,
+          opened: ['unprobed-bot-chat'],
+        },
+      })
+    })
+    const showCalls = localCalls.filter((c) => c.method === 'sessions.show')
+    expect(showCalls).toHaveLength(1)
+    expect(showCalls[0]!.params).toMatchObject({ sessionIds: ['unprobed-bot-chat'] })
+  })
+})

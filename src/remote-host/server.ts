@@ -1655,6 +1655,8 @@ class DeviceSession {
   private shownReminders: boolean | undefined = undefined
   /** Whether a non-empty `sessions.show` list is currently active on the agent host port. */
   private hostShown = false
+  /** Whether a background blur `sessions.show` is currently active on the agent host port. */
+  private hostBlurred = false
   /** The Bot workbench view the device last reported in front. */
   private shownBot: { botId: string; chatSessionId?: string | null } | null = null
   /** Whether a non-null `bots.show` selection is currently active on the agent host port. */
@@ -2499,14 +2501,15 @@ class DeviceSession {
     this.devices?.setForeground(this.foreground)
     if (!this.port) return
     if (this.foreground) {
-      if (!this.hostShown && this.shown.size > 0) {
-        this.hostShown = true
+      if ((!this.hostShown && this.shown.size > 0) || this.hostBlurred) {
+        this.hostShown = this.shown.size > 0
+        this.hostBlurred = false
+        const keepOpened = this.shown.size > 0 || this.shownFocused !== undefined
         void this.ask('sessions.show', {
           sessionIds: [...this.shown],
           ...(this.shownFocused !== undefined ? { focused: this.shownFocused } : {}),
           ...(this.shownReminders !== undefined ? { reminders: this.shownReminders } : {}),
-          // Back in the foreground is no opening, but what it asked for while away is one.
-          opened: this.openedAway,
+          ...(keepOpened ? { opened: this.openedAway } : {}),
         }).catch(() => {})
         this.openedAway = []
       }
@@ -2517,9 +2520,13 @@ class DeviceSession {
       }
       return
     }
-    if (this.hostShown) {
+    const blur = this.paceMs >= BACKGROUND_PACE_MS
+    if (this.hostShown || (this.hostShownBot && blur)) {
       this.hostShown = false
-      void this.ask('sessions.show', { sessionIds: [] }).catch(() => {})
+      if (blur) this.hostBlurred = true
+      const focused = blur ? false : this.shownFocused
+      const p = focused !== undefined ? { focused } : {}
+      void this.ask('sessions.show', { sessionIds: [], ...p }).catch(() => {})
     }
     if (this.hostShownBot) {
       this.hostShownBot = false
@@ -2533,29 +2540,32 @@ class DeviceSession {
     let outgoing: object = request
     if (method === 'sessions.show') {
       const ids = (params as { sessionIds?: unknown } | null)?.sessionIds
-      const focused = (params as { focused?: unknown } | null)?.focused
-      const reminders = (params as { reminders?: unknown } | null)?.reminders
-      const list = Array.isArray(ids)
-        ? [...new Set(ids.filter((value): value is string => typeof value === 'string'))]
-        : []
-      const told = (params as { opened?: unknown } | null)?.opened
-      const opened = Array.isArray(told)
-        ? list.filter((id) => told.includes(id))
-        : list.filter((id) => !this.shown.has(id))
-      this.openedAway = this.foreground
-        ? []
-        : list.filter((id) => opened.includes(id) || this.openedAway.includes(id))
-      // The agent host refuses a list that is not one, and the device then shows nothing.
-      this.shown = new Set(list)
-      this.shownFocused = typeof focused === 'boolean' ? focused : undefined
-      this.shownReminders = typeof reminders === 'boolean' ? reminders : undefined
-      this.server.setFocusedSessions(this.device.id, list)
-      if (!this.foreground) {
-        this.hostShown = false
-        if (list.length > 0) outgoing = { ...request, params: { sessionIds: [] } }
+      if (Array.isArray(ids) && ids.every((value): value is string => typeof value === 'string')) {
+        const focused = (params as { focused?: unknown } | null)?.focused
+        const reminders = (params as { reminders?: unknown } | null)?.reminders
+        const list = [...new Set(ids)]
+        const told = (params as { opened?: unknown } | null)?.opened
+        const opened = Array.isArray(told)
+          ? list.filter((item) => told.includes(item))
+          : list.filter((item) => !this.shown.has(item))
+        this.openedAway = this.foreground
+          ? []
+          : list.filter((item) => opened.includes(item) || this.openedAway.includes(item))
+        this.shown = new Set(list)
+        this.shownFocused = typeof focused === 'boolean' ? focused : undefined
+        this.shownReminders = typeof reminders === 'boolean' ? reminders : undefined
+        this.server.setFocusedSessions(this.device.id, list)
+        if (!this.foreground) {
+          this.hostShown = false
+          this.hostBlurred = true
+          outgoing = { ...request, params: { sessionIds: [], focused: false } }
+          this.server.options.notifications?.()?.deviceChanged()
+        } else {
+          this.hostShown = list.length > 0
+          this.hostBlurred = false
+        }
+      } else if (!this.foreground) {
         this.server.options.notifications?.()?.deviceChanged()
-      } else {
-        this.hostShown = list.length > 0
       }
     } else if (method === 'bots.show') {
       const botParams = params as { botId?: unknown; chatSessionId?: unknown } | null

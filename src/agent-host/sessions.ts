@@ -519,14 +519,16 @@ import {
   userContentText,
 } from './sessions/step-user-text'
 import {
+  drainDeferredQueuedSteers,
   enqueueQueuedPrompt,
-  fallbackCancelForQueuedItem,
   isActiveStepStopPrompt,
   isPreemptedByStepStop,
   markStepStopTurn,
   sendQueuedItemNow,
+  steerQueuedOrInterrupt,
   type StepStopQueueHost,
 } from './sessions/step-stop-queue'
+import { createPortFocus, type PortFocus } from './sessions/port-focus'
 import {
   cameThroughChannel,
   holdsOutsideText,
@@ -1224,6 +1226,7 @@ export class SessionManager {
   private readonly subagentRecords: SubagentRecords
   /** Looks at the shown sessions for a program outside Kettu that holds or wrote to one. */
   private readonly unfocusedPorts = new Set<string>()
+  readonly portFocus: PortFocus
   private readonly outsideSyncing = new Map<string, Promise<Live | null>>()
   private readonly outsideTail = new OutsideTailTracker({
     outside: () => this.deps.outside,
@@ -1432,6 +1435,7 @@ export class SessionManager {
   private readonly swarmWorkers: SwarmWorkers
 
   constructor(private readonly deps: SessionManagerDeps) {
+    this.portFocus = createPortFocus(deps, this.shown)
     this.sessionIndexes = new SessionIndexes(deps.platform)
     this.folderQuestions = new FolderQuestions(
       { live: this.live, records: this.records, touch: (sessionId) => this.touch(sessionId) },
@@ -3265,7 +3269,8 @@ export class SessionManager {
         this.cancelPreparingSteer(live, itemId, includeSending),
       steerItemWithOutcome: (live, itemId, byUser, options) =>
         this.steerItemWithOutcome(live, itemId, byUser, options),
-      sendItemNow: (live, itemId) => this.sendItemNow(live, itemId),
+      sendItemNow: (live, itemId) =>
+        sendQueuedItemNow(this.stepStopQueueHost(), live, itemId, undefined, false),
       maybeResumeInterSessionDelivery: (live) =>
         this.interSession.maybeResumeInterSessionDelivery(live),
       canWakeInterruptible: (live) => this.canWakeInterruptible(live),
@@ -10777,8 +10782,10 @@ export class SessionManager {
    * sessions. A stale remote/mobile `shown` entry must not silently suppress desktop unread when
    * the local desktop window (or the sending device) is away.
    */
-  private inFrontForUnread(sessionId: string, sender?: TurnSender | null): boolean {
-    const ports = this.showing(sessionId)
+  inFrontForUnread(sessionId: string, sender = this.live.get(sessionId)?.sender): boolean {
+    const ports = this.showing(sessionId, true).filter((p) =>
+      this.portFocus.canReadSession(p, sessionId),
+    )
     if (ports.length === 0) return false
     const portDevice = this.deps.portDevice
     if (!portDevice) return true
@@ -10817,7 +10824,7 @@ export class SessionManager {
       }
     }
     const extra = this.deps.showingPorts?.(sessionId)
-    if (extra) for (const portId of extra) ports.add(portId)
+    for (const p of extra ?? []) if (!focusedOnly || !this.unfocusedPorts.has(p)) ports.add(p)
     return [...ports]
   }
 
@@ -10891,13 +10898,22 @@ export class SessionManager {
       if (this.records.has(id)) next.add(this.recordOf(id).id)
     }
     for (const id of opened ?? [...next].filter((shown) => !previous?.has(shown))) {
-      this.noteOpened(id)
+      if (focused !== false) this.noteOpened(id)
     }
-    const wasPortFocused = !this.unfocusedPorts.has(portId)
     const nextPortFocused = focused !== false
-    if (next.size > 0 && !nextPortFocused) this.unfocusedPorts.add(portId)
+    if (!nextPortFocused) this.unfocusedPorts.add(portId)
     else this.unfocusedPorts.delete(portId)
-    const refocused = !wasPortFocused && nextPortFocused && next.size > 0
+    const refocused = this.portFocus.syncSessions(portId, next, focused, opened)
+    const mayRead = (id: string, record?: SessionRecord): boolean => {
+      const direct = !opened || opened.includes(id) || refocused
+      if (
+        !this.portFocus.canReadSession(portId, id, { direct, entering: !record, markActive: true })
+      )
+        return false
+      if (!record || refocused || this.persistedUnread(record)) return true
+      const live = this.live.get(id)
+      return !!(live?.unread || (!live?.errorSeen && live?.thread.session.error))
+    }
 
     const sameShown =
       (previous === undefined && next.size === 0) ||
@@ -10907,7 +10923,7 @@ export class SessionManager {
     if (sameShown) {
       for (const id of next) {
         const record = this.recordOf(id)
-        if (this.persistedUnread(record) || this.live.get(id)?.unread) {
+        if (mayRead(id, record)) {
           this.syncShown(id, { markRead: true })
         }
       }
@@ -10923,12 +10939,12 @@ export class SessionManager {
     for (const id of changed) {
       if (previous?.has(id) && next.has(id)) {
         const record = this.recordOf(id)
-        if (this.persistedUnread(record) || this.live.get(id)?.unread) {
+        if (mayRead(id, record)) {
           this.syncShown(id, { markRead: true })
         }
         continue
       }
-      this.syncShown(id, { markRead: next.has(id) })
+      this.syncShown(id, { markRead: next.has(id) && mayRead(id) })
     }
     if (hadShown !== hasShown) {
       for (const live of this.live.values()) {
@@ -10945,7 +10961,7 @@ export class SessionManager {
     const record = this.recordOf(sessionId)
     this.tellViewers(sessionId)
     // Mark viewed only when a client enters/stays in front (never when a stale port leaves/closes).
-    const shouldMarkViewed = options?.markRead ?? this.inFront(sessionId)
+    const shouldMarkViewed = options?.markRead ?? this.inFrontForUnread(sessionId)
     if (shouldMarkViewed) {
       this.markViewed(sessionId, record)
     }
@@ -11125,6 +11141,7 @@ export class SessionManager {
     const hadShown = this.shown.size > 0
     this.shown.delete(portId)
     this.unfocusedPorts.delete(portId)
+    this.portFocus.delete(portId)
     const hasShown = this.shown.size > 0
     this.syncFollowTimer()
     for (const [sessionId, ports] of this.watchers) {
@@ -16643,6 +16660,8 @@ export class SessionManager {
   ): Promise<void> {
     this.refuseWhileHeld()
     this.atLimit.assertRegisteredOrPreSendRescuable(sessionId)
+    const entryPortEpoch =
+      portId !== undefined ? this.portFocus.captureEpoch(portId, sessionId) : undefined
     await this.swarmWorkers.assertSubagentCanPrompt(sessionId)
     this.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
     this.reportsSent.delete(sessionId)
@@ -16666,7 +16685,10 @@ export class SessionManager {
     try {
       this.refuseIfClosing(sessionId)
       if (this.restarts.restartHoldsTurns(revived)) {
-        await this.queue(sessionId, content, portId, device, undefined, { language })
+        await this.queue(sessionId, content, portId, device, undefined, {
+          language,
+          ...(entryPortEpoch !== undefined ? { portEpoch: entryPortEpoch } : {}),
+        })
         return
       }
       if (this.hasActiveTransition(revived)) {
@@ -16702,8 +16724,19 @@ export class SessionManager {
         heldLive = live
         heldLive.promptSubmitHolds += 1
       }
+      const targetEpoch =
+        entryPortEpoch === undefined
+          ? undefined
+          : live.id === sessionId
+            ? entryPortEpoch
+            : entryPortEpoch === 0
+              ? 0
+              : undefined
       if (this.restarts.restartHoldsTurns(live) || this.outsideTurns.waitsForHelpers(live, {})) {
-        await this.queue(sessionId, content, portId, device, undefined, { language })
+        await this.queue(sessionId, content, portId, device, undefined, {
+          language,
+          ...(targetEpoch !== undefined ? { portEpoch: targetEpoch } : {}),
+        })
         return
       }
       if (
@@ -16727,6 +16760,10 @@ export class SessionManager {
         undefined,
         undefined,
         language,
+        undefined,
+        undefined,
+        undefined,
+        targetEpoch ?? true,
       )
     } finally {
       releaseSubmitHold()
@@ -16915,6 +16952,7 @@ export class SessionManager {
     channel?: FromChannel,
     recoverGoneWorktree?: boolean,
     commentBatch?: CommentBatchMessage,
+    activatePort: boolean | number = true,
   ): void {
     // Preserve intentional handoff-owned sends (e.g. `switchAgent()`), while blocking all other
     // active history, branch, rewind, undo, or teardown transitions.
@@ -16960,7 +16998,17 @@ export class SessionManager {
       { deferTouch: true, commentBatch },
     )
     if (live.userTurn) this.decisions.settleWaitingDecisionsForPrompt(live, true, { notify: false })
-    this.startTurn(live, content, now, entryId, portId, interSession ?? false, recoverGoneWorktree)
+    this.startTurn(
+      live,
+      content,
+      now,
+      entryId,
+      portId,
+      interSession ?? false,
+      recoverGoneWorktree,
+      null,
+      activatePort,
+    )
     commentBatches.bindTurnCommentBatch(live, commentBatch, this.deps.commentBatches)
     // 用户在空闲态亲自发送文字消息回复时，同步结案此前遗留的非阻塞异步提问卡，避免持续阻塞工作流 report_step（#4270）。
     if (live.userTurn) this.skipQuestions(live, true)
@@ -16998,6 +17046,7 @@ export class SessionManager {
       channel,
       undefined,
       commentBatch,
+      false,
     )
     if (live.turn) live.turn.took = [item.id]
     markStepStopTurn(live, item.id)
@@ -18706,19 +18755,38 @@ export class SessionManager {
       channel?: FromChannel
       requestId?: string
       commentBatch?: CommentBatchMessage
+      portEpoch?: number
     },
   ): Promise<{ itemId: string | null }> {
     const isAutoReport = options?.kettu === true && options?.from?.ended !== undefined
     const settleOwed = isAutoReport ? this.workReports.oweReport(sessionId) : null
     try {
       this.atLimit.assertRegisteredOrPreSendRescuable(sessionId)
+      const entryPortEpoch =
+        options?.portEpoch ??
+        (isOwnPrompt(options) && portId !== undefined
+          ? this.portFocus.captureEpoch(portId, sessionId)
+          : undefined)
+      const forwardedOptions =
+        entryPortEpoch !== undefined && options?.portEpoch === undefined
+          ? { ...options, portEpoch: entryPortEpoch }
+          : options
       await this.swarmWorkers.assertSubagentCanPrompt(sessionId)
       const itemId = await this.sends.once(
         sessionId,
         options?.requestId,
         async () =>
-          (await this.queueOnce(sessionId, input, portId, device, comments, options, settleOwed))
-            .itemId,
+          (
+            await this.queueOnce(
+              sessionId,
+              input,
+              portId,
+              device,
+              comments,
+              forwardedOptions,
+              settleOwed,
+            )
+          ).itemId,
       )
       return { itemId }
     } finally {
@@ -18739,6 +18807,7 @@ export class SessionManager {
       channel?: FromChannel
       requestId?: string
       commentBatch?: CommentBatchMessage
+      portEpoch?: number
     },
     settleOwed?: (() => void) | null,
   ): Promise<{ itemId: string | null }> {
@@ -18749,7 +18818,11 @@ export class SessionManager {
     const from = options?.from && this.withOrigin(options.from)
     const language = options?.language
     const channel = options?.channel
+    let entryPortEpoch = options?.portEpoch
     if (isOwnPrompt(options)) {
+      if (portId !== undefined) {
+        entryPortEpoch = this.portFocus.activateSession(portId, sessionId, entryPortEpoch) ?? 0
+      }
       this.reportsSent.delete(sessionId)
       const active = this.live.get(sessionId)
       if (!active?.turn || active.turn.ended) {
@@ -18838,6 +18911,14 @@ export class SessionManager {
         heldLive.promptSubmitHolds += 1
       }
       const isAutoReport = kettu === true && from?.ended !== undefined
+      const sameSessionEpoch =
+        entryPortEpoch === undefined
+          ? undefined
+          : live.id === sessionId
+            ? entryPortEpoch
+            : entryPortEpoch === 0
+              ? 0
+              : undefined
       const { status, queue, queuePaused } = live.thread.session
       // A prompt queued in a session being archived, closed or deleted would be lost with it.
       this.refuseIfClosing(sessionId)
@@ -18869,6 +18950,7 @@ export class SessionManager {
           channel,
           undefined,
           options?.commentBatch,
+          sameSessionEpoch ?? true,
         )
         return { itemId: null }
       }
@@ -18910,12 +18992,13 @@ export class SessionManager {
       // While the agent is idle waiting on background work, steer the follow-up straight in instead
       // of flashing it in the queue bar or trapping it behind a prompt held open by background tasks.
       if (!stepStop && queue.length === 0 && !queuePaused && this.canAutoSteer(live)) {
-        return await this.tryAutoSteer(live, item, portId, language)
+        return await this.tryAutoSteer(live, item, portId, language, sameSessionEpoch)
       }
       return await enqueueQueuedPrompt(this.stepStopQueueHost(), live, item, {
         kettu,
         from,
         portId,
+        portEpoch: sameSessionEpoch,
         language,
         stepStop,
       })
@@ -18945,14 +19028,23 @@ export class SessionManager {
     item: QueuedPrompt,
     portId?: string,
     language?: string,
+    portEpoch?: number,
   ): Promise<{ itemId: string | null }> {
+    const isOwnUserItem = !item.approval && !item.kettu && !item.from
+    const resolvedEpoch =
+      portId !== undefined && isOwnUserItem
+        ? (portEpoch ?? this.portFocus.activateSession(portId, live.id) ?? 0)
+        : undefined
     const queueAtFront = (tryDrain = true): { itemId: string | null } => {
       // Archived or deleted while the message was being steered: it is refused, not lost.
       this.refuseIfClosing(live.id)
       if (!this.has(live.id) || this.isArchived(live.record)) {
         throw busyError(live.thread.session.status)
       }
-      if (portId !== undefined) live.queuedBy.set(item.id, portId)
+      if (portId !== undefined) {
+        live.queuedBy.set(item.id, portId)
+        if (isOwnUserItem) this.portFocus.activateSession(portId, live.id, resolvedEpoch)
+      }
       if (language !== undefined) live.queuedLanguages.set(item.id, language)
       this.update(live, { queue: [item, ...live.thread.session.queue] })
       this.persist(live)
@@ -19076,6 +19168,7 @@ export class SessionManager {
       live.channelTurn = item.channel !== undefined
       this.noteTurnOrigin(live, [{ ...item, own: live.userTurn }], { content: item.content })
       if (live.userTurn) {
+        this.portFocus.activateSession(portId, live.id, resolvedEpoch)
         if (live.record.origin === 'routine' && live.routineTurnEnded) {
           live.routineUserTakenOver = true
         }
@@ -19183,10 +19276,18 @@ export class SessionManager {
   }
 
   /** Steers a queued prompt; falls back to cancel+sendNext on promptRequired or defers pre-dispatch. */
-  async steer(sessionId: string, itemId: string, options?: { quickReply?: true }): Promise<void> {
+  async steer(
+    sessionId: string,
+    itemId: string,
+    options?: { quickReply?: true },
+    portId?: string,
+  ): Promise<void> {
     this.assertRegistered(sessionId)
+    const entryPort = portId ?? this.live.get(sessionId)?.queuedBy.get(itemId)
+    const portEpoch =
+      entryPort !== undefined ? this.portFocus.captureEpoch(entryPort, sessionId) : undefined
     const live = await this.revive(sessionId)
-    await this.steerOrInterrupt(live, itemId, options)
+    await steerQueuedOrInterrupt(this.stepStopQueueHost(), live, itemId, options, portId, portEpoch)
     this.checkpoints.flushPatches(live)
   }
 
@@ -19236,39 +19337,6 @@ export class SessionManager {
     this.persist(live)
   }
 
-  private async steerOrInterrupt(
-    live: Live,
-    itemId: string,
-    options?: { quickReply?: true },
-  ): Promise<void> {
-    const outcome = await this.steerItemWithOutcome(live, itemId, true, options)
-    if (outcome === 'promptRequired') {
-      await fallbackCancelForQueuedItem(this.stepStopQueueHost(), live, itemId)
-    } else if (outcome === 'deferred' && live.turn && !live.turn.ended) {
-      ;(live.turn.deferredSteers ??= new Map()).set(itemId, options ?? {})
-    }
-  }
-
-  private drainDeferredSteers(live: Live, turn: Turn): void {
-    const entries = [...(turn.deferredSteers?.entries() ?? [])]
-    turn.deferredSteers?.clear()
-    void (async () => {
-      for (const [itemId, options] of entries) {
-        if (live.turn !== turn || turn.ended) return
-        if (!live.thread.session.queue.some((item) => item.id === itemId)) continue
-        try {
-          await this.steerOrInterrupt(live, itemId, options.quickReply ? options : undefined)
-          this.checkpoints.flushPatches(live)
-        } catch (error) {
-          this.deps.diagnostics.log(
-            'warn',
-            `Deferred steer ${live.id}/${itemId}: ${logText(error)}`,
-          )
-        }
-      }
-    })()
-  }
-
   private prioritizeQueuedItem(live: Live, item: QueuedPrompt, itemId: string, drain = true): void {
     const { queue } = live.thread.session
     this.update(live, { queue: [item, ...queue.filter((i) => i.id !== itemId)] })
@@ -19289,10 +19357,24 @@ export class SessionManager {
     itemId: string,
     byUser = false,
     options?: { quickReply?: true },
+    portId?: string,
+    portEpoch?: number,
   ): Promise<SteerOutcome> {
     const attempts = this.steeringInFlightOf(live)
     const existing = attempts.get(itemId)
-    if (existing && !existing.cancelled) return existing.promise
+    if (existing && !existing.cancelled) {
+      if (byUser) {
+        existing.byUser = true
+        const actingPort = portId ?? existing.portId ?? live.queuedBy.get(itemId)
+        if (portId) existing.portId = portId
+        if (!existing.item.approval && !existing.item.kettu && !existing.item.from) {
+          existing.portEpoch = this.portFocus.activateSession(actingPort, live.id, portEpoch) ?? 0
+        }
+      } else if (portId) {
+        existing.portId ??= portId
+      }
+      return existing.promise
+    }
 
     const item = live.thread.session.queue.find((i) => i.id === itemId)
     if (!item) throw notQueued()
@@ -19308,6 +19390,11 @@ export class SessionManager {
       )
     }
     if (!live.turn || live.turn.ended) throw new HostError('busy', t('session.noTurn'))
+    let resolvedEpoch = portEpoch
+    if (byUser && !item.approval && !item.kettu && !item.from) {
+      resolvedEpoch =
+        this.portFocus.activateSession(portId ?? live.queuedBy.get(itemId), live.id, portEpoch) ?? 0
+    }
     const blockedBefore =
       live.turn.autoCompact !== undefined ||
       this.interSession.hasActiveCompaction(live) ||
@@ -19323,6 +19410,9 @@ export class SessionManager {
       item,
       phase: 'preparing',
       cancelled: false,
+      byUser,
+      ...(portId ? { portId } : {}),
+      ...(resolvedEpoch !== undefined ? { portEpoch: resolvedEpoch } : {}),
       promise: Promise.resolve('cancelled'),
     }
     attempts.set(itemId, attempt)
@@ -19483,6 +19573,12 @@ export class SessionManager {
         commentBatches.bindTurnCommentBatch(live, item.commentBatch, this.deps.commentBatches)
         this.commitAttachments(live, resolved)
         if (resolved.ids.length > 0) void this.deps.attachments?.release(resolved.ids)
+        if (isUserMessage && attempt.byUser)
+          this.portFocus.activateSession(
+            attempt.portId ?? live.queuedBy.get(itemId),
+            live.id,
+            attempt.portEpoch,
+          )
         live.queuedBy.delete(itemId)
         live.queuedLanguages.delete(itemId)
         const deliveredMeta = live.kettuQueued.get(itemId)
@@ -19607,10 +19703,13 @@ export class SessionManager {
    * Sends a queued prompt now: into the running turn where the agent steers; otherwise as the next
    * turn, by moving it to the front of the queue and stopping this one.
    */
-  async sendNow(sessionId: string, itemId: string): Promise<void> {
+  async sendNow(sessionId: string, itemId: string, portId?: string): Promise<void> {
     this.assertRegistered(sessionId)
+    const entryPort = portId ?? this.live.get(sessionId)?.queuedBy.get(itemId)
+    const portEpoch =
+      entryPort !== undefined ? this.portFocus.captureEpoch(entryPort, sessionId) : undefined
     const live = await this.revive(sessionId)
-    await this.sendItemNow(live, itemId)
+    await sendQueuedItemNow(this.stepStopQueueHost(), live, itemId, portId, true, portEpoch)
     this.checkpoints.flushPatches(live)
   }
 
@@ -19639,14 +19738,13 @@ export class SessionManager {
       drainNextAfterTurn: (target) => this.interSession.drainNextAfterTurn(target),
       supportsSteering: (target) =>
         this.deps.agents.status(target.record.agentId).capabilities.steering,
-      steerItemWithOutcome: (target, id, byUser) => this.steerItemWithOutcome(target, id, byUser),
+      activatePort: (port, id, epoch) => this.portFocus.activateSession(port, id, epoch),
+      logDeferredSteerWarn: (id, itemId, error) =>
+        this.deps.diagnostics.log('warn', `Deferred steer ${id}/${itemId}: ${logText(error)}`),
+      steerItemWithOutcome: (target, id, byUser, opts, port, epoch) =>
+        this.steerItemWithOutcome(target, id, byUser, opts, port, epoch),
       cancel: (id, opts) => this.cancel(id, opts),
     }
-  }
-
-  /** Send now on a live session; `queued` when the turn was ending and the prompt stays first. */
-  private sendItemNow(live: Live, itemId: string): Promise<'steered' | 'interrupted' | 'queued'> {
-    return sendQueuedItemNow(this.stepStopQueueHost(), live, itemId)
   }
 
   async resumeQueue(sessionId: string): Promise<void> {
@@ -19801,6 +19899,7 @@ export class SessionManager {
     interSession: false | InterSessionKind = false,
     recoverGoneWorktree?: boolean,
     retryNoticeId: string | null = null,
+    activatePort: boolean | number = true,
   ): void {
     this.outsideTail.cancelSettle(live.id)
     const turn = this.openTurn(
@@ -19813,6 +19912,7 @@ export class SessionManager {
       interSession,
       recoverGoneWorktree,
       retryNoticeId,
+      activatePort,
     )
     this.pluginRouting.turnStarted(live.id)
     this.noticeMcp(live, null)
@@ -19842,6 +19942,7 @@ export class SessionManager {
     interSession: false | InterSessionKind = false,
     recoverGoneWorktree?: boolean,
     retryNoticeId: string | null = null,
+    activatePort: boolean | number = true,
   ): Turn {
     const account = this.deps.agents.has(live.record.agentId)
       ? (this.deps.agents.status(live.record.agentId).account ?? null)
@@ -19923,6 +20024,13 @@ export class SessionManager {
     // A running turn has no ending, so a list never shows the last one's on it.
     delete live.record.lastTurn
     if (!byAgent && live.userTurn) {
+      if (activatePort !== false) {
+        this.portFocus.activateSession(
+          portId,
+          live.id,
+          typeof activatePort === 'number' ? activatePort : undefined,
+        )
+      }
       // 用户主动发起新一轮消息时清除此前取消自动继续的限额窗口签名。
       delete live.record.cancelledLimit
       delete live.record.manualContinue
@@ -20468,7 +20576,7 @@ export class SessionManager {
             if (live.unansweredCancel === turn) live.unansweredCancel = null
           })
         if (live.turn === turn && !turn.ended && turn.deferredSteers?.size) {
-          this.drainDeferredSteers(live, turn)
+          drainDeferredQueuedSteers(this.stepStopQueueHost(), live, turn)
         }
         if (
           live.turn === turn &&

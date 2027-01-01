@@ -206,6 +206,7 @@ function manager(
     folderDeclared?: SessionManagerDeps['folderDeclared']
     trustGeminiFolder?: SessionManagerDeps['trustGeminiFolder']
     onProjectConfigConsentsChanged?: SessionManagerDeps['onProjectConfigConsentsChanged']
+    showingPorts?: SessionManagerDeps['showingPorts']
     portDevice?: SessionManagerDeps['portDevice']
     hasLocalPort?: SessionManagerDeps['hasLocalPort']
     computerUseEnabled?: SessionManagerDeps['computerUseEnabled']
@@ -253,6 +254,7 @@ function manager(
     returned: returnedFile(rootDir, log),
     portOpen: () => false,
     ...(extra.userDataPath ? { userDataPath: extra.userDataPath } : {}),
+    ...(extra.showingPorts ? { showingPorts: extra.showingPorts } : {}),
     ...(extra.portDevice ? { portDevice: extra.portDevice } : {}),
     ...(extra.hasLocalPort ? { hasLocalPort: extra.hasLocalPort } : {}),
     ...(extra.computerUseEnabled ? { computerUseEnabled: extra.computerUseEnabled } : {}),
@@ -40287,6 +40289,10 @@ describe('multi-device inFront() unread protection (#5160)', () => {
     finishTurn.delete(localAcpId)
     await vi.waitFor(() => expect(sessions.summary(sLocal.id).status).toBe('ready'))
     expect(sessions.summary(sLocal.id).attention).toBe('unread')
+    sessions.show([sLocal.id], 'phone-port', true, [])
+    sessions.show([sLocal.id], 'local-win-1', false, [])
+    expect(sessions.summary(sLocal.id).attention).toBe('unread')
+    sessions.show([], 'local-win-1')
 
     // Stale mobile port clearing its shown or disconnecting must NOT wipe out desktop's unread.
     sessions.show([], 'phone-port')
@@ -40329,6 +40335,8 @@ describe('multi-device inFront() unread protection (#5160)', () => {
     finishTurn.delete(daemonAcpId)
     await vi.waitFor(() => expect(sessions.summary(sDaemon.id).status).toBe('ready'))
     expect(sessions.summary(sDaemon.id).attention).toBe('unread')
+    sessions.show([sDaemon.id], 'phone-port', true, [])
+    expect(sessions.summary(sDaemon.id).attention).toBe('unread')
 
     // Scenario C: Mobile itself sends a turn while actively showing it -> NOT falsely marked unread.
     sessions.show([sDaemon.id], 'phone-port')
@@ -40339,6 +40347,660 @@ describe('multi-device inFront() unread protection (#5160)', () => {
     finishTurn.delete(daemonAcpId)
     await vi.waitFor(() => expect(sessions.summary(sDaemon.id).status).toBe('ready'))
     expect(sessions.summary(sDaemon.id).attention).toBe('none')
+  })
+
+  it('guards unread, manualUnread, showingPorts, refocus, split-pane retention, syncShown, and remote reconnect (#14144)', async () => {
+    const repo = path.join(dir, 'repo-14144-passive-unread')
+    await mkdir(repo, { recursive: true })
+
+    let acpCounter = 0
+    let steerCalls = 0
+    let steeringSupported = true
+    let steerHook: ((acpSessionId: string) => Promise<'steered' | 'promptRequired'>) | null = null
+    let resumeHook: (() => Promise<void>) | null = null
+    const finishTurn = new Map<string, () => void>()
+    const targets = new Map<string, { apply(update: unknown): void }>()
+    const connection = {
+      isClosed: false,
+      register: (acpId: string, target: { apply(update: unknown): void }) => {
+        targets.set(acpId, target)
+      },
+      unregister: (acpId: string) => {
+        targets.delete(acpId)
+      },
+      reopen: () => {},
+      newSession: async () => ({ sessionId: `acp-14144-${++acpCounter}`, config: [] }),
+      resumeSession: async () => {
+        if (resumeHook) await resumeHook()
+        return { config: [] }
+      },
+      prompt: async (acpSessionId: string) =>
+        await new Promise<{ stopReason: StopReason; tokens: null }>((resolve) => {
+          finishTurn.set(acpSessionId, () => resolve({ stopReason: 'end_turn', tokens: null }))
+        }),
+      steer: async (acpSessionId: string) => {
+        steerCalls++
+        if (steerHook) return await steerHook(acpSessionId)
+        return 'steered' as const
+      },
+      cancel: async (acpSessionId: string) => {
+        finishTurn.get(acpSessionId)?.()
+        finishTurn.delete(acpSessionId)
+      },
+      close: () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          get steering() {
+            return steeringSupported
+          },
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const devices = new Map<string, { id: string; name: string }>([
+      ['phone-port', { id: 'phone-1', name: 'iPhone' }],
+      ['mac-remote-port', { id: 'mac-1', name: 'MacBook' }],
+    ])
+    const extraPorts = new Map<string, string[]>()
+    let localConnected = true
+
+    const { sessions } = manager(
+      {},
+      {
+        showingPorts: (sessionId) => extraPorts.get(sessionId) ?? [],
+        portDevice: (portId) => (devices.get(portId) as never) ?? null,
+        hasLocalPort: () => localConnected,
+        agents: {
+          name: () => 'Claude Code',
+          has: () => true,
+          isDisabled: () => false,
+          assertEnabled: () => {},
+          status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    const endActiveTurn = async (sessionId: string) => {
+      const acpId = sessions.summary(sessionId).acpSessionId!
+      await vi.waitFor(() => expect(finishTurn.has(acpId)).toBe(true))
+      finishTurn.get(acpId)?.()
+      finishTurn.delete(acpId)
+      await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'))
+    }
+
+    const s1 = await sessions.create(
+      { agentId: 'claude-code', projectPath: repo, prompt: [{ type: 'text', text: 'Turn 1' }] },
+      'local-win-1',
+    )
+    const s2 = await sessions.create(
+      { agentId: 'claude-code', projectPath: repo, prompt: [{ type: 'text', text: 'Turn 2' }] },
+      'local-win-1',
+    )
+    await endActiveTurn(s2.id)
+
+    // (a) showing(sessionId, true) filters deps.showingPorts against unfocusedPorts, including next.size === 0.
+    extraPorts.set(s1.id, ['local-win-1', 'phone-port'])
+    sessions.show([], 'local-win-1', false)
+    expect(sessions.showing(s1.id, false)).toEqual(['local-win-1', 'phone-port'])
+    expect(sessions.showing(s1.id, true)).toEqual(['phone-port'])
+    sessions.show([], 'local-win-1', true)
+    expect(sessions.showing(s1.id, true)).toEqual(['local-win-1', 'phone-port'])
+    extraPorts.delete(s1.id)
+
+    // (b) Local window blurred at turn end -> marked unread -> sameShown && refocused clears unread.
+    sessions.show([s1.id], 'local-win-1', false, [])
+    await endActiveTurn(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.show([s1.id], 'local-win-1', true, [])
+    expect(sessions.summary(s1.id).attention).toBe('none')
+
+    // (c) Retained session in changed branch (split-pane switch) respects mayRead on unfocused/passive ports.
+    sessions.show([s1.id], 'phone-port', true, [])
+    sessions.show([], 'local-win-1', true, [])
+    await sessions.prompt(s1.id, [{ type: 'text', text: 'Split-pane unread turn' }], 'local-win-1')
+    await endActiveTurn(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.show([s1.id, s2.id], 'phone-port', true, [s2.id])
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.show([s1.id, s2.id], 'local-win-1', false, [s2.id])
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.show([], 'local-win-1', true, [])
+
+    // (d) syncShown(sessionId) default markRead uses inFrontForUnread, not raw inFront.
+    sessions.syncShown(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+
+    // (f) Remote reconnect (portClosed -> show([id], port, true, [])) preserves unread.
+    sessions.portClosed('phone-port')
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+
+    // (e) Remote explicit opened: [id] and remote refocused both clear unread.
+    sessions.show([s1.id], 'phone-port', true, [s1.id])
+    expect(sessions.summary(s1.id).attention).toBe('none')
+
+    await sessions.prompt(s1.id, [{ type: 'text', text: 'Refocus unread turn' }], 'local-win-1')
+    await endActiveTurn(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.show([s1.id], 'phone-port', false, [])
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.summary(s1.id).attention).toBe('none')
+
+    // (g) Unfocused show preserves manualUnread (both omitting opened and passing opened: [id]).
+    sessions.markUnread(s1.id, true, true)
+    expect(sessions.summary(s1.id)).toMatchObject({ attention: 'unread', manualUnread: true })
+    sessions.show([s1.id], 'local-win-1', false)
+    expect(sessions.summary(s1.id)).toMatchObject({ attention: 'unread', manualUnread: true })
+    sessions.show([s1.id], 'local-win-1', false, [s1.id])
+    expect(sessions.summary(s1.id)).toMatchObject({ attention: 'unread', manualUnread: true })
+    sessions.show([s1.id], 'local-win-1', true, [s1.id])
+    expect(sessions.summary(s1.id).attention).toBe('none')
+    expect(sessions.summary(s1.id).manualUnread).toBeUndefined()
+
+    // Headless daemon cold/evicted session preserves persistedUnread against passive remote echo.
+    localConnected = false
+    sessions.show([], 'local-win-1', true, [])
+    sessions.show([], 'phone-port', true, [])
+    await sessions.prompt(
+      s1.id,
+      [{ type: 'text', text: 'Cold daemon unread turn' }],
+      'mac-remote-port',
+    )
+    await endActiveTurn(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    await sessions.close(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+
+    // (h) Headless daemon revived live session (`live.sender === null`) also preserves unread against passive `opened: []` and `syncShown`.
+    await sessions.open(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.syncShown(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.show([s1.id], 'phone-port', true, [s1.id])
+    expect(sessions.summary(s1.id).attention).toBe('none')
+
+    // (i) Remote-sender passive reconnect (`portClosed` -> `show([id], port, true, [])`) preserves unread despite matching `live.sender`,
+    // both when reconnecting BEFORE turn end (`inFrontForUnread` sender branch) and AFTER turn end (`show` / `syncShown`).
+    sessions.show([], 'phone-port', true, [])
+    await sessions.prompt(
+      s1.id,
+      [{ type: 'text', text: 'Remote sender unread turn' }],
+      'phone-port',
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    sessions.portClosed('phone-port')
+    sessions.show([s1.id], 'phone-port', true, [])
+    await endActiveTurn(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.show([s1.id], 'phone-port', true, [s1.id])
+    expect(sessions.summary(s1.id).attention).toBe('none')
+
+    // (j) `portFocus` respects unfocused ports, headless active Bot views, legacy `dev` clients, blank-Bot first chat, and non-Bot refocus.
+    localConnected = true
+    sessions.show([s1.id], 'local-win-1', false, [])
+    expect(sessions.portFocus.showBot('local-win-1', true, true, s1.id)).toBe(false)
+    sessions.show([], 'local-win-1', true, [])
+    expect(sessions.portFocus.isBotInFront('phone-port')).toBe(false)
+    localConnected = false
+    expect(sessions.portFocus.isBotInFront('phone-port')).toBe(false)
+    expect(sessions.portFocus.canReadSession('phone-port', s2.id)).toBe(false)
+    // Legacy `dev` client (`modern` unset or cleared by empty `sessions.show([])` without `focused`) opening a chatless Bot clears unread,
+    // and opening a Bot with an active chat `sessions.show([id], port, true, [id])` followed by `bots.show(..., opened: false)` stays active
+    // ONLY for that Bot's chat (never for an unrelated chat).
+    sessions.portClosed('phone-port')
+    expect(sessions.portFocus.showBot('phone-port', false, false)).toBe(true)
+    expect(sessions.portFocus.isBotInFront('phone-port')).toBe(true)
+    sessions.show([], 'phone-port')
+    expect(sessions.portFocus.showBot('phone-port', false, false)).toBe(true)
+    sessions.portClosed('phone-port')
+    sessions.show([s1.id], 'phone-port', true, [s1.id])
+    expect(sessions.portFocus.showBot('phone-port', false, false, s2.id)).toBe(false)
+    expect(sessions.portFocus.isBotInFront('phone-port')).toBe(false)
+    expect(sessions.portFocus.showBot('phone-port', false, false, s1.id)).toBe(true)
+    expect(sessions.portFocus.isBotInFront('phone-port')).toBe(true)
+    // Modern refocus on a non-Bot session must NOT leave any stale refocus token for a later passive chatless `bots.show`.
+    sessions.portFocus.clearBot('phone-port')
+    sessions.show([s1.id], 'phone-port', false, [])
+    sessions.show([s1.id], 'phone-port', true, [])
+    sessions.show([], 'phone-port', true)
+    expect(sessions.portFocus.showBot('phone-port', false, false)).toBe(false)
+    // Modern active blank Bot (`showBot(port, true, false)`) loading its first unread chat (`extraPorts`) with `opened: []` stays active and clears unread,
+    // whereas leaving that chatless Bot to regular sessions `[s1, s2]` (`s1` NOT in `extraPorts`) before `bots.show(null)` arrives does NOT clear `s1`.
+    await sessions.prompt(
+      s1.id,
+      [{ type: 'text', text: 'Blank bot first chat unread' }],
+      'mac-remote-port',
+    )
+    await endActiveTurn(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.portClosed('phone-port')
+    sessions.show([], 'phone-port', true)
+    expect(sessions.portFocus.showBot('phone-port', true, false)).toBe(true)
+    // Switching from active chatless Bot to regular sessions before `bots.show({ botId: null })` arrives keeps non-opened `s1` unread.
+    sessions.show([s1.id, s2.id], 'phone-port', true, [s2.id])
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.portClosed('phone-port')
+    sessions.show([], 'phone-port', true)
+    expect(sessions.portFocus.showBot('phone-port', true, false)).toBe(true)
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    // When `s1` actually belongs to the port's shown Bot (`extraPorts`), loading it with `opened: []` clears unread and activates `s1`.
+    sessions.portClosed('phone-port')
+    extraPorts.set(s1.id, ['phone-port'])
+    sessions.show([], 'phone-port', true)
+    expect(sessions.portFocus.showBot('phone-port', true, false)).toBe(true)
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.summary(s1.id).attention).toBe('none')
+    expect(sessions.portFocus.showBot('phone-port', false, true, s1.id)).toBe(true)
+    extraPorts.delete(s1.id)
+    // Brand-new split-pane `[s1, s2]` with `opened: [s2]` keeps `s1` unread AND does not mark passive `s1` active in `inFrontForUnread`.
+    sessions.portClosed('phone-port')
+    await sessions.prompt(
+      s1.id,
+      [{ type: 'text', text: 'Brand-new split pane passive s1' }],
+      'mac-remote-port',
+    )
+    await endActiveTurn(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.show([s1.id, s2.id], 'phone-port', true, [s2.id])
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    localConnected = false
+    expect(sessions.inFrontForUnread(s1.id, null)).toBe(false)
+    expect(sessions.inFrontForUnread(s2.id, null)).toBe(true)
+
+    // (k) Headless cold Bot chat session supplied via `showingPorts` (`showingPortsForMainSession`)
+    // excludes passive Bot ports from `inFrontForUnread`, while preserving eligible direct session views and `syncShown` on active headless ports.
+    await sessions.close(s2.id)
+    sessions.portClosed('phone-port')
+    sessions.portClosed('mac-remote-port')
+    extraPorts.set(s2.id, ['phone-port'])
+    sessions.show([], 'phone-port', true)
+    expect(sessions.portFocus.showBot('phone-port', false, false, s2.id)).toBe(false)
+    expect(sessions.inFrontForUnread(s2.id)).toBe(false)
+    // Empty `sessions.show([], port, true)` preserves passive Bot state, and preserves active state after explicit open.
+    sessions.show([], 'phone-port', true)
+    expect(sessions.portFocus.isBotInFront('phone-port')).toBe(false)
+    expect(sessions.inFrontForUnread(s2.id)).toBe(false)
+    expect(sessions.portFocus.showBot('phone-port', true, true, s2.id)).toBe(true)
+    sessions.show([], 'phone-port', true)
+    expect(sessions.portFocus.isBotInFront('phone-port')).toBe(true)
+    // Default `syncShown(id)` preserves `live.sender` (`mac-remote-port`) so another port leaving or disconnecting
+    // on a headless host never wipes `mac-remote-port`'s unread via `phone-port`; active entry `{ markRead: true }` clears it.
+    sessions.syncShown(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    extraPorts.set(s1.id, ['phone-port'])
+    sessions.syncShown(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.syncShown(s1.id, { markRead: false })
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.syncShown(s1.id, { markRead: true })
+    expect(sessions.summary(s1.id).attention).toBe('none')
+    extraPorts.delete(s1.id)
+    // Reset phone-port back to passive for direct-view checks below.
+    sessions.portClosed('phone-port')
+    sessions.show([], 'phone-port', true)
+    expect(sessions.portFocus.showBot('phone-port', false, false, s2.id)).toBe(false)
+    expect(sessions.inFrontForUnread(s2.id)).toBe(false)
+    // Direct active session view on another remote port (or explicit open on the same port) remains eligible.
+    sessions.show([s2.id], 'mac-remote-port', true, [s2.id])
+    expect(sessions.inFrontForUnread(s2.id)).toBe(true)
+    sessions.portClosed('mac-remote-port')
+    expect(sessions.inFrontForUnread(s2.id)).toBe(false)
+    sessions.show([s2.id], 'phone-port', true, [s2.id])
+    expect(sessions.inFrontForUnread(s2.id)).toBe(true)
+    extraPorts.delete(s2.id)
+
+    // (l) After passive restore/reconnect (`opened: []`), actively submitting a prompt or steering a running turn
+    // from that focused remote port promotes the shown session back to active so turn completion does not falsely mark it unread.
+    localConnected = true
+    sessions.show([], 'local-win-1', true, [])
+    sessions.portClosed('phone-port')
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(
+      sessions.inFrontForUnread(s1.id, {
+        portId: 'phone-port',
+        device: devices.get('phone-port') as never,
+      }),
+    ).toBe(false)
+    await sessions.prompt(
+      s1.id,
+      [{ type: 'text', text: 'Prompt after passive restore' }],
+      'phone-port',
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    expect(sessions.inFrontForUnread(s1.id)).toBe(true)
+    // Simulate passive reconnect mid-turn followed by an accepted user steer from the reconnected port.
+    sessions.portClosed('phone-port')
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.inFrontForUnread(s1.id)).toBe(false)
+    const steeredQueue = await sessions.queue(
+      s1.id,
+      [{ type: 'text', text: 'Steer after passive reconnect' }],
+      'phone-port',
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    expect(steeredQueue.itemId).not.toBeNull()
+    await sessions.steer(s1.id, steeredQueue.itemId!)
+    expect(sessions.inFrontForUnread(s1.id)).toBe(true)
+    await endActiveTurn(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('none')
+
+    // If `phone-port` queues a message, disconnects (`portClosed` clears `queuedBy`), and passively
+    // reconnects (`opened: []`), an explicit `sendNow` / `steer` passing `phone-port` still promotes it,
+    // whereas an automatic queue drain after disconnect does NOT promote the passive port.
+    await sessions.prompt(
+      s1.id,
+      [{ type: 'text', text: 'Phone turn before phone queues and drops' }],
+      'phone-port',
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    sessions.show([s1.id], 'phone-port', true, [s1.id])
+    const queuedBeforeDrop = await sessions.queue(
+      s1.id,
+      [{ type: 'text', text: 'Queued before disconnect, sent now after reconnect' }],
+      'phone-port',
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    expect(queuedBeforeDrop.itemId).not.toBeNull()
+    sessions.portClosed('phone-port')
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.inFrontForUnread(s1.id)).toBe(false)
+    await sessions.sendNow(s1.id, queuedBeforeDrop.itemId!, 'phone-port')
+    expect(sessions.inFrontForUnread(s1.id)).toBe(true)
+
+    // Automatic queue drain after disconnect + passive reconnect keeps `phone-port` passive.
+    const autoDrainQueue = await sessions.queue(
+      s1.id,
+      [{ type: 'text', text: 'Queued before disconnect, auto-drained after passive reconnect' }],
+      'phone-port',
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    expect(autoDrainQueue.itemId).not.toBeNull()
+    sessions.portClosed('phone-port')
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.inFrontForUnread(s1.id)).toBe(false)
+    // Disconnect local window so `phone-port` is the sole viewer when the current and auto-drained turns end.
+    localConnected = false
+    const acpId = sessions.summary(s1.id).acpSessionId!
+    await vi.waitFor(() => expect(finishTurn.has(acpId)).toBe(true))
+    const finishFirst = finishTurn.get(acpId)!
+    finishTurn.delete(acpId)
+    finishFirst()
+    // Auto-drained follow-up turn is now running; `phone-port` must still be passive.
+    await vi.waitFor(() => expect(finishTurn.has(acpId)).toBe(true))
+    expect(sessions.inFrontForUnread(s1.id)).toBe(false)
+    await endActiveTurn(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+
+    // Even when the agent-host port survives a transient hide/restore WITHOUT calling `portClosed`
+    // (`queuedBy` still holds `'phone-port'`), automatic queue drain and automatic background-wait
+    // steering keep `'phone-port'` passive instead of promoting it via `queuedBy`.
+    sessions.show([s1.id], 'phone-port', true, [s1.id])
+    expect(sessions.summary(s1.id).attention).toBe('none')
+    await sessions.prompt(
+      s1.id,
+      [{ type: 'text', text: 'Phone turn before transient hide without portClosed' }],
+      'phone-port',
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    const intactDrainQueued = await sessions.queue(
+      s1.id,
+      [{ type: 'text', text: 'Queued before hide, auto-drained with queuedBy intact' }],
+      'phone-port',
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    expect(intactDrainQueued.itemId).not.toBeNull()
+    // Simulate `remote-host` hiding and passively restoring without calling `portClosed`.
+    sessions.show([], 'phone-port', true)
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.inFrontForUnread(s1.id)).toBe(false)
+    await vi.waitFor(() => expect(finishTurn.has(acpId)).toBe(true))
+    const finishPreDrain = finishTurn.get(acpId)!
+    finishTurn.delete(acpId)
+    finishPreDrain()
+    await vi.waitFor(() => expect(finishTurn.has(acpId)).toBe(true))
+    expect(sessions.inFrontForUnread(s1.id)).toBe(false)
+
+    // Queue another item while running, hide and passively restore without `portClosed`,
+    // then transition to `waitingBackground` so `drainWaitingQueue` auto-steers with `queuedBy` intact.
+    sessions.show([s1.id], 'phone-port', true, [s1.id])
+    const intactWaitQueued = await sessions.queue(
+      s1.id,
+      [{ type: 'text', text: 'Queued before hide, auto-steered on waitingBackground' }],
+      'phone-port',
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    expect(intactWaitQueued.itemId).not.toBeNull()
+    sessions.show([], 'phone-port', true)
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.inFrontForUnread(s1.id)).toBe(false)
+    const steersBefore = steerCalls
+    targets.get(acpId)?.apply({
+      patches: [],
+      effects: [{ kind: 'waitingBackground', waiting: true }],
+    })
+    await vi.waitFor(() => expect(steerCalls).toBe(steersBefore + 1))
+    expect(sessions.inFrontForUnread(s1.id)).toBe(false)
+    await endActiveTurn(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+
+    // Explicit `sendNow` / `steer` activates the viewing port even when the running turn ends while
+    // `connection.steer` is in flight and returns `'promptRequired'` (draining into a new turn).
+    sessions.show([s1.id], 'phone-port', true, [s1.id])
+    await sessions.prompt(
+      s1.id,
+      [{ type: 'text', text: 'Phone turn ending mid-steer' }],
+      'phone-port',
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    const promptReqQueued = await sessions.queue(
+      s1.id,
+      [{ type: 'text', text: 'Explicit Send now falling back via promptRequired' }],
+      'phone-port',
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    expect(promptReqQueued.itemId).not.toBeNull()
+    sessions.show([], 'phone-port', true)
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.inFrontForUnread(s1.id)).toBe(false)
+    await vi.waitFor(() => expect(finishTurn.has(acpId)).toBe(true))
+    steerHook = async (targetAcpId) => {
+      steerHook = null
+      const finishRunning = finishTurn.get(targetAcpId)
+      finishTurn.delete(targetAcpId)
+      finishRunning?.()
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      return 'promptRequired'
+    }
+    await sessions.sendNow(s1.id, promptReqQueued.itemId!, 'phone-port')
+    await vi.waitFor(() => expect(finishTurn.has(acpId)).toBe(true))
+    expect(sessions.inFrontForUnread(s1.id)).toBe(true)
+    await endActiveTurn(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('none')
+
+    // Non-steering `sendNow` (`capabilities.steering = false`, `cancelToSendNext`) also activates
+    // the acting port even when `cancel` immediately drains the queue and deletes `queuedBy`.
+    steeringSupported = false
+    sessions.show([s1.id], 'phone-port', true, [s1.id])
+    await sessions.prompt(
+      s1.id,
+      [{ type: 'text', text: 'Non-steering turn before Send now' }],
+      'phone-port',
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    const nonSteerQueued = await sessions.queue(
+      s1.id,
+      [{ type: 'text', text: 'Non-steering Send now after passive restore' }],
+      'phone-port',
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    expect(nonSteerQueued.itemId).not.toBeNull()
+    sessions.show([], 'phone-port', true)
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.inFrontForUnread(s1.id)).toBe(false)
+    await vi.waitFor(() => expect(finishTurn.has(acpId)).toBe(true))
+    await sessions.sendNow(s1.id, nonSteerQueued.itemId!)
+    await vi.waitFor(() => expect(finishTurn.has(acpId)).toBe(true))
+    expect(sessions.inFrontForUnread(s1.id)).toBe(true)
+    await endActiveTurn(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('none')
+
+    // (m) Delayed activation after `connection.steer` settles does NOT reactivate a port that hid and
+    // passively restored (`opened: []`) while steering was pending, whereas a fresh user request
+    // joining an in-flight automatic steer activates immediately.
+    steeringSupported = true
+    localConnected = false
+    sessions.show([s1.id], 'phone-port', true, [s1.id])
+    await sessions.prompt(
+      s1.id,
+      [{ type: 'text', text: 'Turn before mid-steer passive restore' }],
+      'phone-port',
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    await vi.waitFor(() => expect(finishTurn.has(acpId)).toBe(true))
+    const midSteerQueued = await sessions.queue(
+      s1.id,
+      [{ type: 'text', text: 'Steered before transient drop' }],
+      'phone-port',
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    let releaseMidSteer!: (outcome: 'steered') => void
+    const midSteerGate = new Promise<'steered'>((resolve) => {
+      releaseMidSteer = resolve
+    })
+    steerHook = async () => midSteerGate
+    const pendingUserSteer = sessions.steer(s1.id, midSteerQueued.itemId!, undefined, 'phone-port')
+    await vi.waitFor(() => expect(sessions.inFrontForUnread(s1.id)).toBe(true))
+    // Transient hide + passive restore while `connection.steer` is waiting.
+    sessions.show([], 'phone-port', true)
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.inFrontForUnread(s1.id)).toBe(false)
+    releaseMidSteer('steered')
+    await pendingUserSteer
+    steerHook = null
+    expect(sessions.inFrontForUnread(s1.id)).toBe(false)
+    await endActiveTurn(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+
+    // Now test a fresh user `steer` joining an in-flight automatic background-wait steer: immediate activation holds.
+    sessions.show([s1.id], 'phone-port', true, [s1.id])
+    expect(sessions.summary(s1.id).attention).toBe('none')
+    await sessions.prompt(
+      s1.id,
+      [{ type: 'text', text: 'Turn before joining automatic steer' }],
+      'phone-port',
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    await vi.waitFor(() => expect(finishTurn.has(acpId)).toBe(true))
+    const joinAutoQueued = await sessions.queue(
+      s1.id,
+      [{ type: 'text', text: 'Auto-steered then joined by user' }],
+      'phone-port',
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    sessions.show([], 'phone-port', true)
+    sessions.show([s1.id], 'phone-port', true, [])
+    expect(sessions.inFrontForUnread(s1.id)).toBe(false)
+    let releaseAutoSteer!: (outcome: 'steered') => void
+    const autoSteerGate = new Promise<'steered'>((resolve) => {
+      releaseAutoSteer = resolve
+    })
+    let autoSteerEntered = false
+    steerHook = async () => {
+      autoSteerEntered = true
+      return autoSteerGate
+    }
+    targets.get(acpId)?.apply({
+      patches: [],
+      effects: [{ kind: 'waitingBackground', waiting: true }],
+    })
+    await vi.waitFor(() => expect(autoSteerEntered).toBe(true))
+    expect(sessions.inFrontForUnread(s1.id)).toBe(false)
+    const joinedSteer = sessions.steer(s1.id, joinAutoQueued.itemId!, undefined, 'phone-port')
+    await vi.waitFor(() => expect(sessions.inFrontForUnread(s1.id)).toBe(true))
+    releaseAutoSteer('steered')
+    await joinedSteer
+    steerHook = null
+    expect(sessions.inFrontForUnread(s1.id)).toBe(true)
+    await endActiveTurn(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('none')
+
+    // (n) Direct `sessions.prompt` captures the port epoch before async revival/preparation so hiding
+    // and passively restoring during revival (or starting unshown with sentinel `0` and passively
+    // restoring during revival) never activates the passively restored port.
+    await sessions.close(s1.id)
+    sessions.show([], 'phone-port', true)
+    sessions.show([s1.id], 'phone-port', true, [])
+    let releaseResume1!: () => void
+    const resumeGate1 = new Promise<void>((resolve) => {
+      releaseResume1 = resolve
+    })
+    let resumeEntered1 = false
+    resumeHook = async () => {
+      resumeEntered1 = true
+      await resumeGate1
+    }
+    const pendingDirectPrompt1 = sessions.prompt(
+      s1.id,
+      [{ type: 'text', text: 'Direct prompt across passive restore during revival' }],
+      'phone-port',
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    await vi.waitFor(() => expect(resumeEntered1).toBe(true))
+    sessions.show([], 'phone-port', true)
+    sessions.show([s1.id], 'phone-port', true, [])
+    releaseResume1()
+    resumeHook = null
+    await pendingDirectPrompt1
+    expect(sessions.inFrontForUnread(s1.id)).toBe(false)
+    await endActiveTurn(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+
+    await sessions.close(s1.id)
+    sessions.show([], 'phone-port', true)
+    let releaseResume2!: () => void
+    const resumeGate2 = new Promise<void>((resolve) => {
+      releaseResume2 = resolve
+    })
+    let resumeEntered2 = false
+    resumeHook = async () => {
+      resumeEntered2 = true
+      await resumeGate2
+    }
+    const pendingDirectPrompt2 = sessions.prompt(
+      s1.id,
+      [{ type: 'text', text: 'Direct prompt sent while unshown then passively restored' }],
+      'phone-port',
+      { id: 'phone-1', name: 'iPhone' } as never,
+    )
+    await vi.waitFor(() => expect(resumeEntered2).toBe(true))
+    sessions.show([s1.id], 'phone-port', true, [])
+    releaseResume2()
+    resumeHook = null
+    await pendingDirectPrompt2
+    expect(sessions.inFrontForUnread(s1.id)).toBe(false)
+    await endActiveTurn(s1.id)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
   })
 })
 

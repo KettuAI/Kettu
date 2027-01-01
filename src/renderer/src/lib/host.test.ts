@@ -35,6 +35,7 @@ import {
   hasBotOnHost,
   hintArtifactHost,
   host,
+  hostAt,
   hostOfBotKey,
   isWindowRevokedError,
   learnArtifactHost,
@@ -4367,7 +4368,9 @@ describe('strict session host resolution and no silent local fallback (#11158)',
       if (method === 'sessions.summary') return { summary: null }
       return { ok: true }
     })
-    const remoteReq = vi.fn(async () => ({ ok: true }))
+    const remoteReq = vi.fn(async (_hostId: string, method: string) =>
+      method === 'projects.list' || method === 'agents.list' ? [] : { ok: true },
+    )
     const prevWindow = (globalThis as { window?: unknown }).window
     ;(globalThis as { window?: unknown }).window = {
       kettu: {
@@ -4432,7 +4435,553 @@ describe('strict session host resolution and no silent local fallback (#11158)',
       expect(probed).toEqual(['mystery-bare-session', 'local-step-show'])
       expect(shownLocal).toEqual([['known-local-1', 'local-step-show']])
       expect(shownRemote).toEqual([[HOST_A, [scopedA]]])
+
+      // Parameterless remote RPCs (`given === undefined`) proceed without throwing.
+      await expect(hostAt(HOST_A, 'projects.list', undefined)).resolves.toEqual([])
+      await expect(hostAt(HOST_A, 'agents.list', undefined)).resolves.toEqual([])
+
+      // Remote hosts sent `focused: false` stay tracked across empty `sessionIds` until refocus or `forgetHostSessions`.
+      remoteReq.mockClear()
+      followRemoteHosts((id) => id === HOST_A || id === HOST_B)
+      await host('sessions.show', { sessionIds: [scopedA, scopedB], focused: false, opened: [] })
+      await host('sessions.show', { sessionIds: [], focused: false, opened: [] })
+      forgetHostSessions(HOST_B)
+      remoteReq.mockClear()
+      await host('sessions.show', { sessionIds: [], focused: true, opened: [] })
+      expect(remoteReq).toHaveBeenCalledTimes(1)
+      expect(remoteReq).toHaveBeenCalledWith(HOST_A, 'sessions.show', {
+        sessionIds: [],
+        focused: true,
+      })
+      remoteReq.mockClear()
+      await host('sessions.show', { sessionIds: [], focused: true, opened: [] })
+      expect(remoteReq).not.toHaveBeenCalled()
+
+      // Non-`sessions.show` remote RPCs carrying `focused: false` do not add the host to `showing`.
+      await hostAt(HOST_A, 'bots.show', { botId: null, focused: false } as never)
+      remoteReq.mockClear()
+      await host('sessions.show', { sessionIds: [], focused: true, opened: [] })
+      expect(remoteReq).not.toHaveBeenCalled()
+
+      // Remote Bot workbench with no chat session (`bots.show`) stays tracked in `botShowing` across focused local `sessions.show`
+      // updates until `bots.show({ botId: null })` or `forgetHostSessions`.
+      await hostAt(HOST_A, 'bots.show', { botId: 'bot-blank-chat', opened: true })
+      remoteReq.mockClear()
+      await host('sessions.show', {
+        sessionIds: ['known-local-1'],
+        focused: true,
+        opened: ['known-local-1'],
+      })
+      expect(remoteReq).toHaveBeenCalledWith(HOST_A, 'sessions.show', {
+        sessionIds: [],
+        focused: true,
+      })
+      remoteReq.mockClear()
+      await host('sessions.show', { sessionIds: ['known-local-1'], focused: false, opened: [] })
+      expect(remoteReq).toHaveBeenCalledWith(HOST_A, 'sessions.show', {
+        sessionIds: [],
+        focused: false,
+      })
+      await hostAt(HOST_A, 'bots.show', { botId: null })
+      remoteReq.mockClear()
+      await host('sessions.show', { sessionIds: [], focused: true, opened: [] })
+      expect(remoteReq).toHaveBeenCalledWith(HOST_A, 'sessions.show', {
+        sessionIds: [],
+        focused: true,
+      })
+      remoteReq.mockClear()
+      await host('sessions.show', { sessionIds: [], focused: false, opened: [] })
+      expect(remoteReq).not.toHaveBeenCalled()
+
+      // Per-host `dispatchHostShow` serializes `host('sessions.show')` and `hostAt(..., 'bots.show' / 'sessions.show')`
+      // on the same host without blocking local or other remote hosts.
+      const orderA: string[] = []
+      const orderOther: string[] = []
+      let releaseFirstA!: () => void
+      const firstAGate = new Promise<void>((resolve) => {
+        releaseFirstA = resolve
+      })
+      remoteReq.mockImplementation(async (targetHost: string, method: string, params?: unknown) => {
+        if (targetHost === HOST_A) {
+          const p = params as { botId?: string | null; sessionIds?: string[] } | undefined
+          const tag =
+            method === 'bots.show'
+              ? `bots.show:${String(p?.botId)}`
+              : `sessions.show:${(p?.sessionIds ?? []).join(',')}`
+          orderA.push(tag)
+          if (tag === 'bots.show:bot-a') await firstAGate
+        } else {
+          orderOther.push(`${targetHost}:${method}`)
+        }
+        return { ok: true }
+      })
+      localReq.mockImplementation(async (method: string) => {
+        if (method === 'sessions.show' || method === 'bots.show') orderOther.push(`local:${method}`)
+        return { ok: true }
+      })
+
+      const p1 = hostAt(HOST_A, 'bots.show', { botId: 'bot-a', opened: true })
+      const p2 = hostAt(HOST_A, 'sessions.show', { sessionIds: [], focused: true })
+      const p3 = hostAt(HOST_A, 'bots.show', { botId: 'bot-b', opened: true })
+      const p4 = host('sessions.show', {
+        sessionIds: ['known-local-1', scopedA, scopedB],
+        focused: true,
+        opened: [scopedA],
+      })
+      const p5 = hostAt(HOST_A, 'bots.show', { botId: null })
+
+      // While `HOST_A` is stalled on `bots.show:bot-a`, `local` and `HOST_B` complete without head-of-line blocking.
+      await vi.waitFor(() =>
+        expect([...orderOther].sort()).toEqual(
+          ['local:sessions.show', `${HOST_B}:sessions.show`].sort(),
+        ),
+      )
+      expect(orderA).toEqual(['bots.show:bot-a'])
+
+      releaseFirstA()
+      await Promise.all([p1, p2, p3, p4, p5])
+      expect(orderA).toEqual([
+        'bots.show:bot-a',
+        'sessions.show:',
+        'bots.show:bot-b',
+        'sessions.show:shared-id',
+        'bots.show:null',
+      ])
+
+      // A rejected show request cleans up `showQueues` without producing an unhandled rejection
+      // on the queue's internal tracking promise, and later blur (`focused: false`) downgrades
+      // queued foreground `sessions.show` / `bots.show` reports before they run.
+      const unhandled: unknown[] = []
+      const onUnhandled = (reason: unknown) => unhandled.push(reason)
+      process.on('unhandledRejection', onUnhandled)
+      try {
+        remoteReq.mockRejectedValueOnce(new Error('offline show failure'))
+        await expect(
+          hostAt(HOST_A, 'bots.show', { botId: 'bot-fail', opened: true }),
+        ).rejects.toThrow('offline show failure')
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        expect(unhandled).toEqual([])
+
+        const payloadsA: Array<{ method: string; params: unknown }> = []
+        const payloadsLocal: Array<{ method: string; params: unknown }> = []
+        let releaseStallA!: () => void
+        const stallAGate = new Promise<void>((resolve) => {
+          releaseStallA = resolve
+        })
+        let releaseStallLocal!: () => void
+        const stallLocalGate = new Promise<void>((resolve) => {
+          releaseStallLocal = resolve
+        })
+        remoteReq.mockImplementation(
+          async (targetHost: string, method: string, params?: unknown) => {
+            if (targetHost === HOST_A) {
+              payloadsA.push({ method, params })
+              if (
+                method === 'bots.show' &&
+                (params as { botId?: string })?.botId === 'bot-stall-a'
+              ) {
+                await stallAGate
+              }
+            }
+            return { ok: true }
+          },
+        )
+        localReq.mockImplementation(async (method: string, params?: unknown) => {
+          if (method === 'sessions.show' || method === 'bots.show') {
+            payloadsLocal.push({ method, params })
+            if (method === 'bots.show' && (params as { botId?: string })?.botId === 'bot-stall-l') {
+              await stallLocalGate
+            }
+          }
+          return { ok: true }
+        })
+
+        const sA1 = hostAt(HOST_A, 'bots.show', { botId: 'bot-stall-a', opened: true })
+        const sL1 = hostAt(null, 'bots.show', { botId: 'bot-stall-l', opened: true })
+        await vi.waitFor(() => {
+          expect(payloadsA).toHaveLength(1)
+          expect(payloadsLocal).toHaveLength(1)
+        })
+        const sA2 = hostAt(HOST_A, 'bots.show', { botId: 'bot-before-blur', opened: true })
+        const staleScopedA = `kettu-host:${HOST_A}:stale-before-blur`
+        // Pre-blur `sessions.show` includes `staleScopedA`; later blur removes it.
+        const sShowFg = host('sessions.show', {
+          sessionIds: ['known-local-1', scopedA, staleScopedA],
+          focused: true,
+          opened: ['known-local-1', scopedA, staleScopedA],
+        })
+        const sBlur = host('sessions.show', {
+          sessionIds: ['known-local-1', scopedA],
+          focused: false,
+          opened: [],
+        })
+        // Focus loss propagates immediately without waiting for stalled `sA1` / `sL1`.
+        await vi.waitFor(() => {
+          expect(payloadsA).toHaveLength(2)
+          expect(payloadsLocal).toHaveLength(2)
+        })
+        const sRefocus = host('sessions.show', {
+          sessionIds: ['known-local-1', scopedA],
+          focused: true,
+          opened: [],
+        })
+        // Later refocus stays ordered behind the stalled queue + blur rather than overtaking blur.
+        expect(payloadsA).toHaveLength(2)
+        expect(payloadsLocal).toHaveLength(2)
+
+        releaseStallA()
+        releaseStallLocal()
+        await Promise.all([sA1, sL1, sA2, sShowFg, sBlur, sRefocus])
+
+        expect(payloadsA).toEqual([
+          { method: 'bots.show', params: { botId: 'bot-stall-a', opened: true } },
+          {
+            method: 'sessions.show',
+            params: { sessionIds: ['shared-id'], reminders: true, focused: false, opened: [] },
+          },
+          { method: 'bots.show', params: { botId: 'bot-before-blur', opened: false } },
+          {
+            method: 'sessions.show',
+            params: {
+              sessionIds: ['shared-id'],
+              reminders: true,
+              focused: true,
+              opened: ['shared-id'],
+            },
+          },
+        ])
+        expect(payloadsLocal).toEqual([
+          { method: 'bots.show', params: { botId: 'bot-stall-l', opened: true } },
+          {
+            method: 'sessions.show',
+            params: { sessionIds: ['known-local-1'], reminders: true, focused: false, opened: [] },
+          },
+          {
+            method: 'sessions.show',
+            params: {
+              sessionIds: ['known-local-1'],
+              reminders: true,
+              focused: true,
+              opened: ['known-local-1'],
+            },
+          },
+        ])
+
+        // Once that focused report succeeds, retained openings are cleared for subsequent passive updates.
+        payloadsA.length = 0
+        payloadsLocal.length = 0
+        await host('sessions.show', {
+          sessionIds: ['known-local-1', scopedA],
+          focused: true,
+          opened: [],
+        })
+        expect(payloadsA).toEqual([
+          {
+            method: 'sessions.show',
+            params: { sessionIds: ['shared-id'], reminders: true, focused: true, opened: [] },
+          },
+        ])
+        expect(payloadsLocal).toEqual([
+          {
+            method: 'sessions.show',
+            params: { sessionIds: ['known-local-1'], reminders: true, focused: true, opened: [] },
+          },
+        ])
+
+        // Unrelated retained `pendingOpened` IDs must not synthesize `opened: []` when a caller omits `opened`.
+        let releaseStaleOpen!: () => void
+        const staleOpenGate = new Promise<void>((resolve) => {
+          releaseStaleOpen = resolve
+        })
+        let stallNextA = true
+        remoteReq.mockImplementation(async (hostId: string, method: string, params?: unknown) => {
+          if (hostId === HOST_A) {
+            if (stallNextA) {
+              stallNextA = false
+              await staleOpenGate
+            }
+            payloadsA.push({ method, params })
+          }
+          return { ok: true }
+        })
+        const stalledOpenA = hostAt(HOST_A, 'sessions.show', {
+          sessionIds: ['stale-open-id'],
+          focused: true,
+          opened: ['stale-open-id'],
+        })
+        const blurClearStaleA = hostAt(HOST_A, 'sessions.show', {
+          sessionIds: [],
+          focused: false,
+        })
+        await blurClearStaleA
+        const omittedOpenedA = hostAt(HOST_A, 'sessions.show', {
+          sessionIds: ['other-shown-id'],
+          focused: true,
+        })
+        releaseStaleOpen()
+        await Promise.all([stalledOpenA, omittedOpenedA])
+        expect(payloadsA.at(-1)).toEqual({
+          method: 'sessions.show',
+          params: { sessionIds: ['other-shown-id'], focused: true },
+        })
+
+        // Blurring while `sendLocal` is mid-`probeLocalSession` preempts the in-flight foreground
+        // report so its late probe completion does not send stale `focused: true` after the blur.
+        payloadsLocal.length = 0
+        let releaseBareProbe!: (value: { summary: null }) => void
+        const bareProbeGate = new Promise<{ summary: null }>((resolve) => {
+          releaseBareProbe = resolve
+        })
+        localReq.mockImplementation(async (method: string, params?: unknown) => {
+          if (method === 'sessions.summary') return bareProbeGate
+          if (method === 'sessions.show' || method === 'bots.show') {
+            payloadsLocal.push({ method, params })
+          }
+          return { ok: true }
+        })
+        const fgDuringProbe = host('sessions.show', {
+          sessionIds: ['unprobed-bare-before-blur'],
+          focused: true,
+          opened: ['unprobed-bare-before-blur'],
+        })
+        const blurDuringProbe = host('sessions.show', {
+          sessionIds: ['known-local-1'],
+          focused: false,
+          opened: [],
+        })
+        await blurDuringProbe
+        // Refocusing on a known-local session does NOT block behind the obsolete stalled probe!
+        const refocusWhileProbeStalled = host('sessions.show', {
+          sessionIds: ['known-local-1'],
+          focused: true,
+          opened: [],
+        })
+        await refocusWhileProbeStalled
+        expect(payloadsLocal).toEqual([
+          {
+            method: 'sessions.show',
+            params: { sessionIds: ['known-local-1'], reminders: true, focused: false, opened: [] },
+          },
+          {
+            method: 'sessions.show',
+            params: { sessionIds: ['known-local-1'], reminders: true, focused: true, opened: [] },
+          },
+        ])
+        releaseBareProbe({ summary: { id: 'unprobed-bare-before-blur' } as unknown as null })
+        await fgDuringProbe
+        expect(payloadsLocal).toHaveLength(2)
+        forgetSessionHost('unprobed-bare-before-blur')
+
+        // A blur report carrying both a known local session and an unresolved bare ID delivers
+        // `focused: false` immediately without blocking on `sessions.summary`, updates the selection
+        // once the probe confirms local ownership if still current, and never clobbers a refocus.
+        payloadsLocal.length = 0
+        let releaseBlurProbe1!: (value: { summary: null }) => void
+        const blurProbeGate1 = new Promise<{ summary: null }>((resolve) => {
+          releaseBlurProbe1 = resolve
+        })
+        localReq.mockImplementation(async (method: string, params?: unknown) => {
+          if (method === 'sessions.summary') return blurProbeGate1
+          if (method === 'sessions.show' || method === 'bots.show') {
+            payloadsLocal.push({ method, params })
+          }
+          return { ok: true }
+        })
+        const blurWithUnknown1 = host('sessions.show', {
+          sessionIds: ['known-local-1', 'unprobed-during-blur-1'],
+          focused: false,
+          opened: [],
+        })
+        await vi.waitFor(() => {
+          expect(payloadsLocal).toEqual([
+            {
+              method: 'sessions.show',
+              params: {
+                sessionIds: ['known-local-1'],
+                reminders: true,
+                focused: false,
+                opened: [],
+              },
+            },
+          ])
+        })
+        releaseBlurProbe1({ summary: { id: 'unprobed-during-blur-1' } as unknown as null })
+        await blurWithUnknown1
+        expect(payloadsLocal).toEqual([
+          {
+            method: 'sessions.show',
+            params: { sessionIds: ['known-local-1'], reminders: true, focused: false, opened: [] },
+          },
+          {
+            method: 'sessions.show',
+            params: {
+              sessionIds: ['known-local-1', 'unprobed-during-blur-1'],
+              reminders: true,
+              focused: false,
+              opened: [],
+            },
+          },
+        ])
+        forgetSessionHost('unprobed-during-blur-1')
+
+        payloadsLocal.length = 0
+        let releaseBlurProbe2!: (value: { summary: null }) => void
+        const blurProbeGate2 = new Promise<{ summary: null }>((resolve) => {
+          releaseBlurProbe2 = resolve
+        })
+        localReq.mockImplementation(async (method: string, params?: unknown) => {
+          if (method === 'sessions.summary') return blurProbeGate2
+          if (method === 'sessions.show' || method === 'bots.show') {
+            payloadsLocal.push({ method, params })
+          }
+          return { ok: true }
+        })
+        const blurWithUnknown2 = host('sessions.show', {
+          sessionIds: ['known-local-1', 'unprobed-during-blur-2'],
+          focused: false,
+          opened: [],
+        })
+        await vi.waitFor(() => expect(payloadsLocal).toHaveLength(1))
+        const refocusBeforeProbeDone = host('sessions.show', {
+          sessionIds: ['known-local-1'],
+          focused: true,
+          opened: [],
+        })
+        await refocusBeforeProbeDone
+        expect(payloadsLocal).toEqual([
+          {
+            method: 'sessions.show',
+            params: { sessionIds: ['known-local-1'], reminders: true, focused: false, opened: [] },
+          },
+          {
+            method: 'sessions.show',
+            params: { sessionIds: ['known-local-1'], reminders: true, focused: true, opened: [] },
+          },
+        ])
+        releaseBlurProbe2({ summary: { id: 'unprobed-during-blur-2' } as unknown as null })
+        await blurWithUnknown2
+        expect(payloadsLocal).toHaveLength(2)
+        forgetSessionHost('unprobed-during-blur-2')
+
+        // Back-to-back explicit openings of known-local sessions queued behind an in-flight local
+        // `sessions.show` reply are both delivered in order so neither manual unread mark is lost,
+        // while a stalled unknown-ID probe still aborts when superseded by a newer known-local show.
+        fromLocalHost('sessions.list', [
+          { id: 'known-local-2', agentId: 'claude-code', projectPath: '/local/proj' },
+        ])
+        try {
+          payloadsLocal.length = 0
+          let releaseInitialShow!: () => void
+          const initialShowGate = new Promise<void>((resolve) => {
+            releaseInitialShow = resolve
+          })
+          let stallInitialShow = true
+          localReq.mockImplementation(async (method: string, params?: unknown) => {
+            if (method === 'sessions.show' || method === 'bots.show') {
+              payloadsLocal.push({ method, params })
+              if (method === 'sessions.show' && stallInitialShow) {
+                stallInitialShow = false
+                await initialShowGate
+              }
+            }
+            return { ok: true }
+          })
+          const initialLocalShow = host('sessions.show', {
+            sessionIds: ['known-local-1'],
+            focused: true,
+            opened: [],
+          })
+          await vi.waitFor(() => expect(payloadsLocal).toHaveLength(1))
+          const openKnown1 = host('sessions.show', {
+            sessionIds: ['known-local-1'],
+            focused: true,
+            opened: ['known-local-1'],
+          })
+          const openKnown2 = host('sessions.show', {
+            sessionIds: ['known-local-2'],
+            focused: true,
+            opened: ['known-local-2'],
+          })
+          releaseInitialShow()
+          await Promise.all([initialLocalShow, openKnown1, openKnown2])
+          expect(payloadsLocal).toEqual([
+            {
+              method: 'sessions.show',
+              params: {
+                sessionIds: ['known-local-1'],
+                reminders: true,
+                focused: true,
+                opened: [],
+              },
+            },
+            {
+              method: 'sessions.show',
+              params: {
+                sessionIds: ['known-local-1'],
+                reminders: true,
+                focused: true,
+                opened: ['known-local-1'],
+              },
+            },
+            {
+              method: 'sessions.show',
+              params: {
+                sessionIds: ['known-local-2'],
+                reminders: true,
+                focused: true,
+                opened: ['known-local-2'],
+              },
+            },
+          ])
+
+          payloadsLocal.length = 0
+          let releaseSupersededProbe!: (value: { summary: null }) => void
+          const supersededProbeGate = new Promise<{ summary: null }>((resolve) => {
+            releaseSupersededProbe = resolve
+          })
+          localReq.mockImplementation(async (method: string, params?: unknown) => {
+            if (method === 'sessions.summary') return supersededProbeGate
+            if (method === 'sessions.show' || method === 'bots.show') {
+              payloadsLocal.push({ method, params })
+            }
+            return { ok: true }
+          })
+          const stalledUnknown = host('sessions.show', {
+            sessionIds: ['unprobed-bare-superseded'],
+            focused: true,
+            opened: ['unprobed-bare-superseded'],
+          })
+          const newerKnownLocal = host('sessions.show', {
+            sessionIds: ['known-local-2'],
+            focused: true,
+            opened: ['known-local-2'],
+          })
+          await newerKnownLocal
+          expect(payloadsLocal).toEqual([
+            {
+              method: 'sessions.show',
+              params: {
+                sessionIds: ['known-local-2'],
+                reminders: true,
+                focused: true,
+                opened: ['known-local-2'],
+              },
+            },
+          ])
+          releaseSupersededProbe({
+            summary: { id: 'unprobed-bare-superseded' } as unknown as null,
+          })
+          await stalledUnknown
+          expect(payloadsLocal).toHaveLength(1)
+          forgetSessionHost('unprobed-bare-superseded')
+        } finally {
+          forgetSessionHost('known-local-2')
+        }
+      } finally {
+        process.off('unhandledRejection', onUnhandled)
+      }
     } finally {
+      followRemoteHosts(() => true)
       followPairedRemoteHosts(() => false)
       forgetSessionHost('known-local-1')
       if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window

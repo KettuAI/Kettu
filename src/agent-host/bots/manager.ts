@@ -541,7 +541,7 @@ import {
   type BotOpenWorkHost,
 } from './open-work'
 import { BotPages } from './bot-pages'
-import { BotChatViews } from './chat-view'
+import { BotChatViews, runBotShowReadEffects } from './chat-view'
 import { RequestLedger } from './request-ledger'
 import { WebhookCallLog } from './webhook-calls'
 import { takeOverForCall } from './webhook-follow'
@@ -1860,35 +1860,38 @@ export class BotManager {
     chatSessionId?: string | null,
     opened?: boolean,
   ): Promise<void> {
+    const sameBot = this.shownBots.get(portId) === botId
     const previous = this.shownSessionOf(portId)
     if (botId === null) {
       this.shownBots.delete(portId)
       this.shownChats.delete(portId)
-      if (previous) this.deps.sessions.shownChanged?.(previous)
+      this.deps.sessions.portFocus?.clearBot(portId)
+      if (previous) this.deps.sessions.shownChanged?.(previous, { markRead: false })
       return
     }
     this.shownBots.set(portId, botId)
     const expectedChat = chatSessionId || undefined
+    const open = opened ?? (!sameBot || this.shownChats.get(portId) !== expectedChat)
+    this.deps.sessions.portFocus?.showBot(portId, open, sameBot, expectedChat, botId)
     if (expectedChat) this.shownChats.set(portId, expectedChat)
     else this.shownChats.delete(portId)
     await this.load()
-    if (this.shownBots.get(portId) !== botId || this.shownChats.get(portId) !== expectedChat) {
-      return
-    }
-    const shown = this.shownSessionOf(portId)
-    if (previous && previous !== shown) this.deps.sessions.shownChanged?.(previous)
     const bot = this.bots.get(botId)
-    if (!bot) return
-    if (bot.unread) {
-      await this.setBotUnread(botId, false)
-    }
-    await this.failures.botSeen(botId)
-    if (shown) {
-      if (opened ?? previous !== shown) this.deps.sessions.opened?.(shown)
-      this.deps.sessions.markRead?.(shown)
-      if (previous !== shown) this.deps.sessions.shownChanged?.(shown)
-    }
-    if (bot.external) this.external.shown(bot, shown)
+    const outcome = await runBotShowReadEffects({
+      hasBot: Boolean(bot),
+      stillSelected: () =>
+        this.shownBots.get(portId) === botId && this.shownChats.get(portId) === expectedChat,
+      shownOf: () => this.shownSessionOf(portId),
+      canRead: (id) =>
+        this.deps.sessions.portFocus?.showBot(portId, false, true, id, botId) ?? true,
+      clearUnread: bot?.unread ? () => this.setBotUnread(botId, false) : null,
+      markBotSeen: () => this.failures.botSeen(botId),
+      previous,
+      opened,
+      sessions: this.deps.sessions,
+    })
+    if (!outcome.active || !bot) return
+    if (bot.external) this.external.shown(bot, outcome.shown)
     // Self-heal any finished local work or stale holds when viewing this Bot.
     void this.reconcileLocalActiveWork({ botId, treatMissingAsFailed: false }).catch(() => {})
     void this.remoteReconciler.reconcileRemoteActiveWork({ botId })?.catch(() => {})
@@ -1914,8 +1917,11 @@ export class BotManager {
     if (!portId || this.shownBots.get(portId) !== botId) return
     const previous = this.shownSessionOf(portId)
     this.shownChats.set(portId, sessionId)
-    if (previous && previous !== sessionId) this.deps.sessions.shownChanged?.(previous)
-    if (previous !== sessionId) this.deps.sessions.shownChanged?.(sessionId)
+    if (previous !== sessionId) {
+      if (previous) this.deps.sessions.shownChanged?.(previous, { markRead: false })
+      const markRead = this.deps.sessions.portFocus?.isFocused(portId) ?? true
+      this.deps.sessions.shownChanged?.(sessionId, { markRead })
+    }
   }
 
   /** Captures the currently resolved shown chat session for every port viewing `botId`. */
@@ -1952,7 +1958,7 @@ export class BotManager {
     const previous = this.shownSessionOf(portId)
     this.shownBots.delete(portId)
     this.shownChats.delete(portId)
-    if (previous) this.deps.sessions.shownChanged?.(previous)
+    if (previous) this.deps.sessions.shownChanged?.(previous, { markRead: false })
   }
 
   /** Returns client ports currently showing the Bot chat whose session is `sessionId`. */
@@ -1985,12 +1991,9 @@ export class BotManager {
   }
 
   private isBotInFront(bot: Bot): boolean {
-    for (const shownId of this.shownBots.values()) {
-      if (shownId === bot.id) return true
-    }
-    return this.openChatSessions(bot).some(
-      (sessionId) => this.deps.sessions.isSessionInFront?.(sessionId) === true,
-    )
+    for (const [portId, id] of this.shownBots)
+      if (id === bot.id && this.deps.sessions.portFocus?.isBotInFront(portId) !== false) return true
+    return this.openChatSessions(bot).some((id) => !!this.deps.sessions.isSessionInFront?.(id))
   }
 
   private writeBot(botId: string, write: () => Promise<void>): Promise<void> {
@@ -5820,7 +5823,7 @@ export class BotManager {
       }
     }
     for (const sid of previousShown) {
-      this.deps.sessions.shownChanged?.(sid)
+      this.deps.sessions.shownChanged?.(sid, { markRead: false })
     }
     await this.botWrites.get(botId)?.catch(() => {})
     await this.channels.removeBot(botId)
@@ -14897,7 +14900,7 @@ export class BotManager {
       this.chatUnreadArmed.delete(sessionId)
       const updated: Bot = { ...bot, mainSessionId: null, updatedAt: this.now() }
       this.bots.set(botId, updated)
-      this.deps.sessions.shownChanged?.(sessionId)
+      this.deps.sessions.shownChanged?.(sessionId, { markRead: false })
       await this.persistBot(botId)
       await this.deliveryTriage.onChatUnavailable(sessionId)
       await this.handleMainSessionResetForHandoffs(botId, sessionId)

@@ -198,13 +198,13 @@ export function followWindowFocus(
   }
   const onFocus = (): void => {
     clearBlurTimer()
-    setWindowBlurred(false)
+    if (!isPageHidden()) setWindowBlurred(false)
   }
   const onBlur = (): void => {
     clearBlurTimer()
     blurTimer = setTimeout(() => {
       blurTimer = null
-      if (hasDocumentFocus() || isEmbeddedFrameFocused()) {
+      if (!isPageHidden() && (hasDocumentFocus() || isEmbeddedFrameFocused())) {
         setWindowBlurred(false)
         return
       }
@@ -213,12 +213,13 @@ export function followWindowFocus(
   }
   const unsubVisibility = subscribePageVisibility((hidden) => {
     clearBlurTimer()
+    if (hidden) setWindowBlurred(true)
     if (!hidden && (hasDocumentFocus() || isEmbeddedFrameFocused())) {
       setWindowBlurred(false)
     }
   })
 
-  setWindowBlurred(!hasDocumentFocus() && !isEmbeddedFrameFocused())
+  setWindowBlurred(isPageHidden() || (!hasDocumentFocus() && !isEmbeddedFrameFocused()))
   window.addEventListener('focus', onFocus)
   window.addEventListener('blur', onBlur)
   document.addEventListener('focusin', onFocus)

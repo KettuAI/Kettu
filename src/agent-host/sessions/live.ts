@@ -247,7 +247,7 @@ export interface Turn {
   /** Whether `connection.prompt(...)` has been dispatched for the current attempt (or an agent turn). */
   promptDispatched?: boolean
   /** Queued item ids that asked to steer before `promptDispatched` became true. */
-  deferredSteers?: Map<string, { quickReply?: true }>
+  deferredSteers?: Map<string, { quickReply?: true; portId?: string; portEpoch?: number }>
   /** What must finish before the agent gets the prompt; the turn fails when it does. */
   ready?: Promise<void>
   /** Whether its message goes to the agent (`giving`) or got there (`given`); unset before. */
@@ -740,6 +740,9 @@ export interface Live {
       item: QueuedPrompt
       phase: 'preparing' | 'sending'
       cancelled: boolean
+      byUser?: boolean
+      portId?: string
+      portEpoch?: number
       promise: Promise<SteerOutcome>
     }
   >
