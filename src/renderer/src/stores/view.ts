@@ -57,7 +57,12 @@ import {
 } from '@shared/sidebar-view'
 import { GLOBAL_BOTS_GROUP } from '@shared/sidebar-bots'
 import type { AgentId, HarnessId } from '@shared/thread'
-import { ARRANGEMENTS, type ArtifactArrange } from '@renderer/features/artifacts/model'
+import {
+  artifactsViewKey,
+  savedArranges,
+  type ArtifactsArranges,
+  type SavedArtifactsDisplay,
+} from '@renderer/features/artifacts/saved-arranges'
 import {
   clearArtifactScrollForPanelArtifact,
   migrateArtifactScrollPanel,
@@ -236,8 +241,9 @@ type PageView =
       /** Connecting an account at another service: which one to pick, or the one picked. */
       connect?: 'choose' | ExternalProvider
     }
-  // The Artifacts page, opened from the sidebar; with `deleted`, its Recently deleted view.
-  | { kind: 'artifacts'; deleted?: true }
+  // The Artifacts page, opened from the sidebar; with `deleted`, its Recently deleted view, with
+  // `folder`, one of its folders, by the id it has on a host.
+  | { kind: 'artifacts'; deleted?: true; folder?: string }
   // The Marketplace, opened from the sidebar: its directory on a tab, or with `item`, the listing
   // of the server with that id, a step of the history of its own. `hostId`, when set, pins the
   // page to that host (null being this computer) instead of following the window's host. `from` is
@@ -621,8 +627,8 @@ interface ViewStore {
   boardDraftChoice: Record<string, boolean>
   /** Session panels currently too narrow to show floating board cards beside the thread (not persisted). */
   narrowBoardPanels: Record<string, true>
-  /** How the Artifacts page groups and sorts, for the whole app. */
-  artifactsView: { arrange: ArtifactArrange }
+  /** How the Artifacts page groups and sorts, for the whole app, and each folder that differs. */
+  artifactsView: ArtifactsArranges
 }
 
 interface Persisted {
@@ -668,7 +674,7 @@ interface Persisted {
   /** One pane per column, the pane in focus; read back as the split a restart opens. */
   layout?: unknown
   /** Under a new name since the page went flat: every run saved the old grouping as it was. */
-  artifactsDisplay?: { arrange?: string; group?: string; sort?: string }
+  artifactsDisplay?: SavedArtifactsDisplay
   /** Under a new name since every kind shows together: earlier runs always saved one kind. */
   marketplaceInstalledShows?: MarketplaceInstalledTab
   /** Last visited Marketplace route snapshot restored across restarts. */
@@ -760,7 +766,7 @@ export const useViewStore = create<ViewStore>()(() => ({
   sidePaneMaximized: false,
   retainedSidePanel: null,
   createdHandoffSeq: 0,
-  artifactsView: { arrange: savedArrange(saved.artifactsDisplay) },
+  artifactsView: savedArranges(saved.artifactsDisplay),
 }))
 
 registerDefaultImportProjectReader(() => useViewStore.getState().projectPath)
@@ -953,15 +959,6 @@ function savedStrings(value: unknown): Record<string, string> {
       (entry): entry is [string, string] => typeof entry[1] === 'string',
     ),
   )
-}
-
-/** The arrangement saved, or the one an earlier run's grouping and sort come closest to. */
-function savedArrange(saved: Persisted['artifactsDisplay']): ArtifactArrange {
-  if (ARRANGEMENTS.includes(saved?.arrange as ArtifactArrange)) {
-    return saved!.arrange as ArtifactArrange
-  }
-  if (saved?.group === 'project-session') return 'project'
-  return saved?.sort === 'name' ? 'name' : 'recent'
 }
 
 function savedBotOrder(value: unknown): Record<string, string[]> {
@@ -3390,8 +3387,13 @@ export function openRecentlyDeleted(deleted: boolean): void {
   })
 }
 
-export function setArtifactsView(patch: Partial<ViewStore['artifactsView']>): void {
-  useViewStore.setState((s) => ({ artifactsView: { ...s.artifactsView, ...patch } }))
+/** Out of a folder to its page, where it was left; with `gone`, Back does not lead to the folder. */
+export function leaveArtifactsFolder({ gone = false }: { gone?: boolean } = {}): void {
+  const next: ArtifactsSectionView = { kind: 'artifacts' }
+  const leave = (): void => useViewStore.setState({ main: next, lastArtifactsView: next })
+  if (gone) inPlace(leave)
+  else leave()
+  returned.add(viewKey(next))
 }
 
 /** The page requests of the viewer in the main area, beside each panel's. */
@@ -5656,7 +5658,7 @@ export function viewKey(view: HistoryView): string {
     case 'bot-edit':
       return `bot-edit:${view.botId ?? view.example ?? 'new'}${view.hostId ? `@${view.hostId}` : ''}${view.connect && view.connect !== 'choose' ? `+${view.connect}` : ''}`
     case 'artifacts':
-      return view.deleted ? 'artifacts:deleted' : 'artifacts'
+      return artifactsViewKey(view)
     case 'marketplace': {
       const host = view.hostId === undefined ? '' : `@${view.hostId ?? ''}`
       // Links open Built into Kettu from anywhere, so Back must return from it to the page before.

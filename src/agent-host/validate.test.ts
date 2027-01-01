@@ -3444,6 +3444,27 @@ describe('comment and direct edit requests', () => {
   })
 
   it('takes a seen version and the versions to compare as version numbers only', () => {
+    const patch = {
+      folders: { f1: { name: ' Designs ', rank: 1 }, f2: null },
+      members: { [id]: 'f1' },
+      pins: { [id]: 2 },
+      ranks: { [id]: null },
+    }
+    expect(posix['artifacts.changeShelf']({ patch: { ...patch, other: 1 } })).toEqual({
+      patch: { ...patch, folders: { f1: { name: 'Designs', rank: 1 }, f2: null } },
+    })
+    for (const wrong of [
+      undefined,
+      { folders: { f1: { name: ' ', rank: 1 } } },
+      { folders: { f1: { name: 'x'.repeat(61), rank: 1 } } },
+      { folders: { __proto__x: null } },
+      { members: { art_x: 'f1' } },
+      { members: { [id]: '../f1' } },
+      { pins: { [id]: Infinity } },
+      { ranks: [1] },
+    ]) {
+      rejects(() => posix['artifacts.changeShelf']({ patch: wrong }))
+    }
     expect(posix['artifacts.seen']({ id, version: 4 })).toEqual({ id, version: 4 })
     rejects(() => posix['artifacts.seen']({ id, version: 0 }))
     rejects(() => posix['artifacts.seen']({ id, version: 1.5 }))
