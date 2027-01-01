@@ -481,7 +481,7 @@ export function openInboxSession(sessionId: string, projectPath: string): void {
       )
       const live = card && useThreadsStore.getState().replicas[sessionId]?.state?.byId[card.id]
       if (card && waiting() && (!live || isEntryWaiting(live))) {
-        revealMessage({ sessionId, entryId: card.id, pos: null })
+        revealMessage({ sessionId, entryId: card.id, pos: null, pendingFolder: true })
       } else if (detached) {
         showOwnWindow(sessionId)
       }

@@ -357,6 +357,16 @@ export function useAppCommands(): void {
           runGitMenuAction(command.action)
           break
         case 'open-session':
+          // A folder reveal is only for the session already showing in its own window.
+          if (command.pendingFolder && command.entryId) {
+            coordinator.cancel()
+            const sessionId = commandSessionId(command.sessionId, command.hostId)
+            const { main } = useViewStore.getState()
+            if (main.kind === 'session' && main.sessionId === sessionId) {
+              revealMessage({ sessionId, entryId: command.entryId, pos: null, pendingFolder: true })
+            }
+            break
+          }
           coordinator.submit(command)
           if (command.artifactId) {
             openArtifactTab(commandSessionId(command.sessionId, command.hostId), command.artifactId)

@@ -42,6 +42,7 @@ export type SessionAttentionCommand =
       /** Side chat to open beside `sessionId` when the notification originated from a side chat. */
       sideSessionId?: string
       entryId?: string
+      pendingFolder?: true
       hostId?: string
       fromDeepLink?: boolean
       /** The reminder this handles, whose notice was opened. */

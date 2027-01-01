@@ -36,6 +36,8 @@ export interface JumpOptions {
   onRevealed?: () => void
   /** Scrolls at once instead of smoothly, as for a thread just opened. */
   instant?: boolean
+  /** Rechecked after loading and while settling a jump whose target can expire. */
+  isCurrent?: () => boolean
 }
 
 /**
@@ -137,7 +139,7 @@ export function useJumpToMessage(
       dismissFailure()
       const id = ++jumping.current
       releaseHold()
-      const current = (): boolean => jumping.current === id
+      const current = (): boolean => jumping.current === id && (options.isCurrent?.() ?? true)
       const timer = setTimeout(() => {
         if (current()) setWaiting(target.entryId)
       }, SPINNER_AFTER_MS)
@@ -167,11 +169,11 @@ export function useJumpToMessage(
             return false
           }
         }
-        if (!hasEntry()) return false
+        if (!hasEntry() || !current()) return false
         resolvedKey = (await jumps.reveal(target.entryId)) ?? undefined
       } finally {
         clearTimeout(timer)
-        if (current()) setWaiting(null)
+        if (jumping.current === id) setWaiting(null)
       }
       if (!current() || !resolvedKey) return false
       options.onRevealed?.()
