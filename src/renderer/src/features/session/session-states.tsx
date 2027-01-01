@@ -276,6 +276,54 @@ export function ComposerPlaceholder({
 }
 
 /**
+ * The last row of a composer whose session is not there yet: empty, or the agent that has to start
+ * for it, with the latest line it printed. The conversation itself says when it could not be read.
+ */
+export function OpeningFoot({
+  agentId,
+  hostId,
+  failed,
+  error,
+}: {
+  agentId: AgentId
+  hostId: string | null
+  failed: boolean
+  error: string | null
+}) {
+  const { t } = useTranslation('session')
+  const layout = useThemeLayout('composer.foot')
+  const progress = useAgentsStore((s) => agentsOn(s, hostId).byId[agentId]?.progress.at(-1))
+  const state = useAgentsStore((s) => agentsOn(s, hostId).byId[agentId]?.state)
+  const sdk = useInstallsSdk(agentId, hostId)
+  const starts = state === 'starting' || state === 'installing'
+  if (layout?.show === false || layout?.at === 'window.bottom') return null
+  return (
+    <div className="ui-as-composer__tray kettu-tray">
+      <TrayStyles />
+      {error ? (
+        <p className="kettu-tray__error" role="alert" title={error}>
+          {error}
+        </p>
+      ) : failed ? null : (
+        <div role="status" className={cn(!starts && 'sr-only', 'min-w-0 px-1.5 text-meta')}>
+          {starts ? (
+            <span className="flex min-w-0 animate-in items-center gap-2 text-muted-foreground fade-in fill-mode-backwards delay-200 animation-duration-(--duration-base)">
+              <TurnDots phase="working" className={cn(state === 'installing' && 'text-info')} />
+              <StatusGlintLabel text={startLine(t, state, sdk, agentId, hostId)} />
+              {progress && (
+                <span className="min-w-0 truncate font-mono text-tertiary">{progress}</span>
+              )}
+            </span>
+          ) : (
+            t('agentStart.loading')
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
  * The first message of a session being created, as its thread will show it, with Kettu's native
  * TurnDots status line and elapsed timer under it so a send shows live progress at once.
  */
