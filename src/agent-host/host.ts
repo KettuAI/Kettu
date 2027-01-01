@@ -416,7 +416,7 @@ import {
 } from './marketplace/mcp-config-paths'
 import { parseMcpPaste } from './marketplace/mcp-paste'
 import { importedServer, type ConfiguredMcp, type McpConfigFile } from './marketplace/mcp-config'
-import { findCommand, isExecutableFile, type Env } from './find-command'
+import { commandLookup, findCommand, isExecutableFile, type Env } from './find-command'
 import type { GitServiceApi } from './git/api'
 import { createExec, type ExecRunner } from './git/exec'
 import { gitHandlers } from './git/handlers'
@@ -2395,12 +2395,7 @@ export class AgentHost {
       nodeVersion: process.versions.node,
       listing: (id) => this.marketCommunity.listing(id, true),
       download: (id, kind) => this.marketCommunity.download(id, kind),
-      find: (command) =>
-        findCommand(command, {
-          platform,
-          env: this.env.agentEnv() as Env,
-          isExecutable: (file) => isExecutableFile(file, platform),
-        }),
+      find: (command) => findCommand(command, commandLookup(platform, this.env.agentEnv() as Env)),
       settingsUnread,
       servers: () => this.settings.marketplace.mcp,
       fetch: net,
@@ -7333,18 +7328,15 @@ export class AgentHost {
     const now = Date.now()
     if (!this.appsSeen || now - this.appsSeen.at > 60_000) {
       const { platform } = this.options
+      const env = this.env.agentEnv()
+      const lookup = commandLookup(platform, env as Env)
       this.appsSeen = {
         at: now,
         apps: installedTerminalApps({
           platform,
           home: this.options.homeDir ?? os.homedir(),
-          env: this.env.agentEnv(),
-          find: (command) =>
-            findCommand(command, {
-              platform,
-              env: this.env.agentEnv() as Env,
-              isExecutable: (file) => isExecutableFile(file, platform),
-            }),
+          env,
+          find: (command) => findCommand(command, lookup),
         }),
       }
     }

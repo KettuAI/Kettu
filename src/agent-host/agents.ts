@@ -230,7 +230,16 @@ import type { AgentDriver } from './driver'
 import { driverOf, preferredProtocol, protocolFor } from './drivers'
 import { isDownloadError } from './download-failure'
 import { HostError, invalidParams } from './errors'
-import { findCommand, getEnv, isExecutableFile, needsShell, type Env } from './find-command'
+import {
+  commandLookup,
+  findCommand,
+  folderLists,
+  getEnv,
+  isExecutableFile,
+  needsShell,
+  type Env,
+  type ListFolder,
+} from './find-command'
 import {
   fetchManifest,
   inNpmRange,
@@ -849,29 +858,35 @@ export class AgentManager {
   detectAll(): Promise<void> {
     this.detected ??= (async () => {
       await this.deps.env.ready()
-      await Promise.all([...this.harnesses.values()].map((h) => this.detect(h)))
+      await this.detectEach(this.harnesses.values())
       this.noteStartMoves()
     })()
     // The environment is asked for again, since the system's proxy may have changed since.
     return Promise.all([this.detected, this.deps.env.ready()]).then(() => {})
   }
 
-  private detect(h: Harness): Promise<void> {
-    const run = this.runDetect(h).finally(() => {
+  /** Detects several at once, which list the folders of PATH once for all of them. */
+  private async detectEach(harnesses: Iterable<Harness>): Promise<void> {
+    const listFolder = folderLists()
+    await Promise.all(Array.from(harnesses, (h) => this.detect(h, listFolder)))
+  }
+
+  private detect(h: Harness, listFolder = folderLists()): Promise<void> {
+    const run = this.runDetect(h, listFolder).finally(() => {
       if (h.detecting === run) h.detecting = null
     })
     h.detecting = run
     return run
   }
 
-  private async runDetect(h: Harness): Promise<void> {
+  private async runDetect(h: Harness, listFolder: ListFolder): Promise<void> {
     if (h.def.external) return detectExternal(h, this.agentsOf(h))
     const platform = this.deps.platform
     const harnessSettings = this.deps.settings().agents[h.def.id]
     const configuredBinaryPath = harnessSettings?.binaryPath ?? null
     const env = this.deps.env.agentEnv()
     const node = this.deps.env.nodeProbe()
-    const isExecutable = (file: string): Promise<boolean> => isExecutableFile(file, platform)
+    const lookup = commandLookup(platform, env, listFolder)
     const uninstalled = harnessSettings?.uninstalled === true
     let effective: Detection
     let installedCli: string | null = null
@@ -896,19 +911,16 @@ export class AgentManager {
         : noVersion(h.def)
       plans = installable
         ? await installPlans(installable, {
-            platform,
+            ...lookup,
             archive: this.archiveToInstall(h),
-            env,
             npm: node.npmPath,
             root: this.deps.adaptersDir,
             agentId: h.def.id,
-            isExecutable,
           })
         : []
     } else {
       const detection = await (this.deps.detect ?? detectAgent)(h.def, {
-        platform,
-        env,
+        ...lookup,
         nodeRuntime: this.deps.nodeRuntime,
         binaryOverride: harnessSettings?.binaryPath ?? null,
         node,
@@ -916,7 +928,6 @@ export class AgentManager {
         sessionRouterPath: this.deps.sessionRouterPath ?? null,
         versions: this.versionChoice(h),
         manifestRule: this.rule(h),
-        isExecutable,
         ...(this.deps.isDesktopApp ? { isDesktopApp: this.deps.isDesktopApp } : {}),
         probeCli: (program, cliEnv, words, options) =>
           this.askVersion(program, cliEnv, words, options),
@@ -929,13 +940,11 @@ export class AgentManager {
         running ? readCliVersion(h.def.id, running.dir, log) : null,
         installable
           ? installPlans(installable, {
-              platform,
+              ...lookup,
               archive: this.archiveToInstall(h),
-              env,
               npm: node.npmPath,
               root: this.deps.adaptersDir,
               agentId: h.def.id,
-              isExecutable,
             })
           : [],
         this.cliMethod(h, detection, env, node),
@@ -1260,7 +1269,7 @@ export class AgentManager {
     clearCache: boolean,
   ): Promise<void> {
     if (clearCache) this.cliVersions.clear()
-    await Promise.all(harnesses.map((h) => this.detect(h)))
+    await this.detectEach(harnesses)
     await Promise.all(harnesses.map((h) => h.binaryVersionAsked))
   }
 
@@ -1391,7 +1400,7 @@ export class AgentManager {
         previous.agents[h.def.id]?.uninstalled !== next.agents[h.def.id]?.uninstalled ||
         previous.agents[h.def.id]?.autoUpdate !== next.agents[h.def.id]?.autoUpdate,
     )
-    await Promise.all(changed.map((h) => this.detect(h)))
+    await this.detectEach(changed)
     for (const h of automatic) void this.autoUpdate(h)
     // The manifest in force changes with whether the download service may be asked.
     if (previous.downloadService !== next.downloadService) {
@@ -2784,11 +2793,7 @@ export class AgentManager {
     const { platform } = this.deps
     const env = this.deps.env.agentEnv()
     const found = program.lookUp
-      ? await findCommand(program.program, {
-          platform,
-          env,
-          isExecutable: (file) => isExecutableFile(file, platform),
-        })
+      ? await findCommand(program.program, commandLookup(platform, env))
       : null
     const run = await runProgram({
       program: found ?? program.program,
@@ -3826,13 +3831,7 @@ export class AgentManager {
     h.cliChannel = channel ?? null
     const source = this.programSource(h, channel)
     const brew =
-      source?.kind === 'brew'
-        ? await findCommand('brew', {
-            platform,
-            env,
-            isExecutable: (file) => isExecutableFile(file, platform),
-          })
-        : null
+      source?.kind === 'brew' ? await findCommand('brew', commandLookup(platform, env)) : null
     const ownPackage = launch.kind === 'package' && !this.targeted(h) && !!npm
     if (!ownPackage && !(source?.kind === 'npm' && npm) && !brew && source?.kind !== 'http') {
       return null
@@ -4536,13 +4535,7 @@ export class AgentManager {
     ]
     const [npm, uvx] = await Promise.all([
       packages.length > 0 ? this.npmConfig(h, node.npmPath, npmConfigKeys(packages), env) : null,
-      launch.kind === 'uvx'
-        ? findCommand('uvx', {
-            platform,
-            env,
-            isExecutable: (file) => isExecutableFile(file, platform),
-          })
-        : null,
+      launch.kind === 'uvx' ? findCommand('uvx', commandLookup(platform, env)) : null,
     ])
     let uvVersion: string | null = null
     if (uvx && def.requiresUv) {
@@ -4611,11 +4604,7 @@ export class AgentManager {
     }
     const { platform, diagnostics } = this.deps
     const env = await this.network.toolEnv(harnessId)
-    const uvx = await findCommand('uvx', {
-      platform,
-      env,
-      isExecutable: (file) => isExecutableFile(file, platform),
-    })
+    const uvx = await findCommand('uvx', commandLookup(platform, env))
     if (!uvx) {
       throw new HostError(
         'agent_unavailable',
@@ -4798,7 +4787,7 @@ export class AgentManager {
             onOutput,
           })
           this.cliVersions.clear()
-          await Promise.all([...this.harnesses.values()].map((other) => this.detect(other)))
+          await this.detectEach(this.harnesses.values())
           if (this.programRuns(h)) return
           const folder = await installedFolder(plan, installs, {
             platform,
@@ -4849,7 +4838,7 @@ export class AgentManager {
         // The script adds its folder to PATH in shell startup files, which a new login shell reads.
         await this.deps.env.reload()
         this.cliVersions.clear()
-        await Promise.all([...this.harnesses.values()].map((other) => this.detect(other)))
+        await this.detectEach(this.harnesses.values())
         if (this.programRuns(h)) return
         const folder = await installedFolder(plan, installs, {
           platform,
