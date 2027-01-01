@@ -513,7 +513,10 @@ async function showApp(
         const url = routeUrl(route)
         if (url) relays.failed(url)
       },
-      peers: browserPeers(() => relays.stun()),
+      peers: browserPeers(
+        () => relays.stun(),
+        () => relays.source.signed,
+      ),
       punched: (opened, reason) => relays.punched(opened, reason),
     }
   }

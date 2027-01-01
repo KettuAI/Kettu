@@ -114,6 +114,8 @@ async function setupPair(
   })
 
   let openAgentPortCalls = 0
+  let serverChanged = 0
+  let clientChanged = 0
   const agentEnds: PortChannel[] = []
   const router = new DataLaneRouter()
 
@@ -145,7 +147,9 @@ async function setupPair(
     dataLaneIdleMs: options.dataLaneIdleMs,
     keepalive: options.keepalive,
     account: () => options.account ?? null,
-    changed: () => {},
+    changed: () => {
+      serverChanged++
+    },
     log,
   })
 
@@ -164,7 +168,9 @@ async function setupPair(
     client: { kind: 'desktop', version: '1.0.0-test', platform: 'macOS' },
     name: () => 'Laptop',
     account: () => options.clientAccount ?? options.account ?? null,
-    changed: () => {},
+    changed: () => {
+      clientChanged++
+    },
     pairing: () => {},
     log,
     networkCheckMs: null,
@@ -195,6 +201,8 @@ async function setupPair(
     paired,
     knownHost,
     getOpenAgentPortCalls: () => openAgentPortCalls,
+    getServerChanged: () => serverChanged,
+    getClientChanged: () => clientChanged,
     agentEnds,
     logs,
   }
@@ -1142,5 +1150,115 @@ describe('Data Lane 跨版本不支持 lane.open 快失败与脱敏诊断日志'
     expect(clientLogs).toEqual([
       'warn: Ignored malformed data lane message from host host-compat-1 (type=<redacted> reason=unknown_type)',
     ])
+  })
+})
+
+describe('Data Lane per-session byte baselines and periodic traffic notifications', () => {
+  it('excludes settled Data Lane bytes from prior sessions and emits periodic live traffic updates', async () => {
+    const env = await setupPair({ dataLaneIdleMs: 120 })
+    env.router.registerCore('sync', (req) => {
+      const s = req.accept()
+      s.onData((chunk) => {
+        s.consume(chunk.byteLength)
+        void s.write(chunk)
+      })
+      s.onEnd(() => void s.end())
+    })
+
+    // Start client so a Control Lane session opens alongside the Data Lane.
+    env.client.start()
+    await vi.waitFor(() => {
+      expect(env.client.list()[0]?.connection.state).toBe('online')
+      expect(env.server.sessionReports()).toHaveLength(1)
+    })
+
+    // Stream payload while keeping the stream open to verify live 1s traffic notification fires!
+    const stream1 = await env.client.openDataStream(env.knownHost.id, {
+      kind: 'core',
+      service: 'sync',
+    })
+    // Allow lane-open and stream-open notifications (250ms coalesce) to settle before sending bytes.
+    await new Promise((resolve) => setTimeout(resolve, 350))
+    const serverChangedBefore = env.getServerChanged()
+    const clientChangedBefore = env.getClientChanged()
+
+    const payload = new Uint8Array(2048).fill(0x5a)
+    let echoed = 0
+    stream1.onData((chunk) => {
+      stream1.consume(chunk.byteLength)
+      echoed += chunk.byteLength
+    })
+    await stream1.write(payload)
+    await vi.waitFor(() => expect(echoed).toBe(payload.byteLength))
+
+    // Without closing the stream, both server and client fire their coalesced traffic-changed
+    // callbacks within the ~1s bound and report live Data Lane bytes.
+    await vi.waitFor(
+      () => {
+        expect(env.getServerChanged()).toBeGreaterThan(serverChangedBefore)
+        expect(env.getClientChanged()).toBeGreaterThan(clientChangedBefore)
+        const hostReport = env.server.sessionReports()[0]!
+        const clientConn = env.client.list()[0]!.connection
+        expect(hostReport.dataBytesIn ?? 0).toBeGreaterThanOrEqual(payload.byteLength)
+        expect(hostReport.dataBytesOut ?? 0).toBeGreaterThanOrEqual(payload.byteLength)
+        if (clientConn.state === 'online') {
+          expect(clientConn.dataBytesIn ?? 0).toBeGreaterThanOrEqual(payload.byteLength)
+          expect(clientConn.dataBytesOut ?? 0).toBeGreaterThanOrEqual(payload.byteLength)
+        }
+      },
+      { timeout: 2_500 },
+    )
+
+    // Opening a concurrent second DeviceSession for the same paired device must capture its own
+    // baseline without overwriting session 1's baseline!
+    const firstSince = env.server.sessionReports()[0]!.since
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const [secondDev, secondHost] = memoryTransports()
+    env.server.accept(secondHost, 'direct')
+    const secondCtrl = await connectDevice({
+      transport: secondDev,
+      hostKey: env.hostKey.publicKey,
+      key: env.deviceKey,
+      hello: { protocol: { min: 1, max: PROTOCOL_VERSION } },
+    })
+    await secondCtrl.first
+    await vi.waitFor(() => {
+      const newest = env.server.sessionReports()[0]!
+      expect(newest.since).toBeGreaterThan(firstSince)
+      expect(newest.dataBytesIn).toBeUndefined()
+    })
+    secondCtrl.close()
+    await vi.waitFor(() => {
+      const restored = env.server.sessionReports()[0]!
+      expect(restored.since).toBe(firstSince)
+      expect(restored.dataBytesIn ?? 0).toBeGreaterThanOrEqual(payload.byteLength)
+    })
+
+    // Close stream1 and let the Data Lane settle via idle timeout so bytes move into settledBytes.
+    await stream1.end()
+    await stream1.done
+    await vi.waitFor(() => {
+      expect(env.server.dataLaneCount(env.paired.id)).toBe(0)
+      expect(env.client.dataLaneCount(env.knownHost.id)).toBe(0)
+    })
+
+    // Restart the Control Lane session cleanly (simulating a brand-new session after disconnect):
+    // prior settled Data Lane bytes must NOT bleed into the new session's report!
+    await env.client.stop()
+    await vi.waitFor(() => expect(env.server.sessionReports()).toHaveLength(0))
+    env.client.start()
+    await vi.waitFor(() => {
+      expect(env.client.list()[0]?.connection.state).toBe('online')
+      expect(env.server.sessionReports()).toHaveLength(1)
+    })
+
+    const freshHostReport = env.server.sessionReports()[0]!
+    const freshClientConn = env.client.list()[0]!.connection
+    expect(freshHostReport.dataBytesIn).toBeUndefined()
+    expect(freshHostReport.dataBytesOut).toBeUndefined()
+    if (freshClientConn.state === 'online') {
+      expect(freshClientConn.dataBytesIn).toBeUndefined()
+      expect(freshClientConn.dataBytesOut).toBeUndefined()
+    }
   })
 })

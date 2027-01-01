@@ -186,6 +186,22 @@ export class RegionSource {
   }
 
   /**
+   * Commits an already-verified peer-forwarded signed region list as the active list, clearing any
+   * stale in-memory and saved ETag so the next primary HTTP refresh cannot receive a false `304`,
+   * and notifying consumers immediately when the payload changed.
+   */
+  adopt(signed: SignedRegionList, list: RegionList): void {
+    const same =
+      this.signed?.payload === signed.payload && this.signed.signature === signed.signature
+    this.recordVerified(list)
+    this.list = list
+    this.signed = signed
+    this.etag = null
+    this.options.save?.({ signed, etag: null, serial: this.serial.current })
+    if (!same) this.options.changed()
+  }
+
+  /**
    * Looks up a verified official region by origin across the current list and any previously
    * verified lists (including host-forwarded `relay.regions`), preferring the newest serial.
    */

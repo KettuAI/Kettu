@@ -37,7 +37,7 @@ import type { PortError } from './port-rpc'
 import type { ProtocolBridgeFailureCode } from './protocol-bridge'
 import type { DeviceActivity, PairedVia } from './remote/activity'
 import type { NewDevice, PairedDevice, PortDevice } from './remote/device'
-import type { DeviceSessionReport } from './remote/sessions'
+import type { DeviceSessionReport, P2pNodeDiagnostics } from './remote/sessions'
 import type {
   DiscoveredHosts,
   DiscoveryApprover,
@@ -1372,6 +1372,7 @@ export type MainToRemoteHost =
   // Cloud relay groups, routing mode/order, or self-hosted relays changed.
   | {
       type: 'remote-host:relay'
+      cloud?: boolean
       enabled: boolean
       officialEnabled?: boolean
       communityEnabled?: boolean
@@ -1622,6 +1623,8 @@ export type MainToRemoteHost =
       projectPath?: string
     }
   | { type: 'remote-host:file-transfer-cancel'; transferId: string }
+  // Re-probes local STUN servers and immediately attempts a P2P upgrade for `id` (or all relay hosts).
+  | { type: 'remote-host:hosts-retry-p2p'; id: string | null }
   // Tells every device why, then stops.
   | { type: 'remote-host:shutdown'; reason: RemoteHostStopReason }
 
@@ -1639,6 +1642,8 @@ export interface OwnRelayInit {
 export interface RelayInit {
   /** The main relay's origin, which lists the regions. */
   url: string
+  /** Whether Kettu cloud services are allowed (false in Local mode). */
+  cloud?: boolean
   /** Whether any cloud relay pool (official or community) is enabled. */
   enabled: boolean
   /** Whether the paid official relay pool is enabled on this host. */
@@ -1689,6 +1694,8 @@ export interface RemoteHostStatus {
    */
   refused: number
   direct: DirectStatus
+  /** Local WebRTC P2P and zero-third-party STUN diagnostics. */
+  p2p?: P2pNodeDiagnostics
   /**
    * The port channels from SSH reach, on 127.0.0.1 alone; null when none could listen. Absent
    * in the desktop app.
@@ -1836,7 +1843,12 @@ export type RemoteHostToMain =
   // The answer to remote-host:add-reverse-host: this computer's device, or null when it could not.
   | { type: 'remote-host:reverse-host'; requestId: number; grant: ReverseGrant | null }
   // The known hosts, their connections, and client relay node snapshots, whenever they change.
-  | { type: 'remote-host:hosts'; hosts: HostStatus[]; relayNodes?: ClientRelayNodes }
+  | {
+      type: 'remote-host:hosts'
+      hosts: HostStatus[]
+      relayNodes?: ClientRelayNodes
+      p2p?: P2pNodeDiagnostics
+    }
   | { type: 'remote-host:host-pairing'; pairId: number; pairing: HostPairingState }
   // A port for a host's device session, which carries the host protocol; answered by
   // remote-host:host-port.

@@ -5109,6 +5109,53 @@
         "relayIdle": "No connection goes through it right now. This computer stays signed in to it on standby, ready if the main path drops.",
         "relayIdleOther": "No connection goes through it right now. {{name}} stays signed in to it on standby, ready if the main path drops.",
         "signalOf": "P2P signaling of {{name}}",
+        "signalStandby": "signaling · standby",
+        "dataVia": "data: {{path}}",
+        "dataLaneSection": "Data lane",
+        "dataLaneBadge": "data lane",
+        "dataStreams_one": "{{count}} active stream",
+        "dataStreams_other": "{{count}} active streams",
+        "dataIdle": "idle standby",
+        "dataTransferred": "Data lane traffic: ↓ {{down}} · ↑ {{up}}",
+        "p2pTitle": "P2P direct",
+        "p2pNat": "Local NAT",
+        "p2pStun": "STUN sources",
+        "p2pUnavailable": "Unavailable",
+        "stunNone": "Not configured",
+        "stunSummary": "{{sources}} ({{count}})",
+        "stunSource": {
+          "own-relay": "Self-hosted",
+          "cloud": "Official",
+          "custom": "Custom"
+        },
+        "nat": {
+          "cone": "Cone NAT · P2P ready",
+          "symmetric_nat": "Symmetric NAT",
+          "udp_blocked": "UDP blocked",
+          "unknown": "Not probed yet"
+        },
+        "p2pNote": {
+          "unavailable": "WebRTC is unavailable in this environment, so cross-network connections stay on relays.",
+          "noStun": "No STUN server is configured (for example, Local Mode without a self-hosted relay STUN), so cross-network hole punching is off.",
+          "symmetric": "This network uses symmetric NAT (random port mapping); if the other side is symmetric too, connections automatically stay on a relay.",
+          "udpBlocked": "Outbound UDP traffic appears blocked by a firewall or carrier, so connections stay on a relay."
+        },
+        "p2pDiagSection": "P2P hole punching",
+        "retryP2p": "Retry P2P",
+        "p2pPunching": "Attempting NAT hole punching in the background; it switches seamlessly once open…",
+        "p2pPending": "Connected fast over the relay first; P2P upgrade runs automatically in the background.",
+        "p2pSlower": "Measured P2P ({{p2pMs}} ms) was slower than this relay ({{relayMs}} ms), so Kettu kept the faster relay route.",
+        "p2pRetryIn_one": "Automatic retry available in {{count}} s.",
+        "p2pRetryIn_other": "Automatic retry available in {{count}} s.",
+        "p2pFail": {
+          "symmetric_nat": "Did not punch through: symmetric NAT detected (endpoint-dependent port mapping), staying on the relay.",
+          "udp_blocked": "Did not punch through: outbound UDP was blocked by the network or firewall, staying on the relay.",
+          "timeout": "Did not punch through: peer-to-peer handshake timed out across NATs, staying on the relay.",
+          "ice_failed": "Did not punch through: no reachable ICE candidate pair succeeded, staying on the relay.",
+          "unsupported": "Not enabled: the remote host runs an older version or has no WebRTC support.",
+          "rate_limited": "Cooling down after recent failed attempts; staying on the relay meanwhile.",
+          "closed": "Previous P2P attempt was closed before completing; staying on the relay."
+        },
         "openRelay": "Open in relay settings",
         "rules": "Rules",
         "report": {

@@ -141,4 +141,57 @@ describe('RemoteStatusPace', () => {
     pace.changed(status({ bytesOut: 103 }))
     expect(told()).toEqual([])
   })
+
+  it('paces moving P2P RTT comparison and Data Lane byte counters without hiding state changes', () => {
+    const base: Partial<DeviceSessionReport> = {
+      bytesOut: 110,
+      dataBytesIn: 500,
+      dataBytesOut: 800,
+      p2p: { state: 'slower_than_relay', p2pRtt: 120, relayRtt: 18 },
+      dataLane: {
+        via: 'own-relay',
+        relay: 'https://relay.example.com',
+        streams: 1,
+        bytesIn: 500,
+        bytesOut: 800,
+      },
+    }
+    expect(pace.changed(status(base))).toBe(true)
+    expect(told()).toEqual([[null, 110]])
+
+    for (let n = 1; n <= 5; n++) {
+      vi.advanceTimersByTime(5_000)
+      expect(
+        pace.changed(
+          status({
+            ...base,
+            bytesOut: 110 + n,
+            dataBytesIn: 500 + n * 10,
+            dataBytesOut: 800 + n * 20,
+            p2p: { state: 'slower_than_relay', p2pRtt: 120 + n, relayRtt: 18 + (n % 2) },
+            dataLane: {
+              via: 'own-relay',
+              relay: 'https://relay.example.com',
+              streams: 1,
+              bytesIn: 500 + n * 10,
+              bytesOut: 800 + n * 20,
+            },
+          }),
+        ),
+      ).toBe(false)
+    }
+    expect(told()).toEqual([])
+
+    // Changing P2P state or Data Lane stream count goes out immediately.
+    expect(
+      pace.changed(
+        status({
+          ...base,
+          bytesOut: 200,
+          p2p: { state: 'connected' },
+        }),
+      ),
+    ).toBe(true)
+    expect(told()).toEqual([[null, 200]])
+  })
 })

@@ -2,7 +2,13 @@ import { describe, expect, it } from 'vitest'
 import type { PairedDevice } from './device'
 import type { DiscoveredHosts } from './discovery'
 import type { HostConnection } from './hosts'
-import { parseSessionReports, privateAddress, SESSION_VIAS, type SessionVia } from './sessions'
+import {
+  parseSessionReports,
+  privateAddress,
+  SESSION_VIAS,
+  type P2pNodeDiagnostics,
+  type SessionVia,
+} from './sessions'
 import type { RemoteStatus } from './status'
 import {
   computerNodeId,
@@ -10,6 +16,7 @@ import {
   disconnectPlan,
   fleetTopology,
   linkDirection,
+  linksOf,
   localTopology,
   pathChange,
   pathKindOf,
@@ -160,6 +167,53 @@ describe('session reports', () => {
       'community-relay',
       'main-relay',
     ])
+  })
+
+  it('validates P2P link status and Data Lane traffic reports across process boundaries', () => {
+    const parsed = parseSessionReports([
+      {
+        device: 'a',
+        via: 'official-relay',
+        relay: HZ,
+        rtt: 22,
+        since: 10,
+        bytesIn: 5_000,
+        bytesOut: 9_000,
+        dataBytesIn: 4_200,
+        dataBytesOut: 8_100,
+        dataLane: {
+          via: 'p2p',
+          relay: `${HK}/ignored-for-p2p`,
+          streams: 2,
+          bytesIn: 4_200,
+          bytesOut: 8_100,
+        },
+        p2p: { state: 'failed', reason: 'symmetric_nat', retryAt: 50_000 },
+      },
+      {
+        device: 'b',
+        via: 'official-relay',
+        relay: HZ,
+        rtt: 19,
+        since: 12,
+        dataLane: {
+          via: 'own-relay',
+          relay: `${OWN}/lane?x=1`,
+          streams: 1,
+        },
+        p2p: { state: 'teleported' },
+      },
+    ])!
+    expect(parsed).toHaveLength(2)
+    expect(parsed[0]).toMatchObject({
+      dataBytesIn: 4_200,
+      dataBytesOut: 8_100,
+      dataLane: { via: 'p2p', streams: 2, bytesIn: 4_200, bytesOut: 8_100 },
+      p2p: { state: 'failed', reason: 'symmetric_nat', retryAt: 50_000 },
+    })
+    expect(parsed[0]!.dataLane?.relay).toBeUndefined()
+    expect(parsed[1]!.dataLane).toEqual({ via: 'own-relay', relay: OWN, streams: 1 })
+    expect(parsed[1]!.p2p).toBeUndefined()
   })
 })
 
@@ -314,6 +368,137 @@ describe('localTopology', () => {
     expect(link?.rtt).toBe(21)
     expect(link?.rttScope).toBe('relay')
     expect(topology.relays[0]?.name).toBe('Hangzhou 3')
+  })
+
+  it('surfaces node P2P diagnostics, link P2P failure reason, and Data Lane routes on host and client links', () => {
+    const phone = device('p', 'Phone', 'ios')
+    const nodeP2p: P2pNodeDiagnostics = {
+      available: true,
+      nat: 'symmetric_nat',
+      stunSources: ['own-relay', 'cloud'],
+      stunCount: 3,
+    }
+    const topology = localTopology({
+      p2p: { available: true, nat: 'cone', stunSources: ['cloud'], stunCount: 2 },
+      computers: [
+        self({
+          status: status({
+            p2p: nodeP2p,
+            devices: [phone],
+            online: ['p'],
+            sessions: [
+              {
+                device: 'p',
+                via: 'official-relay',
+                relay: HZ,
+                rtt: 24,
+                since: 100,
+                bytesIn: 12_000,
+                bytesOut: 34_000,
+                dataBytesIn: 10_000,
+                dataBytesOut: 30_000,
+                dataLane: { via: 'own-relay', relay: OWN, streams: 2 },
+                p2p: { state: 'failed', reason: 'symmetric_nat', retryAt: 9_000 },
+              },
+            ],
+          }),
+        }),
+        {
+          hostId: 'h2',
+          name: 'Studio',
+          platform: 'linux',
+          online: true,
+          status: null,
+          connection: {
+            state: 'online',
+            peer: true,
+            standbyRelay: HK,
+            rtt: 11,
+            bytesIn: 8_000,
+            bytesOut: 16_000,
+            dataBytesIn: 7_500,
+            dataBytesOut: 15_000,
+            dataLane: { via: 'p2p', streams: 1 },
+            p2p: { state: 'connected' },
+          },
+        },
+      ],
+    })
+    expect(topology.p2p).toEqual(nodeP2p)
+    const inbound = topology.links.find((entry) => entry.from === deviceNodeId('p'))!
+    expect(inbound).toMatchObject({
+      via: 'official-relay',
+      dataBytesIn: 10_000,
+      dataBytesOut: 30_000,
+      dataLane: { via: 'own-relay', path: 'own', relay: relayNodeId(OWN), streams: 2 },
+      p2p: { state: 'failed', reason: 'symmetric_nat', retryAt: 9_000 },
+    })
+    expect(linksOf(topology, relayNodeId(OWN)).map((entry) => entry.id)).toEqual([inbound.id])
+
+    const outbound = topology.links.find((entry) => entry.to === computerNodeId('h2'))!
+    // Outbound client counters (`bytesIn: 8_000` downloaded, `bytesOut: 16_000` uploaded) are
+    // normalized to TopoLink's host perspective (`bytesOut` = ↓ download, `bytesIn` = ↑ upload).
+    expect(outbound).toMatchObject({
+      via: 'p2p',
+      signal: relayNodeId(HK),
+      standby: { relay: relayNodeId(HK) },
+      bytesIn: 16_000,
+      bytesOut: 8_000,
+      dataBytesIn: 15_000,
+      dataBytesOut: 7_500,
+      dataLane: { via: 'p2p', path: 'p2p', streams: 1 },
+      p2p: { state: 'connected' },
+    })
+  })
+
+  it('keeps self-hosted standby relay in the own pool when a P2P client link upgrades', () => {
+    const ownUrl = 'http://127.0.0.1:48000'
+    const topology = localTopology({
+      computers: [
+        self({
+          status: status({
+            relay: {
+              state: 'off',
+              ownRelays: [
+                {
+                  id: 'own1',
+                  name: 'Office Relay',
+                  url: ownUrl,
+                  pinned: false,
+                  version: '0.1.0',
+                  rtt: 2,
+                  web: false,
+                  keyEnd: '1234',
+                },
+              ],
+            },
+          }),
+        }),
+        {
+          hostId: 'h-own',
+          name: 'Linux Workstation',
+          platform: 'linux',
+          online: true,
+          status: null,
+          connection: {
+            state: 'online',
+            peer: true,
+            standbyRelay: ownUrl,
+            standbyOwn: true,
+            rtt: 2,
+            p2p: { state: 'connected' },
+          },
+        },
+      ],
+    })
+    const link = topology.links.find((l) => l.to === computerNodeId('h-own'))
+    expect(link?.via).toBe('p2p')
+    expect(link?.standby).toEqual({
+      via: 'own-relay',
+      path: 'own',
+      relay: relayNodeId(ownUrl),
+    })
+    expect(link?.signal).toBe(relayNodeId(ownUrl))
   })
 })
 

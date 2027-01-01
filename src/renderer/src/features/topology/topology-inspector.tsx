@@ -6,11 +6,13 @@ import {
   Cancel01Icon,
   CloudServerIcon,
   DashboardSpeed01Icon,
+  RefreshIcon,
   Search01Icon,
   ServerStack01Icon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { isRelayVia, type P2pLinkStatus, type P2pNodeDiagnostics } from '@shared/remote/sessions'
 import {
   remoteDesktopAllowed,
   type PathKind,
@@ -22,7 +24,7 @@ import {
 } from '@shared/remote/topology'
 import { byRoundTrip, poolNodeId, poolNodes, poolOfNode } from '@shared/remote/topology-relays'
 import { isWeb } from '@renderer/lib/platform'
-import { useNow } from '@renderer/lib/use-now'
+import { useNow, useSeconds } from '@renderer/lib/use-now'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { Pill, SetButton, SettingSwitch } from '../settings/controls'
 import { DeviceIcon, HostIcon } from '../settings/remote-parts'
@@ -38,6 +40,7 @@ import {
   rttText,
   sinceText,
   viaName,
+  viaShort,
   type T,
 } from './labels'
 import { DisconnectEnd, DisconnectedNote } from './topology-disconnect'
@@ -60,6 +63,7 @@ interface InspectorProps {
   showStandby: boolean
   onShowStandby: (on: boolean) => void
   onTest: () => void
+  onRetryP2p?: (hostId?: string | null) => void
   onOpenEnd: (end: TopoEnd) => void
   onRelaySettings: () => void
 }
@@ -228,6 +232,7 @@ function Overview({
           <p className="topo-note">{t('remote.topology.inspector.relayNote')}</p>
         )}
       </Section>
+      {topology.p2p && <P2pOverviewSection p2p={topology.p2p} t={t} />}
       <label className="topo-check">
         <span aria-hidden>{t('remote.topology.showStandby')}</span>
         <SettingSwitch
@@ -277,6 +282,10 @@ function LinkRow({
   // A computer can connect both ways, so the row says which one is the way in.
   const inbound = !fleet && end.kind === 'computer' && link.to === topology.center
   const relay = topology.relays.find((r) => r.id === link.relay)
+  const separateDataLane =
+    link.dataLane && link.dataLane.via !== link.via
+      ? t('remote.topology.inspector.dataVia', { path: viaShort(t, link.dataLane.via) })
+      : null
   return (
     <button type="button" className="topo-row topo-row--pick" onClick={() => onSelect(end.id)}>
       <Swatch kind={link.path} />
@@ -290,6 +299,7 @@ function LinkRow({
                 : t('remote.topology.tip.to', { name: center })),
             viaName(t, link.via),
             relay && relayName(relay, i18n.language),
+            separateDataLane,
           ]
             .filter(Boolean)
             .join(' · ')}
@@ -298,6 +308,106 @@ function LinkRow({
       <span className="topo-row__end">{rttText(t, link)}</span>
     </button>
   )
+}
+
+function P2pOverviewSection({ p2p, t }: { p2p: P2pNodeDiagnostics; t: T }) {
+  const natColor = !p2p.available
+    ? 'var(--text-tertiary)'
+    : p2p.nat === 'cone'
+      ? pathColor('p2p')
+      : p2p.nat === 'udp_blocked'
+        ? pathColor('fail')
+        : p2p.nat === 'symmetric_nat'
+          ? 'var(--warning)'
+          : undefined
+  const natText = !p2p.available
+    ? t('remote.topology.inspector.p2pUnavailable')
+    : t(`remote.topology.inspector.nat.${p2p.nat}`)
+  const stunText =
+    p2p.stunCount === 0
+      ? t('remote.topology.inspector.stunNone')
+      : t('remote.topology.inspector.stunSummary', {
+          sources: p2p.stunSources
+            .map((s) => t(`remote.topology.inspector.stunSource.${s}`))
+            .join(' · '),
+          count: p2p.stunCount,
+        })
+  const noteKey = !p2p.available
+    ? 'remote.topology.inspector.p2pNote.unavailable'
+    : p2p.stunCount === 0
+      ? 'remote.topology.inspector.p2pNote.noStun'
+      : p2p.nat === 'symmetric_nat'
+        ? 'remote.topology.inspector.p2pNote.symmetric'
+        : p2p.nat === 'udp_blocked'
+          ? 'remote.topology.inspector.p2pNote.udpBlocked'
+          : null
+  return (
+    <Section title={t('remote.topology.inspector.p2pTitle')}>
+      <dl className="topo-kv">
+        <div>
+          <dt>{t('remote.topology.inspector.p2pNat')}</dt>
+          <dd className="topo-kv__small" style={natColor ? { color: natColor } : undefined}>
+            {natText}
+          </dd>
+        </div>
+        <div>
+          <dt>{t('remote.topology.inspector.p2pStun')}</dt>
+          <dd className="topo-kv__small">{stunText}</dd>
+        </div>
+      </dl>
+      {noteKey && <p className="topo-note">{t(noteKey)}</p>}
+    </Section>
+  )
+}
+
+function p2pReasonText(
+  t: T,
+  status: P2pLinkStatus | undefined,
+  nodeP2p: P2pNodeDiagnostics | undefined,
+  now: number,
+): string {
+  if (status?.state === 'punching') {
+    return t('remote.topology.inspector.p2pPunching')
+  }
+  if (status?.state === 'slower_than_relay') {
+    const base = t('remote.topology.inspector.p2pSlower', {
+      p2pMs: status.p2pRtt ?? '—',
+      relayMs: status.relayRtt ?? '—',
+    })
+    if (status.retryAt && status.retryAt > now) {
+      const seconds = Math.max(1, Math.ceil((status.retryAt - now) / 1000))
+      return `${base} ${t('remote.topology.inspector.p2pRetryIn', { count: seconds })}`
+    }
+    return base
+  }
+  if (status?.state === 'failed') {
+    const reason = status.reason ?? 'ice_failed'
+    const base = t(`remote.topology.inspector.p2pFail.${reason}`)
+    if (status.retryAt && status.retryAt > now) {
+      const seconds = Math.max(1, Math.ceil((status.retryAt - now) / 1000))
+      return `${base} ${t('remote.topology.inspector.p2pRetryIn', { count: seconds })}`
+    }
+    return base
+  }
+  if (nodeP2p && !nodeP2p.available) {
+    return t('remote.topology.inspector.p2pNote.unavailable')
+  }
+  if (nodeP2p && nodeP2p.stunCount === 0) {
+    return t('remote.topology.inspector.p2pNote.noStun')
+  }
+  return t('remote.topology.inspector.p2pPending')
+}
+
+function P2pReasonNote({
+  status,
+  nodeP2p,
+}: {
+  status: P2pLinkStatus | undefined
+  nodeP2p: P2pNodeDiagnostics | undefined
+}) {
+  const { t } = useTranslation('settings')
+  const now = useSeconds()
+  return <p className="topo-note">{p2pReasonText(t, status, nodeP2p, now)}</p>
 }
 
 function endIcon(end: TopoEnd): ReactNode {
@@ -317,6 +427,7 @@ function EndInspector({
   fleet,
   onBack,
   onTest,
+  onRetryP2p,
   onOpenEnd,
   onRelaySettings,
 }: InspectorProps & { end: TopoEnd }) {
@@ -359,6 +470,17 @@ function EndInspector({
       </div>
     </>
   )
+  const linkFrom = link ? topology.ends.find((e) => e.id === link.from) : undefined
+  const linkTo = link ? topology.ends.find((e) => e.id === link.to) : undefined
+  const retryP2pTarget: string | null | undefined =
+    link !== undefined &&
+    isRelayVia(link.via) &&
+    link.p2p?.state !== 'punching' &&
+    linkFrom?.self === true &&
+    (isWeb || Boolean(linkTo?.hostId))
+      ? (linkTo?.hostId ?? null)
+      : undefined
+  const canRetryLinkP2p = Boolean(onRetryP2p) && retryP2pTarget !== undefined
   const details = (
     <div className="topo-actions">
       {link && (
@@ -367,6 +489,14 @@ function EndInspector({
           onClick={onTest}
         >
           {t('remote.topology.inspector.test')}
+        </SetButton>
+      )}
+      {canRetryLinkP2p && (
+        <SetButton
+          icon={<HugeiconsIcon icon={RefreshIcon} size={14} strokeWidth={1.9} />}
+          onClick={() => onRetryP2p?.(retryP2pTarget)}
+        >
+          {t('remote.topology.inspector.retryP2p')}
         </SetButton>
       )}
       {(end.kind === 'device' || end.hostId) && (
@@ -446,6 +576,10 @@ function EndInspector({
   const standbyRelay = link.standby?.relay
     ? topology.relays.find((r) => r.id === link.standby?.relay)
     : undefined
+  const dataLaneRelay = link.dataLane?.relay
+    ? topology.relays.find((r) => r.id === link.dataLane?.relay)
+    : undefined
+  const hasDataBytes = (link.dataBytesIn ?? 0) + (link.dataBytesOut ?? 0) > 0
   const rtt = rttText(t, link)
   const since = sinceText(t, link.since, now)
   const current = link.path
@@ -522,7 +656,47 @@ function EndInspector({
           </dd>
         </div>
       </dl>
+      {hasDataBytes && (
+        <p className="topo-note">
+          {t('remote.topology.inspector.dataTransferred', {
+            down: bytesText(link.dataBytesOut ?? 0),
+            up: bytesText(link.dataBytesIn ?? 0),
+          })}
+        </p>
+      )}
       {rtt === null && <p className="topo-note">{t('remote.topology.inspector.rttPending')}</p>}
+      {link.dataLane && (
+        <Section title={t('remote.topology.inspector.dataLaneSection')}>
+          <div className="topo-row">
+            <Swatch kind={link.dataLane.path} />
+            {viaName(t, link.dataLane.via)}
+            {dataLaneRelay && ` · ${relayName(dataLaneRelay, i18n.language)}`}
+            <span className="topo-row__end">
+              {link.dataLane.streams > 0
+                ? t('remote.topology.inspector.dataStreams', { count: link.dataLane.streams })
+                : t('remote.topology.inspector.dataIdle')}
+            </span>
+          </div>
+        </Section>
+      )}
+      {isRelayVia(link.via) && (
+        <Section
+          title={t('remote.topology.inspector.p2pDiagSection')}
+          action={
+            canRetryLinkP2p ? (
+              <button
+                type="button"
+                className="topo-link"
+                onClick={() => onRetryP2p?.(retryP2pTarget)}
+              >
+                {t('remote.topology.inspector.retryP2p')}
+              </button>
+            ) : undefined
+          }
+        >
+          <P2pReasonNote status={link.p2p} nodeP2p={topology.p2p} />
+        </Section>
+      )}
       <Section title={t('remote.topology.inspector.standby')}>
         {link.standby ? (
           <div className="topo-row">
@@ -727,8 +901,13 @@ function RelayInspector({
   const center = otherCenter(topology)
   const name = (id: string): string => topology.ends.find((e) => e.id === id)?.name ?? ''
   const through = topology.links.filter((l) => l.relay === relay.id)
+  const dataThrough = topology.links.filter(
+    (l) => l.dataLane?.relay === relay.id && l.relay !== relay.id,
+  )
   const standby = topology.links.filter((l) => l.standby?.relay === relay.id)
-  const signals = topology.links.filter((l) => l.signal === relay.id)
+  const signals = topology.links.filter(
+    (l) => l.signal === relay.id && l.standby?.relay !== relay.id,
+  )
   const down = relay.state === 'down'
   return (
     <>
@@ -777,7 +956,7 @@ function RelayInspector({
         </div>
       </dl>
       <Section title={t('remote.topology.inspector.throughIt')}>
-        {through.length + standby.length + signals.length === 0 ? (
+        {through.length + dataThrough.length + standby.length + signals.length === 0 ? (
           <p className="topo-note">
             {center === null
               ? t('remote.topology.inspector.relayIdle')
@@ -792,6 +971,15 @@ function RelayInspector({
                 <span className="topo-row__end">{rttText(t, link) ?? ''}</span>
               </div>
             ))}
+            {dataThrough.map((link) => (
+              <div key={`${link.id}:data`} className="topo-row">
+                <Swatch kind={relay.pool} />
+                {name(link.from)} → {name(link.to)}
+                <span className="topo-row__end">
+                  {t('remote.topology.inspector.dataLaneBadge')}
+                </span>
+              </div>
+            ))}
             {signals.map((link) => (
               <div key={`${link.id}:signal`} className="topo-row">
                 <Swatch kind={relay.pool} dashed />
@@ -802,7 +990,13 @@ function RelayInspector({
               <div key={`${link.id}:standby`} className="topo-row">
                 <Swatch kind={relay.pool} dashed />
                 {name(link.from)} → {name(link.to)}
-                <span className="topo-row__end">{t('remote.topology.standby')}</span>
+                <span className="topo-row__end">
+                  {t(
+                    link.signal === relay.id
+                      ? 'remote.topology.inspector.signalStandby'
+                      : 'remote.topology.standby',
+                  )}
+                </span>
               </div>
             ))}
           </>

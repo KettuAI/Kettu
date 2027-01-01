@@ -254,7 +254,7 @@ export function idleSpecs(
     }
     const { standby, signal } = link
     if (standby?.relay) add(standby.relay, 'standby', standby.path)
-    if (signal) {
+    if (signal && signal !== standby?.relay) {
       add(signal, 'signal', topology.relays.find((r) => r.id === signal)?.pool ?? 'community')
     }
   }

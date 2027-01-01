@@ -107,6 +107,8 @@ export interface RemoteRegionsOptions {
   relayToken(): string | null
   /** Whether Use the Kettu relay is on. */
   relayOn(): boolean
+  /** Whether Kettu cloud services are permitted (false in Local mode; defaults to true). */
+  cloudAllowed?(): boolean
   /** The regions the host signs in to, null for those `GET /v1` lists. */
   plan(regions: RelayRegion[] | null): void
   /** Paid official-tier regions for the independent official switch (never includes `main`). */
@@ -316,7 +318,7 @@ export class RemoteRegions {
   /** The tokens or Use the Kettu relay changed: starts or stops reading, and picks again. */
   update(): void {
     if (this.stopped) return
-    const active = this.options.accessToken() !== null
+    const active = this.options.accessToken() !== null && this.options.cloudAllowed?.() !== false
     if (active && !this.running) {
       this.running = true
       this.tick = setInterval(() => this.onTick(), TICK_MS)
@@ -1112,10 +1114,41 @@ export class RemoteRegions {
 
   // Peer to peer.
 
-  /** The STUN servers of the verified list, as `host:port`; none while the relay is not in use. */
+  /**
+   * The STUN servers of the verified list, as `host:port`. Available whenever a verified signed
+   * list is present and Kettu cloud services are permitted (even when host cloud relay switches
+   * are off or on an unauthenticated daemon that received a peer-forwarded verified list); empty
+   * in Local mode (`cloudAllowed() === false`).
+   */
   stun(): string[] {
-    if (!this.running || !this.options.relayOn()) return []
+    if (this.stopped || this.options.cloudAllowed?.() === false) return []
     return this.source.list?.stun ?? []
+  }
+
+  /** Verified Ed25519-signed region list, or null when absent or in Local mode. */
+  signedList(): SignedRegionList | null {
+    if (this.stopped || this.options.cloudAllowed?.() === false) return null
+    return this.source.signed
+  }
+
+  /**
+   * Offline-verifies and adopts a peer-forwarded `SignedRegionList` against `REGION_KEYS` so an
+   * unauthenticated daemon or cold host receives verified STUN endpoints without cloud HTTP calls.
+   * Strictly no-ops in Local mode (`cloudAllowed() === false`).
+   */
+  async ingestSignedList(candidate: SignedRegionList): Promise<boolean> {
+    if (this.stopped || this.options.cloudAllowed?.() === false) return false
+    if (
+      this.source.signed?.payload === candidate.payload &&
+      this.source.signed.signature === candidate.signature
+    ) {
+      return false
+    }
+    const verified = await this.source.verifyDetailed(candidate)
+    if (!verified.ok) return false
+    for (const region of verified.list.regions) this.ids.set(region.url, region.id)
+    this.source.adopt(candidate, verified.list)
+    return true
   }
 
   /** A peer to peer attempt ended, for the day's report. */

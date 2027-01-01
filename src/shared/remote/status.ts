@@ -4,7 +4,7 @@
 import type { AccountRefreshProblem } from '../account'
 import type { DirectStatus } from '../host-control'
 import type { PairedDevice } from './device'
-import type { DeviceSessionReport } from './sessions'
+import type { DeviceSessionReport, P2pNodeDiagnostics } from './sessions'
 import type { RelayRoutingMode } from './relay'
 import type { RelayConnection, RelayRegionStatus, RelayStatus } from './relay-host'
 
@@ -57,6 +57,8 @@ export interface RemoteStatus {
   service?: true
   /** Direct connections, as the remote host last reported them; `off` while it is not running. */
   direct: DirectStatus
+  /** Local WebRTC P2P and zero-third-party STUN diagnostics reported by the remote host. */
+  p2p?: P2pNodeDiagnostics
   /** The Kettu relay; absent from older daemons. */
   relay?: RelayReport
   /**

@@ -69,12 +69,37 @@ export interface WebHostRelay {
   own?: true
 }
 
-/** The connection to the host moved to another relay. */
-export function webHostMoved(relay: WebHostRelay): void {
+export type WebHostRoute = WebHostRelay | { peer: true }
+
+/** The connection to the host moved to another relay or upgraded to P2P. */
+export function webHostMoved(route: WebHostRoute): void {
   const { host } = useWebHostStore.getState()
-  if (host?.connection.state !== 'online' || !('relay' in host.connection)) return
-  const connection = { ...host.connection, ...relay }
-  if (!relay.own) delete connection.own
+  if (
+    host?.connection.state !== 'online' ||
+    (!('relay' in host.connection) && !('peer' in host.connection))
+  ) {
+    return
+  }
+  const { terminal, features, rtt, standbyRelay, standbyOwn } = host.connection
+  const nextStandbyRelay =
+    'peer' in route
+      ? (standbyRelay ?? ('relay' in host.connection ? host.connection.relay : undefined))
+      : undefined
+  const nextStandbyOwn =
+    'peer' in route
+      ? (standbyOwn ?? ('relay' in host.connection && host.connection.own ? true : undefined))
+      : undefined
+  const extra = {
+    ...(terminal ? { terminal: true as const } : {}),
+    ...(features ? { features } : {}),
+    ...(rtt !== undefined ? { rtt } : {}),
+    ...(nextStandbyRelay !== undefined ? { standbyRelay: nextStandbyRelay } : {}),
+    ...(nextStandbyOwn ? { standbyOwn: true as const } : {}),
+  }
+  const connection: HostConnection =
+    'peer' in route
+      ? { state: 'online', peer: true, ...extra }
+      : { state: 'online', relay: route.relay, ...(route.own ? { own: true } : {}), ...extra }
   useWebHostStore.setState({ host: { ...host, connection } })
 }
 
@@ -83,7 +108,7 @@ export function reduceWebHost(
   previous: WebHost,
   state: LinkState,
   now: number,
-  relay: WebHostRelay,
+  route: WebHostRoute,
 ): WebHost {
   switch (state.kind) {
     case 'connecting':
@@ -98,7 +123,9 @@ export function reduceWebHost(
         version: host.version,
         connection: previous.address
           ? { state: 'online', address: previous.address, ...onlineFeatures }
-          : { state: 'online', ...relay, ...onlineFeatures },
+          : 'peer' in route
+            ? { state: 'online', peer: true, ...onlineFeatures }
+            : { state: 'online', ...route, ...onlineFeatures },
         lastOnlineAt: now,
         device: { id: device.id, name: device.name },
         account: account ?? null,

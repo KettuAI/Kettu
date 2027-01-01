@@ -98,6 +98,9 @@ function Sheet() {
     closeTopology()
     openHostSettingsRow(fleet ? null : hostId, 'remote', null, 'relay')
   }
+  const retryP2p = (targetHostId?: string | null): void => {
+    void window.kettu.hosts.retryP2p(targetHostId ?? undefined).catch(() => {})
+  }
 
   const devicesIn = topology.links.filter((l) => l.to === topology.center).length
   const computersOut = topology.links.filter((l) => l.from === topology.center).length
@@ -197,6 +200,7 @@ function Sheet() {
             showStandby={showStandby}
             onShowStandby={(on) => useTopologyStore.setState({ showStandby: on })}
             onTest={test}
+            onRetryP2p={retryP2p}
             onOpenEnd={openEnd}
             onRelaySettings={relaySettings}
           />

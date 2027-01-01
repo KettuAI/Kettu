@@ -3,12 +3,22 @@
 // `kettu-data`), backoff, and anonymous daily P2P failure telemetry schema.
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { Channel } from './channel'
 import type { DataChannelLike } from './datachannel-transport'
+import {
+  ControlP2pUpgrader,
+  filterComparedLinkRoutes,
+  PeerConnector,
+  pickComparedLinkRoute,
+} from './link-p2p'
+import { generateKeyPair, Handshake } from './noise'
+import { PathTimes, SLOWER_P2P_RECHECK_MS, type PathRef } from './paths'
 import {
   diagnoseNatFromCandidates,
   iceServersOf,
   isP2pMessage,
   isStunUrl,
+  isUsableIceCandidate,
   MAX_P2P_CANDIDATE,
   MAX_P2P_CANDIDATES,
   MAX_P2P_SDP,
@@ -21,6 +31,7 @@ import {
   parseP2p,
   PeerAnswers,
   PeerOffer,
+  RESERVED_REFLEXIVE_CANDIDATES,
   selectStunServers,
   type P2pChannelLabel,
   type P2pMessage,
@@ -30,7 +41,18 @@ import {
   type RtcPeerConnection,
   type RtcSessionDescription,
 } from './p2p'
+import type { SignedRegionList } from './relay-regions'
 import { parseRelayStats, RelayStats, type RelayStatsState } from './relay-report'
+import {
+  createStunBindingRequest,
+  parseEnvStunUrls,
+  parseStunBindingResponse,
+  parseStunEndpoint,
+  resolveRelayStunUrls,
+  STUN_BINDING_REQUEST,
+  STUN_BINDING_RESPONSE,
+  STUN_MAGIC_COOKIE,
+} from './stun'
 import type { Transport } from './transport'
 
 const DATA_SDP = [
@@ -525,5 +547,500 @@ describe('Anonymous daily P2P telemetry schema in RelayStats', () => {
       failedTimeout: 2,
     })
     expect(saved).not.toBeNull()
+  })
+})
+
+describe('RFC 5389 STUN wire codec and zero-third-party URL resolution', () => {
+  it('encodes Binding Requests and authenticates IPv4/IPv6 XOR-MAPPED-ADDRESS responses', () => {
+    const fixedTx = Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+    const req = createStunBindingRequest(fixedTx)
+    expect(req.packet.byteLength).toBe(20)
+    const reqView = new DataView(req.packet.buffer)
+    expect(reqView.getUint16(0, false)).toBe(STUN_BINDING_REQUEST)
+    expect(reqView.getUint16(2, false)).toBe(0)
+    expect(reqView.getUint32(4, false)).toBe(STUN_MAGIC_COOKIE)
+
+    // Build an IPv4 XOR-MAPPED-ADDRESS (203.0.113.42:54321) + OTHER-ADDRESS (198.51.100.9:3479) reply.
+    const v4Reply = new Uint8Array(20 + 12 + 12)
+    const v4View = new DataView(v4Reply.buffer)
+    v4View.setUint16(0, STUN_BINDING_RESPONSE, false)
+    v4View.setUint16(2, 24, false)
+    v4View.setUint32(4, STUN_MAGIC_COOKIE, false)
+    v4Reply.set(fixedTx, 8)
+    // XOR-MAPPED-ADDRESS (0x0020)
+    v4View.setUint16(20, 0x0020, false)
+    v4View.setUint16(22, 8, false)
+    v4Reply[25] = 0x01
+    v4View.setUint16(26, 54321 ^ (STUN_MAGIC_COOKIE >>> 16), false)
+    const ip4 = [203, 0, 113, 42]
+    for (let i = 0; i < 4; i++) v4Reply[28 + i] = ip4[i]! ^ v4Reply[4 + i]!
+    // OTHER-ADDRESS (0x802c)
+    v4View.setUint16(32, 0x802c, false)
+    v4View.setUint16(34, 8, false)
+    v4Reply[37] = 0x01
+    v4View.setUint16(38, 3479, false)
+    v4Reply.set([198, 51, 100, 9], 40)
+
+    expect(parseStunBindingResponse(v4Reply, fixedTx)).toEqual({
+      mapped: { family: 'ipv4', ip: '203.0.113.42', port: 54321 },
+      other: { family: 'ipv4', ip: '198.51.100.9', port: 3479 },
+    })
+
+    // Spoofed transaction ID must be rejected.
+    const wrongTx = fixedTx.slice()
+    wrongTx[11] = 99
+    expect(parseStunBindingResponse(v4Reply, wrongTx)).toBeNull()
+
+    // IPv6 XOR-MAPPED-ADDRESS (2001:db8:0:0:0:0:0:1, port 49152).
+    const v6Reply = new Uint8Array(20 + 24)
+    const v6View = new DataView(v6Reply.buffer)
+    v6View.setUint16(0, STUN_BINDING_RESPONSE, false)
+    v6View.setUint16(2, 24, false)
+    v6View.setUint32(4, STUN_MAGIC_COOKIE, false)
+    v6Reply.set(fixedTx, 8)
+    v6View.setUint16(20, 0x0020, false)
+    v6View.setUint16(22, 20, false)
+    v6Reply[25] = 0x02
+    v6View.setUint16(26, 49152 ^ (STUN_MAGIC_COOKIE >>> 16), false)
+    const rawIp6 = new Uint8Array([0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1])
+    for (let i = 0; i < 16; i++) v6Reply[28 + i] = rawIp6[i]! ^ v6Reply[4 + i]!
+    expect(parseStunBindingResponse(v6Reply, fixedTx)).toEqual({
+      mapped: { family: 'ipv6', ip: '2001:db8:0:0:0:0:0:1', port: 49152 },
+    })
+  })
+
+  it('resolves own-relay :port shorthands, parses env overrides, and rejects TURN everywhere', () => {
+    expect(
+      resolveRelayStunUrls(
+        [':3478', 'stun::3479', 'stun2.corp.internal:3478', 'turn:evil.example:3478'],
+        'https://relay.corp.internal:8443',
+      ),
+    ).toEqual([
+      'stun:relay.corp.internal:3478',
+      'stun:relay.corp.internal:3479',
+      'stun:stun2.corp.internal:3478',
+    ])
+
+    expect(resolveRelayStunUrls([':3478'], 'https://[2001:db8::9]:8443')).toEqual([
+      'stun:[2001:db8::9]:3478',
+    ])
+
+    expect(parseEnvStunUrls('stun1.corp.internal:3478, turn:bad:3478  [2001:db8::2]:3479')).toEqual(
+      ['stun:stun1.corp.internal:3478', 'stun:[2001:db8::2]:3479'],
+    )
+
+    expect(parseStunEndpoint('[2001:db8::2]:3479')).toEqual({
+      url: 'stun:[2001:db8::2]:3479',
+      scheme: 'stun',
+      host: '2001:db8::2',
+      port: 3479,
+      ipv6Literal: true,
+    })
+  })
+})
+
+describe('ICE candidate filtering, srflx reservation, and signed region forwarding', () => {
+  it('filters Fake-IP, link-local, unspecified, and multicast candidates while keeping valid ones', () => {
+    const cand = (addr: string, typ = 'host'): string =>
+      `candidate:1 1 udp 2122260223 ${addr} 54321 typ ${typ}`
+
+    expect(isUsableIceCandidate(cand('198.18.0.15'))).toBe(false)
+    expect(isUsableIceCandidate(cand('198.19.255.254'))).toBe(false)
+    expect(isUsableIceCandidate(cand('fdfe:dcba:9876::1'))).toBe(false)
+    expect(isUsableIceCandidate(cand('169.254.12.34'))).toBe(false)
+    expect(isUsableIceCandidate(cand('fe80::1234'))).toBe(false)
+    expect(isUsableIceCandidate(cand('0.0.0.0'))).toBe(false)
+    expect(isUsableIceCandidate(cand('224.0.0.251'))).toBe(false)
+
+    expect(isUsableIceCandidate(cand('192.168.1.25'))).toBe(true)
+    expect(isUsableIceCandidate(cand('100.64.10.2'))).toBe(true)
+    expect(isUsableIceCandidate(cand('127.0.0.1'))).toBe(true)
+    expect(isUsableIceCandidate(cand('::1'))).toBe(true)
+    expect(isUsableIceCandidate(cand('203.0.113.8', 'srflx'))).toBe(true)
+    expect(isUsableIceCandidate(cand('a1b2c3d4.local'))).toBe(true)
+    // libdatachannel / legacy polyfill `a=candidate:...` trickle lines must also be accepted.
+    expect(
+      isUsableIceCandidate(
+        'a=candidate:2 1 UDP 1678769919 203.0.113.3 40054 typ srflx raddr 0.0.0.0 rport 0',
+      ),
+    ).toBe(true)
+  })
+
+  it('reserves reflexive candidate slots so virtual NIC host floods never starve srflx candidates', async () => {
+    const sys = fakeSystem(['stun1.kettu.sh:3478'])
+    const sent: P2pMessage[] = []
+    const offer = new PeerOffer({
+      system: sys,
+      label: P2P_LABEL,
+      send: (m) => sent.push(m),
+    })
+    await flush()
+    const pc = sys.peers[0]!
+
+    // Emit Fake-IP noise + 70 virtual NIC host candidates before 3 srflx candidates arrive.
+    pc.found('candidate:0 1 udp 2122260223 198.18.0.2 50000 typ host')
+    for (let i = 0; i < 70; i++) {
+      pc.found(
+        `candidate:${i + 1} 1 udp 2122260223 10.10.${i >> 8}.${(i & 0xff) + 1} 50000 typ host`,
+      )
+    }
+    for (let s = 1; s <= 3; s++) {
+      pc.found(
+        `candidate:9${s} 1 udp 1686052607 203.0.113.${s} 4100${s} typ srflx raddr 10.10.0.1 rport 50000`,
+      )
+    }
+
+    const candidates = sent.filter(
+      (m): m is Extract<P2pMessage, { type: 'p2p.candidate' }> => m.type === 'p2p.candidate',
+    )
+    const hostSent = candidates.filter((c) => c.candidate.includes('typ host'))
+    const srflxSent = candidates.filter((c) => c.candidate.includes('typ srflx'))
+
+    expect(hostSent).toHaveLength(MAX_P2P_CANDIDATES - RESERVED_REFLEXIVE_CANDIDATES)
+    expect(srflxSent).toHaveLength(3)
+    expect(candidates.some((c) => c.candidate.includes('198.18.'))).toBe(false)
+    offer.close()
+  })
+
+  it('forwards SignedRegionList on p2p.offer and ingests it before host STUN preparation', async () => {
+    const sampleRegions: SignedRegionList = {
+      key: 'k1',
+      payload: 'eyJ2IjoxfQ',
+      signature: 'A'.repeat(86),
+    }
+    const order: string[] = []
+    let ingested: SignedRegionList | null = null
+
+    const deviceSys = fakeSystem(['stun1.kettu.sh:3478'])
+    deviceSys.signedRegions = () => sampleRegions
+
+    const hostSys = fakeSystem()
+    hostSys.ingestSignedRegions = async (list) => {
+      order.push('ingest')
+      ingested = list
+    }
+    hostSys.prepare = async () => {
+      order.push('prepare')
+      return { stun: ['stun:stun-from-offer.kettu.sh:3478'], nat: 'cone' }
+    }
+
+    const host = new PeerAnswers({
+      system: hostSys,
+      send: () => {},
+      accept: () => {},
+    })
+    const outbound: P2pMessage[] = []
+    const offer = new PeerOffer({
+      system: deviceSys,
+      label: P2P_LABEL,
+      send: (m) => {
+        const parsed = parseP2p(m)
+        expect(parsed).not.toBeNull()
+        outbound.push(parsed!)
+        host.signal(parsed!)
+      },
+    })
+    await flush()
+    await flush()
+
+    expect(outbound[0]).toMatchObject({
+      type: 'p2p.offer',
+      regions: sampleRegions,
+    })
+    expect(ingested).toEqual(sampleRegions)
+    expect(order).toEqual(['ingest', 'prepare'])
+    expect(hostSys.peers[0]!.config.iceServers).toEqual([
+      { urls: 'stun:stun-from-offer.kettu.sh:3478' },
+    ])
+    expect(diagnoseNatFromCandidates([], true, 'timeout', 'symmetric_nat')).toBe('symmetric_nat')
+
+    offer.close()
+    host.close()
+  })
+})
+
+describe('PeerConnector, ControlP2pUpgrader, and manual preferred-relay vs P2P comparisons', () => {
+  it('keeps an active RTCPeerConnection alive across noteSlowerThanRelay while kettu-data is open', async () => {
+    const sys = fakeSystem()
+    const connector = new PeerConnector()
+
+    const ctrlPromise = connector.open({
+      label: P2P_LABEL,
+      features: ['p2p', 'p2p-data'],
+      system: sys,
+      send: () => {},
+      isClosed: () => false,
+    })
+    await flush()
+    const pc = sys.peers[0]!
+    pc.connectionState = 'connected'
+    pc.channels[0]!.open()
+    const ctrlTransport = await ctrlPromise
+
+    const dataPromise = connector.open({
+      label: P2P_DATA_LABEL,
+      features: ['p2p', 'p2p-data'],
+      system: sys,
+      send: () => {},
+      isClosed: () => false,
+    })
+    await flush()
+    pc.channels[1]!.open()
+    const dataTransport = await dataPromise
+
+    // Control Lane finds P2P slower than relay and closes its own channel + records slower_than_relay.
+    ctrlTransport.close()
+    connector.noteSlowerThanRelay(180, 25, SLOWER_P2P_RECHECK_MS, 'relay https://sg.relay.kettu.sh')
+    expect(pc.closed).toBe(false)
+    expect(connector.status(false)).toMatchObject({
+      state: 'slower_than_relay',
+      p2pRtt: 180,
+      relayRtt: 25,
+    })
+
+    // Once the companion Data Lane transport finishes, the shared RTCPeerConnection closes cleanly.
+    dataTransport.close()
+    expect(pc.closed).toBe(true)
+  })
+
+  it('enforces per-caller timeoutMs on coalesced open() requests while preserving the shared punch', async () => {
+    vi.useFakeTimers()
+    const sys = fakeSystem()
+    const connector = new PeerConnector()
+
+    // Background Control Lane starts a 15s punch.
+    const longCtrl = connector.open({
+      label: P2P_LABEL,
+      features: ['p2p', 'p2p-data'],
+      system: sys,
+      send: () => {},
+      isClosed: () => false,
+      timeoutMs: 15_000,
+    })
+
+    // Data Lane joins the same punch with a 4s timeout budget.
+    const shortData = connector.open({
+      label: P2P_DATA_LABEL,
+      features: ['p2p', 'p2p-data'],
+      system: sys,
+      send: () => {},
+      isClosed: () => false,
+      timeoutMs: 4_000,
+    })
+
+    await flush()
+    expect(sys.peers).toHaveLength(1)
+    const pc = sys.peers[0]!
+
+    // After 4s, ONLY the short Data Lane request times out; the shared PC & Control waiter survive!
+    vi.advanceTimersByTime(4_000)
+    await expect(shortData).rejects.toMatchObject({ reason: 'timeout' })
+    expect(pc.closed).toBe(false)
+
+    // At 6s, ICE completes and Control Lane resolves cleanly on the preserved punch!
+    vi.advanceTimersByTime(2_000)
+    pc.connectionState = 'connected'
+    pc.channels[0]!.open()
+    const ctrlTransport = await longCtrl
+    expect(pc.closed).toBe(false)
+    ctrlTransport.close()
+    expect(pc.closed).toBe(true)
+
+    // Reverse order: a shorter 4s Data Lane request starts the punch FIRST, and a 15s Control Lane
+    // request coalesces onto it. Expiring the 4s request must NOT destroy the shared punch!
+    const shortFirst = connector.open({
+      label: P2P_DATA_LABEL,
+      features: ['p2p', 'p2p-data'],
+      system: sys,
+      send: () => {},
+      isClosed: () => false,
+      timeoutMs: 4_000,
+    })
+    const longSecond = connector.open({
+      label: P2P_LABEL,
+      features: ['p2p', 'p2p-data'],
+      system: sys,
+      send: () => {},
+      isClosed: () => false,
+      timeoutMs: 15_000,
+    })
+    await flush()
+    expect(sys.peers).toHaveLength(2)
+    const pc2 = sys.peers[1]!
+
+    vi.advanceTimersByTime(4_000)
+    await expect(shortFirst).rejects.toMatchObject({ reason: 'timeout' })
+    expect(pc2.closed).toBe(false)
+
+    vi.advanceTimersByTime(2_000)
+    pc2.connectionState = 'connected'
+    pc2.channels[0]!.open()
+    await flush()
+    pc2.channels[1]!.open()
+    const ctrlTransport2 = await longSecond
+    await flush()
+    expect(pc2.closed).toBe(false)
+    ctrlTransport2.close()
+    expect(pc2.closed).toBe(true)
+  })
+
+  it('arms the 5-minute SLOWER_P2P_RECHECK_MS timer after clearing controller when P2P measures slower', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const hostKey = await generateKeyPair()
+    const deviceKey = await generateKeyPair()
+    let p2pDelayMs = 200
+    const sys = fakeSystem()
+
+    const connector = new PeerConnector()
+    const times = new PathTimes()
+    const relayRef: PathRef = { key: 'relay https://sg.relay.kettu.sh', relay: true }
+    times.sample(relayRef.key, 20)
+
+    let movedCount = 0
+    const session = { id: 'relay-session-1' }
+    const waitIdle = async (): Promise<void> => {
+      for (let i = 0; i < 200 && upgrader.isRunning; i++) {
+        await new Promise<void>((resolve) => setImmediate(resolve))
+      }
+    }
+    const upgrader = new ControlP2pUpgrader(connector, {
+      isStopped: () => false,
+      currentSession: () => session,
+      isRelaySession: () => true,
+      currentPathRef: () => relayRef,
+      isTaking: () => false,
+      canResume: () => true,
+      comparingPromise: () => null,
+      hasDirectRoutes: () => false,
+      sessionFeatures: () => ['p2p'],
+      sendSignal: (_s, msg) => {
+        if (msg.type !== 'p2p.offer') return
+        const pc = sys.peers.at(-1)!
+        pc.connectionState = 'connected'
+        const ch = pc.channels[0]!
+        void (async () => {
+          const responder = await Handshake.create({
+            role: 'responder',
+            pattern: 'IK',
+            staticKey: hostKey,
+            accept: () => true,
+          })
+          let responderChannel: Channel | null = null
+          const origSend = ch.send.bind(ch)
+          ch.send = (frame: Uint8Array) => {
+            origSend(frame)
+            if (responderChannel) return void responderChannel.receive(frame)
+            void (async () => {
+              await responder.readMessage(frame)
+              vi.advanceTimersByTime(p2pDelayMs)
+              const reply = await responder.writeMessage()
+              responderChannel = new Channel(await responder.split(), {
+                write: (out) => ch.onmessage?.({ data: out }),
+                message: () => {},
+                end: () => {},
+              })
+              ch.onmessage?.({ data: reply })
+            })()
+          }
+          ch.open()
+        })()
+      },
+      peers: () => sys,
+      hostKey: () => hostKey.publicKey,
+      deviceKey: () => deviceKey,
+      times: () => times,
+      handshakeTimeoutMs: () => 5_000,
+      defaultUpgradeDelayMs: () => 10,
+      moveToPeer: ({ channel, transport }) => {
+        movedCount++
+        channel.close()
+        transport.close()
+      },
+    })
+
+    upgrader.schedule(10)
+    vi.advanceTimersByTime(10)
+    await waitIdle()
+
+    expect(upgrader.isRunning).toBe(false)
+    expect(movedCount).toBe(0)
+    expect(connector.status(false)).toMatchObject({ state: 'slower_than_relay' })
+    expect(sys.peers).toHaveLength(1)
+
+    // Advance past the 5-minute recheck timer after P2P improves to 15ms: re-probe runs and upgrades!
+    p2pDelayMs = 15
+    vi.advanceTimersByTime(SLOWER_P2P_RECHECK_MS)
+    await waitIdle()
+
+    expect(sys.peers).toHaveLength(2)
+    expect(movedCount).toBe(1)
+    upgrader.closeAll()
+  })
+
+  it('allows a faster manual preferred relay to replace degraded P2P while keeping LAN-direct untouched', () => {
+    const times = new PathTimes()
+    const prefRelay: PathRef = { key: 'relay https://hk.relay.kettu.sh', relay: true }
+    const otherRelay: PathRef = { key: 'relay https://us.relay.kettu.sh', relay: true }
+    const lanDirect: PathRef = { key: 'direct 192.168.1.10', relay: false }
+    const p2p: PathRef = { key: 'p2p', relay: false }
+
+    times.sample(prefRelay.key, 25)
+    times.sample(p2p.key, 210)
+    times.sample(lanDirect.key, 190)
+
+    // On P2P, candidates include LAN-direct + the manually preferred relay (excluding other relays).
+    const filteredOnP2p = filterComparedLinkRoutes({
+      allRoutes: [lanDirect, prefRelay, otherRelay],
+      current: p2p,
+      standbyRef: null,
+      preferred: prefRelay.key,
+      suspect: false,
+      times,
+    })
+    expect(filteredOnP2p).toEqual([lanDirect, prefRelay])
+
+    // Degraded P2P (210ms) moves to the faster preferred relay (25ms), or promotes warm standby.
+    expect(
+      pickComparedLinkRoute({
+        current: p2p,
+        opened: [prefRelay],
+        standbyRef: null,
+        preferred: prefRelay.key,
+        effectiveFailing: false,
+        times,
+      }),
+    ).toEqual({ target: prefRelay, promoteStandby: false })
+
+    expect(
+      pickComparedLinkRoute({
+        current: p2p,
+        opened: [],
+        standbyRef: prefRelay,
+        preferred: prefRelay.key,
+        effectiveFailing: false,
+        times,
+      }),
+    ).toEqual({ target: null, promoteStandby: true })
+
+    // On LAN-direct, manual preferred relay never replaces direct LAN!
+    const filteredOnLan = filterComparedLinkRoutes({
+      allRoutes: [lanDirect, prefRelay, otherRelay],
+      current: lanDirect,
+      standbyRef: null,
+      preferred: prefRelay.key,
+      suspect: false,
+      times,
+    })
+    expect(filteredOnLan).toEqual([])
+    expect(
+      pickComparedLinkRoute({
+        current: lanDirect,
+        opened: [prefRelay],
+        standbyRef: null,
+        preferred: prefRelay.key,
+        effectiveFailing: false,
+        times,
+      }),
+    ).toEqual({ target: null, promoteStandby: false })
   })
 })

@@ -78,6 +78,7 @@ export function useLocalTopology(
   const others = useOtherHosts()
   const online = useSelfOnline()
   const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
+  const clientP2p = useHostsStore((s) => s.status?.p2p ?? null)
   return useMemo(() => {
     const me: TopoComputer = {
       hostId: null,
@@ -101,8 +102,9 @@ export function useLocalTopology(
       selfDeviceId: self.deviceId,
       // What the account lists is about this computer, not about the one at the center.
       account: target ? null : account,
+      p2p: clientP2p,
     })
-  }, [hostId, localStatus, targetStatus, others, online, relayNodes, self, account])
+  }, [hostId, localStatus, targetStatus, others, online, relayNodes, clientP2p, self, account])
 }
 
 /**
@@ -156,9 +158,10 @@ function useFleetStatuses(active: boolean, hostIds: string[]): Record<string, Re
       // It came from another computer: keep only sessions that check out.
       const checked = { ...status }
       delete checked.sessions
+      delete checked.p2p
       setStatuses((before) => ({
         ...before,
-        [id]: { ...checked, ...withSessions(status.sessions) },
+        [id]: { ...checked, ...withSessions(status.sessions, status.p2p) },
       }))
     }
     // Each computer on its own, so a slow one does not hold back the others.
@@ -181,6 +184,7 @@ export function useFleetTopology(
   const others = useOtherHosts()
   const online = useSelfOnline()
   const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
+  const clientP2p = useHostsStore((s) => s.status?.p2p ?? null)
   const onlineIds = useMemo(
     () => others.filter((host) => host.connection.state === 'online').map((host) => host.id),
     [others],
@@ -209,8 +213,9 @@ export function useFleetTopology(
       mainRelayUrl: mainRelayOrigin(relayNodes),
       selfDeviceId: self.deviceId,
       account,
+      p2p: clientP2p,
     })
-  }, [localStatus, others, online, relayNodes, self, statuses, account])
+  }, [localStatus, others, online, relayNodes, clientP2p, self, statuses, account])
 }
 
 /**

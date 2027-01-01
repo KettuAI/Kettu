@@ -145,6 +145,13 @@ describe('the relay protocol', () => {
     expect(relayList('http://localhost:8798', [])).toEqual([
       { id: 'main', url: 'http://localhost:8798' },
     ])
+
+    const withStun = parseRelayInfo({
+      ...vectors.info.answer,
+      stun: [' :3478 ', 'stun2.corp.internal:3479', 42, '', 'x'.repeat(300)],
+    })!
+    expect(withStun.stun).toEqual([':3478', 'stun2.corp.internal:3479'])
+    expect(parseRelayInfo({ ...vectors.info.answer, stun: [] })?.stun).toBeUndefined()
   })
 
   it('sends the token only to relays under the main relay domain', () => {

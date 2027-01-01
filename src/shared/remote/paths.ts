@@ -40,6 +40,22 @@ export const REPEATED_FAILURE_COOLDOWN_MS = 15 * 60_000
 /** A path without a relay ranks first while its score is within this factor of a relay's. */
 export const NO_RELAY_MARGIN = 1.2
 
+/**
+ * Minimum raw RTT advantage (ms) a relay must hold over a clean P2P path before keeping the relay.
+ * Absorbs 1 ms clock quantization and V8/OS scheduling noise at sub-20 ms latencies (e.g. 2 ms vs 4 ms).
+ */
+export const MIN_RELAY_ADVANTAGE_MS = 10
+
+/**
+ * Maximum raw RTT slack (ms) a P2P path may add over a healthy, unloaded relay while still winning
+ * via NO_RELAY_MARGIN. Prevents high-RTT relays (e.g. 150 ms) from being replaced by noticeably
+ * slower cross-border P2P links (e.g. 185 ms).
+ */
+export const MAX_P2P_RTT_OVERHEAD_MS = 15
+
+/** Cooldown before automatically re-probing a P2P route that measured slower than the active relay. */
+export const SLOWER_P2P_RECHECK_MS = 5 * 60_000
+
 /** A device moves when the best path's score is at most this share of the current one's. */
 export const MOVE_RATIO = 0.7
 
@@ -125,6 +141,17 @@ export class PathTimes {
     if (inWindow >= 2) {
       this.repeatedCooldownUntil.set(key, now + REPEATED_FAILURE_COOLDOWN_MS)
     }
+  }
+
+  /** Clears historical RTT samples for `key` (e.g. when probing a brand-new P2P peer connection). */
+  clearSamples(key: string): void {
+    this.samples.delete(key)
+  }
+
+  /** Clears recorded failures and cooldowns for `key` (e.g. on an explicit manual Retry P2P). */
+  clearFailures(key: string): void {
+    this.failures.delete(key)
+    this.repeatedCooldownUntil.delete(key)
   }
 
   /** The median of the path's samples, or null before the first. */
@@ -275,4 +302,58 @@ export function shouldMove(
   if (toScore === null) return false
   if (fromScore === null) return true
   return toScore <= fromScore * MOVE_RATIO && fromScore - toScore >= MIN_MOVE_GAIN
+}
+
+/**
+ * Pure RTT comparison helper evaluating whether a healthy P2P route (`p2pRtt` ms) should be
+ * preferred over an eligible relay (`relayRtt` ms, with optional `relayPenaltyMs` load penalty).
+ */
+export function shouldPreferP2pRtt(p2pRtt: number, relayRtt: number, relayPenaltyMs = 0): boolean {
+  if (p2pRtt <= relayRtt + MIN_RELAY_ADVANTAGE_MS) return true
+  const p2pScore = effectiveRtt(p2pRtt)
+  const relayScore = (effectiveRtt(relayRtt) + Math.max(0, relayPenaltyMs)) * NO_RELAY_MARGIN
+  if (p2pScore > relayScore) return false
+  if (relayPenaltyMs <= 0 && p2pRtt > relayRtt + MAX_P2P_RTT_OVERHEAD_MS) return false
+  return true
+}
+
+/**
+ * Evaluates whether a newly probed `'p2p'` path should take over from `currentRelay` based on
+ * measured end-to-end RTT, jitter, failure history, and server load penalty.
+ */
+export function shouldPreferP2p(
+  currentRelay: PathRef,
+  times: PathTimes,
+): { prefer: boolean; p2pRtt: number | null; relayRtt: number | null } {
+  const p2pRtt = times.rtt('p2p')
+  const relayRtt = times.rtt(currentRelay.key)
+  const p2pScore = times.score({ key: 'p2p', relay: false })
+  if (p2pScore === null) return { prefer: false, p2pRtt, relayRtt }
+  const relayScore = times.score(currentRelay)
+  if (relayScore === null) return { prefer: true, p2pRtt, relayRtt }
+
+  // Within the 10 ms scheduling noise floor (and without P2P jitter/failures), prefer direct P2P.
+  const p2pClean = times.jitterPenalty('p2p') === 0 && times.recentFailureCount('p2p') === 0
+  if (
+    p2pClean &&
+    p2pRtt !== null &&
+    relayRtt !== null &&
+    p2pRtt <= relayRtt + MIN_RELAY_ADVANTAGE_MS
+  ) {
+    return { prefer: true, p2pRtt, relayRtt }
+  }
+  if (p2pScore > relayScore) return { prefer: false, p2pRtt, relayRtt }
+
+  const relayHealthy =
+    times.recentFailureCount(currentRelay.key) === 0 &&
+    !(typeof currentRelay.penaltyMs === 'number' && currentRelay.penaltyMs > 0)
+  if (
+    relayHealthy &&
+    p2pRtt !== null &&
+    relayRtt !== null &&
+    p2pRtt > relayRtt + MAX_P2P_RTT_OVERHEAD_MS
+  ) {
+    return { prefer: false, p2pRtt, relayRtt }
+  }
+  return { prefer: true, p2pRtt, relayRtt }
 }

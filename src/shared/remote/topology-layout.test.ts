@@ -405,4 +405,75 @@ describe('the topology layout', () => {
     expect(relayed.length).toBeGreaterThan(2)
     expect(whole).toHaveLength(1)
   })
+
+  it('deduplicates standby and signal idle edges when a P2P link keeps its signaling relay as standby', () => {
+    const relayA = 'relay:https://r0.example'
+    const relayB = 'relay:https://r1.example'
+    const makeTopology = (signalRelay: string, standbyRelay: string): Topology => ({
+      center: HOST,
+      ends: [
+        { id: HOST, kind: 'computer', name: 'Laptop', type: 'darwin', online: true, self: true },
+        { id: 'computer:h0', kind: 'computer', name: 'Studio', type: 'linux', online: true },
+      ],
+      relays: [
+        {
+          id: relayA,
+          origin: 'https://r0.example',
+          pool: 'official',
+          rtt: 15,
+          state: 'connected',
+          signedIn: [HOST],
+        },
+        {
+          id: relayB,
+          origin: 'https://r1.example',
+          pool: 'community',
+          rtt: 28,
+          state: 'connected',
+          signedIn: [HOST],
+        },
+      ],
+      links: [
+        {
+          id: `${HOST}>computer:h0`,
+          from: HOST,
+          to: 'computer:h0',
+          via: 'p2p',
+          path: 'p2p',
+          rtt: 9,
+          rttScope: 'end',
+          since: 1,
+          source: 'client',
+          signal: signalRelay,
+          standby: { via: 'official-relay', path: 'official', relay: standbyRelay },
+        },
+      ],
+    })
+    const sameShown = new Set([
+      HOST,
+      'computer:h0',
+      relayA,
+      relayB,
+      poolNodeId('official'),
+      poolNodeId('community'),
+    ])
+    const merged = idleSpecs(makeTopology(relayA, relayA), sameShown, {
+      showStandby: true,
+      near: new Set([HOST]),
+      compact: false,
+    })
+    expect(merged.map((spec) => [spec.key, spec.state])).toEqual([
+      [`${HOST}>computer:h0:standby`, 'standby'],
+    ])
+
+    const split = idleSpecs(makeTopology(relayB, relayA), sameShown, {
+      showStandby: true,
+      near: new Set([HOST]),
+      compact: false,
+    })
+    expect(split.map((spec) => [spec.key, spec.state])).toEqual([
+      [`${HOST}>computer:h0:signal`, 'signal'],
+      [`${HOST}>computer:h0:standby`, 'standby'],
+    ])
+  })
 })

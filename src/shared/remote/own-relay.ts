@@ -363,6 +363,7 @@ export function relayComboInit(
   cloud: boolean,
   keys: Readonly<Record<string, string>>,
 ): {
+  cloud: boolean
   enabled: boolean
   officialEnabled: boolean
   communityEnabled: boolean
@@ -417,6 +418,7 @@ export function relayComboInit(
         }
       : null)
   return {
+    cloud,
     enabled: officialEnabled || communityEnabled,
     officialEnabled,
     communityEnabled,
