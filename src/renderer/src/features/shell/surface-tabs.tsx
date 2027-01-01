@@ -1443,6 +1443,7 @@ function SurfaceTab({
       role="tab"
       aria-selected={item.selected}
       title={item.title}
+      data-opens={item.selected ? undefined : `pane:${item.kind}`}
       onClick={onSelect}
       onDoubleClick={() => {
         if (terminal || realSide) {
@@ -1824,7 +1825,11 @@ function CountMenu({
               <DropdownMenuSeparator />
               <DropdownMenuLabel>{t(`shell:surfaces.kinds.${kind}`)}</DropdownMenuLabel>
               {own.map((item) => (
-                <DropdownMenuItem key={item.key} onClick={() => onSelect(item)}>
+                <DropdownMenuItem
+                  key={item.key}
+                  data-opens={`pane:${item.kind}`}
+                  onClick={() => onSelect(item)}
+                >
                   <span className="kp-tablist__mark">{item.icon}</span>
                   <span className="kp-tablist__text">
                     <span className="kp-tablist__name">{item.name}</span>

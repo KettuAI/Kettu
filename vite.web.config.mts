@@ -15,6 +15,7 @@ import { pageRuntime } from './tools/build/page-runtime'
 import { pluginFrame, sandboxShim } from './tools/build/sandbox-shim'
 import { webSandbox } from './tools/build/web-sandbox'
 import { integrity } from './tools/build/integrity'
+import { partFiles } from './tools/build/part-files'
 import { mermaidCore } from './tools/build/mermaid-core'
 import { pdfjsData } from './tools/build/pdfjs-data'
 import { plainStyles } from './tools/build/plain-styles'
@@ -131,6 +132,7 @@ export default defineConfig(({ mode }) => {
           ]
         : []),
       pdfjsData(),
+      partFiles(),
       ...(hosted || relay ? [integrity()] : []),
       ...(relay ? [relayPagePolicy()] : []),
     ],

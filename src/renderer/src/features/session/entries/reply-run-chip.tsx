@@ -21,6 +21,7 @@ export function ReplyRunChip({ terminalId, command }: { terminalId: string; comm
       className="ks-run-chip"
       disabled={!alive}
       title={alive ? t('command.chipOpen') : t('command.chipGone')}
+      data-opens="pane:terminal"
       onClick={() => revealTerminal(terminalId)}
     >
       <HugeiconsIcon icon={PlayIcon} strokeWidth={1.9} aria-hidden className="ks-run-chip__icon" />

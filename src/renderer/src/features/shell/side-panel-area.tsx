@@ -100,6 +100,23 @@ import {
 } from './side-panel-glide'
 import { createEdgeMotion, edgePlace, type EdgePlace } from './side-panel-fold'
 import { PaneBody, PaneEmpty, PaneIcon } from './panel-button'
+import {
+  ArtifactsListPane,
+  ArtifactViewer,
+  BoardPane,
+  BrowserPane,
+  ComputerPane,
+  DevicesPane,
+  DocPane,
+  FilesPanel,
+  GitPane,
+  PluginPane,
+  RequestsPane,
+  SideChatPane,
+  SwarmPane,
+  TerminalBottomDock,
+  TerminalPanel,
+} from './parts'
 import { SURFACE_ICON } from './surface-icons'
 
 const SurfaceTabs = lazySoon(() =>
@@ -109,36 +126,9 @@ const SurfacesPane = lazySoon(() =>
   import('./surfaces-pane').then((module) => ({ default: module.SurfacesPane })),
 )
 
-const TerminalBottomDock = lazyPart(() =>
-  import('@renderer/features/terminal/terminal-bottom-dock').then((module) => ({
-    default: module.TerminalBottomDock,
-  })),
-)
-const TerminalPanel = lazyPart(() =>
-  import('@renderer/features/terminal/terminal-panel').then((module) => ({
-    default: module.TerminalPanel,
-  })),
-)
-const FilesPanel = lazyPart(() => import('@renderer/features/files/files-panel'))
-const DocPane = lazyPart(() => import('@renderer/features/files/doc-pane'))
 const PreviewFloatingChat = lazyPart(() =>
   import('@renderer/features/files/preview-floating-chat').then((module) => ({
     default: module.PreviewFloatingChat,
-  })),
-)
-const ArtifactViewer = lazyPart(() => import('@renderer/features/artifacts/artifact-viewer'))
-const DevicesPane = lazyPart(() => import('@renderer/features/devices/devices-pane'))
-const ComputerPane = lazyPart(() => import('@renderer/features/computer/computer-pane'))
-const RequestsPane = lazyPart(() => import('@renderer/features/requests/requests-pane'))
-const BoardPane = lazyPart(() => import('@renderer/features/board/board-pane'))
-const SwarmPane = lazyPart(() => import('@renderer/features/swarm/swarm-pane'))
-const GitPane = lazyPart(() => import('@renderer/features/git/pane/git-pane'))
-const ArtifactsListPane = lazyPart(() => import('@renderer/features/artifacts/side-list'))
-const PluginPane = lazyPart(() => import('@renderer/features/plugin-views/plugin-pane'))
-const SideChatPane = lazyPart(() => import('@renderer/features/side-window/side-chat-pane'))
-const BrowserPane = lazyPart(() =>
-  import('@renderer/features/browser/browser-pane').then((module) => ({
-    default: module.BrowserPane,
   })),
 )
 

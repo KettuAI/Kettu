@@ -8,6 +8,7 @@ import {
   type ComponentType,
   type ReactNode,
 } from 'react'
+import { filesCame } from './part-files'
 
 /** What `PartBoundary` shows until a part's code is in. */
 export const Placeholder = createContext<ReactNode>(null)
@@ -16,6 +17,11 @@ export const Placeholder = createContext<ReactNode>(null)
 export interface LazyPartHandle {
   preload: () => Promise<void>
   isReady: () => boolean
+  /**
+   * Loads the code before anyone asked for the part. When it cannot be read, nothing remembers it:
+   * drawing the part tries again, as if this had not been.
+   */
+  readAhead: () => Promise<void>
 }
 
 /**
@@ -23,13 +29,16 @@ export interface LazyPartHandle {
  * keeps a fallback it has shown for 300 ms, even when the code is there after ten, so every first
  * opening of a page or a dialog took a third of a second. This one shows the part as soon as it can,
  * at once when `preload` was called in time, and tries again on the next mount after a failed load.
+ * `onShown` runs each time the part is put on the screen.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- as React's own `lazy`, which takes components of any props
 export function lazyPart<T extends ComponentType<any>>(
   load: () => Promise<{ default: T }>,
+  onShown?: () => void,
 ): T & LazyPartHandle {
   let part: T | null = null
   let loading: Promise<void> | null = null
+  let trying: Promise<void> | null = null
   const isReady = (): boolean => part !== null
   const preload = (): Promise<void> =>
     (loading ??= load().then(
@@ -41,6 +50,16 @@ export function lazyPart<T extends ComponentType<any>>(
         throw error
       },
     ))
+  // A click during the trial does not wait for it: it loads the part itself.
+  const readAhead = (): Promise<void> =>
+    loading
+      ? loading.catch(() => {})
+      : (trying ??= filesCame(load)
+          .then((came) => (came ? preload() : undefined))
+          .catch(() => {})
+          .finally(() => {
+            trying = null
+          }))
 
   function LazyPart(props: Record<string, unknown>): ReactNode {
     const placeholder = useContext(Placeholder)
@@ -65,11 +84,12 @@ export function lazyPart<T extends ComponentType<any>>(
         left = true
       }
     }, [ready])
+    useEffect(() => onShown?.(), [])
     if (failed) throw failed.error
     return Loaded ? <Loaded {...props} /> : placeholder
   }
 
-  return Object.assign(LazyPart as unknown as T, { preload, isReady })
+  return Object.assign(LazyPart as unknown as T, { preload, isReady, readAhead })
 }
 
 const DEFAULT_HOLD_TIMEOUT_MS = 300

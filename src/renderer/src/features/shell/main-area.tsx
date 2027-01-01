@@ -8,12 +8,28 @@ import {
   type ReactNode,
 } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { lazyPart, useReadyValue, type LazyPartHandle } from '@renderer/components/lazy-part'
+import { useReadyValue, type LazyPartHandle } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { ErrorBoundary, ErrorBoundaryFallback } from '@renderer/components/ui/error-boundary'
 import { OverviewLoading } from '@renderer/features/overview/overview-loading'
 import { LaunchState } from '@renderer/features/shell/launch-state'
 import { useNarrowWindow, usePhoneWindow } from '@renderer/features/shell/narrow'
+import {
+  ArtifactsPage,
+  ArtifactViewer,
+  BotWorkbench,
+  MarketplacePage,
+  NewBotPage,
+  OverviewPage,
+  PluginPage,
+  RemoteDesktopHub,
+  RemoteDesktopPage,
+  RoutinePage,
+  RoutinesPage,
+  TaskPage,
+  UsagePage,
+  WorkflowEditorPage,
+} from '@renderer/features/shell/parts'
 import { SHEET } from '@renderer/features/shell/sheet'
 import { SidePanelArea } from '@renderer/features/shell/side-panel-area'
 import { TopBar } from '@renderer/features/shell/top-bar'
@@ -54,25 +70,6 @@ import {
 import { taskFrom, useTasksStore } from '@renderer/stores/tasks'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSessionFolder } from '@renderer/lib/session-folder'
-
-const OverviewPage = lazyPart(() => import('@renderer/features/overview/overview-page'))
-const UsagePage = lazyPart(() => import('@renderer/features/usage/usage-page'))
-const RoutinesPage = lazyPart(() => import('@renderer/features/routines/routines-page'))
-const RoutinePage = lazyPart(() => import('@renderer/features/routines/routine-page'))
-const BotWorkbench = lazyPart(() => import('@renderer/features/bots/bot-workbench'))
-const NewBotPage = lazyPart(() => import('@renderer/features/bots/new-bot-page'))
-const ArtifactsPage = lazyPart(() => import('@renderer/features/artifacts/artifacts-page'))
-const ArtifactViewer = lazyPart(() => import('@renderer/features/artifacts/artifact-viewer'))
-const MarketplacePage = lazyPart(() => import('@renderer/features/marketplace/marketplace-page'))
-const TaskPage = lazyPart(() => import('@renderer/features/tasks/task-page'))
-const WorkflowEditorPage = lazyPart(() => import('@renderer/features/workflows/workflow-editor'))
-const PluginPage = lazyPart(() => import('@renderer/features/slots/plugin-page'))
-const RemoteDesktopHub = lazyPart(
-  () => import('@renderer/features/remote-desktop/remote-desktop-hub'),
-)
-const RemoteDesktopPage = lazyPart(
-  () => import('@renderer/features/remote-desktop/remote-desktop-page'),
-)
 
 function mainResetKey(main: MainView): string {
   switch (main.kind) {
