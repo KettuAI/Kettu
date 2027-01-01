@@ -211,6 +211,60 @@ export function botNotDoneItemBuckets(
     .slice(0, maxBuckets)
 }
 
+export function dockLeadStatus(items: readonly BotNotDoneItem[]): BotRequest['status'] {
+  if (items.some((item) => item.kind === 'handoff' || item.request.status === 'failed')) {
+    return 'failed'
+  }
+  if (items.some((item) => item.kind === 'request' && item.request.status === 'approval_timeout')) {
+    return 'approval_timeout'
+  }
+  const first = items[0]
+  return first?.kind === 'request' ? first.request.status : 'failed'
+}
+
+export function notDoneMetaLine(request: BotRequest, t: TFunction<'bots'>): string {
+  if (request.status === 'approval_timeout') {
+    return `${t('tasks.timeout')} · ${t('tasks.timeoutNote')}`
+  }
+  const err = botErrorOneLine(request.error)
+  if (request.status === 'expired') {
+    return [t('tasks.expired'), err].filter(Boolean).join(' · ')
+  }
+  if (request.status === 'cancelled') {
+    return [t('tasks.cancelled'), err].filter(Boolean).join(' · ')
+  }
+  return [
+    err ?? t('tasks.failed'),
+    request.attempt && request.attempt > 1
+      ? t('tasks.retried', { count: request.attempt - 1 })
+      : null,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
+export function formatNotDoneSummary(
+  items: readonly BotNotDoneItem[],
+  t: TFunction<'bots'>,
+): string | null {
+  const buckets = botNotDoneItemBuckets(items, 3)
+  if (buckets.length === 0) return null
+  if (buckets.length === 1 && buckets[0]!.category === 'failed') {
+    const sample = items
+      .map((item) => (item.kind === 'request' ? botErrorOneLine(item.request.error) : null))
+      .find(Boolean)
+    return sample ?? null
+  }
+  return buckets
+    .map((bucket) =>
+      t('tasks.reasonBucket', {
+        label: t(`tasks.reasons.${bucket.category}`),
+        count: bucket.count,
+      }),
+    )
+    .join(' · ')
+}
+
 /** Collapses a raw error string into a single compact line suitable for list rows. */
 export function botErrorOneLine(error: string | null | undefined): string | null {
   if (!error) return null

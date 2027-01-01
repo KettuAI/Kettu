@@ -70,6 +70,10 @@ import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { MenuPress, ThemedControl } from '@renderer/features/theme-components/themed-control'
 import { agentName } from '@renderer/stores/agents'
 import { openBotColumn } from '@renderer/stores/bot-panel'
+import {
+  unacknowledgedBotInterruptions,
+  useBotTaskDismissals,
+} from '@renderer/stores/bot-task-dismissals'
 import { pinnedBotOrder, useProjectsStore } from '@renderer/stores/projects'
 import { useBotGroupsStore } from '@renderer/stores/bot-groups'
 import {
@@ -800,10 +804,15 @@ export const BotRow = memo(function BotRow({
         .map((work) => botWorkStatus(work).background),
     ])
   }, [foldedSessionIds, chatSummaries, showSubchats, openWork, allOpenWork])
+  const dismissedInterruptions = useBotTaskDismissals((s) => s.byBot[bot.id]?.interruptions)
   const status = useMemo(() => {
     const own = botStatus(bot, tree, unreadState, away, liveState, background)
-    return { ...own, waiting: Math.max(own.waiting, waitsOf(subagents)) }
-  }, [bot, tree, unreadState, away, liveState, background, subagents])
+    const interrupted =
+      own.interrupted &&
+      (!dismissedInterruptions ||
+        Object.keys(unacknowledgedBotInterruptions(tree, dismissedInterruptions)).length > 0)
+    return { ...own, interrupted, waiting: Math.max(own.waiting, waitsOf(subagents)) }
+  }, [bot, tree, unreadState, away, liveState, background, subagents, dismissedInterruptions])
   const visibleRunningCount = useMemo(
     () =>
       showSubchats

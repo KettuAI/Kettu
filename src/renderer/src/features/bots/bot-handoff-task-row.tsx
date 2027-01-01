@@ -2,6 +2,7 @@ import { Cancel01Icon, CheckmarkCircle02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { localStartOfDay } from '@shared/bot-today-tasks'
 import type { BotHandoffView, BotView } from '@shared/bots'
+import { Button } from '@renderer/components/ui/button'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { clockTime, monthDay } from '@renderer/lib/format'
@@ -117,15 +118,19 @@ export function HandoffTaskRow({ bot, handoff }: { bot: BotView; handoff: BotHan
   )
 }
 
-/** Single-item "Not done" dock entry for a failed outgoing handoff (no retry/dismiss actions). */
+/** Single-item "Not done" dock entry for a failed outgoing handoff. */
 export function NotDoneSingleHandoff({
   bot,
   handoff,
   now,
+  busy,
+  onDismiss,
 }: {
   bot: BotView
   handoff: BotHandoffView
   now: number
+  busy: boolean
+  onDismiss?: () => void
 }) {
   const { t, desc, timeText, open } = useHandoffDisplay(bot, handoff, now)
   const sub = `${t('tasks.groups.notDone')} · ${desc}`
@@ -155,6 +160,22 @@ export function NotDoneSingleHandoff({
           </span>
         </span>
         <span className="kbp-row__end pr-1">{timeText}</span>
+        {onDismiss && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            disabled={busy}
+            aria-label={t('tasks.dismiss')}
+            title={t('tasks.dismiss')}
+            onClick={(event) => {
+              event.stopPropagation()
+              onDismiss()
+            }}
+          >
+            <Glyph icon={Cancel01Icon} size={13} />
+          </Button>
+        )}
       </div>
     </div>
   )
@@ -174,7 +195,7 @@ export function NotDoneHandoffRow({
 }) {
   const { t, desc, timeText, open } = useHandoffDisplay(bot, handoff, now)
   const metaText = `${desc} · ${t('handoff.backFailed')}`
-  const activate = () => {
+  const openTarget = () => {
     onOpen()
     open()
   }
@@ -184,12 +205,12 @@ export function NotDoneHandoffRow({
       role="button"
       tabIndex={0}
       className="kbp-row"
-      onClick={activate}
+      onClick={openTarget}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault()
-          activate()
+          openTarget()
         }
       }}
     >
