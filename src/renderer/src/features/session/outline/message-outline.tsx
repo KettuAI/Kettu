@@ -250,6 +250,7 @@ export const MessageOutline = memo(function MessageOutline({
   const foldTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   // The list beside the rail. Its place stays after it closes, so it fades out where it was.
   const [listOpen, setListOpen] = useState(false)
+  const [listMounted, setListMounted] = useState(false)
   const [place, setPlace] = useState<ListPlace | null>(null)
   const [follow] = useState(() =>
     createOutlineHoverFollow<OutlineListView>({
@@ -541,6 +542,8 @@ export const MessageOutline = memo(function MessageOutline({
   if (!visible && listOpen) {
     setListOpen(false)
   }
+  if ((trackedSessionId !== sessionId || !visible) && listMounted) setListMounted(false)
+  if (trackedSessionId === sessionId && visible && listOpen && !listMounted) setListMounted(true)
   if (!visible && !cardOpen && promptMenuOpen) {
     setPromptMenuOpen(false)
   }
@@ -772,6 +775,7 @@ export const MessageOutline = memo(function MessageOutline({
       )}
       {visible && (
         <HoverCard
+          key={`hover-${sessionId}`}
           open={listOpen}
           onOpenChange={(next, details) => {
             if (!next && menuOpen.current) {
@@ -780,6 +784,7 @@ export const MessageOutline = memo(function MessageOutline({
             }
             if (!next) closeList()
           }}
+          onOpenChangeComplete={(next) => !next && !listOpen && setListMounted(false)}
         >
           <HoverCardContent
             ref={setFrameRef}
@@ -811,7 +816,7 @@ export const MessageOutline = memo(function MessageOutline({
             )}
             <div ref={setScrollRef} className="relative min-h-0 flex-1 overflow-y-auto p-1.25">
               <GlideHighlight />
-              {rows.map((row, i) => (
+              {(listOpen || listMounted ? rows : []).map((row, i) => (
                 <button
                   key={row.entryId}
                   type="button"
@@ -839,6 +844,7 @@ export const MessageOutline = memo(function MessageOutline({
       )}
       {(cardOpen || rows.length >= 2) && (
         <OutlineCard
+          key={sessionId}
           open={cardOpen}
           onOpenChange={onCardOpenChange}
           anchor={cardAnchor}

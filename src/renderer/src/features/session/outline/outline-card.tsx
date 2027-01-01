@@ -1,4 +1,5 @@
-import { useMemo, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { Combobox as ComboboxPrimitive } from '@base-ui/react/combobox'
 import { Search01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -34,9 +35,33 @@ export interface CardAnchor {
  * The outline's list as a card with a filter field, which Mod+Shift+J and the outline's keyboard
  * focus open. It lists the same rows as the hover list; choosing one jumps there.
  */
-export function OutlineCard({
+export function OutlineCard(props: Omit<Parameters<typeof CardDialog>[0], 'onOpenChangeComplete'>) {
+  const [phase, setPhase] = useState(props.open ? 1 : 0)
+  const opened = useRef(false)
+  if (props.open && phase === 0) setPhase(1)
+  // Let Combobox sync `selectedIndex` in its closed layout pass before flipping `open` true.
+  useLayoutEffect(() => {
+    opened.current = phase === 2 && (props.open || opened.current)
+    if (phase === 0 || opened.current) return
+    let active = true
+    queueMicrotask(() => active && setPhase(props.open ? 2 : 0))
+    return () => {
+      active = false
+    }
+  }, [phase, props.open])
+  return phase === 0 ? null : (
+    <CardDialog
+      {...props}
+      open={props.open && phase === 2}
+      onOpenChangeComplete={(next) => !next && !props.open && setPhase(0)}
+    />
+  )
+}
+
+function CardDialog({
   open,
   onOpenChange,
+  onOpenChangeComplete,
   anchor,
   rows,
   totalTurns,
@@ -55,6 +80,7 @@ export function OutlineCard({
 }: {
   open: boolean
   onOpenChange: (open: boolean, details: { reason?: string; cancel: () => void }) => void
+  onOpenChangeComplete?: (open: boolean) => void
   anchor: CardAnchor | null
   rows: readonly OutlineRow[]
   /** Full turn count across loaded and unloaded history, or null when unknown. */
@@ -93,6 +119,7 @@ export function OutlineCard({
       filteredItems={shown}
       open={open}
       onOpenChange={onOpenChange}
+      onOpenChangeComplete={onOpenChangeComplete}
       inputValue={query}
       onInputValueChange={(value: string, details) => {
         // Choosing a row or closing the card leaves the filter as the user typed it.

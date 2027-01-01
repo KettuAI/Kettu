@@ -89,6 +89,13 @@ export function shareSignatureSlot(previous: ThreadState, next: ThreadState): vo
   }
 }
 
+/** Opaque token shared by `ThreadState` snapshots linked via `shareSignatureSlot`. */
+export function signatureSlotOf(state: ThreadState): object {
+  let slot = stateSlots.get(state)
+  if (!slot) stateSlots.set(state, (slot = {}))
+  return slot
+}
+
 // One character per entry, so the thread re-renders only when its shape changes, not on every
 // streamed token: u user, s user message steered into a running turn, a agent, h thought, g
 // groupable lookup, t other tool, w tool waiting for permission, r tool whose request was answered,

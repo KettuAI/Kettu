@@ -140,14 +140,14 @@ export function patchCachedOutlineTitles(
 
 /** Removes one session's cached outline (e.g., on archive/delete) and bumps its invalidation epoch. */
 export function forgetOutline(sessionId: string): void {
-  const had = cache.delete(sessionId)
+  cache.delete(sessionId)
   lastCommittedSeq.delete(sessionId)
   sessionEpochs.set(sessionId, ++nextEpoch)
   if (sessionEpochs.size > MAX_CACHED_OUTLINES * 4) {
     floorEpoch = ++nextEpoch
     sessionEpochs.clear()
   }
-  if (had) notify(sessionId)
+  notify(sessionId)
 }
 
 /**

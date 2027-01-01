@@ -4,6 +4,7 @@ import { firstLine, outlineText, resolveOutlineTotalTurns } from '@shared/outlin
 import { errorMessage, host } from '@renderer/lib/host'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { signatureSlotOf } from '../thread-items'
 import {
   beginOutlineFetch,
   commitCachedOutline,
@@ -27,6 +28,32 @@ export interface OutlineRow {
   at: number | null
 }
 
+function createUserOrderSelector(sessionId: string) {
+  let prev: { slot: object; ids: string[]; steered: string } | null = null
+  return (s: ReturnType<typeof useThreadsStore.getState>): string[] | undefined => {
+    const state = s.replicas[sessionId]?.state
+    if (!state) {
+      prev = null
+      return undefined
+    }
+    const slot = signatureSlotOf(state)
+    if (prev?.slot === slot) return prev.ids
+    const ids: string[] = []
+    let steered = ''
+    let same = prev !== null
+    for (const id of state.order) {
+      const e = state.byId[id]
+      if (e?.kind !== 'user' || e.from || e.approval || e.kettu) continue
+      if (same && prev!.ids[ids.length] !== id) same = false
+      ids.push(id)
+      steered += e.steered === true ? '1' : '0'
+    }
+    const keep = same && steered === prev!.steered && ids.length === prev!.ids.length
+    prev = { slot, ids: keep ? prev!.ids : ids, steered }
+    return prev.ids
+  }
+}
+
 /**
  * The session's user messages: the host's list, which reaches pages not loaded yet, joined with
  * those the replica holds that it does not list yet, such as one just sent. Cached across session
@@ -42,7 +69,7 @@ export function useOutline(sessionId: string): {
   /** Refreshes the outline rows from local storage without triggering an LLM title request. */
   refresh: () => void
 } {
-  const order = useThreadsStore((s) => s.replicas[sessionId]?.state?.order)
+  const order = useThreadsStore(useMemo(() => createUserOrderSelector(sessionId), [sessionId]))
   const older = useThreadsStore((s) => s.replicas[sessionId]?.older ?? null)
   const gap = useThreadsStore(
     useShallow((s) => {
@@ -72,6 +99,7 @@ export function useOutline(sessionId: string): {
   )
   const getSnapshot = useCallback(() => getCachedOutline(sessionId), [sessionId])
   const listed = useSyncExternalStore(subscribe, getSnapshot)
+  const cacheEpoch = useSyncExternalStore(subscribe, () => outlineCacheEpoch(sessionId))
 
   useEffect(() => {
     touchCachedOutline(sessionId)
@@ -79,12 +107,14 @@ export function useOutline(sessionId: string): {
 
   const refresh = useCallback(() => {
     const ticket = beginOutlineFetch(sessionId)
-    host('sessions.outline', { sessionId })
+    return host('sessions.outline', { sessionId })
       .then(({ entries }) => {
         commitCachedOutline(sessionId, entries, ticket)
+        return true
       })
       .catch((error: unknown) => {
         console.warn(`Could not list the outline of ${sessionId}: ${errorMessage(error)}`)
+        return false
       })
   }, [sessionId])
 
@@ -101,8 +131,19 @@ export function useOutline(sessionId: string): {
     )
   const needsRefresh = hasUnlisted || hasRemoved
   useEffect(() => {
-    if (needsRefresh) refresh()
-  }, [needsRefresh, userIds, refresh])
+    if (!needsRefresh) return
+    let active = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const run = (n: number) =>
+      void refresh().then((ok) => {
+        if (!ok && active && n < 3) timer = setTimeout(() => run(n + 1), 1000 << n)
+      })
+    run(0)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [needsRefresh, userIds, refresh, cacheEpoch])
 
   const rows = useMemo(() => {
     const out: OutlineRow[] = (listed ?? []).map((entry) => ({
