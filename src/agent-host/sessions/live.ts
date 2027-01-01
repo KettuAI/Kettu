@@ -326,7 +326,7 @@ export interface Turn {
   /** Snapshot and observed events for post-turn prompt cache hit-drop evaluation. */
   cacheCheck: TurnCacheCheck
   /** The session's tokens before this turn's requests, before the latest, and with them all. */
-  counted?: { before: TokenTotals | null; base: TokenTotals | null; all: TokenTotals }
+  counted?: { id?: number; before: TokenTotals | null; base: TokenTotals | null; all: TokenTotals }
   /** Kettu-initiated automatic `/compact` turn triggered to recover from context overflow. */
   autoCompact?: {
     replay?: {

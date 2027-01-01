@@ -1539,13 +1539,14 @@ export class ThreadMapper {
         return
       }
       case 'thread/tokenUsage/updated': {
-        const { last, total } = (p.tokenUsage ?? {}) as Partial<ThreadTokenUsage>
+        const { last: told, total } = (p.tokenUsage ?? {}) as Partial<ThreadTokenUsage>
         // Only a new request moves these. Not every provider sums them up.
         const id = total ? total.inputTokens + total.outputTokens : 0
-        const again = id > 0 && id === this.reported && (last?.inputTokens || last?.outputTokens)
+        const again = id > 0 && id === this.reported && (told?.inputTokens || told?.outputTokens)
         if (id > 0) this.reported = id
         // A repeat tells of a next request that was cut off. One that has yet to write goes on.
         if (again && this.firstOutputAt === null) return
+        const last = again ? undefined : told
         const firstOutputAt = this.firstOutputAt
         const sentAt = latestTime(this.sentAt, ctx.thread.session.turnStartedAt)
         const reasoned = this.reasoned
@@ -1553,8 +1554,7 @@ export class ThreadMapper {
         this.reasoned = false
         this.sentAt = ctx.now
         // A compaction reports a total with no input or output.
-        if (!last || (last.inputTokens === 0 && last.outputTokens === 0)) return
-        if (again || ctx.cancelling) return
+        if (!last || ctx.cancelling || (last.inputTokens === 0 && last.outputTokens === 0)) return
         const hidden = reasoned ? 0 : last.reasoningOutputTokens
         const sample = timeRequest(last.outputTokens, sentAt, firstOutputAt, ctx.now, hidden)
         const session = ctx.thread.session

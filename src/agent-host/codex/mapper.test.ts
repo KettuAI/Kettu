@@ -217,15 +217,25 @@ describe('output speed', () => {
     expect(latest(usage(300, 0, 8_000), ...next)).toEqual(latest(...next))
 
     // It was cut off after its call, so the next one goes out only now.
-    const over = latest(
+    const cut: Sent = [
       ...next,
       [...completed(reasoning), 10_000],
       [...started(command), 11_000],
       [...completed(command), 14_000],
       usage(300, 0, 14_100),
-      ['item/agentMessage/delta', { ...at, itemId: 'n', delta: 'Ho' }, 17_100],
-    )
+    ]
+    const over = latest(...cut, [
+      'item/agentMessage/delta',
+      { ...at, itemId: 'n', delta: 'Ho' },
+      17_100,
+    ])
     expect(over).toEqual({ at: 14_100, ms: 15_900, first: 3_000 })
+    // Until then the one before it stays the latest, and is timed once.
+    const { lastRequest, speed } = run([...sent, ...cut]).thread.session
+    expect({ lastRequest, speed }).toEqual({
+      lastRequest: run(sent).thread.session.lastRequest,
+      speed: run(sent).thread.session.speed,
+    })
     // It was stopped, and the next one goes out with a message.
     const later = { ...at, turnId: 'turn-2' }
     const message: Sent = [

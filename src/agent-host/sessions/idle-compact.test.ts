@@ -609,11 +609,11 @@ describe('compacting an idle session before its prompt cache expires (#9167)', (
 
     /** A session whose turns each make one request, and are stopped unless `own` has their count. */
     async function stopped(own: Record<string, number>, onCompact: Options['onCompact']) {
-      const requests: Record<string, number> = { 'turn 1': 110, 'turn 2': 220, 'turn 3': 50 }
+      const requests = [110, 220, 50, 30]
       const h = setup({
         onCompact,
         onTurn: async (text) => {
-          const input = requests[text]!
+          const input = requests[Number(text.slice(-1)) - 1]!
           const lastRequest = { at: Date.now(), input, cacheRead: null, cacheWrite: null }
           h.targets.get('acp-1')!.apply({
             patches: [
@@ -653,11 +653,15 @@ describe('compacting an idle session before its prompt cache expires (#9167)', (
       expect(await total()).toBe(610)
     })
 
-    it('counts them once when the compaction is stopped too, and they come with the next', async () => {
+    it.each([
+      ['no count', null],
+      ['zeros', count(0)],
+    ])('counts them once when the compaction is stopped with %s', async (_, tokens) => {
       let stop = (): void => {}
+      // They come with the next turn.
       const { h, id, total } = await stopped(
         { 'turn 2': 330 },
-        () => new Promise((resolve) => (stop = () => resolve(STOPPED))),
+        () => new Promise((resolve) => (stop = () => resolve({ ...STOPPED, tokens }))),
       )
       h.connection.cancel.mockImplementation(async () => stop())
       await h.sessions.queue(id, say('turn 2'))
@@ -681,6 +685,25 @@ describe('compacting an idle session before its prompt cache expires (#9167)', (
       await h.sessions.queue(id, say('turn 3'))
       await h.ready(id, 3)
       expect(await total()).toBe(380)
+    })
+
+    it('leaves a turn stopped since then alone, too, when one in between was counted', async () => {
+      let end = (): void => {}
+      const { h, id, total } = await stopped(
+        { 'turn 2': 330, 'turn 4': 80 },
+        () => new Promise((resolve) => (end = () => resolve({ ...STOPPED, ...byModel(500) }))),
+      )
+      await h.sessions.queue(id, say('turn 2'))
+      await pass(11_000)
+      await h.ready(id, 2)
+      await h.sessions.queue(id, say('turn 3'))
+      await h.ready(id, 3)
+      expect(await total()).toBe(380)
+      end()
+      await pass(0)
+      await h.sessions.queue(id, say('turn 4'))
+      await h.ready(id, 4)
+      expect(await total()).toBe(410)
     })
   })
 })

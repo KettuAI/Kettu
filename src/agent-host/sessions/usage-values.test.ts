@@ -101,6 +101,13 @@ describe("the running turn's requests in the session's tokens", () => {
   type Turns = [requests: number[], own: number | null, total: number, stopped?: true][]
   const STOPPED: Turns[number] = [[110], null, 110]
   it.each<[string, Turns]>([
+    [
+      'its own, a little less than the requests',
+      [
+        [[110], 109, 109],
+        [[220], 220, 329],
+      ],
+    ],
     ['a stopped turn and its own', [STOPPED, [[220], 330, 330], [[440], 440, 770]]],
     ['only its own, the other lost', [STOPPED, [[220], 220, 330], [[440], 440, 770]]],
     ['the second of two, the first lost', [STOPPED, [[220], null, 330], [[440], 660, 770]]],
@@ -137,9 +144,19 @@ describe("the running turn's requests in the session's tokens", () => {
     expect(apply(request(1_000, Number.NaN), request(1_000, 5, Number.NaN))).toBe(100)
     expect(apply(request(1_000, -5), request(1_000, 5, -1))).toBe(100)
     expect(apply(request(1_000, Infinity), request(1_000, 5, Infinity))).toBe(100)
+    expect(apply(request(1_000, '5' as unknown as number))).toBe(100)
     // Nor do they take away what is counted.
     expect(apply(request(1_000, 5))).toBe(105)
     expect(apply({ ...request(1_000, Number.NaN), usage: usage(totals(100)) })).toBe(105)
+  })
+
+  it('counts a request once it names counts, whatever came before', () => {
+    const { apply } = session(usage(totals(100)))
+    expect(apply(request(1_000, Number.NaN, 0, 1), request(1_000, 50, 0, 1))).toBe(150)
+    expect(apply(request(1_100, 7, -1, 2), request(1_100, 7, 0, 2))).toBe(157)
+    // One of the turn before that comes late changes nothing, nor does a new count of it.
+    expect(apply(request(900, 30, 0, 3), request(900, 40, 0, 3))).toBe(157)
+    expect(apply(request(1_100, 9, 0, 2))).toBe(159)
   })
 
   it('starts over once the tokens are cleared', () => {
