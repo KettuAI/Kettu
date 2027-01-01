@@ -232,16 +232,17 @@ export function dispatchLocalSessionShow(params: {
   }
   recordOpened(null, opened, seq)
   return dispatchHostShow(null, false, async (isSuperseded) => {
-    const aborted = () => isSuperseded() || !isCurrentSessionShow(null, seq)
-    if (aborted()) return
+    if (isSuperseded()) return
     let kept = [...ids]
     if (!ids.every(isKnownLocal)) {
+      const probeAborted = () => isSuperseded() || !isCurrentSessionShow(null, seq)
+      if (probeAborted()) return
       const keep = await waitOrAbort(
         null,
-        aborted,
+        probeAborted,
         Promise.all(ids.map((id) => (isKnownLocal(id) ? true : probeLocal(id).catch(() => false)))),
       )
-      if (!keep || aborted()) return
+      if (!keep || probeAborted()) return
       kept = ids.filter((_, i) => keep[i])
     }
     const result = await send(kept, mergeOpened(null, kept, opened))

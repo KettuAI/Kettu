@@ -4857,6 +4857,121 @@ describe('strict session host resolution and no silent local fallback (#11158)',
         await blurWithUnknown2
         expect(payloadsLocal).toHaveLength(2)
         forgetSessionHost('unprobed-during-blur-2')
+
+        // Back-to-back explicit openings of known-local sessions queued behind an in-flight local
+        // `sessions.show` reply are both delivered in order so neither manual unread mark is lost,
+        // while a stalled unknown-ID probe still aborts when superseded by a newer known-local show.
+        fromLocalHost('sessions.list', [
+          { id: 'known-local-2', agentId: 'claude-code', projectPath: '/local/proj' },
+        ])
+        try {
+          payloadsLocal.length = 0
+          let releaseInitialShow!: () => void
+          const initialShowGate = new Promise<void>((resolve) => {
+            releaseInitialShow = resolve
+          })
+          let stallInitialShow = true
+          localReq.mockImplementation(async (method: string, params?: unknown) => {
+            if (method === 'sessions.show' || method === 'bots.show') {
+              payloadsLocal.push({ method, params })
+              if (method === 'sessions.show' && stallInitialShow) {
+                stallInitialShow = false
+                await initialShowGate
+              }
+            }
+            return { ok: true }
+          })
+          const initialLocalShow = host('sessions.show', {
+            sessionIds: ['known-local-1'],
+            focused: true,
+            opened: [],
+          })
+          await vi.waitFor(() => expect(payloadsLocal).toHaveLength(1))
+          const openKnown1 = host('sessions.show', {
+            sessionIds: ['known-local-1'],
+            focused: true,
+            opened: ['known-local-1'],
+          })
+          const openKnown2 = host('sessions.show', {
+            sessionIds: ['known-local-2'],
+            focused: true,
+            opened: ['known-local-2'],
+          })
+          releaseInitialShow()
+          await Promise.all([initialLocalShow, openKnown1, openKnown2])
+          expect(payloadsLocal).toEqual([
+            {
+              method: 'sessions.show',
+              params: {
+                sessionIds: ['known-local-1'],
+                reminders: true,
+                focused: true,
+                opened: [],
+              },
+            },
+            {
+              method: 'sessions.show',
+              params: {
+                sessionIds: ['known-local-1'],
+                reminders: true,
+                focused: true,
+                opened: ['known-local-1'],
+              },
+            },
+            {
+              method: 'sessions.show',
+              params: {
+                sessionIds: ['known-local-2'],
+                reminders: true,
+                focused: true,
+                opened: ['known-local-2'],
+              },
+            },
+          ])
+
+          payloadsLocal.length = 0
+          let releaseSupersededProbe!: (value: { summary: null }) => void
+          const supersededProbeGate = new Promise<{ summary: null }>((resolve) => {
+            releaseSupersededProbe = resolve
+          })
+          localReq.mockImplementation(async (method: string, params?: unknown) => {
+            if (method === 'sessions.summary') return supersededProbeGate
+            if (method === 'sessions.show' || method === 'bots.show') {
+              payloadsLocal.push({ method, params })
+            }
+            return { ok: true }
+          })
+          const stalledUnknown = host('sessions.show', {
+            sessionIds: ['unprobed-bare-superseded'],
+            focused: true,
+            opened: ['unprobed-bare-superseded'],
+          })
+          const newerKnownLocal = host('sessions.show', {
+            sessionIds: ['known-local-2'],
+            focused: true,
+            opened: ['known-local-2'],
+          })
+          await newerKnownLocal
+          expect(payloadsLocal).toEqual([
+            {
+              method: 'sessions.show',
+              params: {
+                sessionIds: ['known-local-2'],
+                reminders: true,
+                focused: true,
+                opened: ['known-local-2'],
+              },
+            },
+          ])
+          releaseSupersededProbe({
+            summary: { id: 'unprobed-bare-superseded' } as unknown as null,
+          })
+          await stalledUnknown
+          expect(payloadsLocal).toHaveLength(1)
+          forgetSessionHost('unprobed-bare-superseded')
+        } finally {
+          forgetSessionHost('known-local-2')
+        }
       } finally {
         process.off('unhandledRejection', onUnhandled)
       }
