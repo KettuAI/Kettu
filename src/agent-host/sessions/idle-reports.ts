@@ -459,8 +459,6 @@ export class IdleReportController {
     stopReason: StopReason | null,
     failure: SessionEndedFailure | null = null,
     options?: { excludeStarterId?: string; writeNow?: boolean },
-    exclude?: ReadonlySet<string>,
-    botOnly = false,
   ): void {
     this.cancelWaitingReport(sessionId)
     if (this.host.stopped()) return
@@ -484,8 +482,6 @@ export class IdleReportController {
     const isStillValid = (): boolean => this.host.stopEpochOf(sessionId) === stopEpoch
 
     for (const item of remaining) {
-      if (exclude?.has(item.starterId)) continue
-      if (botOnly && this.host.getRecord(item.starterId)?.origin !== 'bot_work') continue
       const settle = this.host.oweReport(item.starterId)
       const from = this.buildFrom(sessionId, agent, stopReason, completedAt, {
         entryId: item.entryId,
@@ -502,42 +498,42 @@ export class IdleReportController {
 
   interruptWork(
     sessionId: string,
-    why: StopReason | 'close' | null,
+    why: StopReason | 'close' | 'stop' | null,
     finished?: Turn,
     batch?: ReadonlySet<string>,
     dropped?: Live['pendingInterSession'],
   ): void {
     const live = this.host.getLive(sessionId)
-    const pending = live?.record.pendingIdleReports
-    if (batch) this.flush(sessionId, 'cancelled', null, { writeNow: true }, batch, why !== 'close')
-    if (!live || this.host.stopped()) return
-    const { turn, pendingInterSession: queue } = live
+    if (this.host.stopped()) return
+    const pending = (live?.record ?? this.host.getRecord(sessionId))?.pendingIdleReports ?? []
+    if (why === 'close') this.clearForStop(sessionId)
+    const { turn, pendingInterSession: queue = [] } = live ?? {}
     const stopReason = batch || why === 'cancelled' ? ('cancelled' as const) : null
-    const waiting = new Map<string, string>()
-    for (const item of dropped ?? [...queue, live.startingBotPrompt]) {
+    const waiting = new Map<string, Partial<PendingIdleReport>>()
+    for (const item of dropped ?? [...queue, live?.startingBotPrompt]) {
       const id = delegatedWorkCallerOf(item?.from, sessionId)
       if (!item || !id || this.host.getRecord(id)?.origin !== 'bot_work') continue
-      waiting.set(id, item.id)
-      if (!dropped && item !== live.startingBotPrompt) queue.splice(queue.indexOf(item), 1)
+      waiting.set(id, {})
+      if (!dropped && why !== 'stop' && queue.includes(item)) queue.splice(queue.indexOf(item), 1)
     }
-    if (!dropped) delete live.startingBotPrompt
-    if (!dropped && waiting.size) this.host.syncQueue(live)
-    if (batch && turn && !turn.ended && !turn.suppressReport) {
+    if (!dropped) delete live?.startingBotPrompt
+    if (live && !dropped && why !== 'stop' && waiting.size) this.host.syncQueue(live)
+    if (live && batch && turn && !turn.ended && !turn.suppressReport) {
       turn.suppressReport = true
-      for (const t of this.unreportedTargets(live, turn)) waiting.set(t.starterId, t.entryId)
-      turn.waitReported = new Map(waiting)
+      for (const t of this.unreportedTargets(live, turn)) waiting.set(t.starterId, {})
     }
-    if (finished && !finished.suppressReport)
+    if (live && finished && !finished.suppressReport)
       for (const target of this.unreportedTargets(live, finished)) waiting.delete(target.starterId)
-    for (const { starterId } of pending ?? []) waiting.delete(starterId)
-    for (const id of waiting.keys()) {
-      if (batch?.has(id) || this.host.getRecord(id)?.origin !== 'bot_work') continue
+    for (const item of pending) waiting.set(item.starterId, item)
+    for (const [id, { entryId, round, pos }] of waiting) {
+      if (batch?.has(id) || (entryId && !batch)) continue
+      if ((!entryId || why !== 'close') && this.host.getRecord(id)?.origin !== 'bot_work') continue
       const agent = this.host.agentName(sessionId)
-      const ended = { agent, stopReason, completedAt: this.host.now() }
+      const ended = { agent, stopReason, completedAt: this.host.now(), entryId, round, pos }
       const from = { sessionId, title: this.host.toolName(sessionId), ended }
       const epoch = this.host.stopEpochOf(id)
       const valid = () => this.host.stopEpochOf(id) === epoch
-      const text = reportText(agent, sessionId, stopReason)
+      const text = reportText(agent, sessionId, stopReason, round)
       this.sendOne(id, text, from, valid, this.host.oweReport(id))
     }
   }

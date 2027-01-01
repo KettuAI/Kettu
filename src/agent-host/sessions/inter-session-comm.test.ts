@@ -376,6 +376,114 @@ describe('independent inter-session communication channel', () => {
     return { sessions, fake, state, sessionId, target, send, finish, reports, live, delivered }
   }
 
+  it.each(['target', 'caller'])(
+    'keeps reports deferred across a second stop of %s (#14841)',
+    async (stopped) => {
+      const { sessions, sessionId, target, live, finish, delivered, reports, fake } =
+        await waitingHandoff()
+      const id = await target()
+      await finish(0, false)
+      live.get(id)!.record.pendingIdleReports = [
+        { starterId: sessionId, entryId: 'revision', at: Date.now() },
+      ]
+      const gate = deferred<Live>()
+      const host = sessions as unknown as { revive(id: string): Promise<Live> }
+      const revive = vi.spyOn(host, 'revive').mockReturnValueOnce(gate.promise)
+      const first = sessions.stopFromTool(id)
+      expect(revive).toHaveBeenCalledWith(sessionId)
+      await sessions.stopFromTool(stopped === 'target' ? id : sessionId)
+      gate.resolve(live.get(sessionId)!)
+      await first
+      expect(delivered).toHaveBeenCalledTimes(1)
+      expect(await delivered.mock.results[0]!.value).toBe(stopped === 'target')
+      if (stopped === 'target') {
+        await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+        expect((await reports()).map((e) => e.from?.ended?.stopReason)).toEqual(['cancelled'])
+        await finish(1, false)
+      }
+    },
+  )
+
+  it.each(['failed', 'limit'] as const)(
+    'rejects reports to a paused caller on %s (#14841)',
+    async (reason) => {
+      const { sessions, fake, sessionId, target, send, live, delivered } = await waitingHandoff()
+      const id = await target()
+      await send(id)
+      await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+      fake.prompts[0]!.done.reject(new Error('Caller failed'))
+      await vi.waitFor(() => expect(sessions.summary(sessionId).lastTurn?.reason).toBe('failed'))
+      const last = live.get(sessionId)!.record.lastTurn!
+      if (reason === 'limit') Object.assign(last, { reason, continuesAt: null })
+      fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
+      await vi.waitFor(() => expect(delivered).toHaveBeenCalledTimes(1))
+      expect(await delivered.mock.results[0]!.value).toBe(false)
+      expect(sessions.pendingInterSessionOf(sessionId)).toEqual([])
+    },
+  )
+
+  it.each(['closed', 'starting', 'ready'] as const)(
+    'preserves unattached %s work on agent exit (#14841)',
+    async (status) => {
+      const { sessions, target, send, live, delivered, finish } = await waitingHandoff()
+      const id = await target()
+      const child = live.get(id)!
+      child.deliveringInterSession = true
+      expect((await send(id)).delivered).toBe('queued')
+      await finish(0, true)
+      child.deliveringInterSession = false
+      child.connection = null
+      child.thread.session.status = status
+      expect(sessions.pendingInterSessionOf(id)).toHaveLength(1)
+      const host = sessions as unknown as { agentExited(agent: string): void }
+      host.agentExited('codex')
+      expect(sessions.pendingInterSessionOf(id)).toHaveLength(1)
+      expect(delivered).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([true, false])(
+    'ignores late reports to a stopped remote caller (reload %s) (#14841)',
+    async (reload) => {
+      const { sessions, fake, sessionId, target, send, live, delivered, finish } =
+        await waitingHandoff()
+      const id = await target()
+      Object.assign(live.get(sessionId)!.record.bot!, { homeHostId: 'home' })
+      await send(id)
+      await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+      await finish(0, true)
+      await sessions.stopFromTool(sessionId)
+      if (reload) {
+        await sessions.close(sessionId)
+        expect(live.has(sessionId)).toBe(false)
+        await sessions.open(sessionId)
+      }
+      fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
+      await vi.waitFor(() => expect(delivered).toHaveBeenCalledTimes(1))
+      expect(await delivered.mock.results[0]!.value).toBe(false)
+      expect(sessions.pendingInterSessionOf(sessionId)).toEqual([])
+      expect(sessions.summary(sessionId).workPending).toBeUndefined()
+      await sessions.prompt(sessionId, [{ type: 'text', text: 'Start again' }])
+      await vi.waitFor(() => expect(fake.prompts).toHaveLength(3))
+      await send(id)
+      await vi.waitFor(() => expect(fake.prompts).toHaveLength(4))
+      await finish(2, true)
+      fake.prompts[3]!.done.resolve({ stopReason: 'end_turn' })
+      await vi.waitFor(() => expect(fake.prompts).toHaveLength(5))
+      await finish(4, false)
+    },
+  )
+
+  it('includes a stopped directive in the queue count (#14841)', async () => {
+    const { sessions, target, send, live } = await waitingHandoff()
+    const id = await target()
+    live.get(id)!.deliveringInterSession = true
+    await send(id)
+    live.get(id)!.deliveringInterSession = false
+    expect(await sessions.stopFromTool(id)).toMatchObject({ clearedQueue: 1, alreadyIdle: false })
+    expect(sessions.pendingInterSessionOf(id)).toEqual([])
+  })
+
   it('removes failed queued work before a retry (#14841)', async () => {
     const { sessions, fake, target, send, finish, live } = await waitingHandoff()
     const id = await target()

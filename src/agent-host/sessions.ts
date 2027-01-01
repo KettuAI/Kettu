@@ -1110,6 +1110,7 @@ export class SessionManager {
   private readonly reportsOwed = new Map<string, number>()
   /** Monotonic per-session stop epoch used to cancel in-flight report microtasks after `stop_session`. */
   private readonly reportStopEpoch = new Map<string, number>()
+  private readonly stoppedWork = new Set<string>()
   private readonly idleReports: IdleReportController
   /** Whether each started session last counted as unfinished work for its starter or parent. */
   private readonly busyShown = new Map<string, boolean>()
@@ -5332,13 +5333,13 @@ export class SessionManager {
     return this.familyBusy(record.id, false)
   }
 
-  private acceptsReports(id: string, cur = this.live.get(id)): boolean {
-    const record = this.toolRecord(id)
-    if (record?.origin !== 'bot_work') return true
+  private acceptsReports(id: string, cur = this.live.get(id), r = this.toolRecord(id)): boolean {
+    if (r?.origin !== 'bot_work') return true
     const busy = cur && (cur.turn || cur.handoffSendNext || this.restarts.goesOnAfterRestart(cur))
-    if (!busy && record.lastTurn?.reason === 'cancelled') return false
+    if (this.stoppedWork.has(id) || (!busy && r.lastTurn?.reason === 'cancelled')) return false
+    if (!busy && r.lastTurn?.continuesAt == null && this.hasPausedTurnFailure(r, cur)) return false
     const open = this.deps.botWorkHasUnfinishedRequest ?? this.deps.botWorkHasActiveRequest
-    return record.bot?.homeHostId != null || open?.(id) !== false
+    return r.bot?.homeHostId != null || open?.(id) !== false
   }
 
   /** Whether an idle session stopped on a turn failure so queued inter-session work stays paused. */
@@ -14738,12 +14739,12 @@ export class SessionManager {
       }
       // A session takes its connection only once it has attached, so its turn was never sent.
       const attaching = live.connection === null
+      if (attaching && live.pendingInterSession.length) continue
       live.connection = null
       live.connectionAgentId = null
       this.bridgeLeases.releaseLiveBridgeLease(live)
       // Its background work and ephemeral extension UI ended with its process.
       const hadActiveTurn = live.turn?.ended === false
-      if (!hadActiveTurn) this.idleReports.interruptWork(live.id, null)
       if (!hadActiveTurn && live.record.pendingIdleReports?.length) {
         this.idleReports.flush(live.id, null, { reason: 'agent_stopped' }, { writeNow: true })
       }
@@ -14763,6 +14764,7 @@ export class SessionManager {
       // Its attach fails with the exit and ends the turn as a failed attach does, so Retry sends
       // the prompt that never went out, and only once that attach has settled.
       if (turn && attaching) continue
+      if (!turn && !attaching) this.idleReports.interruptWork(live.id, null)
       const waitForPendingSwitch = live.applyingPendingSwitch
       if (!waitForPendingSwitch) {
         if (live.pendingProviderSwitch || live.pendingModelSwitch) {
@@ -19891,6 +19893,7 @@ export class SessionManager {
     live.errorSeen = true
     this.deps.events.seen(live.id)
     // A running turn has no ending, so a list never shows the last one's on it.
+    this.stoppedWork.delete(live.id)
     delete live.record.lastTurn
     if (!byAgent && live.userTurn) {
       // 用户主动发起新一轮消息时清除此前取消自动继续的限额窗口签名。
@@ -25970,8 +25973,9 @@ export class SessionManager {
     // Invalidate any in-flight report microtasks and drop already-queued completion reports for
     // stopped sessions so a late report cannot wake the caller after `stop_session`.
     for (const id of stoppedSessionIds) {
+      if (this.isBotWork(id)) this.stoppedWork.add(id)
       this.reportStopEpoch.set(id, (this.reportStopEpoch.get(id) ?? 0) + 1)
-      this.idleReports.interruptWork(id, 'cancelled', undefined, stoppedSessionIds)
+      this.idleReports.interruptWork(id, 'stop', undefined, stoppedSessionIds)
       this.idleReports.clearForStop(id)
     }
     const starterIds = new Set<string>()
