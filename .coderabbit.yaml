@@ -5,7 +5,7 @@ reviews:
   poem: false
   auto_review:
     enabled: true
-    drafts: false
+    drafts: true
     base_branches:
       - '^dev$'
     ignore_usernames:
