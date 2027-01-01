@@ -6,6 +6,7 @@ import type { AgentId } from '@shared/thread'
 import type { TrafficRecord } from '@shared/agent-host'
 import { sideLog, verboseRecords, writeLog, type SideLog } from '@shared/log/process-log'
 import { Ring, TextRing } from './ring'
+import { TrafficLog } from './traffic-log'
 
 export const TRAFFIC_MESSAGES = 2_000
 export const TRAFFIC_BYTES = 8 * 1024 * 1024
@@ -25,15 +26,6 @@ interface IgnoredKind {
   sessionId: string | null
   what: string
   count: number
-}
-
-interface StoredTraffic {
-  at: number
-  direction: 'in' | 'out'
-  method: string | null
-  size: number
-  // Kept as JSON text: far smaller than the object graph, and parsed only on export.
-  json: string
 }
 
 interface PendingStreamDelta {
@@ -60,7 +52,7 @@ export interface LogEntry {
 }
 
 class AgentBuffers {
-  readonly traffic = new Ring<StoredTraffic>(TRAFFIC_MESSAGES, TRAFFIC_BYTES)
+  readonly traffic = new TrafficLog(TRAFFIC_MESSAGES, TRAFFIC_BYTES)
   readonly stderr = new TextRing(STDERR_CHARS)
   readonly events = new Ring<AgentEvent>(EVENTS)
   readonly stderrFile: SideLog
@@ -518,16 +510,13 @@ export class Diagnostics {
       startedAt: pending.startedAt,
       endedAt: pending.endedAt,
     })
-    buffers.traffic.push(
-      {
-        at: pending.startedAt,
-        direction: pending.direction,
-        method: pending.method,
-        size: json.length,
-        json,
-      },
-      json.length,
-    )
+    buffers.traffic.push({
+      at: pending.startedAt,
+      direction: pending.direction,
+      method: pending.method,
+      size: json.length,
+      json,
+    })
   }
 
   traffic(agentId: AgentId, direction: 'in' | 'out', message: unknown): void {
@@ -560,16 +549,10 @@ export class Diagnostics {
     }
     this.flushPendingDelta(buffers)
     const { stored, size, parsed } = serializeBoundedTraffic(message, MESSAGE_PREVIEW_CHARS)
-    const record: StoredTraffic = {
-      at: this.now(),
-      direction,
-      method: methodOf(message),
-      size,
-      json: stored,
-    }
-    buffers.traffic.push(record, stored.length)
+    const method = methodOf(message)
+    buffers.traffic.push({ at: this.now(), direction, method, size, json: stored })
     if (verbose) {
-      buffers.trafficFile.write('traffic', record.method ?? 'message', {
+      buffers.trafficFile.write('traffic', method ?? 'message', {
         direction,
         size,
         message: parsed !== undefined ? parsed : (JSON.parse(stored) as unknown),
