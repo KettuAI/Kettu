@@ -111,6 +111,37 @@ vi.mock('./print', () => ({
 
 const { Artifacts } = await import('./index')
 
+describe('thumbnail request parameters', () => {
+  it.each(['second', '2.1', 'page_2', '\u6d41\u7a0b'])(
+    'keeps diagram page %s out of canvas routing',
+    async (page) => {
+      const { thumbnailDocument } = await import('./thumbnails')
+      const { parseRequest } = await import('./protocol')
+      const origin = 'kettu-artifact://0123456789abcdef0123456789'
+      const html = thumbnailDocument(origin, 2, null, 'thumbnail', { page })
+      const url = html.match(/src="([^"]+)"/)![1]!.replaceAll('&amp;', '&')
+      expect(new URL(url).searchParams.get('diagramPage')).toBe(page)
+      expect(parseRequest(url, () => ARTIFACT_ID)).toEqual({
+        id: ARTIFACT_ID,
+        version: 2,
+        path: 'index.html',
+        page: null,
+      })
+    },
+  )
+
+  it('keeps canvas page routing and validation', async () => {
+    const { pageDocument } = await import('./thumbnails')
+    const { parseRequest } = await import('./protocol')
+    const origin = 'kettu-artifact://0123456789abcdef0123456789'
+    const page = { group: 1, index: 2 }
+    const html = pageDocument(origin, 2, page, { width: 1280, height: 800 })
+    const url = html.match(/src="([^"]+)"/)![1]!
+    expect(parseRequest(url, () => ARTIFACT_ID)).toMatchObject({ version: 2, page })
+    expect(parseRequest(`${origin}/?page=second`, () => ARTIFACT_ID)).toBeNull()
+  })
+})
+
 describe('Artifacts.printPdf (#8348)', () => {
   let root: string
   let contentDir: string
