@@ -20,7 +20,7 @@ export interface ScrollSteadyOptions {
   /** Whether the reader has the thread: it neither follows its end nor is being placed. */
   holds: () => boolean
   /** Tells how far a correction moved the scroll offset. */
-  onShift: (by: number) => void
+  onShift?: (by: number) => void
 }
 
 /**
@@ -75,7 +75,7 @@ function firstBelow(items: readonly Element[], y: number): Element | undefined {
 function childBelow(parent: Element, y: number, bottom: number): Element | undefined {
   for (const child of parent.children) {
     const box = child.getBoundingClientRect()
-    if (box.height <= 0 || box.bottom <= y) continue
+    if (box.height <= 0 || box.bottom <= y || box.top >= bottom) continue
     if (box.bottom < bottom && child.hasAttribute('data-chunk-away')) continue
     const { position } = getComputedStyle(child)
     if (position === 'sticky' || position === 'fixed' || position === 'absolute') continue
@@ -119,6 +119,7 @@ export function attachScrollSteady({
     if (view.height <= 0) return
     const items = [...content.children].filter((child) => child.hasAttribute('data-message-id'))
     let at = firstBelow(items, view.top + 1)
+    if (at && at.getBoundingClientRect().top >= view.bottom) return
     for (let depth = 0; at && depth < MAX_DEPTH; depth++) {
       marks.unshift(markOf(at))
       at = childBelow(at, view.top + 1, view.bottom)
@@ -156,7 +157,7 @@ export function attachScrollSteady({
     const from = viewport.scrollTop
     viewport.scrollTop = from + by + owed
     const moved = viewport.scrollTop - from
-    if (moved !== 0) onShift(moved)
+    if (moved !== 0) onShift?.(moved)
     const left = by + owed - moved
     remark()
     // At either end of the thread there is no room for the rest.

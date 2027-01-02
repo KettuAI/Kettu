@@ -200,8 +200,8 @@ export interface VisibleRange {
 }
 
 /** 二分查找视口（叠加前后预渲染缓冲区）内需要挂载的虚拟行区间。 */
-export function findVisibleRange<T extends { id: string }>(
-  rows: readonly VirtualRow<T>[],
+export function findVisibleRange(
+  rows: readonly { top: number; height: number }[],
   scrollTop: number,
   viewportHeight: number,
   overscanPx: number,

@@ -82,7 +82,9 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
 
   const { approvals, memberTurnStartedAt } = useSwarmApprovals(ctx.coordinatorSessionId, snapshot)
 
-  const [selectedMessage, setSelectedMessage] = useState<string | null>(null)
+  const [selectedMessage, setSelectedMessage] = useState<{ swarmId: string; id: string } | null>(
+    null,
+  )
   const [openedTaskId, setOpenedTaskId] = useState<string | null>(null)
   const [clock, setClock] = useState(() => Date.now())
 
@@ -275,16 +277,18 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
     const modelByMember = new Map(
       snapshot.members.map((m) => [m.name.trim().toLowerCase(), modelOf(m.model)?.label] as const),
     )
+    const postLabel = t('swarm.board.factPost')
+    const channelLabel = t('swarm.board.factChannel')
+    const modelLabel = t('swarm.board.factModel')
     return boardMessages.map((msg) => {
+      let plain: string | undefined
       const model = modelByMember.get(msg.from.toLowerCase())
-      const facts: { label: string; value: string }[] = [
-        { label: t('swarm.board.factPost'), value: `#${msg.seq}` },
-      ]
+      const facts: { label: string; value: string }[] = [{ label: postLabel, value: `#${msg.seq}` }]
       if (msg.channel && msg.channel !== DEFAULT_SWARM_CHANNEL) {
-        facts.push({ label: t('swarm.board.factChannel'), value: `#${msg.channel}` })
+        facts.push({ label: channelLabel, value: `#${msg.channel}` })
       }
       if (model) {
-        facts.push({ label: t('swarm.board.factModel'), value: model })
+        facts.push({ label: modelLabel, value: model })
       }
       return {
         id: msg.id,
@@ -293,7 +297,10 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
         ...(msg.audience ? { audience: msg.audience } : {}),
         kind: msg.kind,
         text: msg.text,
-        plain: plainLine(msg.text),
+        // Only mounted rows and the messages they quote need plain text.
+        get plain() {
+          return (plain ??= plainLine(msg.text))
+        },
         ...(msg.at ? { at: msg.at } : {}),
         ...(msg.replyTo ? { replyTo: msg.replyTo } : {}),
         details: { facts },
@@ -521,6 +528,7 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
           {boardOpen && (
             <div id={boardPanelId} className="ksw-combo__board" ref={boardWrapRef}>
               <CollaborationStream
+                key={swarmId}
                 agents={streamAgents}
                 youAvatar={<SwarmYouAvatar />}
                 messages={streamMessages}
@@ -529,8 +537,8 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
                 title={t('swarm.board.title')}
                 live={live}
                 maxHeight={Math.max(120, boardHeight - BOARD_HEADER_CHROME_PX)}
-                selected={selectedMessage}
-                onSelectedChange={setSelectedMessage}
+                selected={selectedMessage?.swarmId === swarmId ? selectedMessage.id : null}
+                onSelectedChange={(id) => setSelectedMessage(id ? { swarmId, id } : null)}
                 focusAgent={effectiveFocus}
                 onFocusAgentChange={handleFocusChange}
                 keepFocusOnOutsideClick

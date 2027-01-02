@@ -1,9 +1,11 @@
 // affectUI Pro - licensed under https://www.affectui.com/license, not under this project's open-source license. Don't copy it out of this project.
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { createImeCompositionGuard, resolveCollaborationStreamFieldKey } from "@shared/ime-guard";
 import { swarmBoardMessageInvolvesMember } from "@shared/swarm";
+import { flushSync } from "react-dom";
+import { BoardWindow } from "@renderer/components/board-window";
 
 /*
  * Collaboration Stream – what agents actually say to each other, in a single self-contained file.
@@ -153,7 +155,6 @@ export type CollaborationStreamProps = {
 /* ---------- Helpers ---------- */
 
 const YOU = "you";
-const reduced = () => typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 const toList = (to: string | string[]) => (Array.isArray(to) ? to : [to]);
 /** Twinkle order of a pixel mark – a diagonal wave, as in Thinking State */
 const WAVE = [0, 120, 240, 120, 240, 360, 240, 360, 480];
@@ -418,48 +419,22 @@ export function CollaborationStream({
   const keeps = (m: StreamMessage) => (picked ? m.id === picked : activeFocus ? involves(m, activeFocus) : true);
   const picking = !!picked || !!activeFocus;
 
-  /* ---------- Following the newest message ---------- */
-
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const [atEnd, setAtEnd] = useState(true);
-  const [missed, setMissed] = useState(0);
-  const lastCount = useRef(messages.length);
-  useLayoutEffect(() => {
-    const el = scrollRef.current;
-    const added = messages.length - lastCount.current;
-    lastCount.current = messages.length;
-    if (!el) return;
-    // A message picked to read keeps its place, also at the end of the stream
-    if (atEnd && !picked) el.scrollTo({ top: el.scrollHeight, behavior: reduced() || added <= 0 ? "auto" : "smooth" });
-    else if (added > 0) setMissed((n) => n + added);
-  }, [messages.length, messages.at(-1)?.typing]); // eslint-disable-line react-hooks/exhaustive-deps
-  const readEnd = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const end = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
-    setAtEnd(end);
-    if (end) setMissed(0);
-  };
-  // Opening a message grows the stream without a scroll, so whether it is at its end is read again
-  useLayoutEffect(readEnd, [opened]);
-  const toEnd = () => {
-    const el = scrollRef.current;
-    el?.scrollTo({ top: el.scrollHeight, behavior: reduced() ? "auto" : "smooth" });
-    setMissed(0);
-  };
-
   /* ---------- Keyboard: the stream is one tab stop, arrows move between messages ---------- */
 
   const rowEls = useRef(new Map<string, HTMLDivElement>());
   const [active, setActive] = useState<string | null>(null);
   const activeId = active && byMsg.has(active) ? active : messages.at(-1)?.id;
+  const activate = (id: string) => {
+    if (rowEls.current.has(id)) setActive(id);
+    else flushSync(() => setActive(id));
+    return rowEls.current.get(id);
+  };
   const onRowKey = (e: KeyboardEvent<HTMLDivElement>, i: number) => {
     const to = e.key === "ArrowDown" ? i + 1 : e.key === "ArrowUp" ? i - 1 : e.key === "Home" ? 0 : e.key === "End" ? messages.length - 1 : -2;
     if (to !== -2) {
       e.preventDefault();
       const m = messages[Math.max(0, Math.min(messages.length - 1, to))];
-      setActive(m.id);
-      rowEls.current.get(m.id)?.focus();
+      activate(m.id)?.focus();
       return;
     }
     // On a link or a button in the message the key is that one's
@@ -477,23 +452,32 @@ export function CollaborationStream({
 
   // A quoted message: scroll to it and let it light up for a moment
   const [flash, setFlash] = useState<string | null>(null);
+  const revealRow = useRef<((row: HTMLElement) => void) | null>(null);
   const jumpTo = (id: string) => {
-    const el = rowEls.current.get(id);
+    const el = activate(id);
     if (!el) return;
-    el.scrollIntoView({ block: "nearest", behavior: reduced() ? "auto" : "smooth" });
-    setActive(id);
+    revealRow.current?.(el);
     setFlash(id);
     window.setTimeout(() => setFlash((f) => (f === id ? null : f)), 1400);
   };
 
   // Messages that come in while you watch fade up; the first picture comes in at once
-  const seen = useRef(new Set<string>());
+  const seen = useRef(new Map<string, "typing" | "complete">());
   const mounted = useRef(false);
+  const [announcements, setAnnouncements] = useState<StreamMessage[] | null>(null);
   const fresh = new Set(mounted.current ? messages.filter((m) => !seen.current.has(m.id)).map((m) => m.id) : []);
   useLayoutEffect(() => {
+    const batch: StreamMessage[] = [];
+    for (const m of messages) {
+      if (seen.current.get(m.id) === "complete") continue;
+      seen.current.set(m.id, m.typing ? "typing" : "complete");
+      if (mounted.current && live && !m.typing) batch.push(m);
+    }
     mounted.current = true;
-    for (const m of messages) seen.current.add(m.id);
-  });
+    // Leave the last completed batch in the live region across clock and tab updates.
+    if (!live) setAnnouncements(null);
+    else if (batch.length) setAnnouncements(batch);
+  }, [messages, live]);
   // A click anywhere but the picked message and its card lets it go; a click outside the stream also lets go of the agent
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -702,12 +686,19 @@ export function CollaborationStream({
 
       {/* The stream and its "new" pill – the pill sits at the stream's foot, never on the composer */}
       <div className="ui-crsc__panel">
-        <div ref={scrollRef} className="ui-crsc__scroll" style={onSend ? { height: maxHeight } : { maxHeight }} onScroll={readEnd}>
-          {messages.length === 0 ? (
-            <p className="ui-crsc__empty">{live ? labels.emptyLive : labels.emptyIdle}</p>
-          ) : (
-            <div className="ui-crsc__stream" role="log" aria-label={title} aria-live={live ? "polite" : undefined}>
-              {messages.map((m, i) => {
+        <BoardWindow
+          ref={revealRow}
+          messages={messages}
+          activeId={activeId}
+          picked={picked}
+          opened={opened}
+          maxHeight={maxHeight}
+          fixed={!!onSend}
+          title={title}
+          empty={<p className="ui-crsc__empty">{live ? labels.emptyLive : labels.emptyIdle}</p>}
+          newCount={labels.newCount}
+        >
+              {(m, i) => {
                 const to = toList(m.to);
                 const toText = to.includes("all") ? labels.everyoneLower : to.map(nameOf).join(", ");
                 const prev = messages[i - 1];
@@ -721,7 +712,7 @@ export function CollaborationStream({
                   tabIndex: activeId === m.id ? 0 : -1,
                   "data-fresh": fresh.has(m.id) ? "" : undefined,
                   "data-kept": picking ? (keeps(m) ? "" : undefined) : undefined,
-                  onFocus: (e: FocusEvent<HTMLDivElement>) => e.target === e.currentTarget && setActive(m.id),
+                  onFocus: () => setActive(m.id),
                   onKeyDown: (e: KeyboardEvent<HTMLDivElement>) => onRowKey(e, i),
                   onClick: (e: MouseEvent<HTMLDivElement>) => {
                     // What a menu of the text opened outside the message is no press on it
@@ -913,15 +904,18 @@ export function CollaborationStream({
                     )}
                   </div>
                 );
-              })}
-            </div>
-          )}
+              }}
+        </BoardWindow>
+        <div className="sr-only" role="status" aria-live="polite" aria-relevant="additions">
+          {live && announcements?.map(post => {
+            const from = nameOf(post.from);
+            if (post.kind === "spawn") {
+              const to = toList(post.to);
+              return <div key={post.id}>{labels.started(from, to.includes("all") ? labels.everyoneLower : to.map(nameOf).join(", "))}</div>;
+            }
+            return <div key={post.id}>{from}: {post.plain ?? post.text}</div>;
+          })}
         </div>
-        {missed > 0 && (
-          <button type="button" className="ui-crsc__new" onClick={toEnd}>
-            {labels.newCount(missed)}
-          </button>
-        )}
       </div>
 
       {onSend && (
