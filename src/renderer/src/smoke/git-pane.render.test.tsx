@@ -6,6 +6,7 @@ import type { BranchGraphCommit, ChangedFile, GitStatus } from '@shared/git'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import GitPane from '@renderer/features/git/pane/git-pane'
 import { setGitPaneTab, useGitStore } from '@renderer/stores/git'
+import * as git from '@renderer/stores/git'
 import {
   toggleDiffChange,
   useGitPartialSelectionStore,
@@ -465,5 +466,23 @@ it('does not trap vertical wheel scrolling on an expanded inline diff (#11312)',
     guard.expectNoCrash('Inline diff wheel chaining')
   } finally {
     guard.restore()
+  }
+})
+
+it('puts back what Amend loaded over, typed or written by AI', async () => {
+  seedStores()
+  extraRequestHandler = (m) => (m === 'git.commit' ? Promise.resolve({ subject: 'a' }) : undefined)
+  render(<GitPane projectPath={APP} panel="panel" />, { wrapper: TooltipProvider })
+  const box = () => useGitStore.getState().box[APP]
+  const after = async (step: () => unknown) => (await act(async () => void (await step())), box())
+  const tap = (at: string) => after(() => fireEvent.click(document.querySelector(at)!))
+  const pick = (to: string) => tap('.kg-split__menu').then(() => tap(`[data-commit-action=${to}]`))
+  await after(() => useGitStore.setState({ status: { [APP]: status(APP) }, box: {} }))
+  for (const edited of [true, false]) {
+    const draft = { message: 'x\n\ny', edited }
+    await after(() => git.updateCommitBox(APP, draft))
+    await pick('amend')
+    expect(await pick('amend')).toMatchObject({ message: 'a', aside: draft })
+    expect(await pick('commit')).toMatchObject({ ...draft, amendHead: null, aside: null })
   }
 })

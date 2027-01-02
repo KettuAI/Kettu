@@ -42,6 +42,14 @@ export function editCommitBoxMessage(projectPath: string, message: string): void
   updateCommitBox(projectPath, { message, edited: message.trim() !== '', problem: null })
 }
 
+/** Ends Amend: a message the user edited stays, else what Amend was loaded over comes back. */
+export function leaveAmend(projectPath: string, change: Partial<CommitBox> = {}): void {
+  const box = useGitStore.getState().box[projectPath]
+  if (!box || box.amendHead === null) return
+  const back = box.edited ? {} : (box.aside ?? { message: '', edited: false })
+  updateCommitBox(projectPath, { ...back, amendHead: null, aside: null, ...change })
+}
+
 function loadSavedCommitActions(): Record<string, CommitAction> {
   const raw = readJson<Record<string, unknown> | null>(COMMIT_ACTION_STORAGE_KEY, null)
   if (!raw || typeof raw !== 'object') return {}
@@ -183,6 +191,7 @@ export async function generateCommitMessage(
       message: written,
       edited: false,
       amendHead: null,
+      aside: null,
       writing: false,
       problem: null,
     })
@@ -224,6 +233,7 @@ export async function loadAmendMessage(
     const details = await host('git.commit', { projectPath, oid: headOid })
     const state = useGitStore.getState()
     const latestBox = state.box[projectPath] ?? EMPTY_BOX
+    const { message, edited } = latestBox
     const latestHead = state.status[projectPath]?.head.oid
     const stillAmend = getCommitAction(projectPath) === 'amend'
     const changedDuringRequest =
@@ -243,6 +253,7 @@ export async function loadAmendMessage(
       message: fullMessage,
       edited: false,
       amendHead: headOid,
+      aside: latestBox.amendHead === null ? { message, edited } : latestBox.aside,
       writing: false,
       problem: null,
     })

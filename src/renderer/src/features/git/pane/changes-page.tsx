@@ -34,12 +34,12 @@ import { diffId, openFile, refreshFiles } from '@renderer/stores/files'
 import {
   EMPTY_BOX,
   generateCommitMessage,
+  leaveAmend,
   loadAmendMessage,
   openGitDialog,
   setCommitAction,
   setLeftOut,
   takeCommitAsk,
-  updateCommitBox,
   useGitStore,
 } from '@renderer/stores/git'
 import { clearPartialForFiles, usePartialSelections } from '@renderer/stores/git-partial-selection'
@@ -161,7 +161,7 @@ export function ChangesPage({
     } else {
       const currentBox = useGitStore.getState().box[projectPath] ?? EMPTY_BOX
       if (currentBox.amendHead !== null && !currentBox.edited) {
-        updateCommitBox(projectPath, { message: '', amendHead: null, problem: null })
+        leaveAmend(projectPath, { problem: null })
       }
       const afterClear = useGitStore.getState().box[projectPath] ?? EMPTY_BOX
       const excluded = leftOutFiles(data, nextLeftOut)
