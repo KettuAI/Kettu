@@ -34,7 +34,7 @@ export function RevealTarget({
     if (!target || !loaded) return
     useRevealStore.setState({ target: null })
     if (Date.now() - target.at > REVEAL_TTL_MS || target.signal?.aborted) return
-    const isCurrent = (): boolean => {
+    const isCurrent = (allowMissing = false): boolean => {
       if (!target.pendingFolder) return true
       if (
         target.signal?.aborted ||
@@ -43,7 +43,8 @@ export function RevealTarget({
         return false
       }
       const entry = useThreadsStore.getState().replicas[sessionId]?.state?.byId[target.entryId]
-      return entry?.kind === 'project_mcp' && entry.decision === null
+      if (!entry) return allowMissing
+      return entry.kind === 'project_mcp' && entry.decision === null
     }
     if (!target.pendingFolder) revealFindEntry(sessionId, target.entryId)
     void jump.current(target, { instant: true, isCurrent }).then((arrived) => {

@@ -12,13 +12,13 @@ import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { errorMessage, host, resolveRecordTargetHost, sessionKeyForHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isAway, useHostsStore } from '@renderer/stores/hosts'
-import { revealMessage } from '@renderer/stores/reveal'
-import { inOwnWindow, showOwnWindow } from '@renderer/stores/session-windows'
+import { revealMessage, revealPendingFolder } from '@renderer/stores/reveal'
+import { showOwnWindow } from '@renderer/stores/session-windows'
 import { useSessionsStore, waitingSessionSummaries } from '@renderer/stores/sessions'
 import { openTaskOn } from '@renderer/stores/task-absence'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { openSession, useViewStore } from '@renderer/stores/view'
+import { openSession } from '@renderer/stores/view'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import {
   entryToInboxItem,
@@ -455,38 +455,10 @@ export function resetInboxRequestsStore(): void {
 
 /** Folder questions show up in Waiting without counting as blocking requests. */
 export function openInboxSession(sessionId: string, projectPath: string): void {
-  const waiting = () => useSessionsStore.getState().byId[sessionId]?.folderAsk === 'here'
-  if (!waiting()) return openSession(sessionId, projectPath)
-
-  // An own window comes forward on reveal. Show it only once, and only if the user stayed.
-  const detached = inOwnWindow(sessionId)
-  if (!detached) openSession(sessionId, projectPath)
-  const { main } = useViewStore.getState()
-  if (!detached && (main.kind !== 'session' || main.sessionId !== sessionId)) return
-  const controller = new AbortController()
-  if (detached) {
-    for (const event of ['blur', 'pointerdown', 'keydown']) {
-      window.addEventListener(event, () => controller.abort(), { signal: controller.signal })
-    }
-  }
-
-  // The card can be outside the loaded pages. Ask the host which one still waits.
-  void host('sessions.requests', { sessionId })
-    .catch(() => null)
-    .then((result) => {
-      if (controller.signal.aborted || useViewStore.getState().main !== main) return
-      if (inOwnWindow(sessionId) !== detached) return
-      const card = result?.entries.find(
-        (entry) => entry.kind === 'project_mcp' && isEntryWaiting(entry),
-      )
-      const live = card && useThreadsStore.getState().replicas[sessionId]?.state?.byId[card.id]
-      if (card && waiting() && (!live || isEntryWaiting(live))) {
-        revealMessage({ sessionId, entryId: card.id, pos: null, pendingFolder: true })
-      } else if (detached) {
-        showOwnWindow(sessionId)
-      }
-    })
-    .finally(() => controller.abort())
+  const pending = useSessionsStore.getState().byId[sessionId]?.folderAsk === 'here'
+  if (pending && showOwnWindow(sessionId, { pendingFolder: true })) return
+  openSession(sessionId, projectPath)
+  if (pending) revealPendingFolder(sessionId)
 }
 
 /** Opens the session or task behind a blocking request and scrolls to its entry. */

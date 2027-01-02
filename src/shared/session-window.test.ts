@@ -41,11 +41,8 @@ describe('what a page asks of the session windows', () => {
     expect(
       parseSessionWindowPlace({ entryId: 'e', sideSessionId: 2, artifactId: 'a', x: 1 }),
     ).toEqual({ entryId: 'e', artifactId: 'a' })
-    expect(parseSessionWindowPlace({ entryId: 'e', pendingFolder: true })).toEqual({
-      entryId: 'e',
-      pendingFolder: true,
-    })
-    expect(parseSessionWindowPlace({ pendingFolder: true })).toEqual({})
+    expect(parseSessionWindowPlace({ pendingFolder: true })).toEqual({ pendingFolder: true })
+    expect(parseSessionWindowPlace({ entryId: 'e', pendingFolder: true })).toEqual({ entryId: 'e' })
     expect(parseSessionWindowPlace({ entryId: 'e', pendingFolder: 1 })).toEqual({ entryId: 'e' })
     expect(parseSessionWindowPlace('e')).toEqual({})
   })

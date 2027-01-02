@@ -42,7 +42,7 @@ import { useProjectsStore } from '@renderer/stores/projects'
 import { queuePendingProviderImport } from '@renderer/stores/providers'
 import { showQuitHint } from '@renderer/stores/quit-hint'
 import { openReport } from '@renderer/stores/report'
-import { revealMessage } from '@renderer/stores/reveal'
+import { revealMessage, revealPendingFolder } from '@renderer/stores/reveal'
 import { queueScreenHandover } from '@renderer/stores/screen-windows-init'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
@@ -357,14 +357,9 @@ export function useAppCommands(): void {
           runGitMenuAction(command.action)
           break
         case 'open-session':
-          // A folder reveal is only for the session already showing in its own window.
-          if (command.pendingFolder && command.entryId) {
+          if (command.pendingFolder) {
             coordinator.cancel()
-            const sessionId = commandSessionId(command.sessionId, command.hostId)
-            const { main } = useViewStore.getState()
-            if (main.kind === 'session' && main.sessionId === sessionId) {
-              revealMessage({ sessionId, entryId: command.entryId, pos: null, pendingFolder: true })
-            }
+            revealPendingFolder(commandSessionId(command.sessionId, command.hostId))
             break
           }
           coordinator.submit(command)

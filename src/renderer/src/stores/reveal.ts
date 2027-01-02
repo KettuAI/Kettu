@@ -1,4 +1,7 @@
 import { create } from 'zustand'
+import { host } from '@renderer/lib/host'
+import { ownSession } from '@renderer/lib/window-role'
+import { useSessionsStore } from './sessions'
 import { showOwnWindow } from './session-windows'
 import { openInSessionPanel } from './tab-windows'
 import { useViewStore } from './view'
@@ -22,29 +25,54 @@ let cancelFolderReveal: (() => void) | undefined
 
 export function revealMessage(target: RevealTarget): void {
   cancelFolderReveal?.()
-  const { sessionId, entryId, pendingFolder } = target
+  const { sessionId, entryId } = target
   if (openInSessionPanel({ kind: 'message', entryId }, sessionId)) return
-  if (showOwnWindow(sessionId, pendingFolder ? { entryId, pendingFolder } : { entryId })) {
-    return
-  }
-  const next: PendingReveal = { ...target, at: Date.now() }
-  if (pendingFolder) {
-    // A kept thread can still finish loading after the reader leaves and comes back.
-    const controller = new AbortController()
-    next.signal = controller.signal
-    const cancel = () => {
-      controller.abort()
-      stop()
-      clearTimeout(timer)
-      cancelFolderReveal = undefined
-      if (useRevealStore.getState().target === next) useRevealStore.setState({ target: null })
+  if (showOwnWindow(sessionId, { entryId })) return
+  useRevealStore.setState({ target: { ...target, at: Date.now() } })
+}
+
+/** Look up the card in the window showing the session so bringing it forward never waits on I/O. */
+export function revealPendingFolder(sessionId: string): void {
+  cancelFolderReveal?.()
+  const controller = new AbortController()
+  const { signal } = controller
+  const cancel = () => {
+    controller.abort()
+    stop()
+    clearTimeout(timer)
+    cancelFolderReveal = undefined
+    if (useRevealStore.getState().target?.signal === signal) {
+      useRevealStore.setState({ target: null })
     }
-    const stop = useViewStore.subscribe(({ main, settings }) => {
-      if (main.kind !== 'session' || main.sessionId !== target.sessionId || settings.open) cancel()
-    })
-    const timer = setTimeout(cancel, REVEAL_TTL_MS)
-    window.addEventListener('blur', cancel, { signal: controller.signal })
-    cancelFolderReveal = cancel
   }
-  useRevealStore.setState({ target: next })
+  const stop = useViewStore.subscribe(({ main, settings }, previous) => {
+    if (main !== previous.main || settings.open !== previous.settings.open) checkView()
+  })
+  const timer = setTimeout(cancel, REVEAL_TTL_MS)
+  window.addEventListener('blur', cancel, { signal })
+  cancelFolderReveal = cancel
+
+  let requested = false
+  checkView()
+
+  function checkView(): void {
+    const { main, settings } = useViewStore.getState()
+    if (main.kind === 'launch' && ownSession()?.sessionId === sessionId) return
+    if (main.kind !== 'session' || main.sessionId !== sessionId || settings.open) return cancel()
+    if (requested) return
+    requested = true
+    void host('sessions.requests', { sessionId })
+      .catch(() => null)
+      .then((result) => {
+        if (signal.aborted) return
+        const card = result?.entries.find(
+          (entry) => entry.kind === 'project_mcp' && entry.decision === null,
+        )
+        if (!card || useSessionsStore.getState().byId[sessionId]?.folderAsk !== 'here') {
+          return cancel()
+        }
+        const target: RevealTarget = { sessionId, entryId: card.id, pos: null, pendingFolder: true }
+        useRevealStore.setState({ target: { ...target, at: Date.now(), signal } })
+      })
+  }
 }

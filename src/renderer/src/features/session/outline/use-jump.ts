@@ -36,8 +36,8 @@ export interface JumpOptions {
   onRevealed?: () => void
   /** Scrolls at once instead of smoothly, as for a thread just opened. */
   instant?: boolean
-  /** Rechecked after loading and while settling a jump whose target can expire. */
-  isCurrent?: () => boolean
+  /** While paging or reporting an error the target may still be missing. */
+  isCurrent?: (allowMissing: boolean) => boolean
 }
 
 /**
@@ -139,9 +139,10 @@ export function useJumpToMessage(
       dismissFailure()
       const id = ++jumping.current
       releaseHold()
-      const current = (): boolean => jumping.current === id && (options.isCurrent?.() ?? true)
+      const current = (allowMissing = false): boolean =>
+        jumping.current === id && (options.isCurrent?.(allowMissing) ?? true)
       const timer = setTimeout(() => {
-        if (current()) setWaiting(target.entryId)
+        if (current(true)) setWaiting(target.entryId)
       }, SPINNER_AFTER_MS)
       let resolvedKey: string | undefined
       try {
@@ -152,9 +153,8 @@ export function useJumpToMessage(
             pos: target.pos,
             entryId: target.entryId,
           })
-          if (!current()) return false
           if (!loaded.ok) {
-            if (loaded.error) {
+            if (loaded.error && current(true)) {
               failureToast.current = showToast(
                 t('thread.outline.jumpFailed'),
                 {

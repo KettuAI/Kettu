@@ -116,7 +116,7 @@ export function parseSessionWindowPlace(value: unknown): SessionWindowPlace {
   const artifact = text(artifactId, KEY_LIMIT)
   return {
     ...(entry ? { entryId: entry } : {}),
-    ...(entry && pendingFolder === true ? { pendingFolder: true } : {}),
+    ...(pendingFolder === true && !entry && !side && !artifact ? { pendingFolder: true } : {}),
     ...(side ? { sideSessionId: side } : {}),
     ...(artifact ? { artifactId: artifact } : {}),
   }
