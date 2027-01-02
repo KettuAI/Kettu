@@ -133,9 +133,8 @@ function markTouchedOption(
     ids = new Set()
     touchedDraftOptions.set(key, ids)
   }
-  const already = ids.has(optionId)
   ids.add(optionId)
-  if (bumpGen || !already) bumpOptionWriteGen(hostId, agentId, optionId)
+  if (bumpGen) bumpOptionWriteGen(hostId, agentId, optionId)
 }
 
 function unmarkTouchedOption(hostId: string | null, agentId: AgentId, optionId: string): void {
@@ -534,13 +533,25 @@ async function openPrepared(
     })
     runDeferredSettles()
     const latestPicks = picksOf(useAgentOptionsStore.getState(), t.hostId, t.agentId)
+    const effortIds = effortOptionIdsOf(useAgentOptionsStore.getState(), t.hostId, t.agentId)
     for (const [optionId, value] of Object.entries(picks ?? {})) {
       if (isDraftOnlyPick(t.hostId, t.agentId, optionId, value)) continue
+      const option = summary.prepared.config.find((o) => o.id === optionId)
+      const isEffort = option?.category === 'thought_level' || (!option && effortIds.has(optionId))
+      if (isEffort && (!option || (option.value !== value && !isConfigValue(option, value)))) {
+        if (latestPicks?.[optionId] === value) {
+          unmarkTouchedOption(t.hostId, t.agentId, optionId)
+          const optKey = setKey(t.hostId, t.agentId, optionId)
+          if (nonRememberedOptions.get(optKey) === value) nonRememberedOptions.delete(optKey)
+          optionWriteGen.delete(optKey)
+        }
+        settlePick(t.hostId, t.agentId, optionId, value)
+        continue
+      }
       if (latestPicks?.[optionId] === value) {
         markTouchedOption(t.hostId, t.agentId, optionId, false)
       }
       // Let flushPicks retry a supported effort the agent did not apply during prepare.
-      const option = summary.prepared.config.find((o) => o.id === optionId)
       if (option?.category === 'thought_level' && option.value !== value) {
         if (isConfigValue(option, value)) continue
       }
@@ -661,6 +672,14 @@ export function sessionStarted(
     }
   }
   clearOwnedDraftOptions(hostId, agentId, ownedDraftOptions)
+  if (
+    ownedDraftOptions !== undefined &&
+    current.summary &&
+    current.summary.id !== sessionId &&
+    (touchedDraftOptions.get(agentKey(hostId, agentId))?.size ?? 0) > 0
+  ) {
+    keepDraftOptions(current)
+  }
   prepareToken += 1
   setPrepared(null)
   if (current.summary && current.summary.id !== sessionId) {
@@ -930,7 +949,10 @@ export function setOption(
       return
     }
     if (!preparedFor(state, hostId, agentId)?.summary) {
-      if (options?.remember === false) nonRememberedOptions.set(optKey, value)
+      if (options?.remember === false) {
+        nonRememberedOptions.set(optKey, value)
+        bumpOptionWriteGen(hostId, agentId, optionId)
+      }
       pickOption(hostId, agentId, optionId, value)
     }
     return
