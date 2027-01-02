@@ -13914,4 +13914,394 @@ describe('pending waiting requests and active work visibility (#8042)', () => {
     expect(denied.isError).toBe(true)
     expect(denied.structuredContent).toMatchObject({ code: 'not_allowed' })
   })
+
+  it('reports mode_lowered when switching to an unranked agent clamped to read-only and supports full-access alias (#13887)', async () => {
+    const botMain: ToolSession = {
+      ...session('bot-main', null),
+      origin: 'bot_main',
+      botId: 'bot-1',
+    }
+    const botWork: ToolSession = {
+      ...session('bot-work', 'bot-main'),
+      agentId: 'claude-code',
+      origin: 'bot_work',
+      botId: 'bot-1',
+      status: 'ready',
+      projectPath: '/repo/.worktrees',
+    }
+    const opencodeOptions: AgentOptions = {
+      agentId: 'opencode',
+      config: [
+        {
+          id: 'mode',
+          name: 'Mode',
+          type: 'select',
+          category: 'mode',
+          value: 'build',
+          choices: [
+            { value: 'build', name: 'Build' },
+            { value: 'plan', name: 'Plan' },
+          ],
+        },
+      ],
+      levels: {},
+      remembered: {},
+      observedAt: 1,
+    }
+    const switchedCalls: {
+      id: string
+      agentId: AgentId
+      options?: Record<string, string | boolean>
+      maxRank?: number
+    }[] = []
+    const elevatedCalls: { sessionId: string; mode: string; agentId: AgentId }[] = []
+    let canElevate = false
+    let workMode: ToolMode = { id: 'bypassPermissions', name: 'Full access' }
+    let workRank: ModeRank | null = 4
+
+    const t = new SessionTools({
+      info: (sid: string) => (sid === 'bot-main' ? botMain : sid === 'bot-work' ? botWork : null),
+      list: () => [botMain, botWork],
+      lastReply: async () => null,
+      history: async () => ({ turns: [], total: 0 }),
+      rename: () => {},
+      work: () => [],
+      archiveAfterTurn: () => {},
+      archiveNow: async () => {},
+      unarchive: async () => {},
+      markRead: () => ({ cleared: false, attention: 'none' }),
+      start: async () => 'new',
+      carried: () => ({}),
+      agentOptions: (agentId: AgentId) => (agentId === 'opencode' ? opencodeOptions : null),
+      readOptions: async () => {},
+      choices: async () => ({ model: null, effort: null }),
+      held: () => false,
+      send: async () => ({ delivered: 'sent' }),
+      switchAgent: async (sid: string, params: ToolSwitchAgentParams) => {
+        switchedCalls.push({
+          id: sid,
+          agentId: params.agentId,
+          options: params.options,
+          maxRank: params.maxRank,
+        })
+        const resolvedMode =
+          params.agentId === 'opencode'
+            ? typeof params.options?.mode === 'string'
+              ? params.options.mode
+              : (params.maxRank ?? 4) < 4
+                ? 'plan'
+                : 'build'
+            : (params.mode ?? 'default')
+        return {
+          summary: {
+            id: sid,
+            agentId: params.agentId,
+            title: 'Work',
+            projectPath: '/repo/.worktrees',
+            status: 'ready',
+            createdAt: 1,
+            updatedAt: 2,
+            archivedAt: null,
+            origin: 'bot_work',
+            bot: { botId: 'bot-1', role: 'work' },
+          } as unknown as SessionSummary,
+          previousAgentId: botWork.agentId,
+          switched: true,
+          mode: {
+            id: resolvedMode,
+            name:
+              resolvedMode === 'plan' ? 'Plan' : resolvedMode === 'build' ? 'Build' : resolvedMode,
+          },
+          choices: { model: null, effort: null },
+        }
+      },
+      stop: async () => ({
+        stoppedTurn: false,
+        clearedQueue: 0,
+        stoppedSubagents: [],
+        stoppedSessions: [],
+        stoppedTasks: [],
+        alreadyIdle: true,
+      }),
+      started: () => [botWork],
+      limits: () => ({ maxWorking: 8, maxUnarchived: 24 }),
+      name: () => 'Bot',
+      agentName: (agentId: AgentId) => (agentId === 'opencode' ? 'OpenCode' : 'Claude Code'),
+      agentLabel: (agentId: AgentId) => (agentId === 'opencode' ? 'OpenCode' : 'Claude Code'),
+      agents: () => [
+        {
+          id: 'claude-code',
+          name: 'Claude Code',
+          harnessId: 'claude-code',
+          harnessName: 'Claude Code',
+          state: 'ready',
+          signIn: 'signed-in',
+        } as unknown as AgentStatus,
+        {
+          id: 'opencode',
+          name: 'OpenCode',
+          harnessId: 'opencode',
+          harnessName: 'OpenCode',
+          state: 'ready',
+          signIn: 'signed-in',
+        } as unknown as AgentStatus,
+      ],
+      roles: async () => [],
+      role: async () => null,
+      mode: async () => workMode,
+      starterRank: (sid: string) => (sid === 'bot-main' ? 3 : workRank),
+      inheritanceScope: () => 'same-scope',
+      offersFullAccess: () => true,
+      startMode: () => undefined,
+      botIdOfSession: () => 'bot-1',
+      isOwnerDirectBot: (sid: string) => sid === 'bot-main',
+      botUserSessionLevel: () => (canElevate ? 'full' : 'commands'),
+      botCanElevateWork: () => canElevate,
+      elevateBotWorkPermission: async (
+        params: Parameters<NonNullable<SessionToolsDeps['elevateBotWorkPermission']>>[0],
+      ) => {
+        elevatedCalls.push({
+          sessionId: params.sessionId,
+          mode: params.mode,
+          agentId: params.agentId,
+        })
+        return true
+      },
+    } as unknown as SessionToolsDeps)
+
+    const botCaller = { sessionId: 'bot-main', project: '/repo/.worktrees' }
+
+    // 1. Without full elevation, switching Full-access Claude Code to OpenCode clamps to Plan and reports mode_lowered.
+    const clamped = await t.call(botCaller, 'switch_session_agent', {
+      id: 'bot-work',
+      agent: 'opencode',
+    })
+    expect(clamped.isError).toBeUndefined()
+    expect(clamped.structuredContent).toMatchObject({
+      mode: { id: 'plan', name: 'Plan' },
+      mode_lowered: true,
+    })
+    expect(text(clamped)).toContain(
+      "Permission mode was narrowed to stay within your session's permission ceiling.",
+    )
+
+    // Explicit mode: "plan" is not treated as a ceiling-forced downgrade.
+    const explicitPlan = await t.call(botCaller, 'switch_session_agent', {
+      id: 'bot-work',
+      agent: 'opencode',
+      mode: 'plan',
+    })
+    expect(explicitPlan.isError).toBeUndefined()
+    expect((explicitPlan.structuredContent as Record<string, unknown>).mode_lowered).toBeUndefined()
+
+    // Already rank-1 session landing in Plan is not treated as lowered.
+    workMode = { id: 'default', name: 'Ask before edits' }
+    workRank = 1
+    const alreadyAsk = await t.call(botCaller, 'switch_session_agent', {
+      id: 'bot-work',
+      agent: 'opencode',
+    })
+    expect(alreadyAsk.isError).toBeUndefined()
+    expect((alreadyAsk.structuredContent as Record<string, unknown>).mode_lowered).toBeUndefined()
+    workMode = { id: 'bypassPermissions', name: 'Full access' }
+    workRank = 4
+
+    // Below full ceiling, "full-access" alias resolves to OpenCode's build mode and stays blocked by ceiling.
+    const deniedFullAlias = await t.call(botCaller, 'switch_session_agent', {
+      id: 'bot-work',
+      agent: 'opencode',
+      mode: 'full-access',
+    })
+    expect(deniedFullAlias.isError).toBe(true)
+    expect(deniedFullAlias.structuredContent).toMatchObject({ code: 'not_allowed' })
+    expect(text(deniedFullAlias)).toContain('permission ceiling')
+
+    // 2. With full elevation, "full-access" alias maps to OpenCode `build` at maxRank 4 and elevates work permission.
+    canElevate = true
+    switchedCalls.length = 0
+    elevatedCalls.length = 0
+    const fullAlias = await t.call(botCaller, 'switch_session_agent', {
+      id: 'bot-work',
+      agent: 'opencode',
+      mode: 'full-access',
+    })
+    expect(fullAlias.isError).toBeUndefined()
+    expect(fullAlias.structuredContent).toMatchObject({ mode: { id: 'build', name: 'Build' } })
+    expect((fullAlias.structuredContent as Record<string, unknown>).mode_lowered).toBeUndefined()
+    expect(switchedCalls).toEqual([
+      { id: 'bot-work', agentId: 'opencode', options: { mode: 'build' }, maxRank: 4 },
+    ])
+    expect(elevatedCalls).toEqual([
+      { sessionId: 'bot-work', mode: 'full-access', agentId: 'opencode' },
+    ])
+  })
+
+  it('reports mode_lowered and supports full-access alias for remote unranked switch_session_agent (#13887)', async () => {
+    const botMain: ToolSession = {
+      ...session('bot-main', null),
+      origin: 'bot_main',
+      botId: 'bot-1',
+    }
+    const remoteHost = {
+      hostId: 'host-linux',
+      name: 'Linux Box',
+      platform: 'linux' as const,
+      online: true,
+    }
+    let canElevate = false
+    const remoteSwitchCalls: unknown[] = []
+    const dispatcher = {
+      resolveTarget: async () => remoteHost,
+      resolveHost: async () => remoteHost,
+      resolveRemoteSessionId: async () => 'rem-work',
+      inspectRemoteSession: async () => ({
+        summary: {
+          id: 'rem-work',
+          agentId: 'claude-code',
+          title: 'Remote work',
+          projectPath: '/srv/app/.worktrees',
+          status: 'ready',
+          createdAt: 1,
+          updatedAt: 2,
+          archivedAt: null,
+          origin: 'bot_work',
+          bot: { botId: 'bot-1', role: 'work' },
+        },
+        mode: { id: 'bypassPermissions', name: 'Full access' },
+        choices: { model: null, effort: null },
+      }),
+      listRemoteAgents: async () => ({
+        agents: [
+          {
+            id: 'opencode',
+            name: 'OpenCode',
+            harnessId: 'opencode',
+            status: 'ready',
+            offersFullAccess: true,
+            models: null,
+            modes: [
+              { id: 'build', name: 'Build', description: '' },
+              { id: 'plan', name: 'Plan', description: '' },
+            ],
+          },
+        ],
+      }),
+      switchRemoteSessionAgentFromTool: async (params: {
+        options?: Record<string, string | boolean>
+        mode?: string
+        maxRank?: number
+      }) => {
+        remoteSwitchCalls.push(params)
+        const modeId =
+          typeof params.options?.mode === 'string'
+            ? params.options.mode
+            : (params.maxRank ?? 4) < 4
+              ? 'plan'
+              : 'build'
+        return {
+          summary: {
+            id: 'rem-work',
+            agentId: 'opencode',
+            title: 'Remote work',
+            projectPath: '/srv/app/.worktrees',
+            status: 'ready',
+            createdAt: 1,
+            updatedAt: 2,
+            archivedAt: null,
+            origin: 'bot_work',
+            bot: { botId: 'bot-1', role: 'work' },
+          },
+          previousAgentId: 'claude-code',
+          switched: true,
+          mode: { id: modeId, name: modeId === 'plan' ? 'Plan' : 'Build' },
+          choices: { model: null, effort: null },
+        }
+      },
+      isRemoteStartedBy: () => true,
+    } as unknown as SessionDispatcher
+
+    const t = new SessionTools({
+      info: (sid: string) => (sid === 'bot-main' ? botMain : null),
+      list: () => [botMain],
+      lastReply: async () => null,
+      history: async () => ({ turns: [], total: 0 }),
+      rename: () => {},
+      work: () => [],
+      archiveAfterTurn: () => {},
+      archiveNow: async () => {},
+      unarchive: async () => {},
+      markRead: () => ({ cleared: false, attention: 'none' }),
+      start: async () => 'new',
+      carried: () => ({}),
+      agentOptions: () => null,
+      readOptions: async () => {},
+      choices: async () => ({ model: null, effort: null }),
+      held: () => false,
+      send: async () => ({ delivered: 'sent' }),
+      stop: async () => ({
+        stoppedTurn: false,
+        clearedQueue: 0,
+        stoppedSubagents: [],
+        stoppedSessions: [],
+        stoppedTasks: [],
+        alreadyIdle: true,
+      }),
+      started: () => [],
+      limits: () => ({ maxWorking: 8, maxUnarchived: 24 }),
+      name: () => 'Bot',
+      agentName: () => 'OpenCode',
+      agentLabel: () => 'OpenCode',
+      agents: () => [],
+      roles: async () => [],
+      role: async () => null,
+      mode: async () => null,
+      starterRank: () => 3,
+      inheritanceScope: () => 'cross-scope',
+      offersFullAccess: () => true,
+      startMode: () => undefined,
+      dispatcher,
+      botIdOfSession: () => 'bot-1',
+      isOwnerDirectBot: (sid: string) => sid === 'bot-main',
+      botUserSessionLevel: () => (canElevate ? 'full' : 'commands'),
+      botCanElevateWork: () => canElevate,
+    } as unknown as SessionToolsDeps)
+
+    const botCaller = { sessionId: 'bot-main', project: '/bot' }
+    const clamped = await t.call(botCaller, 'switch_session_agent', {
+      host: 'host-linux',
+      id: 'rem-work',
+      agent: 'opencode',
+    })
+    expect(clamped.isError).toBeUndefined()
+    expect(clamped.structuredContent).toMatchObject({
+      mode: { id: 'plan', name: 'Plan' },
+      mode_lowered: true,
+    })
+
+    const deniedAlias = await t.call(botCaller, 'switch_session_agent', {
+      host: 'host-linux',
+      id: 'rem-work',
+      agent: 'opencode',
+      mode: 'full-access',
+    })
+    expect(deniedAlias.isError).toBe(true)
+    expect(deniedAlias.structuredContent).toMatchObject({ code: 'not_allowed' })
+
+    canElevate = true
+    remoteSwitchCalls.length = 0
+    const allowedAlias = await t.call(botCaller, 'switch_session_agent', {
+      host: 'host-linux',
+      id: 'rem-work',
+      agent: 'opencode',
+      mode: 'full-access',
+    })
+    expect(allowedAlias.isError).toBeUndefined()
+    expect(allowedAlias.structuredContent).toMatchObject({ mode: { id: 'build', name: 'Build' } })
+    expect((allowedAlias.structuredContent as Record<string, unknown>).mode_lowered).toBeUndefined()
+    expect(remoteSwitchCalls[0]).toMatchObject({
+      options: { mode: 'build' },
+      mode: 'build',
+      maxRank: 4,
+    })
+  })
 })

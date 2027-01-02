@@ -7,6 +7,7 @@ import {
   inheritedMode,
   isSafeUnrankedMode,
   isUnrankedFullAccessMode,
+  matchUnrankedMode,
   modeLabel,
   modeRank,
   normalizeModeAlias,
@@ -452,6 +453,44 @@ describe('the mode of a started session', () => {
     expect(unrankedModeAllowed('auto', 3, 'kimi')).toBe(false)
     expect(unrankedModeAllowed('yolo', 3, 'kimi')).toBe(false)
     expect(unrankedModeAllowed('default', 1, 'kimi')).toBe(true)
+
+    // Cross-harness full-access alias matching for unranked harnesses (#13887).
+    const opencodeModes = [
+      { id: 'build', name: 'Build' },
+      { id: 'plan', name: 'Plan' },
+      { id: 'custom-agent', name: 'Custom' },
+    ]
+    expect(matchUnrankedMode(opencodeModes, 'full-access', 'opencode')?.id).toBe('build')
+    expect(matchUnrankedMode(opencodeModes, 'plan', 'opencode')?.id).toBe('plan')
+    expect(matchUnrankedMode(opencodeModes, 'unknown', 'opencode')).toBeUndefined()
+
+    const clineModes = [
+      { id: 'plan', name: 'Plan' },
+      { id: 'act', name: 'Act' },
+    ]
+    expect(matchUnrankedMode(clineModes, 'full-access', 'cline')?.id).toBe('act')
+
+    const geminiModes = [
+      { id: 'default', name: 'Default' },
+      { id: 'autoEdit', name: 'Auto edit' },
+      { id: 'yolo', name: 'YOLO' },
+      { id: 'plan', name: 'Plan' },
+    ]
+    expect(matchUnrankedMode(geminiModes, 'full-access', 'gemini')?.id).toBe('yolo')
+
+    const kimiModes = [
+      { id: 'default', name: 'Default' },
+      { id: 'yolo', name: 'Ask When Needed' },
+      { id: 'auto', name: 'Auto' },
+      { id: 'plan', name: 'Plan' },
+    ]
+    expect(matchUnrankedMode(kimiModes, 'full-access', 'kimi')?.id).toBe('auto')
+
+    const readOnlyOnly = [
+      { id: 'default', name: 'Default' },
+      { id: 'plan', name: 'Plan' },
+    ]
+    expect(matchUnrankedMode(readOnlyOnly, 'full-access', 'opencode')).toBeUndefined()
   })
 
   it('ranks Factory Droid autonomy_level modes without offering spec as startable or Full access (#12895)', () => {

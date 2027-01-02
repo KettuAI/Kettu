@@ -439,6 +439,7 @@ import {
   legacyScopeOf,
   withoutGrantHold,
   botAuthorizesRemoteHost,
+  resolveUserSessionGrantLevel,
 } from './grants'
 import { markRequestWaitingLimit, plannedLimitContinueAt } from './work-state'
 import { assertNotReplaced, assertReplaceable, couldStillStart, isInLine } from './replaced-work'
@@ -9824,11 +9825,12 @@ export class BotManager {
   ): BotGrantLevel | null {
     const bot = this.bots.get(botId)
     if (!bot) return null
-    const grant = grantLevelForTarget(
-      bot.grants,
+    const grant = resolveUserSessionGrantLevel(
+      bot,
       this.getTemporaryGrants(botId, sessionId),
-      { hostId: target.hostId, path: target.projectPath, source: 'project' },
-      target.platform ?? this.deps.platform,
+      target,
+      this.deps,
+      this.targets.remoteTargetsCache,
     )
     if (grant === null) return null
     if (ref?.role === 'work') {

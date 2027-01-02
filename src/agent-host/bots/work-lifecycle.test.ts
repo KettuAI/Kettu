@@ -5,7 +5,7 @@
 // - Resumable paused state on stop_session(cascade: false) and in-place permission elevation
 //   under an existing full Bot grant (#12653)
 
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -24,6 +24,7 @@ import {
 } from './work-lifecycle'
 
 let tmpDir: string
+let workspaceDir: string
 let manager: BotManager
 let clock: number
 let nextSessionSeq: number
@@ -32,6 +33,17 @@ let settledEntries: { mainSessionId: string; requestId: string; result: unknown 
 let autoInboxResolved: string[][]
 let loweredWorkCalls: { sessionId: string; level: string }[]
 let cachedAgentOptions: Partial<Record<AgentId, AgentOptions>>
+let runningSessionIds: Set<string>
+let waitingSessionIds: Set<string>
+let registeredProjects: {
+  path: string
+  name: string
+  missing: boolean
+  lastOpenedAt: number
+  pinnedAt: null
+  archivedAt: null
+  order: null
+}[]
 
 function makePermissionSnapshot(
   botId: string,
@@ -65,7 +77,11 @@ function makePermissionSnapshot(
 }
 
 beforeEach(async () => {
-  tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-work-lifecycle-'))
+  tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-work-lifecycle-')))
+  const userDataPath = path.join(tmpDir, 'user-data')
+  workspaceDir = path.join(tmpDir, 'workspace')
+  await mkdir(userDataPath, { recursive: true })
+  await mkdir(workspaceDir, { recursive: true })
   clock = 1_700_000_000_000
   nextSessionSeq = 0
   createdWorkSessions = []
@@ -73,6 +89,19 @@ beforeEach(async () => {
   autoInboxResolved = []
   loweredWorkCalls = []
   cachedAgentOptions = {}
+  runningSessionIds = new Set()
+  waitingSessionIds = new Set()
+  registeredProjects = [
+    {
+      path: '/repo/app',
+      name: 'app',
+      missing: false,
+      lastOpenedAt: 1,
+      pinnedAt: null,
+      archivedAt: null,
+      order: null,
+    },
+  ]
 
   const bridge: BotSessionBridge = {
     createMainSession: vi.fn(async () => ({ sessionId: `main-${++nextSessionSeq}` })),
@@ -102,7 +131,8 @@ beforeEach(async () => {
       autoInboxResolved.push([...sessionIds])
     }),
     countBotWorkSessions: () => 0,
-    isSessionRunning: () => false,
+    isSessionRunning: (sessionId) => runningSessionIds.has(sessionId),
+    isSessionWaiting: (sessionId) => waitingSessionIds.has(sessionId),
     upsertReceiptJob: vi.fn(),
     refreshRelease: vi.fn(),
     addHandoffEntry: vi.fn(() => 'handoff-1'),
@@ -110,21 +140,11 @@ beforeEach(async () => {
   }
 
   manager = new BotManager({
-    userDataPath: tmpDir,
+    userDataPath,
     platform: 'darwin',
     hostName: () => 'Desk',
     settings: () => DEFAULT_SETTINGS,
-    projects: () => [
-      {
-        path: '/repo/app',
-        name: 'app',
-        missing: false,
-        lastOpenedAt: 1,
-        pinnedAt: null,
-        archivedAt: null,
-        order: null,
-      },
-    ],
+    projects: () => registeredProjects,
     agents: () => [
       {
         id: 'codex',
@@ -138,6 +158,7 @@ beforeEach(async () => {
         kettuServer: { runs: true },
         signIn: 'signed-in',
         capabilities: { mcp: true, resumeSession: true },
+        limits: [],
       },
     ],
     agentOptions: (agentId: AgentId) => cachedAgentOptions[agentId] ?? null,
@@ -550,5 +571,345 @@ describe('Resumable stop_session(cascade: false) and in-place full-grant elevati
     expect(freshState.visibility).toBe('bot_private')
     expect(syncRequestVisibility(eventReq, freshState.visibility, freshState)).toBe(true)
     expect(eventReq.visibility).toBe('bot_private')
+  })
+})
+
+describe('Extra-folder userSessionLevel and delivered work elevation boundaries (#13887)', () => {
+  it('resolves userSessionLevel by true target source (project vs extra_folder) without widening existing grants', async () => {
+    const repoDir = path.join(workspaceDir, 'repo-app')
+    const worktreesDir = path.join(repoDir, '.worktrees')
+    const nestedWtDir = path.join(worktreesDir, 'feature-a')
+    const notesDir = path.join(workspaceDir, 'notes')
+    const secretDir = path.join(workspaceDir, 'secret')
+    await mkdir(nestedWtDir, { recursive: true })
+    await mkdir(notesDir, { recursive: true })
+    await mkdir(secretDir, { recursive: true })
+    registeredProjects.push({
+      path: repoDir,
+      name: 'repo-app',
+      missing: false,
+      lastOpenedAt: 1,
+      pinnedAt: null,
+      archivedAt: null,
+      order: null,
+    })
+
+    const bot = await manager.create({
+      name: 'WorktreeBot',
+      handle: 'worktreebot',
+      agentId: 'codex',
+      grants: [
+        { kind: 'project', hostId: null, path: repoDir, level: 'read' },
+        { kind: 'folder', hostId: null, path: worktreesDir, level: 'full' },
+        { kind: 'folder', hostId: null, path: notesDir, level: 'full' },
+      ],
+    })
+    const { sessionId: mainId } = await manager.sendMain({
+      botId: bot.id,
+      text: 'Inspect grants',
+    })
+
+    // Registered project keeps its own 'read' grant and is not widened by child folder grants.
+    expect(
+      manager.userSessionLevel(bot.id, mainId, null, {
+        hostId: null,
+        projectPath: repoDir,
+      }),
+    ).toBe('read')
+
+    // Extra folder and nested worktree path resolve the 'full' extra_folder grant.
+    expect(
+      manager.userSessionLevel(bot.id, mainId, null, {
+        hostId: null,
+        projectPath: worktreesDir,
+      }),
+    ).toBe('full')
+    expect(
+      manager.userSessionLevel(bot.id, mainId, null, {
+        hostId: null,
+        projectPath: nestedWtDir,
+      }),
+    ).toBe('full')
+    expect(
+      manager.userSessionLevel(bot.id, mainId, null, {
+        hostId: null,
+        projectPath: notesDir,
+      }),
+    ).toBe('full')
+
+    // Unregistered path outside grants and parent traversal remain denied.
+    expect(
+      manager.userSessionLevel(bot.id, mainId, null, {
+        hostId: null,
+        projectPath: secretDir,
+      }),
+    ).toBeNull()
+    expect(
+      manager.userSessionLevel(bot.id, mainId, null, {
+        hostId: null,
+        projectPath: path.join(worktreesDir, '..', '..', 'secret'),
+      }),
+    ).toBeNull()
+
+    // Computer grant covers registered projects but does not widen to arbitrary unregistered folders.
+    const computerBot = await manager.create({
+      name: 'ComputerBot',
+      handle: 'computerbot',
+      agentId: 'codex',
+      grants: [{ kind: 'computer', hostId: null, level: 'full' }],
+    })
+    const { sessionId: compMainId } = await manager.sendMain({
+      botId: computerBot.id,
+      text: 'Check computer scope',
+    })
+    expect(
+      manager.userSessionLevel(computerBot.id, compMainId, null, {
+        hostId: null,
+        projectPath: repoDir,
+      }),
+    ).toBe('full')
+    expect(
+      manager.userSessionLevel(computerBot.id, compMainId, null, {
+        hostId: null,
+        projectPath: secretDir,
+      }),
+    ).toBeNull()
+
+    // Remote extra_folder grant resolves even before remoteTargetsCache is populated, while
+    // remote computer grant still falls back safely for a non-traversal path on cold cache.
+    const remoteBot = await manager.create({
+      name: 'RemoteGrantBot',
+      handle: 'remotegrantbot',
+      agentId: 'codex',
+      grants: [
+        { kind: 'project', hostId: 'host-linux', path: '/srv/app', level: 'read' },
+        { kind: 'folder', hostId: 'host-linux', path: '/srv/app/.worktrees', level: 'full' },
+      ],
+    })
+    const { sessionId: remoteMainId } = await manager.sendMain({
+      botId: remoteBot.id,
+      text: 'Check remote grants',
+    })
+    expect(
+      manager.userSessionLevel(remoteBot.id, remoteMainId, null, {
+        hostId: 'host-linux',
+        projectPath: '/srv/app',
+        platform: 'linux',
+      }),
+    ).toBe('read')
+    expect(
+      manager.userSessionLevel(remoteBot.id, remoteMainId, null, {
+        hostId: 'host-linux',
+        projectPath: '/srv/app/.worktrees/wt-1',
+        platform: 'linux',
+      }),
+    ).toBe('full')
+    expect(
+      manager.userSessionLevel(remoteBot.id, remoteMainId, null, {
+        hostId: 'host-linux',
+        projectPath: '/srv/ungranted',
+        platform: 'linux',
+      }),
+    ).toBeNull()
+
+    const remoteComputerBot = await manager.create({
+      name: 'RemoteComputerBot',
+      handle: 'remotecomputerbot',
+      agentId: 'codex',
+      grants: [{ kind: 'computer', hostId: 'host-linux', level: 'full' }],
+    })
+    const { sessionId: remoteCompMainId } = await manager.sendMain({
+      botId: remoteComputerBot.id,
+      text: 'Check remote computer cold cache',
+    })
+    expect(
+      manager.userSessionLevel(remoteComputerBot.id, remoteCompMainId, null, {
+        hostId: 'host-linux',
+        projectPath: '/srv/app',
+        platform: 'linux',
+      }),
+    ).toBe('full')
+    expect(
+      manager.userSessionLevel(remoteComputerBot.id, remoteCompMainId, null, {
+        hostId: 'host-linux',
+        projectPath: '/srv/app/../../etc',
+        platform: 'linux',
+      }),
+    ).toBeNull()
+  })
+
+  it('allows owner-direct Bot with full grant to elevate idle unarchived delivered work while rejecting restricted states and origins', async () => {
+    const repoDir = path.join(workspaceDir, 'elevate-app')
+    const worktreesDir = path.join(repoDir, '.worktrees')
+    await mkdir(worktreesDir, { recursive: true })
+    registeredProjects.push({
+      path: repoDir,
+      name: 'elevate-app',
+      missing: false,
+      lastOpenedAt: 1,
+      pinnedAt: null,
+      archivedAt: null,
+      order: null,
+    })
+
+    const bot = await manager.create({
+      name: 'ElevateBot',
+      handle: 'elevatebot',
+      agentId: 'codex',
+      grants: [
+        { kind: 'project', hostId: null, path: repoDir, level: 'read' },
+        { kind: 'folder', hostId: null, path: worktreesDir, level: 'full' },
+      ],
+    })
+    const { sessionId: mainId } = await manager.sendMain({
+      botId: bot.id,
+      text: 'Dispatch work',
+    })
+
+    // 1. Extra-folder work request that finishes cleanly (`delivered`) can be elevated while idle & unarchived.
+    const deliveredReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: worktreesDir,
+      title: 'Delivered extra-folder task',
+      prompt: 'Audit worktree',
+      mode: 'read-only',
+      source: { kind: 'main', sessionId: mainId, hostId: null },
+    })
+    clock += 1_000
+    await manager.onLocalSessionUpdate({
+      sessionId: deliveredReq.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn',
+    })
+    expect((await manager.workOf(bot.id, deliveredReq.id))[0]?.status).toBe('delivered')
+
+    // Non-idle delivered session (running or waiting) must be rejected.
+    runningSessionIds.add(deliveredReq.sessionId!)
+    expect(manager.canElevateWorkPermission(mainId, null, deliveredReq.sessionId!)).toBe(false)
+    runningSessionIds.delete(deliveredReq.sessionId!)
+
+    waitingSessionIds.add(deliveredReq.sessionId!)
+    expect(manager.canElevateWorkPermission(mainId, null, deliveredReq.sessionId!)).toBe(false)
+    waitingSessionIds.delete(deliveredReq.sessionId!)
+
+    // Idle & unarchived delivered session with valid full extra_folder grant succeeds.
+    expect(manager.canElevateWorkPermission(mainId, null, deliveredReq.sessionId!)).toBe(true)
+    const elevated = await manager.elevateWorkPermission({
+      callerSessionId: mainId,
+      targetHostId: null,
+      sessionId: deliveredReq.sessionId!,
+      agentId: 'codex',
+      mode: 'agent-full-access',
+    })
+    expect(elevated).toBe(true)
+    expect(effectiveBotRequestLevel((await manager.workOf(bot.id, deliveredReq.id))[0]!)).toBe(
+      'full',
+    )
+
+    // Archived delivered session must be rejected.
+    await manager.archiveRequest(deliveredReq.id)
+    expect(manager.canElevateWorkPermission(mainId, null, deliveredReq.sessionId!)).toBe(false)
+
+    // 2. Cancelled work request remains strictly rejected even with full grant.
+    const cancelledReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: worktreesDir,
+      title: 'Cancelled task',
+      prompt: 'Audit',
+      mode: 'read-only',
+      source: { kind: 'main', sessionId: mainId, hostId: null },
+    })
+    await manager.finishSessionStop({
+      callerSessionId: mainId,
+      targetHostId: null,
+      sessionIds: [cancelledReq.sessionId!],
+      cascade: true,
+    })
+    expect((await manager.workOf(bot.id, cancelledReq.id))[0]?.status).toBe('cancelled')
+    expect(manager.canElevateWorkPermission(mainId, null, cancelledReq.sessionId!)).toBe(false)
+
+    // 3. Project with only `read` grant cannot elevate delivered work.
+    const projectOnlyReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: repoDir,
+      title: 'Read-only project task',
+      prompt: 'Audit',
+      mode: 'read-only',
+      source: { kind: 'main', sessionId: mainId, hostId: null },
+    })
+    clock += 1_000
+    await manager.onLocalSessionUpdate({
+      sessionId: projectOnlyReq.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn',
+    })
+    expect((await manager.workOf(bot.id, projectOnlyReq.id))[0]?.status).toBe('delivered')
+    expect(manager.canElevateWorkPermission(mainId, null, projectOnlyReq.sessionId!)).toBe(false)
+
+    // 4. Workspace, routine, and outside (channel) delivered work remain strictly rejected.
+    const workspaceReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+      title: 'Workspace task',
+      prompt: 'Notes',
+      mode: 'read-only',
+      source: { kind: 'main', sessionId: mainId, hostId: null },
+    })
+    clock += 1_000
+    await manager.onLocalSessionUpdate({
+      sessionId: workspaceReq.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn',
+    })
+    expect(manager.canElevateWorkPermission(mainId, null, workspaceReq.sessionId!)).toBe(false)
+
+    const routineReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: worktreesDir,
+      title: 'Routine task',
+      prompt: 'Scheduled audit',
+      mode: 'read-only',
+      source: { kind: 'routine', routineId: 'rt-1', runId: 'run-1' },
+    })
+    clock += 1_000
+    await manager.onLocalSessionUpdate({
+      sessionId: routineReq.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn',
+    })
+    expect(manager.canElevateWorkPermission(mainId, null, routineReq.sessionId!)).toBe(false)
+
+    const outsideReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: worktreesDir,
+      title: 'Channel task',
+      prompt: 'External audit',
+      mode: 'read-only',
+      source: { kind: 'channel', channelKey: 'slack', channelTitle: 'Slack' },
+    })
+    clock += 1_000
+    await manager.onLocalSessionUpdate({
+      sessionId: outsideReq.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn',
+    })
+    expect(manager.canElevateWorkPermission(mainId, null, outsideReq.sessionId!)).toBe(false)
   })
 })
