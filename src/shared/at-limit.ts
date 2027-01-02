@@ -1,6 +1,7 @@
 // Pure per-agent quota-exhausted rules, takeover target selection, and wait-target resolution.
 // Shared across main, agent-host, and renderer without Node or DOM dependencies.
 
+import { isKettuManagedModelChoice } from './agent-providers'
 import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from './agents'
 import type { AgentState, AgentStatus, LastTurn, PlanLimit } from './agent-host'
 import { carriedLevel } from './effort'
@@ -52,11 +53,21 @@ export interface AtLimitStep {
   effort?: string
 }
 
-/** Stored per-agent rule for what a session does when its quota runs out. */
+/** Stored per-agent rule for what a session does when its quota runs out (or it fails/hangs). */
 export interface AtLimitRule {
   mode: AtLimitMode
   /** Kept even when `mode` is not `'swap'` so switching modes does not discard arranged steps. */
   to: AtLimitStep[]
+  /**
+   * When `mode === 'swap'`, automatically continue trying any other ready registered agents in
+   * `agentOrder` after explicit `to` steps (or with an empty `to` list).
+   */
+  autoNext?: boolean
+  /**
+   * When `mode === 'swap'`, also hand over automatically when this agent becomes unresponsive,
+   * times out, stops unexpectedly, or hits a transient service/network failure.
+   */
+  onFailure?: boolean
 }
 
 export type AtLimitSettings = Partial<Record<AgentId, AtLimitRule>>
@@ -65,10 +76,21 @@ export type AtLimitSettings = Partial<Record<AgentId, AtLimitRule>>
 export interface ResolvedAtLimitRule {
   mode: AtLimitMode
   to: AtLimitStep[]
+  /** Remaining agents in `agentOrder` tried after `to` when `autoNext` is enabled. */
+  autoSteps?: AtLimitStep[]
+  /** True when `mode === 'swap'` and remaining ready agents in `agentOrder` are tried automatically. */
+  autoNext?: boolean
+  /** True when `mode === 'swap'` and unresponsive/failed turns also trigger automatic handover. */
+  onFailure?: boolean
   /** True when a session should wait for the earliest reset if no takeover step can run now. */
   waitWhenAllExhausted: boolean
   /** True when derived from `continueAfterLimit` / `autoSwitchAccountOnLimit` with no own rule. */
   legacy: boolean
+}
+
+/** Whether a resolved rule is in `'swap'` mode with at least one explicit or automatic target. */
+export function hasAtLimitSwapTargets(rule: ResolvedAtLimitRule): boolean {
+  return rule.mode === 'swap' && (rule.to.length > 0 || (rule.autoSteps?.length ?? 0) > 0)
 }
 
 /**
@@ -101,7 +123,7 @@ export interface AtLimitSkippedStep {
 
 /** Structured takeover details persisted on a thread's `TakeoverEntry` for automatic relays. */
 export interface AtLimitTakeoverDetails {
-  reason: 'limit' | 'disabled' | 'revoked'
+  reason: 'limit' | 'disabled' | 'revoked' | 'unresponsive' | 'failed'
   /** True when triggered before sending a prompt rather than after a turn hit the limit. */
   preSend?: boolean
   /** Epoch ms when the switch happened. */
@@ -144,6 +166,8 @@ export interface AtLimitChainStep {
   isHome: boolean
   model?: string
   effort?: string
+  /** True for steps appended automatically by `autoNext`: prefer same model, else agent default. */
+  anyModel?: boolean
 }
 
 export interface AtLimitTakeoverChoice {
@@ -256,9 +280,21 @@ export function resolveAtLimitRule(input: {
           : {}),
       })
     }
+    const autoNext = own.mode === 'swap' && own.autoNext === true
+    const onFailure = own.mode === 'swap' && own.onFailure === true
+    const autoSteps: AtLimitStep[] = []
+    if (autoNext) {
+      for (const id of input.agentOrder) {
+        if (seen.has(id)) continue
+        seen.add(id)
+        autoSteps.push({ agent: id })
+      }
+    }
     return {
       mode: own.mode,
       to,
+      ...(autoNext ? { autoNext: true, autoSteps } : {}),
+      ...(onFailure ? { onFailure: true } : {}),
       waitWhenAllExhausted: own.mode !== 'stop',
       legacy: false,
     }
@@ -342,7 +378,46 @@ export function atLimitChain(home: SessionHome, rule: ResolvedAtLimitRule): AtLi
       ...(step.effort ? { effort: step.effort } : {}),
     })
   }
+  for (const step of rule.autoSteps ?? []) {
+    if (seen.has(step.agent)) continue
+    seen.add(step.agent)
+    chain.push({
+      agent: step.agent,
+      isHome: false,
+      anyModel: true,
+      ...(step.model ? { model: step.model } : {}),
+      ...(step.effort ? { effort: step.effort } : {}),
+    })
+  }
   return chain
+}
+
+function defaultOfficialModelChoice(
+  targetModelOption: ConfigOption | undefined,
+): MatchedModelChoice | null {
+  if (!targetModelOption) return null
+  const officialChoices = (targetModelOption.choices ?? []).filter(
+    (choice) => !isKettuManagedModelChoice(choice),
+  )
+  const rawValue = typeof targetModelOption.value === 'string' ? targetModelOption.value.trim() : ''
+  if (officialChoices.length > 0) {
+    const chosen =
+      (rawValue ? officialChoices.find((choice) => choice.value === rawValue) : undefined) ??
+      officialChoices[0]!
+    return {
+      optionId: targetModelOption.id,
+      value: chosen.value,
+      modelId: chosen.modelId ?? chosen.value,
+      name: chosen.name?.trim() || chosen.modelId || chosen.value,
+    }
+  }
+  if (!rawValue || isKettuManagedModelChoice({ value: rawValue })) return null
+  return {
+    optionId: targetModelOption.id,
+    value: rawValue,
+    modelId: rawValue,
+    name: rawValue,
+  }
 }
 
 function modelOptionOf(config: readonly ConfigOption[] | undefined): ConfigOption | undefined {
@@ -453,14 +528,21 @@ function resolveStepModel(
   }
 
   if (!sameHarness) {
-    return { matched: null, unavailable: true }
+    return { matched: defaultOfficialModelChoice(targetModelOption), unavailable: false }
   }
 
   if (!homeSource) {
+    if (step.anyModel) {
+      return { matched: defaultOfficialModelChoice(targetModelOption), unavailable: false }
+    }
     return { matched: null, unavailable: true }
   }
   const matched = findMatchingModelChoice(targetModelOption, homeSource)
-  return { matched, unavailable: matched === null }
+  if (matched) return { matched, unavailable: false }
+  if (step.anyModel) {
+    return { matched: defaultOfficialModelChoice(targetModelOption), unavailable: false }
+  }
+  return { matched: null, unavailable: true }
 }
 
 function candidateBlockReason(candidate: AtLimitCandidate | undefined): AtLimitSkipReason | null {

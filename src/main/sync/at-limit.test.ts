@@ -30,4 +30,15 @@ describe('at-limit rules in sync', () => {
     expect(portableAtLimit(next)).toEqual(changed)
     expect(withPortableAtLimit(current, { codex: null })).toEqual({ codex: null })
   })
+
+  it('syncs autoNext and onFailure even when explicit steps are device-local', () => {
+    const current = {
+      codex: { mode: 'swap', to: [own], autoNext: true, onFailure: true },
+    }
+    const sent = portableAtLimit(current)
+    expect(sent).toEqual({
+      codex: { mode: 'swap', to: [], autoNext: true, onFailure: true },
+    })
+    expect(withPortableAtLimit(current, sent)).toEqual(current)
+  })
 })

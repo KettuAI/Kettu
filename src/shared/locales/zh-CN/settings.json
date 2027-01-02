@@ -1996,6 +1996,15 @@
       "sameModel": "模型不变",
       "effortChip": "强度{{level}}",
       "addStep": "再加一个",
+      "autoNextEmpty": "按智能体顺序自动选择下一个可用智能体",
+      "autoNext": {
+        "label": "继续自动切换下一个可用智能体",
+        "description": "指定顺序都不可用或未指定时，按智能体列表顺序自动尝试其余已启用的智能体。"
+      },
+      "onFailure": {
+        "label": "无响应或出错时也自动切换",
+        "description": "启动或响应超时、进程异常退出、服务不可用或网络断连时，同样自动切换接力。"
+      },
       "modes": {
         "wait": {
           "label": "刷新后继续",

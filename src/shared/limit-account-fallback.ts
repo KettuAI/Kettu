@@ -229,30 +229,42 @@ export function isCandidateAccountReady(candidate: LimitBackupAccountCandidate):
   return true
 }
 
-export type PreSendAccountSwitchReason = 'limit' | 'disabled' | 'revoked'
+export type PreSendAccountSwitchReason =
+  'limit' | 'disabled' | 'revoked' | 'unresponsive' | 'failed'
 
 export interface PreSendAccountStateInput {
   registered?: boolean
   disabled?: boolean
-  status?: Pick<
-    AgentStatus,
-    'disabled' | 'officialDisabled' | 'signIn' | 'credentialExpired' | 'limits'
+  status?: Partial<
+    Pick<
+      AgentStatus,
+      | 'state'
+      | 'disabled'
+      | 'officialDisabled'
+      | 'uninstalled'
+      | 'signIn'
+      | 'credentialExpired'
+      | 'limits'
+    >
   > | null
   sessionStatus?: SessionStatus | null
   model?: ConfigOption
+  /** When true, also switch before sending if the agent is currently in a failed/uninstalled state. */
+  switchOnFailure?: boolean
   now: number
 }
 
 export interface PreSendAccountSwitchDecision {
   reason: PreSendAccountSwitchReason
-  /** Exhausted active limit window when `reason === 'limit'`; null for disabled/revoked accounts. */
+  /** Exhausted active limit window when `reason === 'limit'`; null for disabled/revoked/failure states. */
   limit: PlanLimit | null
 }
 
 /**
  * Evaluates before sending a prompt whether the session's current account is already known to be
- * unavailable due to being disabled/turned off, having revoked/expired credentials, or having an
- * exhausted active plan-limit window for the target model.
+ * unavailable due to being disabled/turned off, having revoked/expired credentials, being in a
+ * failed/unresponsive state (when `switchOnFailure` is enabled), or having an exhausted active
+ * plan-limit window for the target model.
  */
 export function evaluatePreSendAccountSwitch(
   input: PreSendAccountStateInput,
@@ -271,6 +283,12 @@ export function evaluatePreSendAccountSwitch(
     input.sessionStatus === 'auth_required'
   ) {
     return { reason: 'revoked', limit: null }
+  }
+  if (
+    input.switchOnFailure === true &&
+    (input.status?.state === 'failed' || input.status?.uninstalled === true)
+  ) {
+    return { reason: 'unresponsive', limit: null }
   }
   const limits = input.status?.limits ?? []
   if (limits.length === 0) return null

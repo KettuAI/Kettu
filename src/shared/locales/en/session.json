@@ -2002,7 +2002,9 @@
       "why": {
         "limit": "{{agent}} ran out of quota",
         "disabled": "{{agent}} is turned off",
-        "revoked": "{{agent}} needs sign-in"
+        "revoked": "{{agent}} needs sign-in",
+        "unresponsive": "{{agent}} stopped responding",
+        "failed": "{{agent}} failed to respond"
       },
       "changeSame": "same model and effort",
       "changeEffort": "effort set to {{effort}}",

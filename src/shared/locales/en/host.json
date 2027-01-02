@@ -507,6 +507,8 @@
       "tookOverBody": "{{session}} · {{from}} reached its limit",
       "tookOverDisabledBody": "{{session}} · {{from}} is disabled",
       "tookOverRevokedBody": "{{session}} · {{from}} needs sign-in",
+      "tookOverUnresponsiveBody": "{{session}} · {{from}} stopped responding",
+      "tookOverFailedBody": "{{session}} · {{from}} failed to respond",
       "waitTitle": "Continues at {{time}}",
       "waitOwnBody": "{{session}} · {{from}} reached its limit",
       "waitOtherBody": "{{session}} · {{who}} resets first",

@@ -43,7 +43,7 @@ import {
 } from '@renderer/stores/agent-options'
 import { usableAgents, usePlanReadings } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { ControlError, SettingSelect } from './controls'
+import { ControlError, SettingSelect, SettingSwitch } from './controls'
 import { RowLine, RowShell, RowText } from './rows'
 import { useApply } from './use-apply'
 
@@ -172,13 +172,29 @@ export function AtLimitRow({ status }: { status: AgentStatus }) {
   const ownRule = atLimit[status.id]
   const keptSteps = ownRule ? ownRule.to : resolved.to
   const steps = resolved.mode === 'swap' ? resolved.to : keptSteps
+  const autoNext = ownRule?.autoNext === true
+  const onFailure = ownRule?.onFailure === true
 
-  const saveRule = (mode: AtLimitMode, to: AtLimitStep[]) => {
-    apply({ atLimit: { [status.id]: { mode, to } } })
+  const saveRule = (
+    mode: AtLimitMode,
+    to: AtLimitStep[],
+    nextAutoNext = autoNext,
+    nextOnFailure = onFailure,
+  ) => {
+    apply({
+      atLimit: {
+        [status.id]: {
+          mode,
+          to,
+          ...(nextAutoNext ? { autoNext: true } : {}),
+          ...(nextOnFailure ? { onFailure: true } : {}),
+        },
+      },
+    })
   }
 
   const handleModeChange = (nextMode: AtLimitMode) => {
-    if (nextMode === 'swap' && keptSteps.length === 0) {
+    if (nextMode === 'swap' && keptSteps.length === 0 && !autoNext) {
       const defaults = defaultAtLimitSteps({
         agentId: status.id,
         candidates: allAgents
@@ -188,10 +204,31 @@ export function AtLimitRow({ status }: { status: AgentStatus }) {
             defaultModel: defaultOfficialModel(hostOptions[a.id]),
           })),
       })
-      saveRule('swap', defaults)
+      saveRule('swap', defaults, autoNext, onFailure)
       return
     }
-    saveRule(nextMode, keptSteps)
+    saveRule(nextMode, keptSteps, autoNext, onFailure)
+  }
+
+  const handleToggleAutoNext = (checked: boolean) => {
+    if (!checked && steps.length === 0) {
+      const defaults = defaultAtLimitSteps({
+        agentId: status.id,
+        candidates: allAgents
+          .filter((a) => !a.disabled)
+          .map((a) => ({
+            id: a.id,
+            defaultModel: defaultOfficialModel(hostOptions[a.id]),
+          })),
+      })
+      if (defaults.length === 0) {
+        saveRule('wait', [], false, onFailure)
+        return
+      }
+      saveRule('swap', defaults, false, onFailure)
+      return
+    }
+    saveRule('swap', steps, checked, onFailure)
   }
 
   const updateStep = (index: number, next: AtLimitStep) => {
@@ -210,7 +247,7 @@ export function AtLimitRow({ status }: { status: AgentStatus }) {
 
   const removeStep = (index: number) => {
     const nextSteps = steps.filter((_, i) => i !== index)
-    if (nextSteps.length === 0) {
+    if (nextSteps.length === 0 && !autoNext) {
       saveRule('wait', [])
       return
     }
@@ -259,213 +296,248 @@ export function AtLimitRow({ status }: { status: AgentStatus }) {
         </RowLine>
 
         {resolved.mode === 'swap' && (
-          <div className="k-at-limit__to" role="list" aria-label={t('agents.atLimit.stepsLabel')}>
-            {steps.map((step, i) => {
-              const target = agentsById[step.agent]
-              const targetName = target?.name ?? step.agent
-              const targetEntry = hostOptions[step.agent]
-              const sameHarness = harnessOf(step.agent) === status.harnessId
-              const models = officialModelChoices(targetEntry)
-              const efforts = effortChoicesFor(targetEntry, step.model)
-              const modelText = step.model
-                ? modelLabelOf(targetEntry, step.model)
-                : t('agents.atLimit.sameModel')
-              const effortText = step.effort
-                ? t('agents.atLimit.effortChip', {
-                    level: levelName(
-                      step.effort,
-                      efforts.find((e) => e.value === step.effort)?.name,
-                    ),
-                  })
-                : null
-              const what = [modelText, effortText].filter(Boolean).join(' · ')
-              const badge = targetStatusOf(target, targetEntry, step.model, readings, now, t)
-              const prefix =
-                i > 0
-                  ? t('agents.atLimit.stepThen')
-                  : steps.length > 1
-                    ? t('agents.atLimit.stepFirst')
-                    : t('agents.atLimit.stepTo')
-              const unlistedModel =
-                step.model && !models.some((c) => c.value === step.model) ? step.model : null
+          <>
+            <div className="k-at-limit__to" role="list" aria-label={t('agents.atLimit.stepsLabel')}>
+              {steps.length === 0 && autoNext && (
+                <span className="k-at-limit__prefix">{t('agents.atLimit.autoNextEmpty')}</span>
+              )}
+              {steps.map((step, i) => {
+                const target = agentsById[step.agent]
+                const targetName = target?.name ?? step.agent
+                const targetEntry = hostOptions[step.agent]
+                const sameHarness = harnessOf(step.agent) === status.harnessId
+                const models = officialModelChoices(targetEntry)
+                const efforts = effortChoicesFor(targetEntry, step.model)
+                const modelText = step.model
+                  ? modelLabelOf(targetEntry, step.model)
+                  : t('agents.atLimit.sameModel')
+                const effortText = step.effort
+                  ? t('agents.atLimit.effortChip', {
+                      level: levelName(
+                        step.effort,
+                        efforts.find((e) => e.value === step.effort)?.name,
+                      ),
+                    })
+                  : null
+                const what = [modelText, effortText].filter(Boolean).join(' · ')
+                const badge = targetStatusOf(target, targetEntry, step.model, readings, now, t)
+                const prefix =
+                  i > 0
+                    ? t('agents.atLimit.stepThen')
+                    : steps.length > 1
+                      ? t('agents.atLimit.stepFirst')
+                      : t('agents.atLimit.stepTo')
+                const unlistedModel =
+                  step.model && !models.some((c) => c.value === step.model) ? step.model : null
 
-              return (
-                <span key={step.agent} className="k-at-limit__step" role="listitem">
-                  <span className="k-at-limit__prefix">{prefix}</span>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger
-                      render={
-                        <button
-                          type="button"
-                          className="k-at-limit__chip"
-                          aria-label={t('agents.atLimit.stepAria', {
-                            index: i + 1,
-                            name: targetName,
-                          })}
-                        />
-                      }
-                    >
-                      <AgentMark
-                        agent={step.agent}
-                        size={16}
-                        hostId={hostId}
-                        className="k-at-limit__mark"
-                      />
-                      <span className="k-at-limit__name">{targetName}</span>
-                      <span className="k-at-limit__meta">{what}</span>
-                      {badge?.warn && (
-                        <span className="k-at-limit__warn tabular">{badge.text}</span>
-                      )}
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start" className="k-at-limit__menu">
-                      {(sameHarness || models.length > 0 || unlistedModel) && (
-                        <DropdownMenuGroup>
-                          <DropdownMenuLabel>{t('agents.atLimit.menu.model')}</DropdownMenuLabel>
-                          {sameHarness && (
-                            <DropdownMenuCheckboxItem
-                              checked={!step.model}
-                              onClick={() => {
-                                const next: AtLimitStep = { agent: step.agent }
-                                if (step.effort) next.effort = step.effort
-                                updateStep(i, next)
-                              }}
-                            >
-                              {t('agents.atLimit.menu.unchanged')}
-                            </DropdownMenuCheckboxItem>
-                          )}
-                          {unlistedModel && (
-                            <DropdownMenuCheckboxItem checked onClick={() => {}}>
-                              {unlistedModel}
-                            </DropdownMenuCheckboxItem>
-                          )}
-                          {models.map((choice) => (
-                            <DropdownMenuCheckboxItem
-                              key={choice.value}
-                              checked={step.model === choice.value}
-                              onClick={() => {
-                                const nextEfforts = effortChoicesFor(targetEntry, choice.value)
-                                const keepEffort =
-                                  step.effort &&
-                                  (nextEfforts.length === 0 ||
-                                    nextEfforts.some((e) => e.value === step.effort))
-                                updateStep(i, {
-                                  agent: step.agent,
-                                  model: choice.value,
-                                  ...(keepEffort ? { effort: step.effort } : {}),
-                                })
-                              }}
-                            >
-                              {choice.name}
-                            </DropdownMenuCheckboxItem>
-                          ))}
-                        </DropdownMenuGroup>
-                      )}
-
-                      {(efforts.length > 0 || step.effort) && (
-                        <DropdownMenuGroup>
-                          <DropdownMenuLabel>{t('agents.atLimit.menu.effort')}</DropdownMenuLabel>
-                          <DropdownMenuCheckboxItem
-                            checked={!step.effort}
-                            onClick={() => {
-                              const next: AtLimitStep = { agent: step.agent }
-                              if (step.model) next.model = step.model
-                              updateStep(i, next)
-                            }}
-                          >
-                            <span className="k-at-limit__menu-stack">
-                              <span>{t('agents.atLimit.menu.unchanged')}</span>
-                              <small className="k-at-limit__menu-sub">
-                                {t('agents.atLimit.menu.effortFallback')}
-                              </small>
-                            </span>
-                          </DropdownMenuCheckboxItem>
-                          {efforts.map((choice) => (
-                            <DropdownMenuCheckboxItem
-                              key={choice.value}
-                              checked={step.effort === choice.value}
-                              onClick={() =>
-                                updateStep(i, {
-                                  agent: step.agent,
-                                  ...(step.model ? { model: step.model } : {}),
-                                  effort: choice.value,
-                                })
-                              }
-                            >
-                              {levelName(choice.value, choice.name)}
-                            </DropdownMenuCheckboxItem>
-                          ))}
-                        </DropdownMenuGroup>
-                      )}
-
-                      <DropdownMenuSeparator />
-                      {i > 0 && (
-                        <DropdownMenuItem onClick={() => moveStepEarlier(i)}>
-                          {t('agents.atLimit.menu.moveEarlier')}
-                        </DropdownMenuItem>
-                      )}
-                      <DropdownMenuItem onClick={() => removeStep(i)}>
-                        {t('agents.atLimit.menu.remove')}
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </span>
-              )
-            })}
-
-            {canAddMore && (
-              <DropdownMenu>
-                <DropdownMenuTrigger
-                  render={
-                    <button
-                      type="button"
-                      className="k-at-limit__add"
-                      aria-label={t('agents.atLimit.addStep')}
-                      title={t('agents.atLimit.addStep')}
-                    />
-                  }
-                >
-                  <Icon icon={Add01Icon} size={14} />
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="k-at-limit__menu">
-                  {remaining.map((candidate) => {
-                    const candidateEntry = hostOptions[candidate.id]
-                    const badge = targetStatusOf(
-                      candidate,
-                      candidateEntry,
-                      undefined,
-                      readings,
-                      now,
-                      t,
-                    )
-                    return (
-                      <DropdownMenuItem key={candidate.id} onClick={() => addStep(candidate)}>
+                return (
+                  <span key={step.agent} className="k-at-limit__step" role="listitem">
+                    <span className="k-at-limit__prefix">{prefix}</span>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger
+                        render={
+                          <button
+                            type="button"
+                            className="k-at-limit__chip"
+                            aria-label={t('agents.atLimit.stepAria', {
+                              index: i + 1,
+                              name: targetName,
+                            })}
+                          />
+                        }
+                      >
                         <AgentMark
-                          agent={candidate.id}
+                          agent={step.agent}
                           size={16}
                           hostId={hostId}
                           className="k-at-limit__mark"
                         />
-                        <span className="k-at-limit__menu-stack">
-                          <span>{candidate.name}</span>
-                          {badge && (
-                            <small
-                              className={
-                                badge.warn
-                                  ? 'k-at-limit__menu-sub k-at-limit__menu-sub--warn tabular'
-                                  : 'k-at-limit__menu-sub tabular'
-                              }
+                        <span className="k-at-limit__name">{targetName}</span>
+                        <span className="k-at-limit__meta">{what}</span>
+                        {badge?.warn && (
+                          <span className="k-at-limit__warn tabular">{badge.text}</span>
+                        )}
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="start" className="k-at-limit__menu">
+                        {(sameHarness || models.length > 0 || unlistedModel) && (
+                          <DropdownMenuGroup>
+                            <DropdownMenuLabel>{t('agents.atLimit.menu.model')}</DropdownMenuLabel>
+                            {sameHarness && (
+                              <DropdownMenuCheckboxItem
+                                checked={!step.model}
+                                onClick={() => {
+                                  const next: AtLimitStep = { agent: step.agent }
+                                  if (step.effort) next.effort = step.effort
+                                  updateStep(i, next)
+                                }}
+                              >
+                                {t('agents.atLimit.menu.unchanged')}
+                              </DropdownMenuCheckboxItem>
+                            )}
+                            {unlistedModel && (
+                              <DropdownMenuCheckboxItem checked onClick={() => {}}>
+                                {unlistedModel}
+                              </DropdownMenuCheckboxItem>
+                            )}
+                            {models.map((choice) => (
+                              <DropdownMenuCheckboxItem
+                                key={choice.value}
+                                checked={step.model === choice.value}
+                                onClick={() => {
+                                  const nextEfforts = effortChoicesFor(targetEntry, choice.value)
+                                  const keepEffort =
+                                    step.effort &&
+                                    (nextEfforts.length === 0 ||
+                                      nextEfforts.some((e) => e.value === step.effort))
+                                  updateStep(i, {
+                                    agent: step.agent,
+                                    model: choice.value,
+                                    ...(keepEffort ? { effort: step.effort } : {}),
+                                  })
+                                }}
+                              >
+                                {choice.name}
+                              </DropdownMenuCheckboxItem>
+                            ))}
+                          </DropdownMenuGroup>
+                        )}
+
+                        {(efforts.length > 0 || step.effort) && (
+                          <DropdownMenuGroup>
+                            <DropdownMenuLabel>{t('agents.atLimit.menu.effort')}</DropdownMenuLabel>
+                            <DropdownMenuCheckboxItem
+                              checked={!step.effort}
+                              onClick={() => {
+                                const next: AtLimitStep = { agent: step.agent }
+                                if (step.model) next.model = step.model
+                                updateStep(i, next)
+                              }}
                             >
-                              {badge.text}
-                            </small>
-                          )}
-                        </span>
-                      </DropdownMenuItem>
-                    )
-                  })}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            )}
-          </div>
+                              <span className="k-at-limit__menu-stack">
+                                <span>{t('agents.atLimit.menu.unchanged')}</span>
+                                <small className="k-at-limit__menu-sub">
+                                  {t('agents.atLimit.menu.effortFallback')}
+                                </small>
+                              </span>
+                            </DropdownMenuCheckboxItem>
+                            {efforts.map((choice) => (
+                              <DropdownMenuCheckboxItem
+                                key={choice.value}
+                                checked={step.effort === choice.value}
+                                onClick={() =>
+                                  updateStep(i, {
+                                    agent: step.agent,
+                                    ...(step.model ? { model: step.model } : {}),
+                                    effort: choice.value,
+                                  })
+                                }
+                              >
+                                {levelName(choice.value, choice.name)}
+                              </DropdownMenuCheckboxItem>
+                            ))}
+                          </DropdownMenuGroup>
+                        )}
+
+                        <DropdownMenuSeparator />
+                        {i > 0 && (
+                          <DropdownMenuItem onClick={() => moveStepEarlier(i)}>
+                            {t('agents.atLimit.menu.moveEarlier')}
+                          </DropdownMenuItem>
+                        )}
+                        <DropdownMenuItem onClick={() => removeStep(i)}>
+                          {t('agents.atLimit.menu.remove')}
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </span>
+                )
+              })}
+
+              {canAddMore && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    render={
+                      <button
+                        type="button"
+                        className="k-at-limit__add"
+                        aria-label={t('agents.atLimit.addStep')}
+                        title={t('agents.atLimit.addStep')}
+                      />
+                    }
+                  >
+                    <Icon icon={Add01Icon} size={14} />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="k-at-limit__menu">
+                    {remaining.map((candidate) => {
+                      const candidateEntry = hostOptions[candidate.id]
+                      const badge = targetStatusOf(
+                        candidate,
+                        candidateEntry,
+                        undefined,
+                        readings,
+                        now,
+                        t,
+                      )
+                      return (
+                        <DropdownMenuItem key={candidate.id} onClick={() => addStep(candidate)}>
+                          <AgentMark
+                            agent={candidate.id}
+                            size={16}
+                            hostId={hostId}
+                            className="k-at-limit__mark"
+                          />
+                          <span className="k-at-limit__menu-stack">
+                            <span>{candidate.name}</span>
+                            {badge && (
+                              <small
+                                className={
+                                  badge.warn
+                                    ? 'k-at-limit__menu-sub k-at-limit__menu-sub--warn tabular'
+                                    : 'k-at-limit__menu-sub tabular'
+                                }
+                              >
+                                {badge.text}
+                              </small>
+                            )}
+                          </span>
+                        </DropdownMenuItem>
+                      )
+                    })}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
+            </div>
+            <div className="k-at-limit__opts">
+              <div className="k-at-limit__opt">
+                <span className="k-at-limit__opt-copy">
+                  <span className="k-at-limit__opt-name">{t('agents.atLimit.autoNext.label')}</span>
+                  <span className="k-at-limit__opt-desc">
+                    {t('agents.atLimit.autoNext.description')}
+                  </span>
+                </span>
+                <SettingSwitch
+                  label={t('agents.atLimit.autoNext.label')}
+                  checked={autoNext}
+                  onChange={handleToggleAutoNext}
+                />
+              </div>
+              <div className="k-at-limit__opt">
+                <span className="k-at-limit__opt-copy">
+                  <span className="k-at-limit__opt-name">
+                    {t('agents.atLimit.onFailure.label')}
+                  </span>
+                  <span className="k-at-limit__opt-desc">
+                    {t('agents.atLimit.onFailure.description')}
+                  </span>
+                </span>
+                <SettingSwitch
+                  label={t('agents.atLimit.onFailure.label')}
+                  checked={onFailure}
+                  onChange={(checked) => saveRule('swap', steps, autoNext, checked)}
+                />
+              </div>
+            </div>
+          </>
         )}
       </div>
     </RowShell>

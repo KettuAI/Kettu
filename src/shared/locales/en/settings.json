@@ -2005,6 +2005,15 @@
       "sameModel": "Same model",
       "effortChip": "{{level}}",
       "addStep": "Add another",
+      "autoNextEmpty": "Follows agent order automatically",
+      "autoNext": {
+        "label": "Continue to next available agent",
+        "description": "After listed steps, automatically try remaining enabled agents in agent order."
+      },
+      "onFailure": {
+        "label": "Also switch when unresponsive or failed",
+        "description": "Hand over automatically on startup or response timeouts, crashes, and service or network errors."
+      },
       "modes": {
         "wait": {
           "label": "Continue after reset",

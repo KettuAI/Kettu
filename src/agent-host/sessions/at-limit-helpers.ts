@@ -2,11 +2,12 @@
 
 import { harnessOf, type AgentId } from '@shared/agents'
 import type { LastTurnLimit, SessionSummary } from '@shared/agent-host'
-import type {
-  AtLimitSkippedStep,
-  AtLimitTakeoverChoice,
-  AtLimitTakeoverDetails,
-  SessionHome,
+import {
+  isQuotaLimitLastTurn,
+  type AtLimitSkippedStep,
+  type AtLimitTakeoverChoice,
+  type AtLimitTakeoverDetails,
+  type SessionHome,
 } from '@shared/at-limit'
 import {
   normalizeCanonicalModelId,
@@ -14,6 +15,8 @@ import {
   type SelectedLimitBackupAccount,
 } from '@shared/limit-account-fallback'
 import { effectiveModeOf, type ModeRank } from '@shared/permission-modes'
+import type { TurnErrorClassification } from '@shared/plan-limits'
+import type { SessionEndedFailure } from '@shared/session-failure'
 import type { HostSettings } from '@shared/settings'
 import type {
   ConfigOption,
@@ -134,6 +137,98 @@ export function preSendSwitchOptions(
     return { ...preSendSwitch.backup.options }
   }
   return { ...(callerOptions ?? {}), ...preSendSwitch.backup.options }
+}
+
+const UNRESPONSIVE_ERROR_RE =
+  /\b(?:timed?\s*out|did not respond|unresponsive|deadline exceeded|etimedout)\b|没有在\s*\d+\s*秒内响应/i
+const TRANSIENT_FAILURE_ERROR_RE =
+  /\b(?:service unavailable|overloaded|bad gateway|gateway timeout|stream disconnected|tls handshake eof|connection refused|econnrefused|econnreset|enetunreach|socket hang up|workspace routing discovery failed)\b/i
+
+/**
+ * Decides whether a turn or connect failure should trigger an automatic handover and why.
+ * Quota limits and disabled/revoked accounts follow existing swap rules; unresponsive/timeout/
+ * crash/service/network failures also switch when the home rule enables `onFailure`.
+ */
+export function resolveAutoSwitchReason(input: {
+  phase: 'turn' | 'connect'
+  cancelRequested: boolean
+  conversionFailure?: boolean
+  contextOverflow?: boolean
+  outOfCredit?: boolean
+  botReportStall?: boolean
+  hasProvider: boolean
+  authRequired: boolean
+  closed: boolean
+  errorClass: TurnErrorClassification
+  lastTurn:
+    Pick<import('@shared/agent-host').LastTurn, 'reason' | 'failureReason'> | null | undefined
+  classifiedFailure: SessionEndedFailure | null
+  errorMessage?: string
+  rawError?: string
+  onFailure: boolean
+}): PreSendAccountSwitchReason | null {
+  if (
+    input.cancelRequested ||
+    input.conversionFailure ||
+    input.contextOverflow ||
+    input.outOfCredit ||
+    input.botReportStall
+  ) {
+    return null
+  }
+  if (isQuotaLimitLastTurn(input.lastTurn)) return 'limit'
+  if (!input.hasProvider && input.errorClass.kind === 'account_disabled_or_revoked') {
+    return input.errorClass.accountIssue ?? (input.authRequired ? 'revoked' : 'disabled')
+  }
+  if (
+    !input.onFailure ||
+    input.hasProvider ||
+    input.authRequired ||
+    input.errorClass.kind === 'content_restricted'
+  ) {
+    return null
+  }
+  const text = [input.errorMessage, input.rawError].filter(Boolean).join('\n')
+  const reason = input.classifiedFailure?.reason
+  if (
+    input.closed ||
+    reason === 'agent_stopped' ||
+    reason === 'timeout' ||
+    (text !== '' && UNRESPONSIVE_ERROR_RE.test(text))
+  ) {
+    return 'unresponsive'
+  }
+  if (
+    reason === 'service_unavailable' ||
+    reason === 'network_error' ||
+    reason === 'rate_limit' ||
+    (text !== '' && TRANSIENT_FAILURE_ERROR_RE.test(text))
+  ) {
+    return 'failed'
+  }
+  if (input.phase === 'connect' && input.errorClass.kind === 'generic') {
+    return 'failed'
+  }
+  return null
+}
+
+/** Merges skipped steps across cascading handoff failures, deduplicating by agent id. */
+export function appendFailedTakeoverSkip(
+  previous: readonly AtLimitSkippedStep[],
+  failedTarget: Pick<AtLimitTakeoverChoice, 'agentId' | 'name'>,
+  nextSkipped: readonly AtLimitSkippedStep[],
+): AtLimitSkippedStep[] {
+  const out: AtLimitSkippedStep[] = []
+  const seen = new Set<AgentId>()
+  const push = (step: AtLimitSkippedStep) => {
+    if (seen.has(step.agentId)) return
+    seen.add(step.agentId)
+    out.push(step)
+  }
+  for (const step of previous) push(step)
+  push({ agentId: failedTarget.agentId, agentName: failedTarget.name, reason: 'unavailable' })
+  for (const step of nextSkipped) push(step)
+  return out
 }
 
 export interface CreateSwitch {

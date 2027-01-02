@@ -1922,7 +1922,9 @@
       "why": {
         "limit": "{{agent}}额度用完",
         "disabled": "{{agent}}已停用",
-        "revoked": "{{agent}}登录已失效"
+        "revoked": "{{agent}}登录已失效",
+        "unresponsive": "{{agent}}无响应",
+        "failed": "{{agent}}请求失败"
       },
       "changeSame": "模型和强度不变",
       "changeEffort": "强度改为{{effort}}",
