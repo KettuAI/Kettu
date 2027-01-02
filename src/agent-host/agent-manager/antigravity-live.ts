@@ -68,15 +68,9 @@ async function ask(limits: UsageLimits, slot: Slot): Promise<LiveAnswer> {
 
 function tryChildReadyRetry(limits: UsageLimits, slot: Slot, epoch: number): boolean {
   const now = Date.now()
-  if (
-    slot.def.id !== 'antigravity' ||
-    slot.removing ||
-    slot.signIn === 'required' ||
-    slot.limitsUnsupported ||
-    slot.accountEpoch !== epoch ||
-    now < slot.agyChildReadyRetryUntil ||
-    !limits.canRetryAntigravityChildReady(slot)
-  ) {
+  const blocked = slot.removing || slot.signIn === 'required' || slot.limitsUnsupported
+  if (slot.def.id !== 'antigravity' || blocked || slot.accountEpoch !== epoch) return false
+  if (now < slot.agyChildReadyRetryUntil || !limits.canRetryAntigravityChildReady(slot)) {
     return false
   }
   slot.agyChildReadyRetryUntil = now + AGY_ACP_DEFER_COOLDOWN_MS
@@ -97,9 +91,11 @@ export function retryAntigravityChildReady(limits: UsageLimits, slot: Slot): voi
     return
   }
   if (!slot.limitsRun && slot.agyLiveRun && Date.now() >= slot.agyChildReadyRetryUntil) {
-    const epoch = slot.accountEpoch
+    const { accountEpoch: epoch, runGeneration: gen } = slot
     void slot.agyLiveRun.finally(() =>
-      slot.accountEpoch === epoch ? retryAntigravityChildReady(limits, slot) : undefined,
+      slot.accountEpoch === epoch && slot.runGeneration === gen
+        ? retryAntigravityChildReady(limits, slot)
+        : undefined,
     )
     return
   }
