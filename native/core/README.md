@@ -1,6 +1,6 @@
 # kettu-core
 
-A small Go program that does background work of Kettu's hosts in a process of its own. For now it reads the agents' usage logs and keeps the usage database, in place of the usage worker in `src/agent-host/usage`, it lists the files of projects and watches their folders, in place of `FilesService.list` and `FilesWatches` in `src/agent-host`, and it keeps the index that conversations are searched in, in place of `src/agent-host/search`. A second one of its processes runs the terminals, in place of `src/terminal-host`. It ships with the app and the daemon, switched off: only `KETTU_CORE=1` in their environment turns it on.
+A small Go program that does background work of Kettu's hosts in a process of its own. For now it reads the agents' usage logs and keeps the usage database, in place of the usage worker in `src/agent-host/usage`, it lists the files of projects and watches their folders, in place of `FilesService.list` and `FilesWatches` in `src/agent-host`, it keeps the conversations and all else in `threads.db`, in place of the thread worker in `src/agent-host/threads`, and it keeps the index that conversations are searched in, in place of `src/agent-host/search`. A second one of its processes runs the terminals, in place of `src/terminal-host`. It ships with the app and the daemon, switched off: only `KETTU_CORE=1` in their environment turns it on.
 
 ```sh
 pnpm build:core            # out/helpers/kettu-core; needs Go
@@ -10,7 +10,9 @@ pnpm test:core             # the tests of these parts, run against it
 
 ## How it fits in
 
-The host starts it with the first service it needs (`src/agent-host/core/program.ts`) and talks to it over its standard streams, one JSON object per line, each with the service it belongs to: `usage` takes the messages of the usage worker (`src/agent-host/usage/protocol.ts`), `files` those in `src/agent-host/files/core-files.ts`, `search` those in `src/agent-host/search/core-search.ts`. A service begins with `open` and ends with `end`; the program ends when its input does. When it does not start or stops on its own, the host does all of its work until it starts again.
+The host starts it with the first service it needs (`src/agent-host/core/program.ts`) and talks to it over its standard streams, one JSON object per line, each with the service it belongs to: `usage` takes the messages of the usage worker (`src/agent-host/usage/protocol.ts`), `files` those in `src/agent-host/files/core-files.ts`, `threads:<n>`, one for each connection, those of the thread worker (`src/agent-host/threads/protocol.ts`), `search` those in `src/agent-host/search/core-search.ts`. A service begins with `open` and ends with `end`; the program ends when its input does. When it does not start or stops on its own, the host does all of its work until it starts again.
+
+What the program tells the host goes through `pipe.Stdout`. A pipe of Windows at times takes nothing without reporting a failure, and an answer lost that way would leave the host waiting for ever.
 
 | Folder                    | What it holds                                                             |
 | ------------------------- | ------------------------------------------------------------------------- |
@@ -21,6 +23,8 @@ The host starts it with the first service it needs (`src/agent-host/core/program
 | `internal/files/watch`    | Changes in a folder, as each system tells them                            |
 | `internal/search`         | The index of conversations, and what it takes to keep it current          |
 | `internal/threads`        | Reads conversations, and the text of each entry that a search finds       |
+| `internal/store`          | The thread database: conversations, artifacts, runs of Routines and tasks |
+| `internal/store/serve`    | Requests to it                                                            |
 | `internal/fold`           | Text without case and accents, as `src/shared/search-fold.ts` makes it    |
 | `internal/priority`       | Lets a thread's work give way to everything else                          |
 | `internal/usage/logs`     | What all readers share: rows, cursors, lines of a growing log, prices     |
@@ -28,6 +32,7 @@ The host starts it with the first service it needs (`src/agent-host/core/program
 | `internal/usage/store`    | The usage database                                                        |
 | `internal/usage/service`  | Requests and scans                                                        |
 | `internal/readtest`       | Runs a single reader for `pnpm test:core`                                 |
+| `internal/storetest`      | Keeps thread databases for `pnpm test:core`                               |
 | `internal/terminal`       | The terminals: their shells, output, titles, what agents do in them       |
 | `internal/terminal/pty`   | Pseudo-terminals and the process table of each system                     |
 | `internal/terminal/serve` | The way to the desktop app and to the daemon                              |
@@ -45,6 +50,18 @@ They exist twice as well, in `src/agent-host/files.ts` and in `internal/files`, 
 - Nothing is kept where changes are not told, as on network drives.
 
 Add a test for a list to `src/agent-host/files.test.ts`, and one for what has to be noticed between two lists to `src/agent-host/files/core-files.test.ts`.
+
+## Changing the thread database
+
+`src/agent-host/threads/db.ts` and `internal/store` read and write the same `threads.db` and the same files beside it, and either goes on where the other stopped, so a change of what is stored goes into both.
+
+- The tables stay in TypeScript: the app sends the steps of `schema.ts` when it opens a database, and the program runs those that are missing.
+- What makes a stored entry, session, artifact, run or task valid stays in TypeScript too. The program hands it over as it is stored, and `CoreReplies` in `core-worker.ts` checks it with `core-records.ts`.
+- An entry goes through the program as the bytes it was sent in or stored in, as `js.Value`. Make one only from text that was parsed: long ones are written to the host without a second look.
+- Answers above 1 MB are sent in parts, so that no other service waits for them.
+- A connection that the program cannot open is opened by a thread worker in its place.
+
+Add a test to `src/agent-host/threads`. `pnpm test:core` runs those of `ThreadDb` with a stand-in that waits for the program (`src/agent-host/testing/threads-core.ts`); a method the program takes over is listed there.
 
 ## Changing the search
 

@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 	_ "time/tzdata" // Some systems, such as small containers, have no time zones of their own.
@@ -15,7 +16,8 @@ import (
 	"github.com/kettuai/kettu/native/core/internal/files"
 	"github.com/kettuai/kettu/native/core/internal/pipe"
 	"github.com/kettuai/kettu/native/core/internal/search"
-	"github.com/kettuai/kettu/native/core/internal/terminal/serve"
+	"github.com/kettuai/kettu/native/core/internal/store/serve"
+	terminals "github.com/kettuai/kettu/native/core/internal/terminal/serve"
 	"github.com/kettuai/kettu/native/core/internal/usage/logs"
 	"github.com/kettuai/kettu/native/core/internal/usage/readers"
 	"github.com/kettuai/kettu/native/core/internal/usage/service"
@@ -46,11 +48,11 @@ func main() {
 	}
 	limitUse()
 	followZone()
-	out := pipe.NewWriter(os.Stdout)
+	out := pipe.NewWriter(pipe.Stdout)
 	out.Send(map[string]any{"service": "core", "type": "hello", "protocol": protocol, "version": version})
 	services := map[string]part{}
 	var ending sync.WaitGroup
-	err := pipe.Serve(os.Stdin, func(request *pipe.Request) {
+	err := pipe.Serve(pipe.Stdin(), func(request *pipe.Request) {
 		running := services[request.Service]
 		switch {
 		case request.Op == "open" && running == nil:
@@ -84,7 +86,7 @@ func main() {
 // second one is woken for every key and does nothing for it.
 func runTerminals() {
 	runtime.GOMAXPROCS(1)
-	if err := serve.Run(); err != nil {
+	if err := terminals.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -98,7 +100,8 @@ type part interface {
 
 // start opens a service; the app was made for another program when there is none of its name.
 func start(request *pipe.Request, out *pipe.Writer) part {
-	switch request.Service {
+	kind, _, _ := strings.Cut(request.Service, ":") // The app may open one again while it still ends.
+	switch kind {
 	case "usage":
 		var body struct {
 			File string `json:"file"`
@@ -123,6 +126,13 @@ func start(request *pipe.Request, out *pipe.Writer) part {
 			os.Exit(1)
 		}
 		return files.Open(out, limits)
+	case "threads":
+		options := serve.Options{Name: request.Service}
+		if err := request.Read(&options); err != nil {
+			fmt.Fprintln(os.Stderr, "the thread database cannot be opened:", err)
+			os.Exit(1)
+		}
+		return serve.Open(out, options)
 	case "search":
 		var options search.Options
 		if err := request.Read(&options); err != nil {

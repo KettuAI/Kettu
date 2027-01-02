@@ -21,7 +21,8 @@ import { RECENT_RUNS, RUN_DIGEST_OUTPUT_CHARS, type RoutineRun } from '@shared/r
 import type { ContentRef, SessionView, ThreadEntry } from '@shared/thread'
 import { WORKFLOW_SOURCES } from '@shared/workflow'
 import { contentHash, contentPath } from '../artifacts/content'
-import { schemaAt, SCHEMA_VERSION, ThreadDb, ThreadDbError, type ThreadStorageOptions } from './db'
+import { ThreadDb, ThreadDbError, type ThreadStorageOptions } from './db'
+import { schemaAt, SCHEMA_VERSION } from './schema'
 import {
   changesStored,
   EMPTY_SESSION,
@@ -1539,7 +1540,8 @@ describe('the thread database', () => {
     raw.close()
   })
 
-  it('tells a write that finds no room apart, and keeps what was stored', () => {
+  it('tells a write that finds no room apart, and keeps what was stored', ({ skip }) => {
+    skip(Boolean(process.env.KETTU_TEST_CORE)) // The limit holds for one connection alone.
     const db = open()
     db.write('s1', { head, entries: turns(1, 0) })
     // The pages it has are all it gets, as on a full disk.

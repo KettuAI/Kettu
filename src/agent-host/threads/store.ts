@@ -42,6 +42,7 @@ import type {
   ThreadWrite,
   WriteMarks,
 } from './model'
+import { coreThreadWorker } from './core-worker'
 import type { StoredOrigin } from './origins'
 import type { SentRefsPage } from './sent-refs'
 import type {
@@ -108,7 +109,7 @@ export interface ThreadStoreOptions {
   closeTimeoutMs?: number
   /** Defer initial search index reconcile until `setSearchExcludedSessions` provides exclusions. */
   deferSearchIndex?: boolean
-  /** `kettu-core`, which then keeps the search index; the workers do without it. */
+  /** `kettu-core`, which then keeps the database and the search index instead of the workers. */
   core?: CoreProgram
   /** Optional storage format settings (default keeps legacy writes for upgrade compatibility). */
   storage?: ThreadWorkerStorageOptions
@@ -248,6 +249,8 @@ export class ThreadStore {
   private writer: Slot
   /** The reader once it opened the file; until then, and without one, the writer reads. */
   private reader: Slot | null = null
+  /** A reader that is not ready yet, but may have the files open. */
+  private starting: Slot | null = null
   /** Priority queues for reader requests so page/tail reads jump ahead of search/find/outline. */
   private readonly readerHighQueue: QueuedRead[] = []
   private readonly readerNormalQueue: QueuedRead[] = []
@@ -320,8 +323,8 @@ export class ThreadStore {
     const ready = new Promise<ThreadDbStatus>((resolve) => {
       settleReady = resolve
     })
-    const { file, contentDir, deferSearchIndex, storage } = this.options
-    const worker = this.options.createWorker(
+    const { file, contentDir, core, createWorker, deferSearchIndex, storage } = this.options
+    const data: ThreadWorkerData =
       kind === 'writer'
         ? {
             file,
@@ -341,8 +344,9 @@ export class ThreadStore {
             reader: true,
             ...(storage ? { storage } : {}),
             ...(this.searchReaderSuspended ? { suspendSearchReader: true } : {}),
-          },
-    )
+          }
+    const inNode = (): ThreadWorker => createWorker(data)
+    const worker = (core && coreThreadWorker(core, data, inNode)) ?? inNode()
     const slot: Slot = {
       kind,
       worker,
@@ -401,7 +405,7 @@ export class ThreadStore {
     const status = await writer.ready
     if (status !== 'ok' && status !== 'created' && status !== 'recovered') return
     if (this.closing || this.stopped || start !== this.readerStarts) return
-    const slot = this.spawn('reader')
+    const slot = (this.starting = this.spawn('reader'))
     const opened = await slot.ready
     if (
       opened !== 'ok' ||
@@ -410,7 +414,7 @@ export class ThreadStore {
       slot.retired ||
       start !== this.readerStarts
     ) {
-      this.retire(slot)
+      void this.retire(slot)
       return
     }
     while (slot.searchSuspended !== this.searchReaderSuspended) {
@@ -420,12 +424,13 @@ export class ThreadStore {
         suspending ? { op: 'closeSearchReader', suspend: true } : { op: 'resumeSearchReader' },
       ).catch(() => undefined)
       if (this.closing || this.stopped || slot.retired || start !== this.readerStarts) {
-        this.retire(slot)
+        void this.retire(slot)
         return
       }
       slot.searchSuspended = suspending
     }
     this.reader = slot
+    this.starting = null
     this.drainReaderQueue()
   }
 
@@ -458,16 +463,17 @@ export class ThreadStore {
   }
 
   private restartReader(): void {
-    if (this.reader) this.retire(this.reader)
+    if (this.reader) void this.retire(this.reader)
     this.reader = null
     this.failReaderQueues(new ThreadStoreError('The thread reader was replaced', 'unavailable'))
     void this.startReader()
   }
 
-  private retire(slot: Slot): void {
+  private retire(slot: Slot): Promise<unknown> {
+    if (this.starting === slot) this.starting = null
     slot.retired = true
     this.fail(slot, new ThreadStoreError('The thread reader was replaced', 'unavailable'))
-    void slot.worker.terminate()
+    return slot.worker.terminate()
   }
 
   /** A worker stopped on its own: its requests fail, and it starts again unless it keeps stopping. */
@@ -1126,6 +1132,7 @@ export class ThreadStore {
       const reader = this.reader
       this.reader = null
       if (reader) reader.retired = true
+      const starting = this.starting && this.retire(this.starting)
       this.writer.retired = true
       const slots = reader ? [reader, this.writer] : [this.writer]
       if (!this.stopped) {
@@ -1142,13 +1149,14 @@ export class ThreadStore {
             await slot.worker.terminate()
           }),
         )
+        await starting
         return
       }
       this.stop('The thread store is closed')
       void this.coreSearch?.close()
       if (reader)
         this.fail(reader, new ThreadStoreError('The thread store is closed', 'unavailable'))
-      await Promise.all(slots.map((slot) => slot.worker.terminate()))
+      await Promise.all([starting, ...slots.map((slot) => slot.worker.terminate())])
     })()
     return this.closing
   }

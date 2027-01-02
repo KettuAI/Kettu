@@ -36,19 +36,20 @@ export interface CoreService {
 
 /** Calls `line` with each whole line of a stream, however it is cut into chunks. */
 function eachLine(stream: NodeJS.ReadableStream, line: (text: string) => void): void {
-  let parts: string[] = []
-  stream.setEncoding('utf8')
-  stream.on('data', (chunk: string) => {
+  let parts: Buffer[] = []
+  stream.on('data', (chunk: Buffer) => {
     let from = 0
     for (;;) {
-      const end = chunk.indexOf('\n', from)
+      const end = chunk.indexOf(10, from)
       if (end < 0) break
-      parts.push(chunk.slice(from, end))
-      line(parts.join(''))
+      parts.push(chunk.subarray(from, end))
+      // A long line becomes text at once, which costs less than piece by piece.
+      const whole = parts.length === 1 ? parts[0]! : Buffer.concat(parts)
       parts = []
       from = end + 1
+      line(whole.toString())
     }
-    if (from < chunk.length) parts.push(chunk.slice(from))
+    if (from < chunk.length) parts.push(from === 0 ? chunk : chunk.subarray(from))
   })
 }
 

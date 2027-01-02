@@ -70,6 +70,7 @@ import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { dismissToast, toast, undoToast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { isEditable } from '@renderer/features/artifacts/keys'
+import { ignoreRepeatClick } from '@renderer/features/inbox/repeat-click'
 import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
 import { useFilteredBotEntries } from '@renderer/features/bots/use-paused-bot-filter'
 import { ProjectMenu } from '@renderer/features/session/new-session/project-menu'
@@ -485,6 +486,7 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
                     )
                   }
                   disabled={stopping}
+                  onClickCapture={ignoreRepeatClick}
                   onClick={stopRun}
                 >
                   {t(stopping ? 'routine.stoppingRun' : 'routine.stopRun')}

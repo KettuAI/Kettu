@@ -60,6 +60,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { SheetTextarea } from '@renderer/components/ui/themed-field'
+import { ignoreRepeatClick } from '@renderer/features/inbox/repeat-click'
 import { openActiveRun } from '@renderer/features/routines/actions'
 import { DeleteRoutineDialog } from '@renderer/features/routines/delete-routine-dialog'
 import { MODE_GLYPH, modeLook } from '@renderer/features/session/composer/modes'
@@ -407,6 +408,7 @@ export function BotRoutineRows({
                       }
                       disabled={stopping}
                       aria-label={t('manage.routineStopRun')}
+                      onClickCapture={ignoreRepeatClick}
                       onClick={() => {
                         setStoppingRunId(activeRun.id)
                         void useRoutinesStore
@@ -1016,6 +1018,7 @@ function BotRoutineBody({
                     )
                   }
                   disabled={stopping}
+                  onClickCapture={ignoreRepeatClick}
                   onClick={stopRun}
                 >
                   {t(stopping ? 'manage.routineStoppingRun' : 'manage.routineStopRun')}

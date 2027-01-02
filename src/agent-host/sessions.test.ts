@@ -17332,11 +17332,10 @@ describe('sessions.retry error recovery and subagent guard', () => {
     )
     await sessions.load()
 
-    // 场景 1：断网启动导致空模型，且其他模型池已耗尽 100%，首轮报缺模型错误，绝不误判为限额或排自动继续。
+    // A cold start with no cached or requested model can still fail on the first prompt.
     const emptyModelSession = await sessions.create({
       agentId: 'antigravity',
       projectPath: repo,
-      options: { model: 'gemini-4-neon' },
     })
     await sessions.open(emptyModelSession.id)
     await sessions.prompt(emptyModelSession.id, [{ type: 'text', text: 'hello' }])
@@ -17381,7 +17380,7 @@ describe('sessions.retry error recovery and subagent guard', () => {
     expect(sessions.summary(networkFailedSession.id).lastTurn?.continuesAt).toBeUndefined()
   })
 
-  it('sessions.retry 遇到断网启动导致的空模型会话时，重刷启动选项并补齐模型后再重试 (#4556)', async () => {
+  it.each([false, true])('retries offline starts with model cached: %s (#4556)', async (seed) => {
     const repo = path.join(dir, 'repo-retry-missing-model')
     await mkdir(repo, { recursive: true })
 
@@ -17491,7 +17490,7 @@ describe('sessions.retry error recovery and subagent guard', () => {
     const created = await sessions.create({
       agentId: 'antigravity',
       projectPath: repo,
-      options: { model: 'gemini-4-neon', thought_level: 'high' },
+      options: { thought_level: 'high' },
     })
     await sessions.open(created.id)
     expect(sessions.summary(created.id).model).toBeNull()
@@ -17500,27 +17499,32 @@ describe('sessions.retry error recovery and subagent guard', () => {
     await vi.waitFor(() => {
       expect(sessions.summary(created.id).lastTurn?.reason).toBe('failed')
     })
-    // Interactive create retries once on an empty model table while offline (`acp-agy-1` -> `acp-agy-2`).
-    expect(promptSessions).toEqual(['acp-agy-2'])
+    expect(promptSessions).toEqual(['acp-agy-1'])
 
-    // 恢复网络后点击重试：应重建干净会话、拉取最新启动选项并应用用户期望的 model/thought_level，随后重试成功。
     online = true
+    if (seed) {
+      const config = fullConfig()
+      optionsStore.started('antigravity', config, repo)
+      optionsStore.chose('antigravity', config[0]!, 'gemini-4-neon', config)
+    }
     await sessions.retry(created.id)
     await vi.waitFor(() => {
       expect(sessions.summary(created.id).lastTurn?.reason).toBe('end_turn')
     })
-    expect(promptSessions).toEqual(['acp-agy-2', 'acp-agy-3'])
+    expect(promptSessions).toEqual(['acp-agy-1', 'acp-agy-2'])
+    if (seed) {
+      expect(setConfigCalls).toContainEqual({
+        sessionId: 'acp-agy-2',
+        id: 'model',
+        value: 'gemini-4-neon',
+      })
+    }
     expect(setConfigCalls).toContainEqual({
-      sessionId: 'acp-agy-3',
-      id: 'model',
-      value: 'gemini-4-neon',
-    })
-    expect(setConfigCalls).toContainEqual({
-      sessionId: 'acp-agy-3',
+      sessionId: 'acp-agy-2',
       id: 'thought_level',
       value: 'high',
     })
-    expect(sessions.summary(created.id).model).toBe('gemini-4-neon')
+    expect(sessions.summary(created.id).model).toBe(seed ? 'gemini-4-neon' : 'gemini-3-flash')
   })
 
   it('sessions.retry 对已有历史回复但缺失模型的会话保留上下文，通过重刷配置与 setConfigOption 补齐模型 (#4556)', async () => {
@@ -41781,7 +41785,7 @@ describe('Non-interactive startup option failures and agy session/new self-heali
     expect(opened.session.queue).toEqual([])
   })
 
-  it('fails fast instead of deadlocking queuePaused for non-interactive starts while keeping interactive hold behavior (#5510)', async () => {
+  async function startFixture(config: ConfigOption[], stopOnAttempt?: number) {
     const repo = path.join(dir, 'repo-noninteractive-failfast')
     await mkdir(repo, { recursive: true })
 
@@ -41798,10 +41802,9 @@ describe('Non-interactive startup option failures and agy session/new self-heali
       register: () => {},
       unregister: () => {},
       reopen: () => {},
-      // Always returns mode-only config (missing model option), even after retry.
-      newSession: async () => ({ sessionId: `agy-broken-${++seq}`, config: [modeOption] }),
+      newSession: async () => ({ sessionId: `agy-${++seq}`, config }),
       setConfigOption: async (_sid: string, id: string, value: string | boolean) =>
-        [modeOption].map((o) => (o.id === id ? { ...o, value } : o)),
+        config.map((o) => (o.id === id ? { ...o, value } : o)),
       prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null }),
       cancel: async () => {},
       close: () => {},
@@ -41823,8 +41826,10 @@ describe('Non-interactive startup option failures and agy session/new self-heali
           isDisabled: () => false,
           assertEnabled: () => {},
           offersFullAccess: () => true,
+          hasStaleConfigOptions: async () => true,
           recycleUnhealthy: async (_agentId: AgentId, reason: string) => {
             recycled.push(reason)
+            if (seq === stopOnAttempt) sessions.shutdown()
           },
           status: () => ({
             id: 'antigravity' as const,
@@ -41843,6 +41848,48 @@ describe('Non-interactive startup option failures and agy session/new self-heali
       },
     )
     await sessions.load()
+    return { sessions, repo, recycled }
+  }
+
+  it.each([1, 2])('drops the discarded setup on shutdown during recycle %i', async (attempt) => {
+    const { sessions, repo, recycled } = await startFixture([modeOption], attempt)
+    await expect(
+      sessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Interrupted start' }],
+        options: { model: 'gemini-4-neon' },
+      }),
+    ).rejects.toMatchObject({ code: 'agent_error' })
+    await sessions.startsSettled()
+    expect(recycled).toHaveLength(attempt)
+    expect(sessions.list()).toEqual([])
+  })
+
+  it('aborts a mode-only start after one retry', async () => {
+    const { sessions, repo, recycled } = await startFixture([modeOption])
+    await expect(
+      sessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Missing menu' }],
+        options: { model: 'gemini-4-neon' },
+        startedBy: 'parent-session',
+      }),
+    ).rejects.toMatchObject({ code: 'agent_error' })
+    expect(recycled).toHaveLength(2)
+    expect(sessions.list()).toEqual([])
+  })
+
+  it('fails fast for lost picks but holds interactive prompts (#5510)', async () => {
+    const { sessions, repo, recycled } = await startFixture([
+      modeOption,
+      {
+        ...modelOption,
+        value: 'gemini-3-flash',
+        choices: [{ value: 'gemini-3-flash', name: 'Gemini 3 Flash' }],
+      },
+    ])
 
     // 1. bot_work fails fast instead of returning a zombie queuePaused session.
     await expect(
@@ -41856,9 +41903,8 @@ describe('Non-interactive startup option failures and agy session/new self-heali
         worktree: false,
         bot: { botId: 'bot-deadlock', role: 'work', homeHostId: null, requestId: 'req-dl' },
       }),
-    ).rejects.toThrow(/Model/i)
+    ).rejects.toThrow(/Gemini 3 Flash/)
     expect(sessions.list()).toEqual([])
-    expect(recycled.length).toBeGreaterThanOrEqual(1)
 
     // 2. Agent-started cross-session start_session (`startedBy`) also fails fast.
     await expect(
@@ -41869,7 +41915,7 @@ describe('Non-interactive startup option failures and agy session/new self-heali
         options: { model: 'gemini-4-neon' },
         startedBy: 'parent-session',
       }),
-    ).rejects.toThrow(/Model/i)
+    ).rejects.toThrow(/Gemini 3 Flash/)
     expect(sessions.list()).toEqual([])
 
     // 3. Routine run fails fast instead of hanging in running with queuePaused.
@@ -41888,10 +41934,11 @@ describe('Non-interactive startup option failures and agy session/new self-heali
         scope: { level: 'read', web: false },
         options: { model: 'gemini-4-neon' },
       }),
-    ).rejects.toThrow(/Model/i)
+    ).rejects.toThrow(/Gemini 3 Flash/)
     expect(sessions.list()).toEqual([])
+    expect(recycled).toEqual([])
 
-    // 4. Interactive user session still keeps the composer warning + queuePaused hold behavior.
+    // 4. Interactive starts still hold the prompt when a usable menu lacks the requested choice.
     const interactive = await sessions.create({
       agentId: 'antigravity',
       projectPath: repo,
@@ -53740,6 +53787,52 @@ describe('remote Bot work session create deduplication (#7705)', () => {
       sessions.shutdown()
     } finally {
       connection.close()
+    }
+  })
+})
+
+describe('SessionManager.createBotMainSession', () => {
+  it('throws invalid_params with agent_unknown and agentId data for an unknown agentId', async () => {
+    const { sessions } = manager({}, { agents: { has: () => false } })
+    await sessions.load()
+    try {
+      const error = await sessions
+        .createBotMainSession({
+          bot: {
+            id: 'bot-unknown',
+            name: 'Dev Bot',
+            handle: 'devbot',
+            description: '',
+            avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+            agentId: 'missing-agent' as AgentId,
+            model: null,
+            effort: null,
+            grants: [],
+            limits: {
+              maxConcurrent: 3,
+              maxDaily: 50,
+              timeLimitMinutes: 60,
+              maxUnattendedRounds: 10,
+            },
+            paused: false,
+            mainSessionId: null,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+          workspaceDir: path.join(dir, 'bot-unknown-ws'),
+          workspaceScoped: false,
+          title: 'Main',
+          mode: 'default',
+        })
+        .catch((err: unknown) => err)
+      expect(error).toBeInstanceOf(HostError)
+      expect(error).toMatchObject({
+        code: 'invalid_params',
+        data: { reason: 'agent_unknown', agentId: 'missing-agent' },
+      })
+    } finally {
+      await sessions.flush()
+      sessions.shutdown()
     }
   })
 })

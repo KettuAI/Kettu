@@ -1397,6 +1397,7 @@
       "switched": "Claude switched from {{from}} to {{to}}",
       "switchedOnce": "{{to}} answered this once instead of {{from}}",
       "declined": "Claude's safeguards stopped this request",
+      "uncheckedRetry": "The reply is complete. Auto mode skipped {{tools}} because it could not finish the check.",
       "retrying": "Claude's safeguards stopped the reply above. Claude is trying once more.",
       "reason": {
         "cyber": "Reason: safeguards flagged it as cybersecurity work.",

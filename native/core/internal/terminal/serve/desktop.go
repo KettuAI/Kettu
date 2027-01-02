@@ -49,7 +49,7 @@ func (d *desktop) write(kind byte, fill func(frame []byte) []byte) {
 	defer d.mu.Unlock()
 	frame := fill(append(d.frame[:0], 0, 0, 0, 0, kind))
 	binary.LittleEndian.PutUint32(frame, uint32(len(frame)-4))
-	d.out.Write(frame) // The app is gone when that fails, and the end of its messages ends us.
+	d.out.Write(frame)
 	if d.frame = frame; cap(frame) > mostFrame {
 		d.frame = nil
 	}

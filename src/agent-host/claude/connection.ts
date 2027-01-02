@@ -128,6 +128,7 @@ import { loseSteers, withdrawSteers } from './unread-steers'
 import { findClaudeTranscript } from '../prompt-cache'
 import { ReplayGate } from '../replay-pace'
 import { claudeRequestError, isProviderKeyError } from './request-errors'
+import { noteRetry, takeUncheckedRetry, type RetryState } from './refusal'
 import { replayHistory } from './replay'
 import { lastRunningTotal } from './running-total'
 import { isOutsideStepAllowedPaths } from '../routines/scope'
@@ -381,16 +382,18 @@ function replyMatchesResultText(reply: TurnAssistantReply, resultText: string): 
 /**
  * Detects a false-positive `result.is_error` on a normally completed Claude Code turn where
  * `result.result` repeats the already-completed non-synthetic assistant reply instead of
- * carrying a genuine error.
+ * carrying a genuine error. Only pass `skipped` for denials verified by takeUncheckedRetry.
  */
 export function isFalseErrorClaudeResult(
   result: ResultMessage,
   lastReply: TurnAssistantReply | null,
   failure: string | null,
+  skipped: string | null = null,
 ): boolean {
   if (!result.is_error || result.subtype !== 'success') return false
   if (failure !== null || !lastReply || lastReply.hasToolUse) return false
   if (
+    !skipped &&
     Array.isArray(result.errors) &&
     result.errors.some((item) => typeof item === 'string' && item.trim() !== '')
   ) {
@@ -450,7 +453,7 @@ class Input implements AsyncIterable<UserInput> {
   }
 }
 
-interface Turn {
+interface Turn extends RetryState {
   resolve(result: PromptResult): void
   reject(error: unknown): void
   /** Claude Code said it runs the turn: an `idle` before that is from before it. */
@@ -2499,15 +2502,7 @@ export class ClaudeConnection implements AgentConnection {
       ) {
         resumeTurnActivity(turn, true)
       }
-      if (
-        turn &&
-        !user.parent_tool_use_id &&
-        !user.agent_id &&
-        Array.isArray(user.message.content) &&
-        user.message.content.some((block) => block.type === 'tool_result')
-      ) {
-        turn.lastReply = null
-      }
+      if (turn) noteRetry(turn, user)
     } else if (message.type === 'assistant') {
       const assistant = message as AssistantMessage
       const top = !assistant.parent_tool_use_id && !assistant.agent_id
@@ -2917,6 +2912,11 @@ export class ClaudeConnection implements AgentConnection {
     }
     const waitingForSteer =
       !turn.cancelled && turn.pendingSteers.size > 0 && (aborted || resultUuids.length > 0)
+    const { lastReply, failure } = turn
+    const tools = takeUncheckedRetry(turn, result)
+    // Only recover a user's reply. Autonomous wakeups and internal callers keep their errors.
+    const skipped =
+      session.options.hidden || turn.byAgent || turn.texts || turn.onText ? null : tools
     turn.error = null
     if (turn.cancelled || aborted) {
       turn.stopReason = 'cancelled'
@@ -2925,7 +2925,7 @@ export class ClaudeConnection implements AgentConnection {
     else if (result.stop_reason === 'refusal') turn.stopReason = 'refusal'
     else if (result.subtype === 'error_max_turns' || result.subtype === 'error_max_budget_usd') {
       turn.stopReason = 'max_turn_requests'
-    } else if (result.is_error && !isFalseErrorClaudeResult(result, turn.lastReply, turn.failure)) {
+    } else if (result.is_error && !isFalseErrorClaudeResult(result, lastReply, failure, skipped)) {
       const text =
         (result.subtype === 'success' ? result.result : result.errors?.join('\n')) ||
         turn.notice ||
@@ -2933,6 +2933,7 @@ export class ClaudeConnection implements AgentConnection {
       turn.error = this.requestError(session, turn, text)
       if (turn.error.code === RESOURCE_NOT_FOUND) session.stale = true
     } else {
+      if (skipped) this.deliver(session.mapper.uncheckedRetry(skipped))
       if (result.is_error) {
         this.context.hooks.log(
           'warn',
