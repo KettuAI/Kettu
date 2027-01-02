@@ -22,7 +22,15 @@ export function appendContent(
   return out
 }
 
-const FILE_LINK = /\[@([^\]]*)\]\(([^)]+)\)/g
+// Codex leaves delimiters unescaped. Start with the first closing parenthesis.
+// An attachment target ends the label even if later prose could balance its opening brackets.
+const LINK_LABEL =
+  /(?:[^[\]\r\n]|\[(?:[^[\]\r\n]|\[[^[\]\r\n]*\](?!\((?:file|data):))*\](?!\((?:file|data):))*|[^\]\r\n]*/
+const FILE_LINK = new RegExp(
+  String.raw`\[@(${LINK_LABEL.source})\]\((data:image/[^;,\r\n)]+;base64,[A-Za-z0-9+/=\s]+|[^)\r\n]+)\)`,
+  'g',
+)
+const EMBEDDED_URI = /^((?:(?!\[@)[^\r\n])+?)\)(?=\s*<context ref="\1">)/
 const CONTEXT_AFTER = /^\s*<context ref="([^"]*)">[\s\S]*?<\/context>/
 const CONTEXT_ONLY = /^\s*<context ref="([^"]*)">[\s\S]*?<\/context>\s*$/
 const DATA_IMAGE = /^data:([^;,]+);base64,([\s\S]+)$/
@@ -33,6 +41,72 @@ function safeDecode(value: string): string {
   } catch {
     return value
   }
+}
+
+// Parentheses in later prose or Markdown links close their own pairs first.
+function hasOuterClose(rest: string, start: number): boolean {
+  let depth = 0
+  for (let i = start; i < rest.length; i++) {
+    const char = rest[i]
+    if (char === '\r' || char === '\n' || rest.startsWith('[@', i)) break
+    if (char === '(') depth++
+    if (char === ')') {
+      if (depth === 0) return true
+      depth--
+    }
+  }
+  return false
+}
+
+// A matching context identifies the exact URI. Otherwise check each possible end
+// against the label, decoding only the new segment so long runs of ')' stay linear.
+function fileUri(rest: string, wrapped: boolean, label: string, first: string): string {
+  const embedded = EMBEDDED_URI.exec(rest)
+  if (embedded) return embedded[1]!
+  const name = safeDecode(label)
+  let depth = 0
+  let from = 0
+  let matched = 0
+  let fallback: string | undefined
+  for (let i = 0; i < rest.length; i++) {
+    const char = rest[i]
+    if (char === '\r' || char === '\n' || rest.startsWith('[@', i)) break
+    if (char === '(') depth++
+    if (char !== ')') continue
+
+    const segment = safeDecode(rest.slice(from, i))
+    const slash = segment.lastIndexOf('/')
+    if (slash >= 0) {
+      if (fallback) break
+      matched = 0
+    }
+    const part = segment.slice(slash + 1)
+    matched = matched >= 0 && name.startsWith(part, matched) ? matched + part.length : -1
+    if (matched === name.length && name) return rest.slice(0, i)
+    from = i
+
+    if (!fallback && depth === 0) {
+      // For aliases, keep a surrounding pair outside the link. Raw spaces or
+      // brackets after the first possible end can also introduce prose.
+      const outer = wrapped && rest[i - 1] === ')' && !hasOuterClose(rest, i + 1)
+      const end = outer ? i - 1 : i
+      fallback = /\s|\[/.test(rest.slice(first.length, end)) ? first : rest.slice(0, end)
+    }
+    if (fallback && (matched < 0 || name[matched] !== ')')) {
+      // A ')' may belong to a directory. Skip to the last path separator
+      // without crossing into prose, a parenthetical aside or another link.
+      let lastSlash = -1
+      for (let j = i + 1; j < rest.length && !/[\s[(<]/.test(rest[j]!); j++) {
+        if (rest[j] === '/') lastSlash = j
+      }
+      if (lastSlash < 0) break
+      i = lastSlash
+      from = i + 1
+      matched = 0
+    }
+    if (depth > 0) depth--
+  }
+  return fallback ?? first
 }
 
 /** A `file:` URI's last path segment, decoded, for a resource that carries no name. */
@@ -112,13 +186,16 @@ export function parseReplayedText(
   }
   FILE_LINK.lastIndex = 0
   for (let match = FILE_LINK.exec(text); match; match = FILE_LINK.exec(text)) {
-    const [whole, label, uri] = match
+    const [whole, label, target] = match
     const start = match.index
-    if (uri.startsWith('file:')) {
-      const after = text.slice(start + whole.length)
-      const context = CONTEXT_AFTER.exec(after)
+    if (target.startsWith('file:')) {
+      const uriStart = FILE_LINK.lastIndex - target.length - 1
+      const wrapped = /\([^()\r\n]*$/.test(text.slice(cursor, start))
+      const uri = fileUri(text.slice(uriStart), wrapped, label, target)
+      const linkEnd = uriStart + uri.length + 1
+      const context = CONTEXT_AFTER.exec(text.slice(linkEnd))
       const embedded = context?.[1] === uri
-      const end = embedded ? start + whole.length + context![0].length : start + whole.length
+      const end = embedded ? linkEnd + context![0].length : linkEnd
       const cut = lineCut(text, start, end)
       push(text.slice(cursor, cut.start))
       attachments++
@@ -138,10 +215,10 @@ export function parseReplayedText(
       })
       cursor = cut.end
       found = true
-      if (embedded) FILE_LINK.lastIndex = cut.end
+      FILE_LINK.lastIndex = cut.end
       continue
     }
-    const image = DATA_IMAGE.exec(uri)
+    const image = DATA_IMAGE.exec(target)
     if (!image || !image[1]!.startsWith('image/')) continue
     const cut = lineCut(text, start, start + whole.length)
     push(text.slice(cursor, cut.start))
