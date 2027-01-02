@@ -52,10 +52,9 @@ export const atLimitEntries = {
       const existingTo = Array.isArray(existing?.to) ? existing.to : []
       const mode = value as AtLimitMode
       const legacy = modeOf(file, agentId, agentIds(file, ctx, true), false)
-      if (existingTo.length === 0 && mode === legacy && mode !== 'swap') {
+      if (existingTo.length === 0 && mode === legacy) {
         return existing ? { atLimit: { [agentId]: null } } : {}
       }
-      if (!existing && mode === legacy) return {}
       if (existingTo.length > 0) return { atLimit: { [agentId]: { mode, to: existingTo } } }
       if (mode === 'swap') {
         const kin = agentIds(file, ctx).filter((id) => harnessOf(id) === harnessOf(agentId))

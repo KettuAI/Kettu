@@ -1102,7 +1102,8 @@ describe('SettingsTools agents.at-limit failover chain preservation (#13373)', (
     expect(CATALOG['agents.at-limit'].patch?.('swap', h.file(), 'codex', liveCtx)).toEqual({})
     expect(h.file().atLimit.codex).toBeUndefined()
 
-    // Switching away from legacy swap records wait, and switching back seeds live peers (not []).
+    // Switching away from legacy swap records wait; switching back clears the empty rule so
+    // legacy fallback stays active instead of pinning an explicit chain or writing to: [].
     await h.tools.call(caller, CHANGE_SETTINGS, {
       changes: [{ id: 'agents.at-limit:codex', value: 'wait' }],
     })
@@ -1110,7 +1111,20 @@ describe('SettingsTools agents.at-limit failover chain preservation (#13373)', (
     await h.tools.call(caller, CHANGE_SETTINGS, {
       changes: [{ id: 'agents.at-limit:codex', value: 'swap' }],
     })
-    expect(h.file().atLimit.codex).toEqual({ mode: 'swap', to: [{ agent: 'codex~2' }] })
+    expect(h.file().atLimit.codex).toBeUndefined()
+    expect(
+      resolveAtLimitRule({
+        agentId: 'codex',
+        atLimit: h.file().atLimit,
+        autoSwitchAccountOnLimit: true,
+        agentOrder: ['codex', 'codex~2'],
+      }),
+    ).toEqual({
+      mode: 'swap',
+      to: [{ agent: 'codex~2' }],
+      waitWhenAllExhausted: true,
+      legacy: true,
+    })
 
     // Existing custom chain stays intact across mode changes.
     h.setFile(
@@ -1184,7 +1198,7 @@ describe('SettingsTools agents.at-limit failover chain preservation (#13373)', (
     }
 
     // Trigger A (registered-but-disabled peer): matches runtime ruleFor (swap), writes wait
-    // override cleanly, and keeps refusing wait -> swap while codex~2 remains disabled.
+    // override cleanly, and clears it back to undefined on swap instead of throwing or writing [].
     const hDisabled = makeAtLimitTools(true, {
       agentOrder: ['codex', 'codex~2', 'claude-code'],
       disabledAgents: ['codex~2'],
@@ -1217,8 +1231,14 @@ describe('SettingsTools agents.at-limit failover chain preservation (#13373)', (
     const backToSwap = await hDisabled.tools.call(caller, CHANGE_SETTINGS, {
       changes: [{ id: 'agents.at-limit:codex', value: 'swap' }],
     })
-    expect(backToSwap.isError).toBe(true)
-    expect(hDisabled.file().atLimit.codex).toEqual({ mode: 'wait', to: [] })
+    expect(backToSwap.isError).not.toBe(true)
+    expect(hDisabled.file().atLimit.codex).toBeUndefined()
+    const foundAfter = await hDisabled.tools.call(caller, FIND_SETTINGS, {
+      query: 'agents.atLimit.name',
+    })
+    const afterRows = (foundAfter.structuredContent as { rows: { id: string; value: unknown }[] })
+      .rows
+    expect(afterRows.find((row) => row.id === 'agents.at-limit:codex')?.value).toBe('swap')
 
     // Hidden default agent matches runtime orderedAgentIds, while added peers remain visible.
     const hiddenFile = structuredClone(hDisabled.file())
@@ -1404,20 +1424,89 @@ describe('SettingsTools agents.at-limit failover chain preservation (#13373)', (
       general: { ...DEFAULT_SETTINGS.general, autoSwitchAccountOnLimit: true },
     })
 
-    // Approval path: legacy swap -> wait records wait; undo forwards ctx and seeds codex~2.
+    // Approval path: legacy swap -> wait records wait; undo forwards ctx and clears back to unset.
     await h.tools.call(caller, CHANGE_SETTINGS, {
       changes: [{ id: 'agents.at-limit:codex', value: 'wait' }],
     })
     expect(h.file().atLimit.codex).toEqual({ mode: 'wait', to: [] })
     await h.tools.undo(h.recorded)
-    expect(h.file().atLimit.codex).toEqual({ mode: 'swap', to: [{ agent: 'codex~2' }] })
+    expect(h.file().atLimit.codex).toBeUndefined()
 
-    // Approval path: wait with empty steps -> swap forwards ctx and seeds codex~2 instead of [].
+    // Approval path: wait with empty steps -> swap forwards ctx and clears back to unset (not []).
     h.setFile(mergeSettings(h.file(), { atLimit: { codex: { mode: 'wait', to: [] } } }))
     await h.tools.call(caller, CHANGE_SETTINGS, {
       changes: [{ id: 'agents.at-limit:codex', value: 'swap' }],
     })
-    expect(h.file().atLimit.codex).toEqual({ mode: 'swap', to: [{ agent: 'codex~2' }] })
+    expect(h.file().atLimit.codex).toBeUndefined()
+  })
+
+  it('restores legacy swap state on undo without throwing or pinning an explicit chain', async () => {
+    // 1. autoSwitchAccountOnLimit: true with codex~2 disabled and no own rule: wait -> undo
+    // clears the empty override back to undefined and find_settings reports swap again.
+    const hDisabledUndo = makeAtLimitTools(true, {
+      agentOrder: ['codex', 'codex~2', 'claude-code'],
+      disabledAgents: ['codex~2'],
+      general: {
+        ...DEFAULT_SETTINGS.general,
+        autoSwitchAccountOnLimit: true,
+        continueAfterLimit: true,
+      },
+    })
+    const waitDisabled = await hDisabledUndo.tools.call(caller, CHANGE_SETTINGS, {
+      changes: [{ id: 'agents.at-limit:codex', value: 'wait' }],
+    })
+    expect(waitDisabled.isError).not.toBe(true)
+    expect(hDisabledUndo.file().atLimit.codex).toEqual({ mode: 'wait', to: [] })
+    await hDisabledUndo.tools.undo(hDisabledUndo.recorded)
+    expect(hDisabledUndo.file().atLimit.codex).toBeUndefined()
+    const foundDisabled = await hDisabledUndo.tools.call(caller, FIND_SETTINGS, {
+      query: 'agents.atLimit.name',
+    })
+    const disabledRows = (
+      foundDisabled.structuredContent as { rows: { id: string; value: unknown }[] }
+    ).rows
+    expect(disabledRows.find((row) => row.id === 'agents.at-limit:codex')?.value).toBe('swap')
+
+    // 2. autoSwitchAccountOnLimit: true, continueAfterLimit: false, codex~2 enabled, no own rule:
+    // wait -> undo clears back to undefined so legacy: true and waitWhenAllExhausted: false hold.
+    const hNoWaitUndo = makeAtLimitTools(true, {
+      agentOrder: ['codex', 'codex~2', 'claude-code'],
+      general: {
+        ...DEFAULT_SETTINGS.general,
+        autoSwitchAccountOnLimit: true,
+        continueAfterLimit: false,
+      },
+    })
+    const waitNoContinue = await hNoWaitUndo.tools.call(caller, CHANGE_SETTINGS, {
+      changes: [{ id: 'agents.at-limit:codex', value: 'wait' }],
+    })
+    expect(waitNoContinue.isError).not.toBe(true)
+    expect(hNoWaitUndo.file().atLimit.codex).toEqual({ mode: 'wait', to: [] })
+    await hNoWaitUndo.tools.undo(hNoWaitUndo.recorded)
+    expect(hNoWaitUndo.file().atLimit.codex).toBeUndefined()
+    expect(
+      resolveAtLimitRule({
+        agentId: 'codex',
+        atLimit: hNoWaitUndo.file().atLimit,
+        autoSwitchAccountOnLimit: true,
+        continueAfterLimit: false,
+        agentOrder: ['codex', 'codex~2', 'claude-code'],
+      }),
+    ).toEqual({
+      mode: 'swap',
+      to: [{ agent: 'codex~2' }],
+      waitWhenAllExhausted: false,
+      legacy: true,
+    })
+    expect(
+      resolveAtLimitRule({
+        agentId: 'codex',
+        atLimit: hNoWaitUndo.file().atLimit,
+        autoSwitchAccountOnLimit: true,
+        continueAfterLimit: false,
+        agentOrder: ['codex', 'codex~2', 'codex~3'],
+      }).to,
+    ).toEqual([{ agent: 'codex~2' }, { agent: 'codex~3' }])
   })
 
   it('restores peer availability before rebuilding swap rules on undo and rejects unavailable final swaps', async () => {
@@ -1442,7 +1531,7 @@ describe('SettingsTools agents.at-limit failover chain preservation (#13373)', (
 
       await h.tools.undo(h.recorded)
       expect(h.file().disabledAgents).toEqual([])
-      expect(h.file().atLimit.codex).toEqual({ mode: 'swap', to: [{ agent: 'codex~2' }] })
+      expect(h.file().atLimit.codex).toBeUndefined()
     }
 
     // Same-batch swap + disabling the only same-harness peer must still be refused.
@@ -1460,18 +1549,21 @@ describe('SettingsTools agents.at-limit failover chain preservation (#13373)', (
     expect(hFinal.file().disabledAgents).toEqual([])
     expect(hFinal.file().atLimit.codex).toBeUndefined()
 
-    // Undoing only the wait change after the peer was disabled separately must still refuse.
+    // With legacy !== 'swap', undoing only the wait change back to an empty swap rule after the
+    // peer was disabled separately must still refuse instead of writing { mode: 'swap', to: [] }.
     const hSeparate = makeAtLimitTools(true, {
       agentOrder: ['codex', 'codex~2', 'claude-code'],
-      general: { ...DEFAULT_SETTINGS.general, autoSwitchAccountOnLimit: true },
+      atLimit: { codex: { mode: 'swap', to: [] } },
+      general: { ...DEFAULT_SETTINGS.general, autoSwitchAccountOnLimit: false },
     })
     await hSeparate.tools.call(caller, CHANGE_SETTINGS, {
       changes: [{ id: 'agents.at-limit:codex', value: 'wait' }],
     })
+    expect(hSeparate.file().atLimit.codex).toBeUndefined()
     hSeparate.setFile(mergeSettings(hSeparate.file(), { disabledAgents: ['codex~2'] }))
     await expect(hSeparate.tools.undo(hSeparate.recorded)).rejects.toThrow(
       'No enabled same-harness backup agent for codex.',
     )
-    expect(hSeparate.file().atLimit.codex).toEqual({ mode: 'wait', to: [] })
+    expect(hSeparate.file().atLimit.codex).toBeUndefined()
   })
 })
