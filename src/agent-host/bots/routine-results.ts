@@ -60,8 +60,7 @@ export function resultMessages(text: string, more: string): string[] {
     const line = rest.lastIndexOf('\n', room)
     let end = line > room / 2 ? line : room
     // Never between the two halves of one character, such as an emoji.
-    const code = rest.charCodeAt(end - 1)
-    if (code >= 0xd800 && code <= 0xdbff) end--
+    if (rest.codePointAt(end - 1)! > 0xffff) end--
     const part = rest.slice(0, end).trimEnd()
     if (last) {
       messages.push(`${part}\n\n${more}`)
