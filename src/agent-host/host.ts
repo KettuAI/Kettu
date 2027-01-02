@@ -376,11 +376,9 @@ import type { BotChannelCredentials } from './bots/channels/manager'
 import { BotManager } from './bots/manager'
 import { botRemoteHandoffRpcHandlers, botToolsCrossHostDeps } from './bots/remote-handoffs'
 import { dropAddedWorkspaces } from './bots/own-workspace'
-import { resultsSinceMessage } from './bots/routine-results'
 import type { BotRecordStore } from './bots/records/calls'
 import { pinnedConnect } from '../remote-host/relay-net'
 import { WebhookConnector, webhookHostId } from './bots/webhooks'
-import { spaceHold } from './bots/temp-rounds'
 import { BotTools, HANDOFF_TO_BOT } from './bots/tools'
 import { BotWorkUserSends } from './bots/user-send'
 import { workStateOf } from './bots/work-state'
@@ -443,6 +441,7 @@ import { PluginProjectAddService } from './plugin-runtime/projects-api'
 import { agentLimitWindows } from './plugin-runtime/usage-api'
 import { createPluginApi, type ColorMode } from './plugin-runtime/functions'
 import { PluginActivityStore } from './plugin-runtime/activity'
+import { botSessions } from './host/bot-sessions'
 import { botSshDeps, givenTools } from './host/bot-ssh'
 import { pluginCatalog } from './host/plugin-catalog'
 import {
@@ -4497,238 +4496,14 @@ export class AgentHost {
       hasProviderBinding: (agentId, providerId) =>
         this.agentProviders?.getConfig(agentId).bindings.some((b) => b.providerId === providerId) ??
         true,
-      sessions: {
-        createMainSession: (params) => this.sessions.createBotMainSession(params),
-        attach: (sessionId) => this.sessions.attachEarly(sessionId),
-        sessionOfAgent: (agentId, id) => this.sessions.sessionOfAgent(agentId, id),
-        prepareMainSession: (params, portId) => this.sessions.prepareBotMainSession(params, portId),
-        discardPreparedBotSession: (botId, portId, preparedId) =>
-          this.sessions.discardPreparedBotSession(botId, portId, preparedId),
-        dropPreparedForBot: (botId) => this.sessions.dropPreparedForBot(botId),
-        listCommands: (params) => this.sessions.listCommandsForFolder(params),
-        holdOpening: (sessionId) => this.sessions.holdBotMainOpening(sessionId),
-        releaseOpeningHold: (sessionId) => this.sessions.releaseBotMainOpening(sessionId),
-        botMainSessions: (botId) => this.sessions.botMainSessions(botId),
-        chatSessionState: (sessionId, botId) => this.sessions.botChatState(sessionId, botId),
-        restoreBotChat: (sessionId) => this.sessions.restoreBotChat(sessionId),
-        setBotChatLevel: (sessionId, level) => this.sessions.setBotChatLevel(sessionId, level),
-        capBotChat: (sessionId) => this.sessions.capBotChat(sessionId),
-        lowerBotWork: (sessionId, level) => this.sessions.lowerBotWork(sessionId, level),
-        sessionTitle: (sessionId) =>
-          this.sessions.has(sessionId) ? this.sessions.summary(sessionId).title : null,
-        renameSession: (sessionId, title) => this.sessions.rename(sessionId, title),
-        botToolsChanged: () => this.sessions.botToolsChanged(),
-        createWorkSession: async (params) => {
-          if (params.worktree || params.level !== 'read') await this.env.ready()
-          return this.sessions.createBotWorkSession(params)
-        },
-        workAsked: (requestId, sessionId) =>
-          this.sessions.followedBrowser.workStarted(requestId, { sessionId }),
-        noteWorkDelegated: (sessionId) => this.sessions.noteTurnDelegatedWork(sessionId),
-        sendMessage: async (sessionId, content, options) => {
-          const { portId, device, ...queueOptions } = options ?? {}
-          await this.sessions.queue(
-            sessionId,
-            content,
-            portId,
-            device,
-            undefined,
-            Object.keys(queueOptions).length > 0 ? queueOptions : undefined,
-          )
-        },
-        sendFromTool: (sessionId, text, from, now) =>
-          this.sessions.sendFromTool(sessionId, text, from, now),
-        markBotContextDirty: (sessionId) => this.sessions.markBotContextDirty(sessionId),
-        starterRank: (sessionId) =>
-          this.sessions.has(sessionId) ? this.sessions.starterRank(sessionId) : null,
-        nativeCallerLevel: (sessionId) =>
-          this.sessions.has(sessionId) ? this.sessions.nativeCallerLevel(sessionId) : null,
-        pluginCeiling: (id, agentId) => this.sessions.steering.ceiling(id, agentId, null),
-        botRefOf: (sessionId) => this.sessions.botRefOf(sessionId),
-        botWorkVisibility: (sessionId) => {
-          if (!this.sessions.has(sessionId)) return null
-          const summary = this.sessions.summary(sessionId)
-          return summary.origin === 'bot_work' ? this.sessions.botWorkVisibilityOf(summary) : null
-        },
-        syncBotModelOptions: (sessionId, changes) =>
-          this.sessions.syncBotModelOptions(sessionId, changes),
-        addNotice: (sessionId, notice) => this.sessions.addBotNotice(sessionId, notice),
-        addBotEvent: (sessionId, event) => this.sessions.addBotEvent(sessionId, event),
-        refreshRelease: (sessionId) => this.sessions.refreshSessionRelease(sessionId),
-        readLatestReply: (sessionId) => this.sessions.lastReply(sessionId),
-        chatTurn: (sessionId) => this.sessions.chatTurn(sessionId),
-        openThread: (sessionId) => this.sessions.openThread(sessionId),
-        sessionAgent: (sessionId) => this.sessions.sessionAgent(sessionId),
-        sessionAgentName: (sessionId) => this.sessions.agentName(sessionId),
-        endedEmpty: (sessionId) => this.sessions.endedEmpty(sessionId),
-        turnLevel: (sessionId) => this.sessions.turnLevel(sessionId),
-        turnOrigin: (sessionId) => this.sessions.turnOrigin(sessionId),
-        turnRole: (sessionId) => this.sessions.turnRole(sessionId),
-        addChannelReplyEntry: (sessionId, draft) =>
-          this.sessions.addBotChannelReplyEntry(sessionId, draft),
-        updateChannelReplyEntry: (sessionId, entryId, changes) =>
-          this.sessions.updateBotChannelReplyEntry(sessionId, entryId, changes),
-        routineResults: async (sessionId) =>
-          resultsSinceMessage((await this.sessions.snapshot(sessionId)).entries),
-        botChatIdOf: (sessionId) => this.sessions.botChatIdOf(sessionId),
-        folderOf: (sessionId) => this.sessions.folderOf(sessionId),
-        archiveSession: (sessionId, opts) =>
-          opts?.summary
-            ? this.inboxController.archiveWithBotWorkSummary(
-                sessionId,
-                opts.summary,
-                (inboxItemId) =>
-                  this.sessions.archive(sessionId, true, { autoArchive: { inboxItemId } }),
-              )
-            : this.sessions.archive(sessionId, true),
-        resolveWorkAutoInbox: (sessionIds, options) => {
-          this.agentInbox.resolveOpenForSessions(sessionIds, {
-            kinds: ['report', 'failed'],
-            autoGeneratedOnly: true,
-            ...(options ? { label: options.label, outcome: options.outcome } : {}),
-          })
-        },
-        deleteSession: async (sessionId) => {
-          await this.sessions.delete(sessionId)
-          this.options.send({ type: 'host:media-revoke', sessionId })
-        },
-        cancelSession: (sessionId) => this.sessions.cancel(sessionId, { byUser: false }),
-        cancelContinue: async (sessionId) => {
-          if (this.sessions.has(sessionId)) await this.sessions.cancelContinue(sessionId)
-        },
-        stopSession: async (sessionId) => {
-          await this.sessions.stopFromTool(sessionId)
-        },
-        deliverReport: (sessionId, text, from) =>
-          this.sessions.deliverBotReport(sessionId, text, from),
-        showReport: (sessionId, text, from) => this.sessions.showBotReport(sessionId, text, from),
-        dropPendingReports: (sessionId, stoppedSessionIds, hostId) =>
-          this.sessions.dropPendingReports(sessionId, new Set(stoppedSessionIds), hostId ?? null),
-        deleteBotSessions: async (botId) => {
-          const deleted = await this.sessions.deleteBotSessions(botId)
-          for (const sessionId of deleted) {
-            this.options.send({ type: 'host:media-revoke', sessionId })
-          }
-          return deleted
-        },
-        deleteBotWorkSession: async (sessionId) => {
-          await this.sessions.deleteBotWorkSession(sessionId)
-          this.options.send({ type: 'host:media-revoke', sessionId })
-        },
-        isWorkSessionActive: (sessionId) => this.sessions.isWorkSessionActive(sessionId),
-        hasRunningWork: (sessionId) => this.sessions.runningWork([sessionId]).length > 0,
-        spaceHold: (botId, folders) => spaceHold(this.sessions, botId, folders, platform),
-        syncBotIdentity: (botId, identity) => {
-          this.sessions.syncBotIdentity(botId, identity)
-        },
-        movedChats: () => this.sessions.movedChats,
-        rebindBotSessionsHome: async (botId, hostId, leaving) => {
-          const deleted = await this.sessions.rebindBotSessionsHome(botId, hostId, leaving)
-          for (const sessionId of deleted) {
-            this.options.send({ type: 'host:media-revoke', sessionId })
-          }
-          return deleted
-        },
-        releaseBotSessions: async (botId, spaceDir) => {
-          const deleted = await this.sessions.releaseBotSessions(botId, spaceDir)
-          for (const sessionId of deleted) {
-            this.options.send({ type: 'host:media-revoke', sessionId })
-          }
-          return deleted
-        },
-        botChatTurns: (botId) => this.sessions.botChatTurns(botId),
-        detachSession: (sessionId) => this.sessions.detachAfterTeardown(sessionId),
-        cameThroughChannel: (sessionId) => this.sessions.cameThroughChannel(sessionId),
-        copyBotWorkSession: (sessionId) => this.sessions.copyBotWorkSession(sessionId),
-        addBotWorkRequestEntry: (mainSessionId, entry) =>
-          this.sessions.addBotWorkRequestEntry(mainSessionId, entry),
-        settleBotWorkRequestEntry: (mainSessionId, requestId, result) =>
-          this.sessions.settleBotWorkRequestEntry(mainSessionId, requestId, result),
-        mirrorComputerAppToBotMain: (
-          mainSessionId,
-          requestId,
-          app,
-          workSessionId,
-          workSessionTitle,
-        ) =>
-          this.sessions.mirrorComputerAppToBotMain(
-            mainSessionId,
-            requestId,
-            app,
-            workSessionId,
-            workSessionTitle,
-          ),
-        mirrorComputerSetupToBotMain: (
-          mainSessionId,
-          requestId,
-          steps,
-          workSessionId,
-          workSessionTitle,
-        ) =>
-          this.sessions.mirrorComputerSetupToBotMain(
-            mainSessionId,
-            requestId,
-            steps,
-            workSessionId,
-            workSessionTitle,
-          ),
-        respondWorkPermission: (workSessionId, requestId, answer, device) =>
-          this.sessions.respondFromBot(workSessionId, requestId, answer, device),
-        pendingWorkPermissions: (workSessionId) =>
-          this.sessions.pendingWorkPermissions(workSessionId),
-        countBotWorkSessions: (botId) => this.sessions.countBotWorkSessions(botId),
-        countBotMainSessions: (botId) => this.sessions.countBotMainSessions(botId),
-        isBotMainNonEmpty: (sessionId) => this.sessions.isBotMainNonEmpty(sessionId),
-        hasActiveMainSession: (sessionId, botId) => {
-          if (!this.sessions.has(sessionId)) return false
-          const summary = this.sessions.summary(sessionId)
-          return (
-            summary.origin === 'bot_main' &&
-            summary.archivedAt === null &&
-            summary.bot?.botId === botId
-          )
-        },
-        isSessionRunning: (sessionId) => this.sessions.isSessionWorking(sessionId),
-        isMarkedUnread: (sessionId) => this.sessions.isMarkedUnread(sessionId),
-        workActivity: (sessionId) => this.sessions.workActivity(sessionId),
-        sessionHoldReason: (sessionId) => this.sessions.sessionHoldReason(sessionId),
-        isSessionWaiting: (sessionId) => this.sessions.isSessionWaiting(sessionId),
-        isChatDirectlyWaiting: (sessionId) => this.sessions.isChatDirectlyWaiting(sessionId),
-        ...this.sessions.runningTurns.forBots,
-        workState: (sessionId) => {
-          if (!this.sessions.has(sessionId)) return null
-          const summary = this.sessions.summary(sessionId)
-          return {
-            ...workStateOf(summary),
-            ...workerOfSummary(summary),
-            ...(summary.botOutsideOnly ? { outsideOnly: true as const } : {}),
-            ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
-            ...(summary.pinnedAt !== null ? { pinnedAt: summary.pinnedAt } : {}),
-            ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
-          }
-        },
-        isSessionInFront: (sessionId) => this.sessions.showing(sessionId).length > 0,
-        shownChanged: (sessionId) => this.sessions.syncShown(sessionId),
-        markRead: (sessionId) => this.sessions.noteSeen(sessionId),
-        opened: (sessionId) => this.sessions.noteOpened(sessionId),
-        messaged: (sessionId) => this.sessions.dropUnreadMark(sessionId),
-        countWorkingSessions: () => this.sessions.countWorkingSessions(),
-        upsertReceiptJob: (sessionId, botId, job) =>
-          this.sessions.upsertBotReceiptJob(sessionId, botId, job),
-        upsertRequestCard: (sessionId, draft, adds) =>
-          this.sessions.upsertBotRequestCard(sessionId, draft, adds),
-        pendingTargetAsks: (botId) => this.sessions.pendingBotTargetAsks(botId),
-        botWorkChange: (sessionId) => this.sessions.botWorkChange(sessionId),
-        worktreeState: (sessionId) => this.sessions.worktreeState(sessionId),
-        isBotWorktreeMerged: (sessionId) => this.sessions.isBotWorktreeMerged(sessionId),
-        recheckExternallyRemovedBotWorktree: (sessionId, options) =>
-          this.sessions.recheckExternallyRemovedBotWorktree(sessionId, options),
-        removeBotWorktree: (sessionId, why, options) =>
-          this.sessions.removeBotWorktree(sessionId, why, options),
-        addHandoffEntry: (sessionId, params) => this.sessions.addBotHandoffEntry(sessionId, params),
-        updateHandoffEntry: (sessionId, entryId, changes) =>
-          this.sessions.updateBotHandoffEntry(sessionId, entryId, changes),
-      },
+      sessions: botSessions({
+        sessions: this.sessions,
+        inboxController: this.inboxController,
+        agentInbox: this.agentInbox,
+        ready: () => this.env.ready(),
+        revokeMedia: (sessionId) => this.options.send({ type: 'host:media-revoke', sessionId }),
+        platform,
+      }),
       channelPlugins: {
         installedChannels: () => this.plugins.botChannels(),
         deliver: async (pluginId, trigger, event, payload) => {

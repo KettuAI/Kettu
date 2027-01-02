@@ -70,7 +70,7 @@ export function agentError(error: unknown): HostError {
 /** Why an agent that is not there any more cannot run. */
 export function agentGone(agentId: AgentId): HostError {
   const text = pluginAgent(agentId) ? t('agent.pluginGone') : t('agent.removed')
-  return new HostError('agent_unavailable', text)
+  return new HostError('agent_unavailable', text, { reason: 'agent_gone', agentId })
 }
 
 export function agyLocalLogoutError(
