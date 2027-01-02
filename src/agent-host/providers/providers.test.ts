@@ -1597,10 +1597,10 @@ describe('a saved key and the addresses it was entered for (#9003, #9080)', () =
   })
 })
 
-describe('bundled 53-provider catalog, single-address detection, and protocol error kinds', () => {
-  it('loads the bundled 53-entry catalog across all five groups including partner and local loopback presets', () => {
+describe('bundled 54-provider catalog, single-address detection, and protocol error kinds', () => {
+  it('loads the bundled 54-entry catalog across all five groups including partner and local loopback presets', () => {
     const manifest = loadBundledProviderManifest()
-    expect(manifest.presets.length).toBe(53)
+    expect(manifest.presets.length).toBe(54)
     expect(manifest.presets.filter((p) => p.category === 'partner').map((p) => p.id)).toEqual([
       'packycode',
       'modelgo',
@@ -1612,6 +1612,7 @@ describe('bundled 53-provider catalog, single-address detection, and protocol er
       'nexa-api',
       'hualong-ai',
       'qunaapi',
+      'flymux',
     ])
     const packycode = manifest.presets.find((p) => p.id === 'packycode')
     expect(packycode?.category).toBe('partner')
@@ -1811,6 +1812,28 @@ describe('bundled 53-provider catalog, single-address detection, and protocol er
       'claude-sonnet-5.5',
       'gemini-4-neon',
       'deepseek-flash',
+    ])
+    const flymux = manifest.presets.find((p) => p.id === 'flymux')
+    expect(flymux?.category).toBe('partner')
+    expect(flymux?.iconSvg).toBeTruthy()
+    expect(flymux?.badge).toBe('¥5 Credit')
+    expect(flymux?.zhBadge).toBe('送 ¥5')
+    expect(flymux?.currency).toBe('CNY')
+    expect(flymux?.balance).toEqual({ reader: 'new-api' })
+    expect(flymux?.keyUrl).toBe('https://www.kettu.sh/go/flymux/app-provider')
+    expect(flymux?.dashboardUrl).toBe('https://www.kettu.sh/go/flymux/app-provider')
+    expect(flymux?.endpoints).toEqual({
+      anthropic: 'https://api.flymux.com',
+      chat: 'https://api.flymux.com/v1',
+      responses: 'https://api.flymux.com/v1',
+      gemini: 'https://api.flymux.com/v1beta',
+    })
+    expect(flymux?.models.map((m) => m.id)).toEqual([
+      'gpt-6.3-astra',
+      'gpt-6.2-sol',
+      'claude-opus-5-5',
+      'claude-opus-5-6',
+      'deepseek-v4.1-flash',
     ])
     const locals = manifest.presets.filter((p) => p.category === 'local')
     expect(locals.map((p) => p.id)).toEqual(['magpie', 'cliproxy', 'ollama', 'lmstudio', 'vllm'])

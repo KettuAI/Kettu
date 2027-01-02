@@ -46,6 +46,7 @@
   <a href="https://www.kettu.sh/go/nexa-api/readme-en" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/nexa-api-card-en-dark.svg"><img src="./assets/sponsors/nexa-api-card-en-light.svg" alt="Nexa API — Multi-protocol AI API from 0.11x rates" width="270"></picture></a>
   <a href="https://www.kettu.sh/go/infistar/readme-en" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/infistar-card-en-dark.svg"><img src="./assets/sponsors/infistar-card-en-light.svg" alt="Infistar.cc — 200+ official Claude, GPT &amp; Gemini APIs" width="270"></picture></a>
   <a href="https://www.kettu.sh/go/hualong-ai/readme-en" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/hualong-ai-card-en-dark.svg"><img src="./assets/sponsors/hualong-ai-card-en-light.svg" alt="HuaLongAI — GPT, DeepSeek &amp; more" width="270"></picture></a>
+  <a href="https://www.kettu.sh/go/flymux/readme-en" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/flymux-card-en-dark.svg"><img src="./assets/sponsors/flymux-card-en-light.svg" alt="FlyMux — Unified Claude, GPT &amp; DeepSeek API with automatic failover, invoicing, and corporate transfers." width="270"></picture></a>
 </p>
 
 </div>
