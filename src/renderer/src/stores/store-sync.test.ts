@@ -18687,6 +18687,113 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
+  describe('effort on provider model assignments (#15052)', () => {
+    async function setup(agentId: AgentId = 'codex') {
+      const chips = await import('@renderer/features/session/composer/model-mentions')
+      const { encodeProviderModelChoice } = await import('@shared/agent-providers')
+      const level = {
+        type: 'select',
+        id: 'effort',
+        category: 'thought_level',
+        name: 'Effort',
+        value: 'high',
+        choices: ['Low', 'Medium', 'High'].map((name) => ({ value: name.toLowerCase(), name })),
+      } satisfies ConfigOption
+      type ModelProvider = import('@shared/providers').ModelProvider
+      const model = { enabled: true, source: 'custom', contextWindow: null, price: null } as const
+      const provider: Pick<ModelProvider, 'id' | 'name' | 'endpoints' | 'models'> = {
+        id: 'atlas',
+        name: 'Atlas',
+        endpoints: { responses: 'https://atlas.example.invalid/v1' },
+        models: [
+          { ...model, id: 'plain', reasoning: false },
+          { ...model, id: 'shared', reasoning: true },
+          { ...model, id: 'listed', reasoningLevels: ['low', 'high'] },
+        ],
+      }
+      const choice = (id: string) => encodeProviderModelChoice(provider.id, id)
+      const resolve = (modelId: string | null, effort: string | null = null) =>
+        chips.resolveModelMentionMetadata({
+          agent: { id: agentId, name: agentId } as AgentStatus,
+          modelId,
+          effort,
+          mode: null,
+          includeMode: false,
+          agentOptions: {
+            agentId,
+            config: [level],
+            levels: {
+              shared: level,
+              [choice('shared')]: {
+                ...level,
+                choices: [{ value: 'default', name: 'Default' }, ...level.choices],
+              },
+            },
+            remembered: {},
+            observedAt: 1,
+          },
+          providers: [provider as ModelProvider],
+          providerConfig: { bindings: [{ providerId: provider.id }] },
+          targetModes: { allModes: [], allowedModes: [], inheritedMode: null },
+        })
+      return { chips, choice, resolve }
+    }
+
+    it('omits unsupported effort on a direct pick and on the first bound model fallback', async () => {
+      const { choice, resolve } = await setup()
+      const plain = choice('plain')
+      for (const target of [resolve(plain), resolve(plain, 'high'), resolve(null)]) {
+        expect(target).toMatchObject({ modelId: plain, providerId: 'atlas' })
+        expect(target.effort).toBeUndefined()
+        expect(target.effortLabel).toBeUndefined()
+      }
+    })
+
+    it('keeps the built-in level separate from a provider model with the same id', async () => {
+      const { choice, resolve } = await setup()
+      expect(resolve('shared').effort).toBe('high')
+      expect(resolve('shared', 'low').effort).toBe('low')
+      expect(resolve(choice('shared')).effort).toBe('medium')
+      expect(resolve(choice('shared'), 'high').effort).toBe('high')
+      expect(resolve(choice('shared'), 'xhigh').effort).toBe('high')
+      expect(resolve(choice('listed'), 'xhigh').effort).toBe('high')
+      const hermes = await setup('hermes')
+      expect(hermes.resolve(hermes.choice('custom:kettu:shared')).effort).toBe('medium')
+    })
+
+    it('does not store an empty effort or label', async () => {
+      const { choice, resolve } = await setup()
+      for (const target of [
+        resolve('shared', ''),
+        resolve(choice('plain'), ''),
+        resolve(choice('shared'), ''),
+      ]) {
+        expect(target.effort).toBeUndefined()
+        expect(target.effortLabel).toBeUndefined()
+      }
+    })
+
+    it.each(['listed', 'shared'])('keeps Default after reopening OpenCode model %s', async (id) => {
+      const { chips, choice, resolve } = await setup('opencode')
+      const model = choice(id)
+      const high = resolve(model, 'high')
+      expect(high).toMatchObject({ effort: 'high', effortLabel: 'High' })
+      const draft = 'provider-default-' + id
+      const token = chips.addDraftModelMention(draft, '', high)!
+      const chipId = chips.draftModelMentions(draft)[0]!.id
+      const updated = chips.updateDraftModelMention(draft, chipId, resolve(model, 'default'))!
+      expect(updated).toMatchObject({ id: chipId, modelId: model, providerId: 'atlas' })
+      expect(updated.effort).toBeUndefined()
+      expect(updated.effortLabel).toBeUndefined()
+      const reopened = resolve(updated.modelId, updated.effort ?? null)
+      const saved = chips.updateDraftModelMention(draft, chipId, reopened)!
+      expect(saved.effort).toBeUndefined()
+      expect(saved.effortLabel).toBeUndefined()
+      const { serializeModelMentionsPrompt } = await import('@shared/model-mentions')
+      expect(serializeModelMentionsPrompt(token, [saved])).not.toContain('effort')
+    })
+  })
+
   describe('model chips of a message that comes back (#10629)', () => {
     type Ref = import('@shared/model-mentions').ModelMentionRef
     const ref = (id: string, modelId: string): Ref => ({

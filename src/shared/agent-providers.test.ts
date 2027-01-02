@@ -1361,6 +1361,46 @@ describe('resolveProviderEffortOption and resolvePickerEffortOption', () => {
     expect(botMode?.value).toBe('medium')
   })
 
+  it('reuses cached provider choices without their selected level in assignments', () => {
+    const cached = makeEffortOption('reasoning_effort', 'high', ['low', 'medium', 'high'])
+    const params = {
+      isBotMode: true,
+      harnessId: 'codex',
+      providerView: { providerId: 'p-custom', model: 'shared' },
+      providerRecord: undefined,
+      knownLevels: { shared: cached },
+      fallbackOption: undefined,
+      pickedValue: undefined,
+    } as const
+    expect(resolvePickerEffortOption(params)?.value).toBe('high')
+    const assignment = { ...params, ignoreCachedEffort: true }
+    expect(resolvePickerEffortOption(assignment)?.value).toBe('medium')
+    expect(resolvePickerEffortOption({ ...assignment, pickedValue: 'low' })?.value).toBe('low')
+  })
+
+  it('ignores cached, fallback and remembered OpenCode effort only for assignments', () => {
+    const key = encodeProviderModelChoice('p-custom', 'shared')
+    const cached = makeEffortOption('effort', 'high', ['default', 'low', 'high'])
+    const params = {
+      isBotMode: true,
+      harnessId: 'opencode',
+      providerView: { providerId: 'p-custom', model: 'shared' },
+      providerRecord: undefined,
+      knownLevels: { [key]: cached },
+      fallbackOption: undefined,
+      pickedValue: undefined,
+    } as const
+    expect(resolvePickerEffortOption(params)?.value).toBe('high')
+    const assignment = { ...params, ignoreCachedEffort: true }
+    expect(resolvePickerEffortOption(assignment)?.value).toBe('default')
+    expect(resolveProviderEffortOption({ ...assignment, fallbackOption: cached })?.value).toBe(
+      'default',
+    )
+    const remembered = { ...assignment, rememberedEfforts: { [key]: 'low' } }
+    expect(resolveProviderEffortOption(remembered)?.value).toBe('default')
+    expect(resolveProviderEffortOption({ ...remembered, pickedValue: 'high' })?.value).toBe('high')
+  })
+
   it('preserves explicit reasoningLevels, usable cached levels, non-reasoning models, and built-in models', () => {
     const usableCached = makeEffortOption('reasoning_effort', 'medium', [
       'none',

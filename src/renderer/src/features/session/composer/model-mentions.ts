@@ -8,6 +8,7 @@ import type { AgentOptions, AgentStatus, DelegateTargetAgent } from '@shared/age
 import {
   decodeProviderModelChoice,
   encodeProviderModelChoice,
+  resolveProviderEffortOption,
   supportsModelProviders,
   type AgentProvidersConfig,
 } from '@shared/agent-providers'
@@ -291,13 +292,26 @@ export function resolveModelMentionMetadata(input: {
     }
   }
 
-  let effort: string | null = rawEffort ?? null
+  // The fallback above can also select a provider. Its model owns the available levels.
+  const providerChoice = decoded ?? decodeProviderModelChoice(modelId)
+  const effortOpt = providerChoice
+    ? resolveProviderEffortOption({
+        harnessId,
+        providerView: { providerId: providerChoice.providerId, model: providerChoice.modelId },
+        providerRecord: providers.find((p) => p.id === providerChoice.providerId),
+        knownLevels: agentOptions?.levels,
+        ignoreCachedEffort: true,
+        fallbackOption: undefined,
+        pickedValue: rawEffort || undefined,
+      })
+    : botPickerLevelsOn(agentOptions, modelId)
+  let effort = providerChoice ? null : rawEffort
   let effortLabel: string | null = null
-  const effortOpt = botPickerLevelsOn(agentOptions, decoded ? undefined : modelId)
-  if (effortOpt) {
+  // An empty string clears the level. A null pick lets the model choose its default.
+  if (effortOpt && rawEffort !== '') {
     const dial = dialStops(effortOpt, effort ?? (effortOpt.value as string | undefined))
     const activeStop = dial.stops.find((s) => s.value === (effort ?? dial.shown))
-    if (activeStop) {
+    if (activeStop && !(providerChoice && activeStop.isDefault)) {
       effort = activeStop.value
       effortLabel = activeStop.isDefault ? null : activeStop.name
     } else if (effort) {
@@ -317,8 +331,9 @@ export function resolveModelMentionMetadata(input: {
     harnessId,
     modelId,
     modelName,
-    ...(effort ? { effort } : {}),
-    ...(effortLabel ? { effortLabel } : {}),
+    // Clear the previous level on edit. An unset level stays out of the saved draft and prompt.
+    effort: effort || undefined,
+    effortLabel: effortLabel || undefined,
     ...(clampedMode ? { mode: clampedMode.id, modeLabel: clampedMode.name } : {}),
     ...(providerId ? { providerId } : {}),
     ...(providerName ? { providerName } : {}),
