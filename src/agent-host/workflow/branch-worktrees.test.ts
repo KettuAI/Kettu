@@ -244,6 +244,44 @@ describe('the worktrees of parallel branches', { timeout: 60_000 }, () => {
     expect(await isThere(clean.path)).toBe(false)
   })
 
+  it('skips removing an abandoned lane that is restored to open before cleanup acquires the lock (#14761)', async () => {
+    const restored = worktree('restored')
+    const record = task(lane('l1', restored, 'abandoned'))
+    let releaseLock!: () => void
+    const gate = new Promise<void>((resolve) => {
+      releaseLock = resolve
+    })
+    const gated = new BranchWorktrees({
+      worktrees: () => ({
+        remove: async () => {
+          throw new Error('remove must not run for a restored lane')
+        },
+        inspect: async () => {
+          throw new Error('Not inspected')
+        },
+      }),
+      tasks,
+      locked: async (run) => {
+        await gate
+        return run()
+      },
+      save: () => {
+        saves += 1
+      },
+      log: () => {},
+    })
+
+    const cleaning = gated.clean(record)
+    record.status = 'running'
+    record.lanes[0]!.state = 'open'
+    releaseLock()
+    await cleaning
+
+    expect(record.lanes[0]!.state).toBe('open')
+    expect(await isThere(restored.path)).toBe(true)
+    expect(saves).toBe(0)
+  })
+
   describe('left when the task is deleted (#10204)', () => {
     const stay = (list: TaskLeftWorktree[]) =>
       list.map((entry) => ({

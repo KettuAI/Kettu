@@ -2011,6 +2011,33 @@ describe("changing a finished step's outcome", () => {
     expect(h2.view().status).toBe('running')
     expect(h2.round('back')).toMatchObject({ state: 'working', heldByUser: 'stopped' })
   })
+
+  it('keeps a restored waiting sibling held when another arrow from the changed step can reach it (#14761)', async () => {
+    const forwardToSibling = flow({
+      plan: { arrows: [['Done', ['front', 'back']]] },
+      front: {
+        arrows: [
+          ['Done', 'join'],
+          ['Other', 'back'],
+          ['Back to the plan', 'plan', 1],
+        ],
+      },
+      back: { arrows: [['Done', 'join']] },
+      join: { arrows: [['Done', '!done']] },
+    })
+
+    const h = await open({ workflow: forwardToSibling, workingLimit: 1 })
+    await h.start()
+    await h.report('plan')
+    expect(h.record().waiting.find((w) => w.stepId === 'back')).toBeDefined()
+    await h.report('front', 'Back to the plan')
+
+    const createdBefore = h.created.length
+    await h.change('front', 'Done')
+    expect(h.created).toHaveLength(createdBefore)
+    expect(h.record().waiting.find((w) => w.stepId === 'back')?.heldAtStart).toBe(true)
+    expect(h.round('join')).toBeUndefined()
+  })
 })
 
 describe('what is stored of the changes', () => {

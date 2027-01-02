@@ -221,17 +221,26 @@ export class BranchWorktrees {
     const worktrees = this.host.worktrees()
     if (!worktrees) return
     const done: { lane: LaneRecord; result: BranchRemoval }[] = []
-    for (const lane of task.lanes) {
-      if (lane.id === MAIN || !lane.worktree || task.status === 'running') continue
-      if (lane.state !== 'merged' && lane.state !== 'abandoned') continue
-      const result = await this.remove(worktrees, task, lane, lane.worktree)
+    for (const lane of [...task.lanes]) {
+      const record = await this.host.locked(() => {
+        if (task.status === 'running' || lane.id === MAIN || !lane.worktree) return null
+        if (lane.state !== 'merged' && lane.state !== 'abandoned') return null
+        return lane.worktree
+      })
+      if (!record) continue
+      const result = await this.remove(worktrees, task, lane, record)
       if (result) done.push({ lane, result })
     }
     if (done.length === 0) return
     await this.host.locked(() => {
+      if (this.host.tasks.get(task.id) !== task) return
       let changed = false
-      for (const { lane, result } of done) changed = this.settle(lane, result) || changed
-      if (changed && this.host.tasks.get(task.id) === task) this.host.save(task)
+      for (const { lane, result } of done) {
+        if (task.status === 'running' || (lane.state !== 'merged' && lane.state !== 'abandoned'))
+          continue
+        changed = this.settle(lane, result) || changed
+      }
+      if (changed) this.host.save(task)
     })
   }
 

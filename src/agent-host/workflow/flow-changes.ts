@@ -623,7 +623,7 @@ export class FlowChanges {
         }
         if (lane) this.reopenAncestors(task, lane)
       }
-      this.restoreCutBeside(task, round)
+      this.restoreCutBeside(task, round, outcome)
       count(task, stepId, before.name, -1)
       count(task, stepId, outcome.name, 1)
       round.changed = { from: round.changed?.from ?? before.name, note: note?.trim() || null }
@@ -657,11 +657,13 @@ export class FlowChanges {
   }
 
   /** Takes sibling branches stopped by this round's back arrow back in, held by the user. */
-  private restoreCutBeside(task: TaskRecord, round: RoundRecord): void {
+  private restoreCutBeside(task: TaskRecord, round: RoundRecord, outcome: WorkflowOutcome): void {
     const beside = round.cutBeside
     if (!beside?.length) return
     delete round.cutBeside
-    const downstream = forwardReach(task.workflow, round.stepId)
+    const downstream = isBackArrow(task.workflow, round.stepId, outcome)
+      ? new Set<string>()
+      : new Set(outcome.to.flatMap((id) => [id, ...forwardReach(task.workflow, id)]))
     for (const entry of beside) {
       if (entry.arrivals.some((id) => laneOf(task, id)?.state === 'merged')) continue
       let canResumeRound = true
