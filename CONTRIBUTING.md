@@ -81,7 +81,7 @@ pnpm install
 pnpm dev
 ```
 
-`pnpm dev` keeps its data in its own folder, `Kettu Dev`, so it never touches the sessions of an installed Kettu. To run several worktrees at once, give each one a folder of its own with `KETTU_USER_DATA`, such as `KETTU_USER_DATA=/tmp/kettu-feature-x pnpm dev`; a second run on the same folder quits.
+`pnpm dev` keeps its data in its own folder, `Kettu Dev`, so it never touches the sessions of an installed Kettu. To run several worktrees at once, give each one a folder of its own with `KETTU_USER_DATA`, such as `KETTU_USER_DATA=/tmp/kettu-feature-x pnpm dev`; a second run on the same folder quits. It also builds [`kettu-core`](./native/core/README.md) where Go is installed and does part of the work with it; without Go, or with `KETTU_CORE=0`, the app runs as users have it.
 
 Debug mode, which an installed Kettu starts with `--debug`, starts in development with `KETTU_DEBUG=1 pnpm dev`, or `KETTU_DEBUG=<port>` for its DevTools port, since Electron hands `--debug` to Node.js there. A debug run opens the renderer's Chrome DevTools Protocol port and main's and every host's Node.js inspector on `127.0.0.1`, lists them in `debug-ports.json` in the logs folder and in Settings › Advanced, and shows a mark in the window's corner. `REMOTE_DEBUGGING_PORT` alone stays a plain development port, without the mark.
 

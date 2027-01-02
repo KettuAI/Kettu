@@ -186,7 +186,12 @@ const child = spawn(
     ...(values['no-sandbox'] ? ['--no-sandbox'] : []),
   ],
   {
-    env: onWindows ? process.env : { ...process.env, HOME: home, USERPROFILE: home },
+    // Without kettu-core unless it is asked for, as in what users install.
+    env: {
+      KETTU_CORE: '0',
+      ...process.env,
+      ...(onWindows ? {} : { HOME: home, USERPROFILE: home }),
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
     // Its own process group, so the helpers and hosts it starts go with it at the end.
     detached: !onWindows,

@@ -1,10 +1,11 @@
 # kettu-core
 
-A small Go program that does background work of Kettu's hosts in a process of its own. For now it reads the agents' usage logs and keeps the usage database, in place of the usage worker in `src/agent-host/usage`, it lists the files of projects and watches their folders, in place of `FilesService.list` and `FilesWatches` in `src/agent-host`, it keeps the conversations and all else in `threads.db`, in place of the thread worker in `src/agent-host/threads`, and it keeps the index that conversations are searched in, in place of `src/agent-host/search`. A second one of its processes runs the terminals, in place of `src/terminal-host`. It ships with the app and the daemon, switched off: only `KETTU_CORE=1` in their environment turns it on.
+A small Go program that does background work of Kettu's hosts in a process of its own. For now it reads the agents' usage logs and keeps the usage database, in place of the usage worker in `src/agent-host/usage`, it lists the files of projects and watches their folders, in place of `FilesService.list` and `FilesWatches` in `src/agent-host`, it keeps the conversations and all else in `threads.db`, in place of the thread worker in `src/agent-host/threads`, and it keeps the index that conversations are searched in, in place of `src/agent-host/search`. A second one of its processes runs the terminals, in place of `src/terminal-host`. It ships with the app and the daemon, switched off: only `KETTU_CORE=1` in their environment turns it on. `pnpm dev` builds it where Go is installed and uses it, and `KETTU_CORE=0` turns it off there.
 
 ```sh
 pnpm build:core            # out/helpers/kettu-core; needs Go
-KETTU_CORE=1 pnpm dev      # an app that uses it
+pnpm dev                   # an app that uses it
+KETTU_CORE=0 pnpm dev      # one that does not, as users have it
 pnpm test:core             # the tests of these parts, run against it
 ```
 
