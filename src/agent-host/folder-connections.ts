@@ -517,7 +517,7 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     options?: SessionOptions,
     point?: ForkPoint,
   ): Promise<OpenedSession> {
-    const connection = await this.connectionFor(options, cwd)
+    const connection = await this.connectionFor(options, cwd, sessionId)
     const opened = await this.attaching(connection, () =>
       connection.forkSession(sessionId, cwd, options, point),
     )

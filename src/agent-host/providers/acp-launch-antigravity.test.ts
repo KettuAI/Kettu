@@ -275,6 +275,9 @@ describe('the folder of an Antigravity session on a model API', () => {
     await writeFile(path.join(cli, 'antigravity-oauth-token-unified'), 'secret')
     await writeFile(path.join(cli, 'settings.json'), '{"modelProvider":"gemini"}')
     await writeFile(path.join(user, 'oauth_creds.json'), 'secret')
+    await writeFile(path.join(user, 'settings.json'), '{"theme":"dark"}')
+    await mkdir(path.join(user, 'plugins', 'example'), { recursive: true })
+    await writeFile(path.join(user, 'plugins', 'example', 'plugin.json'), '{}')
     await mkdir(path.join(user, 'config'), { recursive: true })
     await writeFile(path.join(user, 'config', 'mcp_config.json'), '{}')
     return user
@@ -302,6 +305,10 @@ describe('the folder of an Antigravity session on a model API', () => {
       await readFile(path.join(gemini, 'antigravity-cli', 'conversations', 'one.db'), 'utf8'),
     ).toBe('turn')
     expect(await readFile(path.join(gemini, 'config', 'mcp_config.json'), 'utf8')).toBe('{}')
+    expect(await readFile(path.join(gemini, 'settings.json'), 'utf8')).toBe('{"theme":"dark"}')
+    expect(await readFile(path.join(gemini, 'plugins', 'example', 'plugin.json'), 'utf8')).toBe(
+      '{}',
+    )
     for (const kept of [
       ['antigravity-cli', 'antigravity-oauth-token-unified'],
       ['antigravity-cli', 'cache'],

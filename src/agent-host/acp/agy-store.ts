@@ -102,7 +102,15 @@ export async function hasAgyTrajectory(
   appDataDir: string,
   home = os.homedir(),
 ): Promise<boolean> {
-  return hasAgyTrajectoryInGeminiDir(sessionId, appDataDir, agyGeminiDir(home))
+  const candidates = trajectoryPaths(sessionId, appDataDir, agyGeminiDir(home))
+  for (const file of candidates) {
+    try {
+      if ((await stat(file)).isFile()) return true
+    } catch {
+      // Missing or unreadable candidate; check the next extension.
+    }
+  }
+  return false
 }
 
 export async function hasAgyTrajectoryInGeminiDir(
@@ -240,18 +248,20 @@ export async function resolveAgyAppDataDirInGeminiDir(
   geminiDir: string,
 ): Promise<string | null> {
   if (!isSafeAgySessionId(sessionId)) return null
+  let discoveryError: unknown
+  const hasTrajectory = async (appDataDir: string): Promise<boolean> => {
+    try {
+      return await hasAgyTrajectoryInGeminiDir(sessionId, appDataDir, geminiDir)
+    } catch (error) {
+      discoveryError ??= error
+      return false
+    }
+  }
   const meta = await readAgyConversationMetaInGeminiDir(sessionId, geminiDir)
   const fromDb = meta?.appDataDir ?? null
-  if (fromDb !== null && (await hasAgyTrajectoryInGeminiDir(sessionId, fromDb, geminiDir))) {
-    return fromDb
-  }
+  if (fromDb !== null && (await hasTrajectory(fromDb))) return fromDb
   for (const candidate of AGY_APP_DATA_DIRS) {
-    if (
-      candidate !== fromDb &&
-      (await hasAgyTrajectoryInGeminiDir(sessionId, candidate, geminiDir))
-    ) {
-      return candidate
-    }
+    if (candidate !== fromDb && (await hasTrajectory(candidate))) return candidate
   }
   if (fromDb !== null) return fromDb
   for (const candidate of AGY_APP_DATA_DIRS) {
@@ -259,6 +269,7 @@ export async function resolveAgyAppDataDirInGeminiDir(
     const candidateMeta = await readAgyConversationMetaInGeminiDir(sessionId, geminiDir, candidate)
     if (candidateMeta !== null) return candidateMeta.appDataDir ?? candidate
   }
+  if (discoveryError) throw discoveryError
   return null
 }
 

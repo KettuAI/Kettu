@@ -1,7 +1,7 @@
 // Per-session Antigravity (`agy`) app_data_dir resolution from conversation_summaries.db and
 // trajectory files under `<home>/.gemini/<appDataDir>/conversations/`.
 
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -186,6 +186,25 @@ describe('resolveAgyAppDataDir', () => {
     expect(await agyAppDataDirOverride('work-ide-1', accountHome)).toBe('antigravity')
     expect(await agyAppDataDirOverride('../work-ide-1', accountHome)).toBeNull()
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'checks every store before surfacing an unreadable directory',
+    async () => {
+      const home = await makeHome()
+      const denied = path.join(home, '.gemini', DEFAULT_AGY_APP_DATA_DIR, 'conversations')
+      await mkdir(denied, { recursive: true })
+      await writeTrajectory(home, IDE_AGY_APP_DATA_DIR, 'readable-session')
+      await chmod(denied, 0)
+      try {
+        expect(await resolveAgyAppDataDir('readable-session', home)).toBe(IDE_AGY_APP_DATA_DIR)
+        await expect(resolveAgyAppDataDir('missing-session', home)).rejects.toMatchObject({
+          code: 'EACCES',
+        })
+      } finally {
+        await chmod(denied, 0o700)
+      }
+    },
+  )
 
   it('gracefully handles corrupt or legacy conversation_summaries.db without app_data_dir column', async () => {
     const home = await makeHome()

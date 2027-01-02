@@ -126,6 +126,12 @@ function fakeProcess(
           id: message.id,
           result: { configOptions: modelConfig(currentModel) },
         })
+      } else if (message.method === 'session/fork') {
+        send({
+          jsonrpc: '2.0',
+          id: message.id,
+          result: { sessionId: nextSessionId(), configOptions: modelConfig(currentModel) },
+        })
       } else if (message.method === 'session/set_config_option') {
         currentModel = String(message.params?.value ?? currentModel)
         send({
@@ -615,39 +621,46 @@ describe('a session on a model provider and one off it, per harness', () => {
     }
   })
 
-  it('antigravity passes the owning session store when resuming on a provider', async () => {
-    const providerRuns = path.join(await tempDir(), 'runs')
-    const userHome = await tempDir()
-    const { connection, spawned } = setup(ANTIGRAVITY, { providerRuns })
-    await connection.initialize('1.0.0')
-    const launch = buildAcpProviderLaunch({
-      harnessId: 'antigravity',
-      protocol: 'chat',
-      baseUrl: 'https://api.example.com/v1',
-      token: 'sk-provider-secret',
-      model: 'example-model',
-      headers: {},
-      modelIds: ['example-model'],
-      maxOutputTokens: null,
-      contextWindow: null,
-      user: { home: userHome, env: {}, platform: process.platform, configDir: null },
-    })!
-    const trajectory = path.join(
-      userHome,
-      '.gemini',
-      'antigravity',
-      'conversations',
-      'saved-session.db',
-    )
-    await mkdir(path.dirname(trajectory), { recursive: true })
-    await writeFile(trajectory, 'original')
+  it.each(['resume', 'fork'])(
+    'antigravity passes the owning session store on provider %s',
+    async (operation) => {
+      const providerRuns = path.join(await tempDir(), 'runs')
+      const userHome = await tempDir()
+      const { connection, spawned } = setup(ANTIGRAVITY, { providerRuns })
+      await connection.initialize('1.0.0')
+      const launch = buildAcpProviderLaunch({
+        harnessId: 'antigravity',
+        protocol: 'chat',
+        baseUrl: 'https://api.example.com/v1',
+        token: 'sk-provider-secret',
+        model: 'example-model',
+        headers: {},
+        modelIds: ['example-model'],
+        maxOutputTokens: null,
+        contextWindow: null,
+        user: { home: userHome, env: {}, platform: process.platform, configDir: null },
+      })!
+      const trajectory = path.join(
+        userHome,
+        '.gemini',
+        'antigravity',
+        'conversations',
+        'saved-session.db',
+      )
+      await mkdir(path.dirname(trajectory), { recursive: true })
+      await writeFile(trajectory, 'original')
 
-    await connection.resumeSession('saved-session', '/work', { providerLaunch: launch })
+      if (operation === 'resume') {
+        await connection.resumeSession('saved-session', '/work', { providerLaunch: launch })
+      } else {
+        await connection.forkSession('saved-session', '/work', { providerLaunch: launch })
+      }
 
-    expect(spawned[1]!.options.args).toEqual(
-      expect.arrayContaining(['--app-data-dir', 'antigravity']),
-    )
-  })
+      expect(spawned[1]!.options.args).toEqual(
+        expect.arrayContaining(['--app-data-dir', 'antigravity']),
+      )
+    },
+  )
 })
 
 describe('private run cleanup lifecycle', () => {

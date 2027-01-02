@@ -51,7 +51,7 @@ function sessionMirror(source: string, appDataDir: string): PrivateRunMirror {
     at: GEMINI_FOLDER,
     overlay: {},
     onlyIn: {
-      '': ['config', 'skills', 'AGENTS.md', 'GEMINI.md', appDataDir],
+      '': ['config', 'skills', 'plugins', 'settings.json', 'AGENTS.md', 'GEMINI.md', appDataDir],
       [appDataDir]: SESSION_DIRS,
     },
     ensureDirs: SESSION_DIRS.map((dir) => `${appDataDir}/${dir}`),
