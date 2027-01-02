@@ -2038,6 +2038,72 @@ describe("changing a finished step's outcome", () => {
     expect(h.record().waiting.find((w) => w.stepId === 'back')?.heldAtStart).toBe(true)
     expect(h.round('join')).toBeUndefined()
   })
+
+  it('does not hold a finished join arrival when the changed outcome bypasses its join (#14761)', async () => {
+    const bypassJoin = flow({
+      plan: { arrows: [['Done', ['front', 'back']]] },
+      front: {
+        arrows: [
+          ['Done', 'early'],
+          ['Other', 'late'],
+          ['Back to the plan', 'plan', 1],
+        ],
+      },
+      back: { arrows: [['Done', 'early']] },
+      early: { arrows: [['Done', 'late']] },
+      late: { arrows: [['Done', '!done']] },
+    })
+
+    const h = await open({ workflow: bypassJoin })
+    await h.start()
+    await h.report('plan')
+    await h.report('back')
+    expect(h.record().waiting.find((w) => w.stepId === 'early')).toBeDefined()
+    await h.report('front', 'Back to the plan')
+
+    await h.change('front', 'Other')
+    const earlyWaiting = h.record().waiting.find((w) => w.stepId === 'early')
+    expect(earlyWaiting?.heldAtStart).toBeUndefined()
+  })
+
+  it('refuses changing a send-back outcome when a restorable sibling worktree was already removed (#14761)', async () => {
+    const splitBack = flow({
+      plan: {
+        arrows: [
+          ['Done', ['front', 'back']],
+          ['End', '!done'],
+        ],
+      },
+      front: {
+        arrows: [
+          ['Done', 'join'],
+          ['Back to the plan', 'plan', 1],
+        ],
+      },
+      back: { arrows: [['Done', 'join']] },
+      join: { arrows: [['Done', '!done']] },
+    })
+
+    const h = await open({ workflow: splitBack })
+    await h.start()
+    await h.report('plan', 'Done')
+    const backLaneId = h.record().rounds.find((r) => r.stepId === 'back')!.lane
+    await h.report('front', 'Back to the plan')
+    await h.report('plan', 'End')
+    expect(h.view().status).toBe('done')
+
+    // Simulate cleanup having removed back's worktree while keeping its Git branch.
+    const backLane = h.record().lanes.find((l) => l.id === backLaneId)!
+    backLane.state = 'removed'
+    const backBranch = backLane.worktree!.branch
+    const h2 = await h.again()
+
+    const refused = h2.change('front', 'Done')
+    await expect(refused).rejects.toMatchObject({ code: 'conflict' })
+    await expect(refused).rejects.toThrow(backBranch)
+    expect(h2.view().status).toBe('done')
+    expect(h2.record().lanes.find((l) => l.id === backLaneId)?.worktree?.branch).toBe(backBranch)
+  })
 })
 
 describe('what is stored of the changes', () => {

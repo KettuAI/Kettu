@@ -609,6 +609,10 @@ export class FlowChanges {
         const left = await this.leftBehind(task, round, laneId, outcome, true)
         if (left > 0) throw refused(t('tasks.changeOutcomeUncommitted', { count: left }))
       }
+      const removedBranch = this.removedCutBesideBranch(task, round)
+      if (removedBranch) {
+        throw refused(t('tasks.changeOutcomeBranchRemoved', { branch: removedBranch }))
+      }
 
       if (task.status === 'running') {
         this.stopBefore(task, round, before.to)
@@ -623,7 +627,7 @@ export class FlowChanges {
         }
         if (lane) this.reopenAncestors(task, lane)
       }
-      this.restoreCutBeside(task, round, outcome)
+      this.restoreCutBeside(task, round)
       count(task, stepId, before.name, -1)
       count(task, stepId, outcome.name, 1)
       round.changed = { from: round.changed?.from ?? before.name, note: note?.trim() || null }
@@ -635,6 +639,24 @@ export class FlowChanges {
       await this.host.follow(task, round)
       return this.host.view(task)
     }, options)
+  }
+
+  /** Returns a retained branch name if a restorable sibling or ancestor lane lost its worktree. */
+  private removedCutBesideBranch(task: TaskRecord, round: RoundRecord): string | null {
+    for (const entry of round.cutBeside ?? []) {
+      if (entry.arrivals.some((id) => laneOf(task, id)?.state === 'merged')) continue
+      for (const laneId of entry.arrivals) {
+        const seen = new Set<string>()
+        for (let id: string | null = laneId; id && id !== MAIN && !seen.has(id);) {
+          seen.add(id)
+          const lane = laneOf(task, id)
+          if (!lane) break
+          if (lane.state === 'removed' && lane.worktree) return lane.worktree.branch
+          id = lane.parent
+        }
+      }
+    }
+    return null
   }
 
   /** Reopens abandoned or removed ancestor lanes above a restored branch. */
@@ -649,7 +671,6 @@ export class FlowChanges {
         delete ancestor.kept
       } else if (ancestor.state === 'removed') {
         ancestor.state = 'open'
-        ancestor.worktree = null
         delete ancestor.kept
       }
       parentId = ancestor.parent
@@ -657,13 +678,10 @@ export class FlowChanges {
   }
 
   /** Takes sibling branches stopped by this round's back arrow back in, held by the user. */
-  private restoreCutBeside(task: TaskRecord, round: RoundRecord, outcome: WorkflowOutcome): void {
+  private restoreCutBeside(task: TaskRecord, round: RoundRecord): void {
     const beside = round.cutBeside
     if (!beside?.length) return
     delete round.cutBeside
-    const downstream = isBackArrow(task.workflow, round.stepId, outcome)
-      ? new Set<string>()
-      : new Set(outcome.to.flatMap((id) => [id, ...forwardReach(task.workflow, id)]))
     for (const entry of beside) {
       if (entry.arrivals.some((id) => laneOf(task, id)?.state === 'merged')) continue
       let canResumeRound = true
@@ -675,7 +693,6 @@ export class FlowChanges {
           delete lane.kept
         } else if (lane.state === 'removed') {
           lane.state = 'open'
-          lane.worktree = null
           delete lane.kept
           canResumeRound = false
         }
@@ -689,7 +706,7 @@ export class FlowChanges {
         }
         continue
       }
-      if (downstream.has(entry.stepId)) {
+      if (!entry.held) {
         for (const laneId of entry.arrivals) {
           this.host.activate(task, entry.stepId, laneId, {
             ...(entry.sentBack ? { sentBack: entry.sentBack } : {}),

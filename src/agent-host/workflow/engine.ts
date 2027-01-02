@@ -6672,6 +6672,7 @@ export class TaskEngine implements TaskSessionHooks {
           ...(cut ? { cut } : {}),
           ...(Object.keys(ahead).length > 0 ? { ahead } : {}),
           ...(!cut && round.launch ? { launch: structuredClone(round.launch) } : {}),
+          held: true,
           sentBack: round.sentBack,
           retryNote: round.retryNote,
           ...(round.userInput ? { userInput: structuredClone(round.userInput) } : {}),
@@ -6719,11 +6720,24 @@ export class TaskEngine implements TaskSessionHooks {
           (laneId) => laneAffected(laneId) && !isOwnLane(laneId),
         )
         if (droppedBeside.length > 0) {
+          const finishedArrival =
+            !waiting.heldAtStart &&
+            droppedBeside.every((laneId) =>
+              task.rounds.some((r) => {
+                if (r.lane !== laneId || r.state !== 'done' || r.notRedone) return false
+                const doneStep = stepOf(task.workflow, r.stepId)
+                return (
+                  doneStep !== undefined &&
+                  (outcomeOf(doneStep, r.outcome ?? '')?.to.includes(waiting.stepId) ?? false)
+                )
+              }),
+            )
           beside.push({
             stepId: waiting.stepId,
             arrivals: droppedBeside,
             ...(waiting.cut ? { cut: waiting.cut } : {}),
             ...(waiting.launch ? { launch: structuredClone(waiting.launch) } : {}),
+            ...(!finishedArrival ? { held: true } : {}),
             sentBack: waiting.sentBack,
             retryNote: waiting.retryNote,
             ...(waiting.userInput ? { userInput: structuredClone(waiting.userInput) } : {}),

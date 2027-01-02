@@ -205,6 +205,8 @@ export interface CutBranch {
   ahead?: Record<string, HeldPick & { roundId: string | null }>
   /** Unanswered remote launch request identity preserved across capture and restore. */
   launch?: RemoteLaunch
+  /** True when captured work was unfinished and must stay held if restored as waiting. */
+  held?: boolean
   sentBack: SentBack | null
   retryNote: string | null
   userInput?: StepUserInput | null
@@ -616,6 +618,7 @@ function isCutBranch(value: unknown): value is CutBranch {
     (value.ahead === undefined ||
       (isRecord(value.ahead) && Object.values(value.ahead).every(isHeld))) &&
     (value.launch === undefined || isRemoteLaunch(value.launch)) &&
+    (value.held === undefined || typeof value.held === 'boolean') &&
     (value.sentBack === null || isSentBack(value.sentBack)) &&
     isNullableString(value.retryNote) &&
     (value.userInput === undefined || value.userInput === null || isStepUserInput(value.userInput))
