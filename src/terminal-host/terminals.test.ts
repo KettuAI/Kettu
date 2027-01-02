@@ -203,6 +203,22 @@ describe('terminals an agent starts', () => {
     expect(await other.list()).toMatchObject([{ id: later.id, projectPath: '/work/app' }])
   })
 
+  it('restarts in the new root or original subfolder only if it still belongs to the project', async () => {
+    const from = '/work/app/out' // Registered through a link to /etc.
+    const to = '/work/app'
+    const { manager, cwds, ptys } = host(undefined, undefined, [from, to])
+    const size = { cols: 80, rows: 24, projectPath: from }
+    const root = await manager.create('port', size)
+    const child = await manager.create('port', { ...size, folder: 'src/lib' })
+    const outside = await manager.create('port', { ...size, folder: 'out/x' })
+    manager.projectsMoved([{ id: '1', from, to, at: Date.now() }])
+    await manager.restart(root.id)
+    await manager.restart(child.id)
+    expect(cwds).toEqual(['/etc', '/etc/src/lib', '/etc/out/x', to, '/work/app/src/lib'])
+    await expect(manager.restart(outside.id)).rejects.toMatchObject({ code: 'restricted' })
+    expect(ptys[2]!.killCalls).toBe(0)
+  })
+
   it("reaches only its own session's terminals", async () => {
     const { manager, ptys } = host()
     const id = terminalOf(await manager.agentCall(RUN))
@@ -2307,6 +2323,19 @@ describe('agent terminal reuse, caps, idle control release, shell caching and de
     pty.emit('% ')
     await vi.advanceTimersByTimeAsync(150)
   }
+
+  it('does not send a new command to the old shell by ID after a move', async () => {
+    const to = '/work/new'
+    const { manager, ptys } = host(undefined, undefined, [RUN.folder, to])
+    const terminalId = terminalOf(await manager.agentCall(RUN))
+    await promptShown(ptys[0]!)
+    await finishCommand(ptys[0]!)
+    manager.projectsMoved([{ id: '1', from: RUN.folder, to, at: Date.now() }])
+    const answer = await manager.agentCall({ ...RUN, folder: to, terminalId })
+    expect(answer).toMatchObject({ error: { code: 'failed' } })
+    manager.input(terminalId, 'x')
+    expect(ptys[0]!.written).toEqual(['pnpm dev\r', 'x'])
+  })
 
   it('releases agent control once a command completes or its shell exits, and auto-reuses matching idle agent terminals', async () => {
     const { manager, ptys, projectPath } = limitedHost()
