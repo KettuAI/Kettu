@@ -11,7 +11,7 @@ import {
   supportsModelProviders,
   type AgentProvidersConfig,
 } from '@shared/agent-providers'
-import { harnessOf, type AgentId } from '@shared/agents'
+import { harnessOf, isAgentId, type AgentId } from '@shared/agents'
 import type { Platform } from '@shared/platform'
 import {
   clampModelMentionMode,
@@ -43,6 +43,7 @@ import {
 } from '@renderer/features/session/new-session/start-options'
 import { useStartConfig } from '@renderer/features/session/new-session/use-start-config'
 import { host } from '@renderer/lib/host'
+import { readJson, writeJson } from '@renderer/lib/storage'
 import { botPickerLevelsOn, resolveSavedModel } from '@renderer/lib/bot-ui-state'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { usableBoundProvidersFor, useHostModelProviders } from '@renderer/stores/agent-providers'
@@ -447,11 +448,35 @@ export function useModelAssignAgents({
   return { agents, delegateById }
 }
 
-/**
- * Dynamically matches non-empty `@query` keywords against enabled agents and their cached models
- * (including custom model API providers). Always returns at most 1 row per `agent × model`
- * (never expanding effort levels). Returns an empty list on empty query.
- */
+type RecentAssignment = { agentId: AgentId; modelId: string; effort: string | null }
+const RECENT_LIMIT = 3
+const recentKey = (hostId: string | null) => `kettu.recentAssignments:${hostId ?? ''}`
+
+function recentAssignments(key: string): RecentAssignment[] {
+  const saved = readJson<unknown>(key, [])
+  if (!Array.isArray(saved)) return []
+  return saved
+    .slice(0, RECENT_LIMIT)
+    .filter(
+      (row) =>
+        isAgentId(row?.agentId) &&
+        typeof row.modelId === 'string' &&
+        (row.effort === null || typeof row.effort === 'string'),
+    )
+}
+
+/** Remember the selection only. Each insertion resolves permissions in the current session. */
+export function rememberAssignment(hostId: string | null, input: AddModelMentionInput): void {
+  const { agentId, modelId, clientHostId } = input
+  const effort = input.effort ?? null
+  const key = recentKey(clientHostId === undefined ? hostId : clientHostId)
+  const rest = recentAssignments(key).filter(
+    (row) => row.agentId !== agentId || row.modelId !== modelId || row.effort !== effort,
+  )
+  writeJson(key, [{ agentId, modelId, effort }, ...rest].slice(0, RECENT_LIMIT))
+}
+
+/** Empty @ shows recent assignments. A query still matches one row per agent and model. */
 export function useModelMentionCandidates({
   hostId,
   agents,
@@ -463,15 +488,18 @@ export function useModelMentionCandidates({
   query: string | null
   enabled: boolean
 }): readonly MatchedModelMentionCandidate[] {
-  const active = enabled && query !== null && query.trim().length > 0 && agents.length > 0
+  const active = enabled && query !== null && agents.length > 0
   const hostOptions = useAgentOptionsStore((s) => (active ? optionsOn(s, hostId) : null))
   const { providers: hostProviders, configs: hostProviderConfigs } = useHostModelProviders(hostId)
 
   return useMemo(() => {
-    if (!active || !query) return NO_CANDIDATES
+    if (!active || query === null) return NO_CANDIDATES
+    const recent = query === '' ? recentAssignments(recentKey(hostId)) : null
+    if (recent?.length === 0) return NO_CANDIDATES
     const candidates: ModelMentionCandidate[] = []
 
     for (const status of agents) {
+      if (recent && !recent.some((row) => row.agentId === status.id)) continue
       const harnessId = harnessOf(status.id)
       const opts = hostOptions?.[status.id]
       const providerConfig = hostProviderConfigs[status.id]
@@ -542,8 +570,22 @@ export function useModelMentionCandidates({
       }
     }
 
-    return matchModelMentionCandidates(candidates, query, 10)
-  }, [active, agents, hostOptions, hostProviders, hostProviderConfigs, query])
+    if (!recent) return matchModelMentionCandidates(candidates, query, 10)
+    return recent.flatMap(({ agentId, modelId, effort }) => {
+      const match = candidates.find((c) => c.agentId === agentId && c.modelId === modelId)
+      if (!match) return []
+      const levels = botPickerLevelsOn(hostOptions?.[agentId], modelId)
+      const stop =
+        levels && effort ? dialStops(levels, effort).stops.find((s) => s.value === effort) : null
+      if (effort && !match.providerId && !stop) return []
+      return {
+        ...match,
+        defaultEffort: effort,
+        defaultEffortLabel: stop?.isDefault ? null : (stop?.name ?? effort),
+        disambiguate: false,
+      }
+    })
+  }, [active, hostId, agents, hostOptions, hostProviders, hostProviderConfigs, query])
 }
 
 /**

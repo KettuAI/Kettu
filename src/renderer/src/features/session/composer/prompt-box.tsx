@@ -121,6 +121,7 @@ import {
 import type { ModelAssignInitialValue } from './model-assign-picker'
 import {
   addDraftModelMention,
+  rememberAssignment,
   resolveModelMentionMetadata,
   resolveTargetAgentModes,
   updateDraftModelMention,
@@ -1379,6 +1380,7 @@ export const PromptBox = memo(function PromptBox({
     const after = liveText.slice(span.start + 1 + span.query.length)
     const nextText = after.startsWith(' ') ? `${before}${after}` : `${before} ${after}`
     update(nextText, before.length + 1)
+    rememberAssignment(hostId, input)
     requestAnimationFrame(() => box.focus())
     return true
   }
@@ -1951,6 +1953,9 @@ export const PromptBox = memo(function PromptBox({
     dismiss()
   }
 
+  const modelGroup = listing?.hasModelAssignEntry
+    ? 'mentions.recentAssignments'
+    : 'mentions.assignModelGroup'
   const mentionModelAssignStart = 0
   const mentionModelAssignCount =
     !listing ||
@@ -2428,17 +2433,6 @@ export const PromptBox = memo(function PromptBox({
                                   'mb-1',
                               )}
                             >
-                              {listing.modelCandidates.length > 0 && (
-                                <div
-                                  id={`${listId}-model-assign`}
-                                  className="flex h-6.5 shrink-0 items-center justify-between gap-2 px-2 text-small font-medium text-tertiary"
-                                >
-                                  <span className="shrink-0">{t('mentions.assignModelGroup')}</span>
-                                  <span className="min-w-0 truncate text-caption font-normal text-tertiary">
-                                    {t('mentions.assignModelGroupHint')}
-                                  </span>
-                                </div>
-                              )}
                               {listing.hasModelAssignEntry && (
                                 <AssignModelEntryItem
                                   id={optionId(mentionModelAssignStart)}
@@ -2447,6 +2441,17 @@ export const PromptBox = memo(function PromptBox({
                                   onChoose={() => openModelAssignPickerFromMention(null)}
                                 />
                               )}
+                              {listing.modelCandidates.length > 0 && (
+                                <div
+                                  id={`${listId}-model-assign`}
+                                  className="flex h-6.5 shrink-0 items-center justify-between gap-2 px-2 text-small font-medium text-tertiary"
+                                >
+                                  <span className="shrink-0">{t(modelGroup)}</span>
+                                  <span className="min-w-0 truncate text-caption font-normal text-tertiary">
+                                    {t('mentions.assignModelGroupHint')}
+                                  </span>
+                                </div>
+                              )}
                               {listing.modelCandidates.map((row, i) => {
                                 const index =
                                   mentionModelAssignStart +
@@ -2454,7 +2459,7 @@ export const PromptBox = memo(function PromptBox({
                                   i
                                 return (
                                   <ModelCandidateMentionItem
-                                    key={`${row.candidate.agentId}:${row.candidate.modelId}`}
+                                    key={popoverItemKey(row, listing.plugins, commandKeys)}
                                     id={optionId(index)}
                                     candidate={row.candidate}
                                     hostId={hostId}
@@ -2917,7 +2922,9 @@ export const PromptBox = memo(function PromptBox({
           focusOnOpen={modelAssignState.mode === 'insert' ? modelAssignState.focus : undefined}
           onCommit={(resolved) => {
             if (modelAssignState.mode === 'edit') {
-              updateDraftModelMention(draft, modelAssignState.chipId, resolved)
+              if (updateDraftModelMention(draft, modelAssignState.chipId, resolved)) {
+                rememberAssignment(hostId, resolved)
+              }
               requestAnimationFrame(() => box.focus())
             } else {
               insertModelChipAtMention(modelAssignState.mention, resolved)
