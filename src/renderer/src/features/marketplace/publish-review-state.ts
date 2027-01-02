@@ -182,7 +182,9 @@ export function usePublishReview(
     ...(flow.edits?.homepage !== undefined ? { homepage: flow.edits.homepage } : {}),
     ...(flow.edits?.license !== undefined ? { license: flow.edits.license } : {}),
   }))
-  const [notes, setNotes] = useState(flow.edits?.notes ?? stored?.notes ?? first?.notes ?? '')
+  const [notes, setNotes] = useState(
+    flow.edits?.notes ?? stored?.notes ?? flow.agentAsk?.notes ?? first?.notes ?? '',
+  )
   const [visibility, setVisibility] = useState<PublishVisibility>(
     flow.edits?.visibility ??
       stored?.visibility ??
@@ -223,7 +225,7 @@ export function usePublishReview(
 
   // What the publisher has changed stays when a check runs again; the rest follows the files.
   const edited = useRef({
-    notes: flow.edits?.notes !== undefined || Boolean(stored?.notes),
+    notes: flow.edits?.notes !== undefined || stored?.notes != null,
     visibility: flow.edits?.visibility !== undefined || Boolean(stored?.visibility),
   })
   // What the folder's draft last held, for a save that ends after the page closed.
@@ -290,7 +292,7 @@ export function usePublishReview(
     adoptPublishFlow(id, next, discardStaged)
     const ask = next.ask
     if (!ask) return
-    if (!edited.current.notes) setNotes(ask.notes ?? '')
+    if (!edited.current.notes) setNotes(flow.agentAsk?.notes ?? ask.notes ?? '')
     if (!edited.current.visibility)
       setVisibility(
         ask.visibility === 'private' || ask.visibility === 'link'
