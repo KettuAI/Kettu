@@ -2495,6 +2495,7 @@ export class SessionManager {
       promptPrefixes: this.promptPrefixes,
       saveIndex: (dirtyIds, options) => this.saveIndex(dirtyIds, options),
       sweepPromptPrefixes: () => this.sweepPromptPrefixes(),
+      onStaleReplyCardsPrefix: (record) => this.toolReminders.markReplyCards(record, 'off'),
       attachOptions: (sessionId, record, runtime, options) =>
         this.attachOptions(sessionId, record, runtime, options),
     })
@@ -21441,6 +21442,17 @@ export class SessionManager {
 
   /** Reconciles live sessions after host settings change. */
   settingsChanged(previous: HostSettings, next: HostSettings): void {
+    const prevCards = previous.replyCards ?? 'auto'
+    const nextCards = next.replyCards ?? 'auto'
+    if (prevCards !== nextCards) {
+      for (const live of [...this.live.values()]) {
+        if (live.prepared && !live.prepared.adopting) {
+          void this.preparedSessions.dropPrepared(live).catch(() => {})
+        } else {
+          this.toolReminders.markReplyCards(live.record, nextCards, prevCards)
+        }
+      }
+    }
     applySessionSettingsChanged(
       previous,
       next,

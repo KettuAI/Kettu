@@ -1,5 +1,6 @@
 // The frozen start of a prompt, kept so that a resumed session still hits the cache.
 
+import { hasReplyCardsPrompt } from '@shared/reply-cards'
 import { harnessOf } from '@shared/thread'
 import type { AgentRuntime } from '../agent-manager/deps'
 import type { SessionOptions } from '../connection'
@@ -25,6 +26,7 @@ export interface FrozenPrefixesHost {
   isArchived(record: SessionRecord): boolean
   saveIndex(dirtyIds?: string | readonly string[], options?: JsonFileSaveOptions): void
   sweepPromptPrefixes(): Promise<number>
+  onStaleReplyCardsPrefix?(record: SessionRecord): void
   attachOptions(
     sessionId: string,
     record: SessionRecord,
@@ -33,9 +35,22 @@ export interface FrozenPrefixesHost {
   ): Promise<SessionOptions>
 }
 
+const LEADING_GUIDE_BLOCK = /^\s*<(kettu-guide|diagram-note)>([\s\S]*?)<\/\1>/
+
 /** Keeps, reads and clears the frozen prompt prefixes. */
 export class FrozenPrefixes {
   constructor(private readonly host: FrozenPrefixesHost) {}
+
+  private isPayloadCompatible(record: SessionRecord, payload: PromptPrefixPayload): boolean {
+    if (!isFrozenPromptPrefixCompatible(record, payload)) return false
+    const guide =
+      this.host.deps.settings().replyCards === 'off' && payload.systemPromptAppend
+        ? LEADING_GUIDE_BLOCK.exec(payload.systemPromptAppend)?.[2]
+        : undefined
+    if (!guide || !hasReplyCardsPrompt(guide)) return true
+    if (this.host.records.get(record.id) === record) this.host.onStaleReplyCardsPrefix?.(record)
+    return false
+  }
 
   referencedPromptPrefixHashes(): Set<string> {
     const hashes = new Set<string>()
@@ -167,7 +182,7 @@ export class FrozenPrefixes {
     if (ref && ref.acpSessionId === record.acpSessionId) {
       const payload = await this.host.promptPrefixes.get(ref.hash)
       if (payload) {
-        if (isFrozenPromptPrefixCompatible(record, payload)) return payload
+        if (this.isPayloadCompatible(record, payload)) return payload
         // Stale or role/worktree-mismatched prefix (e.g. legacy Bot worktree/role cache on an
         // in-place session): drop it so this attach rebuilds and re-freezes a valid prefix.
         this.clearPromptPrefix(record)
@@ -187,7 +202,7 @@ export class FrozenPrefixes {
           ? { systemPromptAppend: legacy.systemPromptAppend }
           : {}),
       }
-      if (isFrozenPromptPrefixCompatible(record, payload)) return payload
+      if (this.isPayloadCompatible(record, payload)) return payload
       this.clearPromptPrefix(record)
       if (this.host.records.get(record.id) === record) this.host.saveIndex(record.id)
       return null

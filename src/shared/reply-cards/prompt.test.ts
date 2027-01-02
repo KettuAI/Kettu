@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { replyCardsPrompt } from './prompt'
+import { hasReplyCardsPrompt, replyCardsPrompt } from './prompt'
 import { BUILT_IN_REPLY_CARD_KINDS } from './types'
 
 const CORE_PROMPTED = ['chart', 'stats', 'usage', 'compare', 'choice', 'ask', 'form', 'app']
@@ -63,5 +63,22 @@ describe('replyCardsPrompt', () => {
 
   it('keeps the 9 core built-in kinds aligned with the 8 prompted cards plus table fallback', () => {
     expect(new Set(BUILT_IN_REPLY_CARD_KINDS)).toEqual(new Set([...CORE_PROMPTED, 'table']))
+  })
+
+  it('detects current and legacy reply-cards prompt paragraphs without matching off or plain text', () => {
+    expect(hasReplyCardsPrompt(replyCardsPrompt('auto'))).toBe(true)
+    expect(hasReplyCardsPrompt(replyCardsPrompt('ask'))).toBe(true)
+    expect(
+      hasReplyCardsPrompt(
+        'Draw cards right in your reply: a fenced `ui` block is shown as one. First its settings, one per line, then its data as a Markdown table.',
+      ),
+    ).toBe(true)
+    expect(
+      hasReplyCardsPrompt(
+        'Default to plain Markdown. Most replies need zero cards. Only draw a fenced `ui` card (settings one per line, then a Markdown table) when visual.',
+      ),
+    ).toBe(true)
+    expect(hasReplyCardsPrompt(replyCardsPrompt('off'))).toBe(false)
+    expect(hasReplyCardsPrompt('You are working in Kettu. Use tools carefully.')).toBe(false)
   })
 })
