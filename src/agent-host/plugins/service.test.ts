@@ -1268,6 +1268,41 @@ it('drops deferred access after rollback brings back every item missing during r
   expect(h.saved().plugins[id]!.pendingAccess).toBeUndefined()
 }, 30000)
 
+it.each(['skill', 'server', 'settled', 'rollback'])(
+  'restores independent switches when changing Git versions releases a recall: %s',
+  async (scenario) => {
+    const recalls: PluginRecall[] = []
+    const { h, source, commit } = await gitFixture({
+      list: () => ({ version: 1, updatedAt: 1, recalls }),
+      fresh: async () => {},
+    })
+    const { id } = await h.plugins.install((await h.plugins.inspect(source)).token)
+    await commit('1.1.0')
+    if (scenario === 'rollback') await h.plugins.install((await h.plugins.inspect(source)).token)
+    const skillOn = scenario === 'skill'
+    h.settings.skills[0]!.on = skillOn
+    h.settings.servers[0]!.on = !skillOn
+    recalls.push({
+      id: 'r-1',
+      reason: { en: 'Recalled', 'zh-CN': '召回' },
+      recalledAt: 1,
+      fingerprints: [await h.plugins.fingerprint(id)],
+    })
+    await h.plugins.holdRecalled()
+    if (scenario === 'settled') await h.plugins.applyRecalls()
+    expect(h.plugins.on(id)).toBe(false)
+    if (scenario === 'rollback') await h.plugins.rollBack(id)
+    else {
+      const [pending] = await h.plugins.checkUpdates(id)
+      await h.plugins.applyUpdate(id, pending!.availableUpdate!.revision)
+    }
+    expect(await h.plugins.view(id)).toMatchObject({ enabled: true, recall: null })
+    expect(h.settings.skills[0]!.on).toBe(skillOn)
+    expect(h.settings.servers[0]!.on).toBe(!skillOn)
+  },
+  30000,
+)
+
 it('applies recall consent without replacing an identical Git tree', async () => {
   const recalls: PluginRecall[] = []
   const { h, source } = await gitFixture({

@@ -52,13 +52,13 @@ export function itemAccess(
 }
 
 /** Keep switches only for items that actually made it into the library. */
-export function applySwitches(record: PluginRecord, added: string[], restore?: ItemSettings) {
+export function applySwitches(record: PluginRecord, resume: string[], restore?: ItemSettings) {
   const switches = new Set([
     ...record.kept.skills,
     ...record.kept.servers.map((key) => serverSwitch(record, key)),
   ])
   record.wasOn = (restore ?? record).wasOn.filter((key) => switches.has(key))
-  if (!restore && !record.enabled) record.wasOn.push(...added)
+  if (!record.enabled) record.wasOn = [...new Set([...record.wasOn, ...resume])]
   const channels = new Set(record.contents.channels?.map(({ id }) => id))
   record.channelKinds = Object.fromEntries(
     Object.entries((restore ?? record).channelKinds).filter(([id]) => channels.has(id)),

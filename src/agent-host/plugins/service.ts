@@ -2153,8 +2153,9 @@ export class PluginsService {
     await mkdir(data, { recursive: true })
     const settings = await this.deps.settings()
     const { contents } = pkg
-    // What a version added while the plugin is off comes on with the plugin, as a new item would.
-    const added: string[] = []
+    // A Git recall can stop the plugin before switchItems records which items were on.
+    const held = record.source.kind === 'git' && record.recall?.wasEnabled
+    const resume: string[] = []
     const own = await this.extensions.again(record, pkg, root)
     const skills: MarketSkill[] = []
     const packaged = contents.skills.map((skill) => {
@@ -2175,7 +2176,7 @@ export class PluginsService {
       const current =
         restore?.skills.get(itemId) ?? settings.skills.find((item) => item.id === itemId)
       const kept = current ?? registrationAccess(record, 'skills', itemId)
-      if (!current && kept.on) added.push(itemId)
+      if (kept.on && (current ? held : !restore)) resume.push(itemId)
       skills.push({
         id: itemId,
         name: skill.name,
@@ -2193,7 +2194,7 @@ export class PluginsService {
       const current =
         restore?.servers.get(itemId) ?? settings.servers.find((item) => item.id === itemId)
       const kept = current ?? registrationAccess(record, 'servers', itemId)
-      if (!current && kept.on) added.push(serverSwitch(record, itemId))
+      if (kept.on && (current ? held : !restore)) resume.push(serverSwitch(record, itemId))
       servers.push({
         id: itemId,
         name: kept.name ?? serverName(portable.name, [...others, ...servers]),
@@ -2245,7 +2246,7 @@ export class PluginsService {
     record.accessDigests = computePackageAccessDigests(pkg)
     record.fingerprint = fingerprintOf(pkg.files)
     record.parsedAppVersion = this.deps.appVersion
-    applySwitches(record, added, restore)
+    applySwitches(record, resume, restore)
   }
 
   private installed(record: PluginRecord): InstalledKettuPlugin {
