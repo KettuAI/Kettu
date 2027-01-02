@@ -243,10 +243,18 @@ func list(scan *logs.Scan, folders []string) (files []*rollout, there bool, inco
 		if _, both := slices.BinarySearch(paths, plain); compressed && both {
 			continue
 		}
-		_, hasZst := slices.BinarySearch(paths, plain+".zst")
 		info, err := os.Stat(path)
 		if err != nil {
-			if !logs.IsMissing(err) || (!compressed && hasZst) {
+			raceZst := false
+			if !compressed && logs.IsMissing(err) {
+				_, raceZst = slices.BinarySearch(paths, plain+".zst")
+				if !raceZst {
+					if _, zstErr := os.Stat(plain + ".zst"); zstErr == nil || !logs.IsMissing(zstErr) {
+						raceZst = true
+					}
+				}
+			}
+			if !logs.IsMissing(err) || raceZst {
 				incomplete = true
 				scan.Log(logs.Warn, "Could not stat "+path+": "+err.Error())
 			}

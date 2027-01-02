@@ -365,8 +365,16 @@ async function listRolloutsInDir(
     kept.map((file) =>
       stat(file, { bigint: true }).then(
         (info) => info,
-        (error: unknown) => {
-          if (!isMissing(error) || all.has(`${file}.zst`)) {
+        async (error: unknown) => {
+          const raceZst =
+            !file.endsWith('.zst') &&
+            isMissing(error) &&
+            (all.has(`${file}.zst`) ||
+              (await stat(`${file}.zst`).then(
+                () => true,
+                (zstErr: unknown) => !isMissing(zstErr),
+              )))
+          if (!isMissing(error) || raceZst) {
             incomplete.value = true
             ctx.log('warn', `Cannot stat ${file}: ${message(error)}`)
           }
@@ -415,8 +423,16 @@ async function listRollouts(
     kept.map((file) =>
       stat(file, { bigint: true }).then(
         (info) => info,
-        (error: unknown) => {
-          if (!isMissing(error) || all.has(`${file}.zst`)) {
+        async (error: unknown) => {
+          const raceZst =
+            !file.endsWith('.zst') &&
+            isMissing(error) &&
+            (all.has(`${file}.zst`) ||
+              (await stat(`${file}.zst`).then(
+                () => true,
+                (zstErr: unknown) => !isMissing(zstErr),
+              )))
+          if (!isMissing(error) || raceZst) {
             incomplete.value = true
             ctx.log('warn', `Cannot stat ${file}: ${message(error)}`)
           }
