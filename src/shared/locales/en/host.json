@@ -466,6 +466,8 @@
       "key": "A value it needs is not filled in. Fill it in on the server’s page in the Marketplace, then restart the session.",
       "signIn": "It needs you to sign in. Sign in on the server’s page in the Marketplace, then restart the session.",
       "failed": "{{server}} did not connect",
+      "stepDisconnected": "The agent did not connect to Kettu MCP, so it could not call report_step. Retry the step to open a new session.",
+      "stepReportMissing": "The agent connected to Kettu MCP, but the server did not list report_step. Retry the step to open a new session.",
       "workflowFallback": {
         "title": "{{agent}} did not connect to Kettu MCP",
         "description": "Kettu MCP did not connect over HTTP in this session, so report_step was unavailable. Future sessions on {{agent}} will use the stdio bridge; retry this step to open a fresh session."

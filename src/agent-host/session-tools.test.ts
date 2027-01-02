@@ -4819,9 +4819,9 @@ describe('SESSION_TOOLS outputSchema validation', () => {
         },
       ],
     })
-    const outputText = text(listed)
-    expect(outputText).toContain('gpt-6.2-sol [tiers: standard, fast]')
-    expect(outputText).not.toContain('gpt-6.3-astra [tiers:')
+    expect(text(listed)).toContain(
+      'models gpt-6.3-astra (6.3 Astra), gpt-6.2-sol (6.2 Sol) [tiers: standard, fast]',
+    )
   })
 
   it('validates remaining SESSION_TOOLS structured outputs against their declared outputSchemas', async () => {
@@ -10138,7 +10138,7 @@ describe('cross-host pre-start option validation and start-failure storm guard (
               offersFullAccess: true,
               effortOptionId: 'effort',
               models: [
-                { id: 'opus', name: 'Opus', efforts: ['low', 'medium', 'high'] },
+                { id: 'opus', name: 'Opus 5.6', efforts: ['low', 'medium', 'high'] },
                 { id: 'haiku', name: 'Haiku', efforts: [] },
               ],
               efforts: null,
@@ -10192,18 +10192,20 @@ describe('cross-host pre-start option validation and start-failure storm guard (
       /offers no choice of effort/i,
     )
 
-    // 3. Unknown model rejects pre-flight.
+    // 3. The listed display name is not a dispatch id.
+    const listed = await tools.call(caller, 'list_agents', { host: 'linux-ssh-1' })
+    expect(text(listed)).toContain('opus (Opus 5.6) [low, medium, high]')
     const badModel = await tools.call(caller, 'start_session', {
       host: 'linux-ssh-1',
       project: 'app',
       agent: 'claude-code',
-      model: 'nonexistent',
-      prompt: 'Test unknown model',
+      model: 'Opus 5.6',
+      prompt: 'Test display name',
     })
     expect(badModel.isError).toBe(true)
     expect(badModel.structuredContent).toMatchObject({ code: 'invalid' })
     expect((badModel.structuredContent as { message: string }).message).toMatch(
-      /has no model nonexistent.*opus, haiku/i,
+      /has no model Opus 5\.6.*opus, haiku/i,
     )
 
     // 4. Effort without model is rejected when no listed model offers it.

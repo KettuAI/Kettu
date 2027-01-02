@@ -1839,6 +1839,7 @@ export class BrowserCdp {
       functionDeclaration: source,
       arguments: args.map((value) => ({ value })),
       returnByValue: true,
+      awaitPromise: true,
     })
     if (result.exceptionDetails) {
       throw new ToolFailure(
@@ -1869,7 +1870,7 @@ export class BrowserCdp {
     }>(
       sessionId,
       backend,
-      `function () {
+      `async function hitTest(retries = 2) {
         const rect = this.getBoundingClientRect()
         if (rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0, covered: null, inside: false }
         const cx = rect.x + rect.width / 2
@@ -1945,6 +1946,33 @@ export class BrowserCdp {
           const text = (at.innerText || at.textContent || '').trim().slice(0, 60)
           covered = text ? name + id + ' "' + text + '"' : name + id
         }
+        if (covered !== null && retries > 0) {
+          let timer = 0
+          let frame = 0
+          let task = 0
+          let done = false
+          try {
+            await new Promise(resolve => {
+              const finish = () => {
+                if (done) return
+                done = true
+                resolve()
+              }
+              timer = setTimeout(finish, 500)
+              if (!done) {
+                frame = requestAnimationFrame(() => {
+                  if (!done) task = setTimeout(finish, 0)
+                })
+              }
+            })
+          } finally {
+            done = true
+            clearTimeout(timer)
+            clearTimeout(task)
+            cancelAnimationFrame(frame)
+          }
+          return hitTest.call(this, retries - 1)
+        }
         return { x, y, covered, inside }
       }`,
     )
@@ -1961,6 +1989,7 @@ export class BrowserCdp {
       )
     }
     const { x, y } = spot
+    await this.gate(sessionId)
     this.deps.acted?.(sessionId, { x, y }, true)
     await this.send(sessionId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
     const clicks = double ? 2 : 1

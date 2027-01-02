@@ -407,7 +407,15 @@ interface FolderGrant {
   gated: Set<string>
 }
 
-type Grant = SessionGrant | FolderGrant
+type Grant = (SessionGrant | FolderGrant) & { listedTools?: readonly string[] }
+
+export interface SessionToolStatus {
+  connected: boolean
+  shared: boolean
+  /** Null until the agent requests tools/list, including when it uses a cached list. */
+  listedTools: readonly string[] | null
+  reportViaGateway: boolean
+}
 
 interface McpHttpSession {
   grantKey: string
@@ -1814,6 +1822,23 @@ export class ArtifactService {
     return grant.connected
   }
 
+  sessionToolStatus(sessionId: string): SessionToolStatus | null {
+    const key = this.sessions.get(sessionId)
+    const grant = key === undefined ? undefined : this.grants.get(key)
+    if (!grant?.own) return null
+    const listedTools = grant.listedTools ?? null
+    return {
+      connected: grant.connected,
+      shared: 'sessions' in grant,
+      listedTools,
+      reportViaGateway:
+        (grant.gateway || grant.tiered) &&
+        listedTools?.includes(GATEWAY_TOOL) === true &&
+        this.workflowTools?.isStep(sessionId) === true &&
+        this.offersTool(sessionId, WORKFLOW_REPORT_TOOL),
+    }
+  }
+
   /** The session left memory: it closed, was released or was deleted. */
   revoke(sessionId: string): void {
     this.tools.forget(sessionId)
@@ -2700,9 +2725,11 @@ export class ArtifactService {
         ...(instructions ? { instructions } : {}),
       },
     )
-    server.setRequestHandler(ListToolsRequestSchema, async () => ({
-      tools: await this.answeredTools(grant),
-    }))
+    server.setRequestHandler(ListToolsRequestSchema, async () => {
+      const tools = await this.answeredTools(grant)
+      grant.listedTools = tools.map((tool) => tool.name)
+      return { tools }
+    })
     server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       const { name, arguments: input, _meta: meta } = request.params
       const caller = this.callerOf(grant, meta)

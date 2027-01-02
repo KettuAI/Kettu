@@ -18080,9 +18080,9 @@ export class SessionManager {
         ...(Object.keys(fallbackValues).length > 0 ? { fallbackValues } : {}),
         ...(maxRank !== undefined ? { maxRank } : {}),
       }
-      // As a fork does: a title of its own, so one the new agent gives its session does not replace it.
+      // Keep the title over the new agent's automatic title without marking it as user-set.
       const title = record.customTitle ?? live.thread.session.title
-      if (title !== null && record.customTitle === undefined) record.customTitle = title
+      if (title !== null && record.customTitle === undefined) record.titleSource = 'given'
       delete record.cache
       delete record.model
       delete record.effort
@@ -22042,13 +22042,25 @@ export class SessionManager {
     cancelledByUser = false,
   ): boolean {
     if (live.record.origin !== 'task') return false
+    const firstTurn = this.userMessages(live) === 1
+    const stepTools = this.deps.mcp?.sessionToolStatus?.(live.id)
     const payload = buildStepTurnEndedPayload(live, turn, cancelled, error, cancelledByUser, {
+      stepTools,
       didMcpFallback: (id) => this.mcpBridgeFallback.didSessionFallBack(id),
       fallbackDescription: (id) =>
         t('notice.mcp.workflowFallback.description', { agent: this.deps.agents.name(id) }),
       limit: stepLimit(live.record),
       output: turn ? this.turnAnswer(live, turn) : null,
     })
+    if (firstTurn || payload.stepToolError) {
+      this.deps.diagnostics.log('info', `Session ${live.id}: workflow step MCP tools`, {
+        connected: stepTools?.connected ?? null,
+        shared: stepTools?.shared ?? false,
+        reportViaGateway: stepTools?.reportViaGateway ?? false,
+        listed: stepTools?.listedTools != null,
+        tools: stepTools?.listedTools ?? [],
+      })
+    }
     this.deps.task?.current?.turnEnded(live.id, payload)
     return true
   }

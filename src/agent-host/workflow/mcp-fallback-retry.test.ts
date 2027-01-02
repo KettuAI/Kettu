@@ -18,7 +18,7 @@ import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
 import { AcpConnection, inProcessTransport } from '../acp/connection'
 import type { AgentManager } from '../agents'
-import { ArtifactService } from '../artifacts/service'
+import { ArtifactService, type SessionToolStatus } from '../artifacts/service'
 import type { ArtifactStore } from '../artifacts/store'
 import type { ConnectionHooks } from '../connection'
 import { Diagnostics } from '../diagnostics'
@@ -32,6 +32,7 @@ import type { SessionToolsDeps } from '../session-tools/types'
 import { SessionManager } from '../sessions'
 import type { SessionEvents, SessionMcp } from '../sessions/deps'
 import { McpBridgeFallback } from '../sessions/mcp-bridge-fallback'
+import { buildStepTurnEndedPayload } from '../sessions/step-user-text'
 import { returnedFile, sessionsFile } from '../storage'
 import {
   TaskEngine,
@@ -258,6 +259,164 @@ function qwenRawConfig(): SessionConfigOption[] {
     },
   ]
 }
+
+describe('step tool discovery without bridge fallback (#14371)', () => {
+  function endTurn(id: string, tools: SessionToolStatus, structured = false) {
+    return buildStepTurnEndedPayload(
+      { id, userTurn: false, stepStructuredReport: structured, record: { agentId: 'codex' } },
+      {},
+      false,
+      null,
+      false,
+      {
+        didMcpFallback: () => false,
+        fallbackDescription: () => 'stdio bridge',
+        stepTools: tools,
+        limit: null,
+        output: null,
+      },
+    )
+  }
+
+  async function start(yaml = SINGLE_STEP) {
+    const h = await createUnitEngine(yaml)
+    const task = await h.engine.start({
+      projectPath: h.dir,
+      workflowId: h.workflowId,
+      text: 'Draft the spec',
+      agentId: 'qwen',
+      options: { model: 'qwen3-coder' },
+    })
+    await settle()
+    return { ...h, task }
+  }
+
+  const offline = { connected: false, shared: false, listedTools: null, reportViaGateway: false }
+  const missing = { ...offline, connected: true, listedTools: ['set_plan'] }
+  const ready = { ...missing, listedTools: ['report_step'] }
+
+  it('fails an interactive step without waiting for user input', async () => {
+    const h = await start(INTERACTIVE_STEP)
+    h.engine.turnEnded('step-s1', endTurn('step-s1', missing))
+    await settle()
+    const round = h.engine.get(h.task.id).rounds[0]!
+    expect(round.stuck?.reason).toBe('start_failed')
+    expect(round.awaitingUser).toBeFalsy()
+    expect(h.sent).toHaveLength(0)
+  })
+
+  it('fails a subsequent interactive user turn when step tools go missing', async () => {
+    const h = await start(INTERACTIVE_STEP)
+    const title = vi.spyOn(
+      h.engine as unknown as { maybeGenerateStepTitle(): void },
+      'maybeGenerateStepTitle',
+    )
+    h.engine.turnEnded('step-s1', endTurn('step-s1', ready))
+    await settle()
+    expect(h.engine.get(h.task.id).rounds[0]?.awaitingUser).toBe(true)
+
+    h.engine.turnEnded('step-s1', {
+      ...endTurn('step-s1', missing),
+      byUser: true,
+      output: 'I cannot call report_step in this session.',
+    })
+    await settle()
+    const round = h.engine.get(h.task.id).rounds[0]!
+    expect(round.stuck).toMatchObject({
+      reason: 'start_failed',
+      detail: expect.stringContaining('did not list report_step'),
+    })
+    expect(round.awaitingUser).toBeFalsy()
+    expect(title).not.toHaveBeenCalled()
+  })
+
+  it('does not use a missing-tool error as the step title source', async () => {
+    const h = await start()
+    const title = vi.spyOn(
+      h.engine as unknown as { maybeGenerateStepTitle(): void },
+      'maybeGenerateStepTitle',
+    )
+    h.engine.turnEnded('step-s1', {
+      ...endTurn('step-s1', offline),
+      output: 'I cannot call report_step in this session.',
+    })
+    await settle()
+    expect(h.engine.get(h.task.id).rounds[0]?.stuck?.reason).toBe('start_failed')
+    expect(title).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [offline, 'did not connect to Kettu MCP'],
+    [missing, 'did not list report_step'],
+  ] as const)(
+    'fails immediately for %o and checks the retry independently',
+    async (status, detail) => {
+      const h = await start()
+      h.engine.turnEnded('step-s1', endTurn('step-s1', status))
+      await settle()
+      expect(h.sent).toHaveLength(0)
+      const round = h.engine.get(h.task.id).rounds[0]!
+      expect(round.stuck).toMatchObject({
+        reason: 'start_failed',
+        detail: expect.stringContaining(detail),
+      })
+      expect(round.stuck?.detail).not.toContain('stdio')
+
+      await h.engine.retry(h.task.id, 'write', null)
+      await settle()
+      expect(h.engine.get(h.task.id).rounds[1]?.sessionId).toBe('step-s2')
+      h.engine.turnEnded('step-s2', endTurn('step-s2', ready))
+      await settle()
+      expect(h.sent.map((message) => message.sessionId)).toEqual(['step-s2'])
+    },
+  )
+
+  it.each([
+    ready,
+    { ...offline, shared: true },
+    { ...missing, shared: true },
+    { ...missing, listedTools: null },
+    { ...missing, listedTools: ['call_kettu_tool'], reportViaGateway: true },
+  ])('keeps the normal reminder for %o', async (status) => {
+    const h = await start()
+    h.engine.turnEnded('step-s1', endTurn('step-s1', status))
+    await settle()
+    expect(h.sent).toHaveLength(1)
+    expect(h.engine.get(h.task.id).rounds[0]?.state).toBe('working')
+  })
+
+  it('preserves the pick phase after a successful report', async () => {
+    const h = await start(PARALLEL_STEPS)
+    const result = await h.engine.report('step-s1', {
+      outcome: 'Done',
+      note: 'Ready',
+      artifactId: null,
+    })
+    expect(result.next.kind).toBe('pick')
+    h.engine.turnEnded('step-s1', endTurn('step-s1', missing))
+    await settle()
+    expect(h.engine.get(h.task.id).rounds[0]?.state).toBe('picking')
+  })
+
+  it('leaves a structured report, a pending question and a completed round alone', async () => {
+    const h = await start()
+    expect(endTurn('step-s1', offline, true)).toEqual({
+      byUser: false,
+      limit: null,
+      structuredReport: true,
+    })
+    h.engine.waiting('step-s1', true)
+    h.engine.turnEnded('step-s1', endTurn('step-s1', offline))
+    await settle()
+    expect(h.engine.get(h.task.id).rounds[0]?.state).toBe('working')
+    h.engine.waiting('step-s1', false)
+    await h.engine.report('step-s1', { outcome: 'Done', note: 'Ready', artifactId: null })
+    h.engine.turnEnded('step-s1', endTurn('step-s1', missing))
+    await settle()
+    expect(h.engine.get(h.task.id).status).toBe('done')
+    expect(h.sent).toHaveLength(0)
+  })
+})
 
 describe('workflow step MCP connection failure and fresh-session stdio retry (#12883)', () => {
   it('sticks immediately with start_failed on mcpDisconnected and opens a fresh session on retry instead of reusing the disconnected session', async () => {

@@ -743,6 +743,73 @@ describe('Cross-host list_bots and handoff_to_bot tools (#12766)', () => {
     expect(dup.localHandoffs).toHaveLength(1)
   })
 
+  it.each(['running', 'queued'] as const)(
+    'guides a Bot after a %s remote handoff (#14989)',
+    async (status) => {
+      const host = { hostId: 'host-b', hostName: 'Host B' }
+      const started = {
+        ...host,
+        botSessionId: status === 'running' ? 'work-b' : null,
+        entryId: 'entry-a',
+        requestId: 'req-b',
+        status,
+      }
+      const h = makeToolsHarness({
+        remoteHosts: [{ ...host, platform: 'darwin', online: true, bots: [makeBotView()] }],
+        botIdOfSession: () => 'bot-a',
+        remoteHandoff: async () => started,
+      })
+      const receipt = await h.tools.call(h.caller, HANDOFF_TO_BOT, {
+        bot: '@helper-bot',
+        host: 'Host B',
+        text: 'Review',
+      })
+      expect(receipt.structuredContent).toMatchObject({
+        ...started,
+        guidance: expect.stringContaining('read_bot_work'),
+      })
+      const guidance = receipt.structuredContent?.guidance
+      expect(resultText(receipt)).toContain(guidance)
+      expect(guidance).toContain('receiving Bot')
+      expect(guidance).toContain('automatic report')
+      expect(guidance).toContain(HANDOFF_TO_BOT)
+      if (status === 'running') {
+        expect(guidance).toContain('send_message with botSessionId as id')
+        expect(guidance).toContain('host: "host-b"')
+      } else {
+        expect(guidance).toContain('no session')
+        expect(resultText(receipt)).not.toContain('send_message')
+      }
+    },
+  )
+
+  it('keeps remote receipts unchanged for regular sessions, external callers and accounts', async () => {
+    const bot = makeBotView()
+    const host = { hostId: 'host-b', hostName: 'Host B' }
+    const started = { ...host, entryId: 'entry-a', botSessionId: 'work-b', requestId: 'req-b' }
+    let ownBotId: string | null = null
+    const h = makeToolsHarness({
+      remoteHosts: [{ ...host, platform: 'darwin', online: true, bots: [bot] }],
+      botIdOfSession: () => ownBotId,
+      remoteHandoff: async () => started,
+    })
+    const job = { bot: '@helper-bot', text: 'Review' }
+    const regular = await h.tools.call(h.caller, HANDOFF_TO_BOT, job)
+    expect(regular.structuredContent).toEqual(started)
+    expect(resultText(regular)).toContain('send_message (host: "host-b")')
+
+    ownBotId = 'bot-a'
+    const external = { starterId: 'client', label: 'Test', transport: 'http' as const }
+    const client = await h.tools.call({ ...h.caller, external }, HANDOFF_TO_BOT, job)
+    expect(client.structuredContent).toEqual(started)
+    expect(resultText(client)).toContain('read_bot_work')
+
+    bot.external = { provider: 'muse' }
+    const account = await h.tools.call(h.caller, HANDOFF_TO_BOT, job)
+    expect(account.structuredContent).toEqual(started)
+    expect(resultText(account)).not.toContain('send_message')
+  })
+
   it('preserves approval-card boundary for remote handoffs before calling remote host', async () => {
     const remoteBot = makeBotView({ id: 'bot-b', name: 'Helper B', handle: 'helper-bot' })
     const h = makeToolsHarness({

@@ -98,6 +98,7 @@ export interface UserTurnEndInput {
   userText?: string | null
   error?: string | null
   mcpDisconnected?: boolean
+  stepToolError?: string
   output?: string | null
   structuredReport?: boolean
 }
@@ -187,6 +188,10 @@ export function settleUserTurnEnd(
       host.settleLocalStructuredTurn(task.id, round.id, sessionId, turn.output ?? '')
       return
     }
+  }
+  if (turn.stepToolError && !structured && round.state === 'working') {
+    host.stickMcpDisconnected(task, round, turn.stepToolError)
+    return
   }
   if (interactiveWorking) {
     if (isStopIntent(userText)) {
@@ -323,6 +328,10 @@ export function settleOwnTurnEnd(
       return
     }
     host.settleLocalStructuredTurn(task.id, round.id, sessionId, turn.output ?? '')
+    return
+  }
+  if (turn.stepToolError && !structured && round.state === 'working') {
+    host.stickMcpDisconnected(task, round, turn.stepToolError)
     return
   }
   if (turn.output && turn.output.trim().length >= 12) {
