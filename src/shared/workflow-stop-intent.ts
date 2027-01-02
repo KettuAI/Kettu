@@ -39,6 +39,7 @@ const ZH_STOP_THEN_REASON = new RegExp(`^${ZH_STOP_BODY}\\s+${ZH_REASON_BODY}$`,
 
 const EN_PREFIX =
   '(?:(?:please|pls|plz|ok|okay|hey|hi|actually|just|wait|hold\\s+on|i\\s+said)[,\\s]+){0,2}'
+const STOP_PREFIX = new RegExp(`^(?:${ZH_PREFIX}|${EN_PREFIX})$`, 'iu')
 const EN_TARGET =
   '(?:it|this|that|now|here|doing\\s+(?:this|that|it)|(?:the|this)\\s+(?:step|task|workflow|run|review|check|build|process|job)|everything|all)'
 const EN_KILL_TARGET = '(?:it|this|that|(?:the|this)\\s+(?:step|task|workflow|run|review|job))'
@@ -60,6 +61,22 @@ const EN_REASON_CLAUSE = new RegExp(
 )
 
 const MAX_STOP_CHARS = 48
+const PRECEDING_OBJECTION = new RegExp(
+  '^(?:等等|等一下|等一等|等一会|等会儿|稍等|错了|(?:这(?:个|样)?(?:方案)?)?不对|不对不对|' +
+    '太复杂了吧|看不懂|算了算了|no|nope|oh|oops|wrong|' +
+    "(?:this|that|it)(?:'s|\\s+is)\\s+wrong)$",
+  'iu',
+)
+
+function isStopPrecedingClause(clause: string): boolean {
+  return (
+    isReasonOrComplaintClause(clause) ||
+    ZH_REASON_THEN_STOP.test(clause) ||
+    ZH_STOP_THEN_REASON.test(clause) ||
+    STOP_PREFIX.test(`${clause} `) ||
+    PRECEDING_OBJECTION.test(clause)
+  )
+}
 
 function normalizeClause(clause: string): string {
   return clause.replace(OUTER_PUNCT, '').replace(/\s+/g, ' ').trim()
@@ -103,7 +120,9 @@ export function isStopIntent(text: string | null | undefined): boolean {
     .map((part) => normalizeClause(part))
     .filter(Boolean)
   if (parts.length < 2 || parts.length > 3) return false
-  if (isSingleStopClause(parts[parts.length - 1]!)) return true
+  if (isSingleStopClause(parts[parts.length - 1]!)) {
+    return parts.every(isStopPrecedingClause)
+  }
   return isSingleStopClause(parts[0]!) && parts.slice(1).every(isReasonOrComplaintClause)
 }
 
