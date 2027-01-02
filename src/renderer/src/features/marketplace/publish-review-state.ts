@@ -251,6 +251,13 @@ export function usePublishReview(
     latest.current = flow
   })
 
+  useEffect(() => {
+    if (stored?.notes == null || (getPublishFlow(id) ?? latest.current).edits?.notes !== undefined)
+      return
+    edited.current.notes = true
+    setNotes(stored.notes)
+  }, [id, stored?.notes])
+
   const discardStaged = (folder: string) => {
     void scope.request('market.discardPublishStaging', { path: folder }).catch(() => {})
   }
