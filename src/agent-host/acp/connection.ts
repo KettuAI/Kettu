@@ -5824,11 +5824,7 @@ export class AcpConnection implements AgentConnection {
     }
   }
 
-  /**
-   * Reads refreshed Antigravity plan limits in-process via `agy acp` 1.5.31+'s non-model `/usage`
-   * slash command on a reusable hidden guest session hosted inside an already-running `agy acp`
-   * child process (never spawning a second `agy` process or triggering `antigravity-cli#1884`).
-   */
+  /** Reads Antigravity plan limits in-process via `agy acp` `/usage` on a reusable guest session. */
   private readAgyLiveLimits(existingLimits?: readonly PlanLimit[]): Promise<PlanLimit[] | null> {
     if (!this.agy || this.isClosed || !this.agyAcpUsageSupported) return Promise.resolve(null)
     if (this.agyUsageRead) return this.agyUsageRead
@@ -5857,7 +5853,7 @@ export class AcpConnection implements AgentConnection {
           this.pending.delete(created.sessionId)
           return created.sessionId
         } catch (error) {
-          const message = (error as Error).message
+          const message = error instanceof Error ? error.message : String(error)
           this.agyUsageAwaitingChild = /no active session process to reuse/i.test(message)
           this.hooks.log('warn', `Could not open agy acp /usage guest session: ${message}`)
           return null

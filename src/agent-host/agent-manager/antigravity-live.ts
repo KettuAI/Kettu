@@ -66,51 +66,43 @@ async function ask(limits: UsageLimits, slot: Slot): Promise<LiveAnswer> {
   return 'unsure'
 }
 
-function canFire(limits: UsageLimits, slot: Slot, epoch: number, gen: number): boolean {
-  if (slot.def.id !== 'antigravity' || slot.removing || slot.intentionalStop) return false
-  if (slot.signIn === 'required' || slot.limitsUnsupported) return false
-  if (slot.accountEpoch !== epoch || slot.runGeneration !== gen) return false
-  return limits.canRetryAntigravityChildReady(slot)
+function canFire(l: UsageLimits, s: Slot, epoch: number, gen: number): boolean {
+  if (s.def.id !== 'antigravity' || s.removing || s.intentionalStop) return false
+  if (s.signIn === 'required' || s.limitsUnsupported || s.accountEpoch !== epoch) return false
+  return s.runGeneration === gen && l.canRetryAntigravityChildReady(s)
 }
 
-function tryChildReadyRetry(limits: UsageLimits, slot: Slot, epoch: number, gen: number): boolean {
+function tryRetry(l: UsageLimits, s: Slot, epoch: number, gen: number): boolean {
   const now = Date.now()
-  if (now < slot.agyChildReadyRetryUntil || !canFire(limits, slot, epoch, gen)) return false
-  slot.agyChildReadyRetryUntil = now + AGY_ACP_DEFER_COOLDOWN_MS
-  limits.clearAntigravityLimitsDeferred(slot)
-  slot.agyLiveHeldUntil = 0
+  if (now < s.agyChildReadyRetryUntil || !canFire(l, s, epoch, gen)) return false
+  s.agyChildReadyRetryUntil = now + AGY_ACP_DEFER_COOLDOWN_MS
+  l.clearAntigravityLimitsDeferred(s)
+  s.agyLiveHeldUntil = 0
   queueMicrotask(() => {
-    if (!canFire(limits, slot, epoch, gen)) return
-    void limits.refreshLimits(slot.id, { background: true, skipCooldown: true }).catch(() => {})
+    if (canFire(l, s, epoch, gen))
+      void l.refreshLimits(s.id, { background: true, skipCooldown: true }).catch(() => {})
   })
   return true
 }
 
 /** Allows one ACP `/usage` retry once a reusable child registers after the startup race. */
-export function retryAntigravityChildReady(limits: UsageLimits, slot: Slot): void {
+export function retryAntigravityChildReady(l: UsageLimits, s: Slot): void {
   const now = Date.now()
-  if (now < slot.agyChildReadyRetryUntil) return
-  if (slot.limitsRun) {
-    slot.agyChildReadyRetryGen = slot.runGeneration
-    return
-  }
-  if (slot.agyLiveRun) {
-    const { accountEpoch: epoch, runGeneration: gen } = slot
+  if (now < s.agyChildReadyRetryUntil) return
+  if (s.limitsRun) s.agyChildReadyRetryGen = s.runGeneration
+  else if (s.agyLiveRun) {
+    const { accountEpoch: e, runGeneration: g } = s
     const again = (): void => {
-      if (slot.accountEpoch === epoch && slot.runGeneration === gen && !slot.intentionalStop)
-        retryAntigravityChildReady(limits, slot)
+      if (s.accountEpoch === e && s.runGeneration === g && !s.intentionalStop)
+        retryAntigravityChildReady(l, s)
     }
-    void slot.agyLiveRun.then(again, again)
-    return
-  }
-  const held = now < slot.limitsDeferredAfterAcpUntil || now < slot.agyLiveHeldUntil
-  if (slot.limitsDeferred || held)
-    tryChildReadyRetry(limits, slot, slot.accountEpoch, slot.runGeneration)
+    void s.agyLiveRun.then(again, again)
+  } else if (s.limitsDeferred || now < s.limitsDeferredAfterAcpUntil || now < s.agyLiveHeldUntil)
+    tryRetry(l, s, s.accountEpoch, s.runGeneration)
 }
 
-/** Consumes any pending child-ready retry when a limits run finishes; true if one was queued. */
-export function finishChildReadyRetry(limits: UsageLimits, slot: Slot, epoch: number): boolean {
-  const gen = slot.agyChildReadyRetryGen
-  slot.agyChildReadyRetryGen = null
-  return gen !== null && slot.limitsDeferred && tryChildReadyRetry(limits, slot, epoch, gen)
+export function finishChildReadyRetry(l: UsageLimits, s: Slot, epoch: number): boolean {
+  const gen = s.agyChildReadyRetryGen
+  s.agyChildReadyRetryGen = null
+  return gen !== null && s.limitsDeferred && tryRetry(l, s, epoch, gen)
 }
