@@ -2773,6 +2773,7 @@ export class UsageLimits {
     slot.accountRefused = false
     slot.limitsReadAt = now
     this.clearAntigravityLimitsDeferred(slot)
+    slot.agyLiveHeldUntil = 0
     this.clearLimitsError(slot)
     const nextLimits = dropLimits
       ? []

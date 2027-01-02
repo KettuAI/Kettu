@@ -70,9 +70,8 @@ function tryChildReadyRetry(limits: UsageLimits, slot: Slot, epoch: number): boo
   const now = Date.now()
   const blocked = slot.removing || slot.signIn === 'required' || slot.limitsUnsupported
   if (slot.def.id !== 'antigravity' || blocked || slot.accountEpoch !== epoch) return false
-  if (now < slot.agyChildReadyRetryUntil || !limits.canRetryAntigravityChildReady(slot)) {
+  if (now < slot.agyChildReadyRetryUntil || !limits.canRetryAntigravityChildReady(slot))
     return false
-  }
   slot.agyChildReadyRetryUntil = now + AGY_ACP_DEFER_COOLDOWN_MS
   limits.clearAntigravityLimitsDeferred(slot)
   slot.agyLiveHeldUntil = 0
@@ -86,21 +85,23 @@ function tryChildReadyRetry(limits: UsageLimits, slot: Slot, epoch: number): boo
 
 /** Allows one ACP `/usage` retry once a reusable child registers after the startup race. */
 export function retryAntigravityChildReady(limits: UsageLimits, slot: Slot): void {
-  if (slot.limitsRun && Date.now() >= slot.agyChildReadyRetryUntil) {
+  const now = Date.now()
+  if (now < slot.agyChildReadyRetryUntil) return
+  if (slot.limitsRun) {
     slot.agyChildReadyRetry = true
     return
   }
-  if (!slot.limitsRun && slot.agyLiveRun && Date.now() >= slot.agyChildReadyRetryUntil) {
+  if (slot.agyLiveRun) {
     const { accountEpoch: epoch, runGeneration: gen } = slot
-    void slot.agyLiveRun.finally(() =>
-      slot.accountEpoch === epoch && slot.runGeneration === gen
-        ? retryAntigravityChildReady(limits, slot)
-        : undefined,
-    )
+    const again = (): void => {
+      if (slot.accountEpoch === epoch && slot.runGeneration === gen)
+        retryAntigravityChildReady(limits, slot)
+    }
+    void slot.agyLiveRun.finally(again)
     return
   }
-  if (!slot.limitsDeferred && !slot.limitsDeferredAfterAcpUntil && !slot.agyLiveHeldUntil) return
-  tryChildReadyRetry(limits, slot, slot.accountEpoch)
+  const held = now < slot.limitsDeferredAfterAcpUntil || now < slot.agyLiveHeldUntil
+  if (slot.limitsDeferred || held) tryChildReadyRetry(limits, slot, slot.accountEpoch)
 }
 
 /** Consumes any pending child-ready flag when a limits run finishes; true if a retry was queued. */
