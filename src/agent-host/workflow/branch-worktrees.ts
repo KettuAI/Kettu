@@ -222,13 +222,25 @@ export class BranchWorktrees {
     if (!worktrees) return
     const done: { lane: LaneRecord; result: BranchRemoval }[] = []
     for (const lane of [...task.lanes]) {
-      const record = await this.host.locked(() => {
+      const target = await this.host.locked(() => {
         if (task.status === 'running' || lane.id === MAIN || !lane.worktree) return null
         if (lane.state !== 'merged' && lane.state !== 'abandoned') return null
-        return lane.worktree
+        return {
+          record: lane.worktree,
+          branch: lane.state === 'merged' ? ('delete' as const) : ('keep' as const),
+        }
       })
-      if (!record) continue
-      const result = await this.remove(worktrees, task, lane, record)
+      if (!target) continue
+      const stillWanted = (): boolean =>
+        task.status !== 'running' && (lane.state === 'merged' || lane.state === 'abandoned')
+      const result = await this.remove(
+        worktrees,
+        task,
+        lane,
+        target.record,
+        target.branch,
+        stillWanted,
+      )
       if (result) done.push({ lane, result })
     }
     if (done.length === 0) return
@@ -236,8 +248,12 @@ export class BranchWorktrees {
       if (this.host.tasks.get(task.id) !== task) return
       let changed = false
       for (const { lane, result } of done) {
-        if (task.status === 'running' || (lane.state !== 'merged' && lane.state !== 'abandoned'))
+        if (
+          !result.removed &&
+          (task.status === 'running' || (lane.state !== 'merged' && lane.state !== 'abandoned'))
+        ) {
           continue
+        }
         changed = this.settle(lane, result) || changed
       }
       if (changed) this.host.save(task)
@@ -258,12 +274,18 @@ export class BranchWorktrees {
     lane: LaneRecord,
     record: WorktreeRecord,
     branch: 'keep' | 'delete' = lane.state === 'merged' ? 'delete' : 'keep',
+    stillWanted?: () => boolean,
   ): Promise<BranchRemoval | null> {
     const key = `${task.id}:${lane.id}`
     if (this.busy.has(key)) return null
     this.busy.add(key)
     try {
-      const result = await worktrees.remove(this.target(task, lane, record), branch)
+      const result = await worktrees.remove(
+        this.target(task, lane, record),
+        branch,
+        undefined,
+        stillWanted,
+      )
       if (!result.removed) {
         const why = result.kept.map((hold) => hold.message ?? hold.why).join(', ')
         this.host.log('info', `Kept a task's branch worktree at ${record.path}: ${why}`)

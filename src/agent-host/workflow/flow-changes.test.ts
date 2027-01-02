@@ -2106,6 +2106,171 @@ describe("changing a finished step's outcome", () => {
     expect(h2.view().status).toBe('done')
     expect(h2.record().lanes.find((l) => l.id === backLaneId)?.worktree?.branch).toBe(backBranch)
   })
+
+  it('refuses reopening an ended task when the changed round ancestor lane lost its worktree (#14761)', async () => {
+    const nested = flow({
+      plan: {
+        arrows: [
+          ['Done', ['front', 'back']],
+          ['End', '!done'],
+        ],
+      },
+      front: { arrows: [['Done', 'join']] },
+      back: { arrows: [['Done', ['p', 'q']]] },
+      p: {
+        arrows: [
+          ['Done', 'innerjoin'],
+          ['Back to the plan', 'plan', 1],
+        ],
+      },
+      q: { arrows: [['Done', 'innerjoin']] },
+      innerjoin: { arrows: [['Done', 'join']] },
+      join: { arrows: [['Done', '!done']] },
+    })
+
+    const h = await open({ workflow: nested })
+    await h.start()
+    await h.report('plan', 'Done')
+    const backLaneId = h.record().rounds.find((r) => r.stepId === 'back')!.lane
+    await h.report('back', 'Done')
+    await h.report('p', 'Back to the plan')
+    await h.report('plan', 'End')
+    expect(h.view().status).toBe('done')
+
+    // Simulate the parent ancestor lane having been cleaned while p keeps its own cutBeside.
+    const backLane = h.record().lanes.find((l) => l.id === backLaneId)!
+    backLane.state = 'removed'
+    const backBranch = backLane.worktree!.branch
+    const h2 = await h.again()
+
+    const refused = h2.change('p', 'Done')
+    await expect(refused).rejects.toMatchObject({ code: 'conflict' })
+    await expect(refused).rejects.toThrow(backBranch)
+    expect(h2.record().lanes.find((l) => l.id === backLaneId)?.state).toBe('removed')
+  })
+
+  it('restores a third sibling branch when a partial join sends back (#14761)', async () => {
+    const partial = flow({
+      plan: { arrows: [['Done', ['a', 'b', 'c']]] },
+      a: { arrows: [['Done', 'abjoin']] },
+      b: { arrows: [['Done', 'abjoin']] },
+      abjoin: {
+        arrows: [
+          ['Done', 'final'],
+          ['Back to the plan', 'plan', 1],
+        ],
+      },
+      c: { arrows: [['Done', 'final']] },
+      final: { arrows: [['Done', '!done']] },
+    })
+
+    const h = await open({ workflow: partial })
+    await h.start()
+    await h.report('plan', 'Done')
+    await h.report('a', 'Done')
+    await h.report('b', 'Done')
+    expect(h.round('abjoin')?.state).toBe('working')
+    expect(h.round('c')?.state).toBe('working')
+
+    await h.report('abjoin', 'Back to the plan')
+    expect(h.round('c')?.state).toBe('stopped')
+
+    await h.change('abjoin', 'Done')
+    expect(h.round('c')?.state).toBe('working')
+    expect(h.round('c')?.heldByUser).toBe('stopped')
+  })
+
+  it('captures a sibling waiting on the back-arrow target and restores it (#14761)', async () => {
+    const siblingTarget = flow({
+      plan: { arrows: [['Done', ['front', 'back']]] },
+      back: { arrows: [['Done', 'join']] },
+      front: {
+        arrows: [
+          ['Done', 'join'],
+          ['Redo back', 'back', 1],
+        ],
+      },
+      join: { arrows: [['Done', '!done']] },
+    })
+
+    const h = await open({
+      workflow: siblingTarget,
+      agents: () => [agent('claude-code'), agent('codex', { missing: true })],
+    })
+    await h.start({ pins: { back: { agentId: 'codex', model: 'opus', effort: null } } })
+    await h.report('plan', 'Done')
+    expect(h.round('front')?.state).toBe('working')
+    expect(h.record().waiting.find((w) => w.stepId === 'back')).toBeDefined()
+
+    await h.report('front', 'Redo back')
+    const frontRound = h.record().rounds.find((r) => r.stepId === 'front')!
+    expect(frontRound.cutBeside?.some((entry) => entry.stepId === 'back')).toBe(true)
+
+    await h.change('front', 'Done')
+    expect(h.record().waiting.find((w) => w.stepId === 'back')).toBeDefined()
+  })
+
+  it('restores a skipped sibling join arrival unheld (#14761)', async () => {
+    const skippedSibling = flow({
+      plan: { arrows: [['Done', ['front', 'back']]] },
+      front: {
+        arrows: [
+          ['Done', 'join'],
+          ['Back to the plan', 'plan', 1],
+        ],
+      },
+      back: { arrows: [['Done', 'join']] },
+      join: { arrows: [['Done', '!done']] },
+    })
+
+    const h = await open({ workflow: skippedSibling })
+    await h.start()
+    await h.skip('back')
+    await h.report('plan', 'Done')
+    expect(h.record().waiting.find((w) => w.stepId === 'join')).toBeDefined()
+    await h.report('front', 'Back to the plan')
+
+    await h.change('front', 'Done')
+    const joinWaiting = h.record().waiting.find((w) => w.stepId === 'join')
+    expect(joinWaiting?.heldAtStart).toBeUndefined()
+    expect(h.round('join')?.state).toBe('working')
+  })
+
+  it('allows switching a send-back outcome to terminal even after a sibling worktree was removed (#14761)', async () => {
+    const withTerminal = flow({
+      plan: {
+        arrows: [
+          ['Done', ['front', 'back']],
+          ['End', '!done'],
+        ],
+      },
+      front: {
+        arrows: [
+          ['Done', 'join'],
+          ['Back to the plan', 'plan', 1],
+          ['Drop', '!dropped'],
+        ],
+      },
+      back: { arrows: [['Done', 'join']] },
+      join: { arrows: [['Done', '!done']] },
+    })
+
+    const h = await open({ workflow: withTerminal })
+    await h.start()
+    await h.report('plan', 'Done')
+    const backLaneId = h.record().rounds.find((r) => r.stepId === 'back')!.lane
+    await h.report('front', 'Back to the plan')
+    await h.report('plan', 'End')
+
+    const backLane = h.record().lanes.find((l) => l.id === backLaneId)!
+    backLane.state = 'removed'
+    const h2 = await h.again()
+
+    await h2.change('front', 'Drop')
+    expect(h2.view().status).toBe('dropped')
+    expect(h2.record().rounds.find((r) => r.stepId === 'back')?.state).toBe('stopped')
+    expect(h2.record().rounds.find((r) => r.stepId === 'front')?.cutBeside).toBeUndefined()
+  })
 })
 
 describe('what is stored of the changes', () => {

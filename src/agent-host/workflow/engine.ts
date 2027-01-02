@@ -61,6 +61,7 @@ import {
   type TaskView,
   type TaskLeftWorktree,
   type TaskWorktreeRemoved,
+  wayForward,
 } from '@shared/workflow'
 import {
   isWorkflowStepSystemPromptTitle,
@@ -6650,11 +6651,10 @@ export class TaskEngine implements TaskSessionHooks {
     const reached = forwardReach(task.workflow, target)
     reached.add(target)
     const exceptRound = task.rounds.find((r) => r.id === except)
-    const isOwnLane = (laneId: string): boolean =>
-      Boolean(
-        exceptRound &&
-        (laneId === exceptRound.lane || this.isDescendantLane(task, laneId, exceptRound.lane)),
-      )
+    const ownLanes = new Set<string>(
+      exceptRound ? [exceptRound.lane, ...(exceptRound.merge?.lanes ?? [])] : [],
+    )
+    const isOwnLane = (laneId: string): boolean => ownLanes.has(laneId)
     const beside: CutBranch[] = []
     for (const round of task.rounds) {
       if (round.id === except || !LIVE.has(round.state) || !reached.has(round.stepId)) continue
@@ -6673,7 +6673,7 @@ export class TaskEngine implements TaskSessionHooks {
           ...(Object.keys(ahead).length > 0 ? { ahead } : {}),
           ...(!cut && round.launch ? { launch: structuredClone(round.launch) } : {}),
           held: true,
-          sentBack: round.sentBack,
+          sentBack: round.sentBack ? structuredClone(round.sentBack) : null,
           retryNote: round.retryNote,
           ...(round.userInput ? { userInput: structuredClone(round.userInput) } : {}),
         })
@@ -6683,6 +6683,7 @@ export class TaskEngine implements TaskSessionHooks {
     const ending = task.rounds.find((r) => r.id === task.ending?.roundId)
     if (ending && ending.id !== except && reached.has(ending.stepId)) task.ending = null
     if (task.ending?.stepId && reached.has(task.ending.stepId)) task.ending = null
+    const passedBefore = { ...task.passed }
     forgetPassed(task, reached)
     const keep = new Set<string>(keepLanes)
     const exceptLane = task.rounds.find((r) => r.id === except)?.lane
@@ -6714,37 +6715,51 @@ export class TaskEngine implements TaskSessionHooks {
         remainingWaiting.push(waiting)
         continue
       }
-      if (waiting.stepId === target) continue
       if (captureBeside) {
         const droppedBeside = waiting.arrivals.filter(
-          (laneId) => laneAffected(laneId) && !isOwnLane(laneId),
+          (laneId) => (waiting.stepId === target || laneAffected(laneId)) && !isOwnLane(laneId),
         )
         if (droppedBeside.length > 0) {
           const finishedArrival =
             !waiting.heldAtStart &&
             !waiting.launch &&
-            droppedBeside.every((laneId) =>
-              task.rounds.some((r) => {
-                if (r.lane !== laneId || r.state !== 'done' || r.notRedone) return false
+            droppedBeside.every((laneId) => {
+              const fromRound = task.rounds.some((r) => {
+                if (
+                  r.state !== 'done' ||
+                  r.notRedone ||
+                  (r.lane !== laneId && !(r.merge?.lanes.includes(laneId) ?? false))
+                ) {
+                  return false
+                }
                 const doneStep = stepOf(task.workflow, r.stepId)
                 const outcome = doneStep ? outcomeOf(doneStep, r.outcome ?? '') : undefined
                 return outcome
                   ? landing(task.workflow, task.skipped ?? [], outcome.to).includes(waiting.stepId)
                   : false
-              }),
-            )
+              })
+              if (fromRound) return true
+              return Object.entries(passedBefore).some(([passedId, passed]) => {
+                if (!passed.arrivals.includes(laneId)) return false
+                const way = wayForward(task.workflow, passedId)
+                return way
+                  ? landing(task.workflow, task.skipped ?? [], way.to).includes(waiting.stepId)
+                  : false
+              })
+            })
           beside.push({
             stepId: waiting.stepId,
             arrivals: droppedBeside,
             ...(waiting.cut ? { cut: waiting.cut } : {}),
             ...(waiting.launch ? { launch: structuredClone(waiting.launch) } : {}),
             ...(!finishedArrival ? { held: true } : {}),
-            sentBack: waiting.sentBack,
+            sentBack: waiting.sentBack ? structuredClone(waiting.sentBack) : null,
             retryNote: waiting.retryNote,
             ...(waiting.userInput ? { userInput: structuredClone(waiting.userInput) } : {}),
           })
         }
       }
+      if (waiting.stepId === target) continue
       const keptArrivals = waiting.arrivals.filter((laneId) => !laneAffected(laneId))
       if (keptArrivals.length === 0) continue
       waiting.arrivals = keptArrivals

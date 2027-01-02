@@ -290,9 +290,10 @@ export class FlowChanges {
     ]
     const since = task.rounds.slice(task.rounds.indexOf(round) + 1)
     const cutBeside = includeCutBeside
-      ? (round.cutBeside ?? []).filter(
-          (entry) => !entry.arrivals.some((id) => laneOf(task, id)?.state === 'merged'),
-        )
+      ? (round.cutBeside ?? []).flatMap((entry) => {
+          const arrivals = entry.arrivals.filter((id) => laneOf(task, id)?.state !== 'merged')
+          return arrivals.length > 0 ? [{ ...entry, arrivals }] : []
+        })
       : []
     return (
       others.some((other) => forwardReach(task.workflow, other.stepId).has(stepId)) ||
@@ -609,9 +610,14 @@ export class FlowChanges {
         const left = await this.leftBehind(task, round, laneId, outcome, true)
         if (left > 0) throw refused(t('tasks.changeOutcomeUncommitted', { count: left }))
       }
-      const removedBranch = this.removedCutBesideBranch(task, round)
-      if (removedBranch) {
-        throw refused(t('tasks.changeOutcomeBranchRemoved', { branch: removedBranch }))
+      const terminal = outcome.end !== null
+      if (!terminal) {
+        const removedBranch =
+          this.removedCutBesideBranch(task, round) ??
+          (task.status !== 'running' ? this.removedLaneBranch(task, laneId) : null)
+        if (removedBranch) {
+          throw refused(t('tasks.changeOutcomeBranchRemoved', { branch: removedBranch }))
+        }
       }
 
       if (task.status === 'running') {
@@ -627,7 +633,8 @@ export class FlowChanges {
         }
         if (lane) this.reopenAncestors(task, lane)
       }
-      this.restoreCutBeside(task, round)
+      if (terminal) delete round.cutBeside
+      else this.restoreCutBeside(task, round)
       count(task, stepId, before.name, -1)
       count(task, stepId, outcome.name, 1)
       round.changed = { from: round.changed?.from ?? before.name, note: note?.trim() || null }
@@ -641,25 +648,32 @@ export class FlowChanges {
     }, options)
   }
 
+  /** Returns a retained branch name if `laneId` or one of its ancestors lost its worktree. */
+  private removedLaneBranch(task: TaskRecord, laneId: string): string | null {
+    const seen = new Set<string>()
+    for (let id: string | null = laneId; id && id !== MAIN && !seen.has(id);) {
+      seen.add(id)
+      const lane = laneOf(task, id)
+      if (!lane) break
+      if (lane.state === 'removed' && lane.worktree) return lane.worktree.branch
+      id = lane.parent
+    }
+    return null
+  }
+
   /** Returns a retained branch name if a restorable sibling or ancestor lane lost its worktree. */
   private removedCutBesideBranch(task: TaskRecord, round: RoundRecord): string | null {
     for (const entry of round.cutBeside ?? []) {
-      if (entry.arrivals.some((id) => laneOf(task, id)?.state === 'merged')) continue
-      for (const laneId of entry.arrivals) {
-        const seen = new Set<string>()
-        for (let id: string | null = laneId; id && id !== MAIN && !seen.has(id);) {
-          seen.add(id)
-          const lane = laneOf(task, id)
-          if (!lane) break
-          if (lane.state === 'removed' && lane.worktree) return lane.worktree.branch
-          id = lane.parent
-        }
+      const unmerged = entry.arrivals.filter((id) => laneOf(task, id)?.state !== 'merged')
+      for (const laneId of unmerged) {
+        const removed = this.removedLaneBranch(task, laneId)
+        if (removed) return removed
       }
     }
     return null
   }
 
-  /** Reopens abandoned or removed ancestor lanes above a restored branch. */
+  /** Reopens abandoned ancestor lanes above a restored branch. */
   private reopenAncestors(task: TaskRecord, lane: LaneRecord): void {
     const seen = new Set<string>([lane.id])
     for (let parentId = lane.parent; parentId && parentId !== MAIN && !seen.has(parentId);) {
@@ -667,9 +681,6 @@ export class FlowChanges {
       const ancestor = laneOf(task, parentId)
       if (!ancestor) break
       if (ancestor.state === 'abandoned') {
-        ancestor.state = 'open'
-        delete ancestor.kept
-      } else if (ancestor.state === 'removed') {
         ancestor.state = 'open'
         delete ancestor.kept
       }
@@ -683,22 +694,18 @@ export class FlowChanges {
     if (!beside?.length) return
     delete round.cutBeside
     for (const entry of beside) {
-      if (entry.arrivals.some((id) => laneOf(task, id)?.state === 'merged')) continue
-      let canResumeRound = true
-      for (const laneId of entry.arrivals) {
+      const arrivals = entry.arrivals.filter((id) => laneOf(task, id)?.state !== 'merged')
+      if (arrivals.length === 0) continue
+      for (const laneId of arrivals) {
         const lane = laneOf(task, laneId)
         if (!lane) continue
         if (lane.state === 'abandoned') {
           lane.state = 'open'
           delete lane.kept
-        } else if (lane.state === 'removed') {
-          lane.state = 'open'
-          delete lane.kept
-          canResumeRound = false
         }
         this.reopenAncestors(task, lane)
       }
-      if (entry.cut && canResumeRound && this.goBackTo(task, entry.cut)) {
+      if (entry.cut && this.goBackTo(task, entry.cut)) {
         if (entry.ahead) {
           for (const [aheadStepId, held] of Object.entries(entry.ahead)) {
             if (!(aheadStepId in task.ahead)) task.ahead[aheadStepId] = structuredClone(held)
@@ -707,9 +714,9 @@ export class FlowChanges {
         continue
       }
       if (!entry.held) {
-        for (const laneId of entry.arrivals) {
+        for (const laneId of arrivals) {
           this.host.activate(task, entry.stepId, laneId, {
-            ...(entry.sentBack ? { sentBack: entry.sentBack } : {}),
+            ...(entry.sentBack ? { sentBack: structuredClone(entry.sentBack) } : {}),
             retryNote: entry.retryNote,
             userInput: entry.userInput ?? null,
           })
@@ -722,17 +729,24 @@ export class FlowChanges {
       }
       const existing = task.waiting.find((w) => w.stepId === entry.stepId)
       if (existing) {
-        for (const laneId of entry.arrivals) {
+        for (const laneId of arrivals) {
           if (!existing.arrivals.includes(laneId)) existing.arrivals.push(laneId)
         }
+        if (!existing.sentBack && entry.sentBack) {
+          existing.sentBack = structuredClone(entry.sentBack)
+        }
+        if (!existing.retryNote && entry.retryNote) existing.retryNote = entry.retryNote
+        if (!existing.userInput && entry.userInput) {
+          existing.userInput = structuredClone(entry.userInput)
+        }
         if (entry.launch && !existing.launch) existing.launch = structuredClone(entry.launch)
-        existing.heldAtStart = true
+        if (entry.launch) existing.heldAtStart = true
       } else {
         task.waiting.push({
           stepId: entry.stepId,
           since: this.host.now(),
-          arrivals: [...entry.arrivals],
-          sentBack: entry.sentBack,
+          arrivals: [...arrivals],
+          sentBack: entry.sentBack ? structuredClone(entry.sentBack) : null,
           retryNote: entry.retryNote,
           ...(entry.userInput ? { userInput: structuredClone(entry.userInput) } : {}),
           blocked: null,

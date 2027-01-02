@@ -282,6 +282,49 @@ describe('the worktrees of parallel branches', { timeout: 60_000 }, () => {
     expect(saves).toBe(0)
   })
 
+  it('passes stillWanted to remove() so reopening a lane mid-removal aborts deletion (#14761)', async () => {
+    const reopened = worktree('reopened')
+    const record = task(lane('l1', reopened, 'abandoned'))
+    const tasks = new Map([[record.id, record]])
+    let sawStillWanted = false
+    let stillWantedResult: boolean | undefined
+    const gated = new BranchWorktrees({
+      worktrees: () => ({
+        remove: async (_target, _branch, _expected, stillWanted) => {
+          sawStillWanted = Boolean(stillWanted)
+          // Simulate changeOutcome() reopening the task and lane while remove() is running.
+          record.status = 'running'
+          record.lanes[0]!.state = 'open'
+          stillWantedResult = stillWanted?.()
+          if (stillWanted && !stillWanted()) {
+            return {
+              removed: false,
+              kept: [{ repo, path: reopened.path, why: 'failed', message: 'cancelled' }],
+            }
+          }
+          return { removed: true }
+        },
+        inspect: async () => {
+          throw new Error('Not inspected')
+        },
+      }),
+      tasks,
+      locked: async (run) => run(),
+      save: () => {
+        saves += 1
+      },
+      log: () => {},
+    })
+
+    await gated.clean(record)
+
+    expect(sawStillWanted).toBe(true)
+    expect(stillWantedResult).toBe(false)
+    expect(record.lanes[0]!.state).toBe('open')
+    expect(await isThere(reopened.path)).toBe(true)
+    expect(saves).toBe(0)
+  })
+
   describe('left when the task is deleted (#10204)', () => {
     const stay = (list: TaskLeftWorktree[]) =>
       list.map((entry) => ({
