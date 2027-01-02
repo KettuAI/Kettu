@@ -449,11 +449,16 @@ export interface SessionMemoryDeps {
   readonly enabled: boolean
   /** Whether Bot memory (`layer: "bot"`) is enabled independently of `enabled` (defaults to `enabled`). */
   readonly botEnabled?: boolean
-  /** botMemory：会话另在自己的块或 Bot 上下文中看到 Bot 的记忆。 */
+  /**
+   * @param botMemory Whether the session receives Bot memory in a separate context block.
+   * @param botSession Whether to use owner-scoped guidance, even with Bot memory off.
+   * Defaults to `botMemory`.
+   */
   index(
     project: string | null,
     tools: boolean | MemoryToolAccess,
     botMemory?: boolean,
+    botSession?: boolean,
   ): Promise<string>
   /** The Bot's own memory index, which its work sessions get ahead of the project's and global. */
   botIndex?(botId: string, tools?: boolean | MemoryToolAccess): Promise<string>
@@ -652,6 +657,8 @@ export interface SessionManagerDeps {
    * it open; without it a session is imported and attached unchecked.
    */
   outside?: OutsideReader
+  /** Resolves once the host has started; null when it has. */
+  starting?(): Promise<void> | null
   /** 删除墓碑保留上限（默认 `SESSION_LIST_TOMBSTONE_LIMIT`），便于测试覆盖窗口溢出回退。 */
   listTombstoneLimit?: number
   /** When idle Claude Code sessions let their agent go; without it they follow `timings`. */
@@ -769,6 +776,10 @@ export interface SessionManagerDeps {
   botWorkReportsTo?(workSessionId: string, callerSessionId: string): boolean
   /** Whether a workflow, a Bot, another computer or the inbox still waits on the session. */
   sessionInUse?(sessionId: string): boolean
+  /** Whether a session still waits on reporting work started on another computer. */
+  hasOpenReportingDispatchFrom?(sessionId: string): boolean
+  /** Whether a session still waits on reporting Bot work or outgoing Bot handoffs. */
+  hasOpenReportingBotWorkFrom?(sessionId: string): boolean
   /** Whether a terminal of the session is open that ending it would take from the user. */
   terminalsOpen?(sessionId: string): Promise<boolean>
   /** Whether an SSH card of the session has an outcome that has not reached it yet. */
@@ -782,7 +793,7 @@ export interface SessionManagerDeps {
   /** Fallback Bot work permission ceiling lookup from the Bot dispatch ledger (for legacy sessions). */
   botWorkPermission?(sessionId: string): RemoteSessionPermission | null
   /** Default visibility for a Bot's new project work sessions (`bot_private` or `project`). */
-  botDefaultWorkVisibility?(botId: string): BotWorkVisibility
+  botDefaultWorkVisibility?(botId: string, sessionId?: string): BotWorkVisibility
   /** Notifies BotManager when a local `bot_work` session's visibility changes in place. */
   onBotWorkVisibilityChanged?(sessionId: string, visibility: BotWorkVisibility): void
   /** Called when a local `bot_work` session pauses on a permission, question, plan, or elicitation. */

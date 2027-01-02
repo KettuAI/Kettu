@@ -264,6 +264,27 @@ export function subscribeTopLayerChange(listener: () => void): () => void {
   }
 }
 
+/** Follow ordinary dialogs, but keep the themed hint below trust surfaces. */
+export function activateQuitHintLayer(element: HTMLElement): () => void {
+  const id = nextTopLayerId('quit-hint')
+  const show = () => {
+    // Anchor to the highest ordinary modal below the first trust surface.
+    let ownerId: string | null = null
+    for (const layerId of coordinator.orderedIds()) {
+      const tier = registeredEntries.get(layerId)?.tier
+      if (tier === 'elevated-inline' || tier === 'protected-modal') break
+      if (tier === 'modal') ownerId = layerId
+    }
+    activateTopLayer({ id, element, tier: 'quit-hint', ownerId })
+  }
+  show()
+  const unsubscribe = coordinator.subscribe(show)
+  return () => {
+    unsubscribe()
+    deactivateTopLayer(id)
+  }
+}
+
 let generatedLayerId = 0
 
 export function nextTopLayerId(prefix: string): string {

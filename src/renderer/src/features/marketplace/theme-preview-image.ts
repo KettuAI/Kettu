@@ -2,10 +2,12 @@
 // in now, else its listing's cover, else none so the caller draws the interface instead.
 
 import { useMemo, useState } from 'react'
+import type { MarketIcon } from '@shared/market-publish'
 import { themePreviewAsset, type Theme, type ThemeMode } from '@shared/themes'
 import { useDark } from '@renderer/hooks/use-dark'
 import { themePreviewRevision, useThemeAssetUrl } from '@renderer/lib/theme-assets'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { useMarketPicture } from '@renderer/stores/market-pictures'
 import { useThemesStore } from '@renderer/stores/themes'
 
 /** The color mode the app shows now. */
@@ -52,17 +54,22 @@ export function useFirstLoadable(images: readonly string[]): {
   }
 }
 
-/** The cover a theme's listing came with, when this window has read the listing; else null. */
-export function useListingCover(listingId: string | null | undefined): string | null {
+/** The cover a theme's listing names, when this window has read the listing; else null. */
+export function useListingCover(
+  listingId: string | null | undefined,
+  wanted: boolean,
+): string | null {
   const { useMarketplaceStore } = useHostScope()
-  return useMarketplaceStore((s) => {
+  const cover = useMarketplaceStore((s): string | MarketIcon | null => {
     if (!listingId) return null
-    const page = s.communityListings[listingId]?.listing
-    if (page?.state === 'listed' && page.themeImage) return page.themeImage
     for (const { items, yours } of Object.values(s.communityPages)) {
       const item = [items, yours].flatMap((list) => list.filter(({ id }) => id === listingId))[0]
-      if (item?.themeImage) return item.themeImage
+      const found = item?.themeImage ?? item?.theme?.image
+      if (found) return found
     }
-    return null
+    const page = s.communityListings[listingId]?.listing
+    return page?.state === 'listed' ? (page.themeImage ?? page.listing.theme?.image ?? null) : null
   })
+  const read = useMarketPicture(typeof cover === 'string' ? null : cover, wanted)
+  return typeof cover === 'string' ? cover : read
 }

@@ -71,6 +71,21 @@ export function dayGroups(list: readonly ArtifactSummary[], now: number): DayGro
   return groups
 }
 
+/** The pinned ones in the user's order, by where `pinOf` says each is, and the others as they were. */
+export function splitPinned(
+  list: readonly ArtifactSummary[],
+  pinOf: (artifact: ArtifactSummary) => number | undefined,
+): { pinned: ArtifactSummary[]; rest: ArtifactSummary[] } {
+  const pins = new Map<ArtifactSummary, number>()
+  const rest: ArtifactSummary[] = []
+  for (const artifact of list) {
+    const pin = pinOf(artifact)
+    if (pin === undefined) rest.push(artifact)
+    else pins.set(artifact, pin)
+  }
+  return { pinned: [...pins.keys()].sort((a, b) => pins.get(a)! - pins.get(b)!), rest }
+}
+
 export interface HostGroup {
   hostId: string | null
   artifacts: ArtifactSummary[]

@@ -6,6 +6,7 @@ import {
   SIDE_MIN,
   type SidePlace,
 } from '@renderer/stores/sides'
+import type { HeldTab } from '@renderer/features/shell/drag-out'
 import type { FloatPlacement } from './side-layout'
 
 /** The edges and corners it is resized by, named after the directions they face. */
@@ -64,6 +65,7 @@ export function useSideFrame({
   onResetFree,
   onEdgeDragChange,
   onEdgeDrop,
+  onPickUp,
 }: {
   placement: FloatPlacement | null
   freePlace: SidePlace | null
@@ -73,6 +75,8 @@ export function useSideFrame({
   onResetFree: () => void
   onEdgeDragChange?: (overEdge: boolean) => void
   onEdgeDrop?: () => void
+  /** Called as it starts to move: what dragging it out of the app's window does. */
+  onPickUp?: () => HeldTab | null
 }) {
   const frame = useRef<HTMLElement>(null)
   const dragging = useRef(false)
@@ -85,6 +89,7 @@ export function useSideFrame({
     onResetFree,
     onEdgeDragChange,
     onEdgeDrop,
+    onPickUp,
   })
 
   const areaOf = (): HTMLElement | null => (frame.current?.offsetParent as HTMLElement) ?? null
@@ -148,6 +153,7 @@ export function useSideFrame({
       onResetFree,
       onEdgeDragChange,
       onEdgeDrop,
+      onPickUp,
     }
     if (!dragging.current) applyCurrent()
   }, [
@@ -159,6 +165,7 @@ export function useSideFrame({
     onResetFree,
     onEdgeDragChange,
     onEdgeDrop,
+    onPickUp,
     applyCurrent,
   ])
 
@@ -203,7 +210,7 @@ export function useSideFrame({
     slop: number,
     step: (dx: number, dy: number) => SidePlace,
     show: (next: SidePlace) => SidePlace | null,
-    allowEdgeDock: boolean,
+    moves: boolean,
   ): void => {
     const el = frame.current
     if (event.button !== 0 || !el) return
@@ -211,6 +218,7 @@ export function useSideFrame({
     let moved = slop === 0
     let last: SidePlace | null = null
     let overEdge = false
+    let held: HeldTab | null = null
     const setOverEdge = (next: boolean): void => {
       if (overEdge === next) return
       overEdge = next
@@ -224,19 +232,20 @@ export function useSideFrame({
       if (!moved || !dragging.current) {
         moved = true
         dragging.current = true
+        if (moves) held = latest.current.onPickUp?.() ?? null
         el.dataset.dragging = ''
         el.setPointerCapture(pointerId)
       }
       last = show(step(dx, dy)) ?? last
-      if (allowEdgeDock && latest.current.onEdgeDrop) {
+      if (moves && latest.current.onEdgeDrop) {
         const area = areaOf()
         if (area) {
           const rect = area.getBoundingClientRect()
-          setOverEdge(e.clientX > rect.right - DOCK_EDGE_PX)
+          setOverEdge(e.clientX > rect.right - DOCK_EDGE_PX && !held?.out())
         }
       }
     }
-    const finish = (commit: boolean): void => {
+    const finish = (event: globalThis.PointerEvent | null): void => {
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onCancel)
@@ -244,26 +253,30 @@ export function useSideFrame({
       if (el.hasPointerCapture(pointerId)) el.releasePointerCapture(pointerId)
       delete el.dataset.dragging
       dragging.current = false
-      const shouldDock = commit && overEdge && Boolean(latest.current.onEdgeDrop)
+      const shouldDock = event !== null && overEdge && Boolean(latest.current.onEdgeDrop)
       setOverEdge(false)
       el.style.translate = ''
+      if (held?.end(event)) {
+        applyCurrent()
+        return
+      }
       if (shouldDock) {
         latest.current.onEdgeDrop?.()
         return
       }
-      if (!commit || !last) {
+      if (!event || !last) {
         applyCurrent()
         return
       }
       applyFree(last, latest.current.placement?.zIndex ?? 20)
       latest.current.onCommitFree(last)
     }
-    const onUp = (): void => finish(true)
-    const onCancel = (): void => finish(false)
+    const onUp = (event: globalThis.PointerEvent): void => finish(event)
+    const onCancel = (): void => finish(null)
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
     window.addEventListener('pointercancel', onCancel)
-    stop.current = () => finish(false)
+    stop.current = () => finish(null)
   }
 
   /** Where it stands now inside `.ks-side-area`. */

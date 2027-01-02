@@ -1,4 +1,6 @@
-import type { ComponentProps, ReactNode } from 'react'
+import { use, type ComponentProps, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import { LinkSquare02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import { ThemedEmpty } from '@renderer/components/ui/empty'
 import { Kbd } from '@renderer/components/ui/kbd'
@@ -7,6 +9,7 @@ import { FILL, Turning } from '@renderer/components/ui/turning'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useUiPart } from '@renderer/components/ui/ui-part'
 import { cn } from '@renderer/lib/utils'
+import { PaneTitleContext } from './pane-title'
 
 /** A hugeicons glyph at the shell's stroke. */
 export function PaneIcon({
@@ -120,9 +123,18 @@ export function PaneBody({ className, children, ...props }: ComponentProps<'div'
   )
 }
 
+/** At a button's corner: what it opens is in a window of its own. */
+export function AwayCorner() {
+  return (
+    <span aria-hidden className="kp-bar-away">
+      <PaneIcon icon={LinkSquare02Icon} size={9} />
+    </span>
+  )
+}
+
 /**
  * The context bar under the row of tabs: where the selected tab is on the left, its own tools on
- * the right.
+ * the right. In a window of the pane's own, both stand in the title row.
  */
 export function PaneContext({
   tools,
@@ -133,6 +145,15 @@ export function PaneContext({
   className?: string
   children?: ReactNode
 }) {
+  const title = use(PaneTitleContext)
+  if (title) {
+    return (
+      <>
+        {title.place && createPortal(children, title.place)}
+        {title.tools && createPortal(tools, title.tools)}
+      </>
+    )
+  }
   return (
     <div className={cn('kp-ctx', className)}>
       <div className="kp-ctx__main">{children}</div>

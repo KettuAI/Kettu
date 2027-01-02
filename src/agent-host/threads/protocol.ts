@@ -23,9 +23,9 @@ import type { EntryStorageFormat } from './entry-codec'
 
 /** Serializable storage options forwarded from host to thread workers. */
 export interface ThreadWorkerStorageOptions {
-  /** Entry encoding format for new writes. Defaults to `'legacy'` (plaintext / KTGZ). */
+  /** Entry encoding format for new writes. Defaults to `'zstd'`, which 0.1.112 and later read. */
   entryFormat?: EntryStorageFormat
-  /** Write newly persisted blobs to `<stateDir>/blobs` + `blob_refs`. Defaults to `false`. */
+  /** Write newly persisted blobs to `<stateDir>/blobs` + `blob_refs`. Defaults to `true`. */
   externalBlobs?: boolean
   /** Override external blob directory (defaults to `<dirname(file)>/blobs`). */
   blobsDir?: string | null
@@ -39,12 +39,17 @@ export interface ThreadWorkerData {
   file: string
   contentDir: string | null
   reader?: boolean
-  /** Optional storage format settings (default keeps legacy writes for upgrade compatibility). */
+  /** Optional storage format settings, for tests that write the older format. */
   storage?: ThreadWorkerStorageOptions
   /** Defer initial search index reconcile until `setSearchExcluded` delivers the exclusion set. */
   deferSearchIndex?: boolean
   /** Initial session IDs excluded from the search index (e.g. archived `bot_work` sessions). */
   excludedSearchSessions?: string[]
+  /**
+   * Set on the writer while `kettu-core` keeps the search index: it opens none until
+   * `openSearchIndex`, and answers each write with its `WriteMarks`.
+   */
+  searchInCore?: boolean
   /** When true on the writer, coordinate search reader release with the host before rebuilds. */
   coordinateSearchReader?: boolean
   /** When true on a reader, start with the search index handle suspended until resumed. */
@@ -151,6 +156,8 @@ export type ThreadRequest =
   | { id: number; op: 'closeSearchReader'; suspend?: boolean }
   | { id: number; op: 'resumeSearchReader' }
   | { id: number; op: 'searchReaderAck'; token: number }
+  // The program that kept the search index failed: this worker keeps one from now on.
+  | { id: number; op: 'openSearchIndex'; excludedSessionIds?: string[] }
   | { id: number; op: 'setSearchExcluded'; sessionIds: string[] }
   | { id: number; op: 'excludeSearchSessions'; sessionIds: string[] }
   | { id: number; op: 'includeSearchSessions'; sessionIds: string[] }
@@ -160,6 +167,7 @@ export type ThreadRequest =
 
 /** 大线程 `load` 响应的分片原始 UTF-8 JSON 数组载荷，经 Transferable 零拷贝回传后在宿主侧逐片解析。 */
 export interface EncodedThreadLoad {
+  costCleared?: boolean
   sessionId: string
   head: ThreadHead
   session: StoredSession

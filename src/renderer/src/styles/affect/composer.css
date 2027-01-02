@@ -389,6 +389,30 @@
 :root[data-reduce-motion='always'] .kettu-composer[data-attention] > .ui-ccc .ui-ccc__write {
   animation: none;
 }
+/* The session was still opening: its controls fade in where they belong. Send was there before. */
+.kettu-composer[data-arrived]
+  > .ui-ccc
+  :is(.ui-ccc__group > :not(.kettu-send, .kettu-send-wrap), .ui-ccc__foot > *) {
+  animation: kettu-composer-arrive var(--duration-base) var(--ease-out-quart) backwards;
+}
+@keyframes kettu-composer-arrive {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kettu-composer[data-arrived]
+    > .ui-ccc
+    :is(.ui-ccc__group > :not(.kettu-send, .kettu-send-wrap), .ui-ccc__foot > *) {
+    animation: none;
+  }
+}
+:root[data-reduce-motion='always']
+  .kettu-composer[data-arrived]
+  > .ui-ccc
+  :is(.ui-ccc__group > :not(.kettu-send, .kettu-send-wrap), .ui-ccc__foot > *) {
+  animation: none;
+}
 /* The model and permission menus open upward from the composer, under the toast layer, so toasts
    that fell back to the bottom step aside while one is open; toasts at the top stay. Maintained
    via a reference-counted attribute on body rather than a body-level :has() selector to avoid
@@ -837,6 +861,9 @@ body[data-composer-menu-open] .kettu-toasts[data-toast-placement='bottom'] {
 .ui-ccc.ui-ccc .ui-ccc__body,
 .ui-ccc.ui-ccc .ui-ccc__write {
   border-radius: var(--composer-radius);
+}
+.kettu-composer[data-starting] .ui-ccc__write {
+  cursor: default;
 }
 /* Send in the primary button's tint once there is something to send; Stop stays in ink. */
 .ui-ccc__send.kettu-send:not(:disabled, [data-stop]) {

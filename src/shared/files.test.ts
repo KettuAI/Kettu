@@ -33,6 +33,7 @@ import {
   isRelativePathWithin,
   mergeRootFileSearchResults,
   nextFilesDrawerOpenOnWidthChange,
+  onlyLineCountsChanged,
   pruneClipboardPathsForRemoval,
   remapHostPath,
   remapMovedRelativePath,
@@ -2574,6 +2575,24 @@ describe('shouldRefreshFilesForGitStatus (#7011)', () => {
         baseStatus({ operation: { kind: 'rebase', step: [2, 3] } }),
       ),
     ).toBe(true)
+  })
+
+  it('tells a change of added and removed lines alone from every other', () => {
+    const initial = baseStatus()
+    const lines = { ...initial.changes, insertions: 5, deletions: 2 }
+    expect(onlyLineCountsChanged(initial, baseStatus({ changes: lines }))).toBe(true)
+    for (const more of [{ untracked: 1 }, { changed: 2 }]) {
+      expect(onlyLineCountsChanged(initial, baseStatus({ changes: { ...lines, ...more } }))).toBe(
+        false,
+      )
+    }
+    expect(
+      onlyLineCountsChanged(
+        initial,
+        baseStatus({ changes: lines, head: { branch: 'dev', oid: 'abc123', detached: false } }),
+      ),
+    ).toBe(false)
+    expect(onlyLineCountsChanged(undefined, initial)).toBe(false)
   })
 })
 

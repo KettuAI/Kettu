@@ -36,7 +36,8 @@
     "rollupAttention_other": "{{count}} 告警",
     "rollupBacklog_other": "{{count}} 待办",
     "rollupSettled_other": "{{count}} 已结束",
-    "rollupArtifacts_other": "{{count}} 个产物"
+    "rollupArtifacts_other": "{{count}} 个产物",
+    "toFront": "分区移到最前"
   },
   "project": {
     "local": "本机",

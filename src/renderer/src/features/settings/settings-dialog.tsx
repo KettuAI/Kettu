@@ -1,3 +1,5 @@
+import '@renderer/styles/affect/settings-remote.css'
+import '@renderer/styles/affect/settings-shortcuts.css'
 import { useId, type ReactNode } from 'react'
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
 import { Cancel01Icon } from '@hugeicons/core-free-icons'

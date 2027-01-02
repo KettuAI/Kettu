@@ -14,9 +14,13 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { writeFileAtomic as hostWrite, writeFileAtomicExclusive } from '../agent-host/storage'
+import {
+  JsonFile,
+  writeFileAtomic as hostWrite,
+  writeFileAtomicExclusive,
+} from '../agent-host/storage'
 import { PathQueue, withFileLock } from './atomic-write'
-import { writeFileAtomic as mainWrite } from './json-file'
+import { JsonFileWriter, writeFileAtomic as mainWrite } from './json-file'
 
 const faults = vi.hoisted(() => ({
   /** Given each rename's target; an error it returns is thrown instead of renaming. */
@@ -209,6 +213,100 @@ describe.each([
     const file = path.join(dir, 'n'.repeat(250))
     await write(file, 'x')
     expect(await readFile(file, 'utf8')).toBe('x')
+  })
+})
+
+interface Doc {
+  value: string
+}
+
+/** Saves a state file and waits for it. */
+type Save = (doc: Doc) => Promise<void>
+
+describe.each<[string, (file: string) => Save]>([
+  [
+    'the agent host',
+    (file) => {
+      const state = new JsonFile<Doc>({
+        file,
+        version: 1,
+        migrations: {},
+        parse: () => 'not read here',
+        empty: () => ({ value: '' }),
+        log: () => {},
+      })
+      return async (doc) => {
+        state.save(doc)
+        if (!(await state.flushWritten())) throw new Error('not written')
+      }
+    },
+  ],
+  [
+    'the main process',
+    (file) => {
+      const quiet = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} }
+      const state = new JsonFileWriter(file, quiet)
+      return (doc) => {
+        state.schedule(doc)
+        return state.flush()
+      }
+    },
+  ],
+])('a state file of %s', (_name, startRun) => {
+  let file: string
+  let save: Save
+  /** How often the file was written since `written` was asked last. */
+  let writes = 0
+  const written = (): number => {
+    const count = writes
+    writes = 0
+    return count
+  }
+  const saved = async (): Promise<unknown> => JSON.parse(await readFile(file, 'utf8')) as unknown
+
+  beforeEach(async () => {
+    file = path.join(dir, 'state.json')
+    save = startRun(file)
+    writes = 0
+    faults.beforeOpen = async () => void writes++
+    await save({ value: 'one' })
+    expect(written()).toBe(1)
+  })
+
+  it('is left alone by a save that changes nothing', async () => {
+    const before = await stat(file)
+    await save({ value: 'one' })
+    // Nor does the next run of the app write what it finds there.
+    await startRun(file)({ value: 'one' })
+    expect(written()).toBe(0)
+    expect(await stat(file)).toMatchObject({ ino: before.ino, mtimeMs: before.mtimeMs })
+  })
+
+  it('is written for a change that is as long as what it holds, and for the way back', async () => {
+    await save({ value: 'two' })
+    expect(await saved()).toEqual({ value: 'two' })
+    await save({ value: 'one' })
+    expect(await saved()).toEqual({ value: 'one' })
+    expect(written()).toBe(2)
+  })
+
+  it('is written again once it was removed or changed from outside', async () => {
+    await rm(file)
+    await save({ value: 'one' })
+    expect(await saved()).toEqual({ value: 'one' })
+    await writeFile(file, JSON.stringify({ value: 'theirs' }))
+    await save({ value: 'one' })
+    expect(await saved()).toEqual({ value: 'one' })
+    expect(written()).toBe(2)
+  })
+
+  it('is written when the save before it failed', async () => {
+    faults.rename = () => failure('EIO')
+    await expect(save({ value: 'two' })).rejects.toThrow()
+    faults.rename = () => null
+    expect(await saved()).toEqual({ value: 'one' })
+    await save({ value: 'two' })
+    expect(await saved()).toEqual({ value: 'two' })
   })
 })
 

@@ -1,11 +1,15 @@
 import { BrowserWindow, type WebContents } from 'electron'
 import type { AppCommand, IpcEventChannel, IpcEventContract } from '@shared/ipc'
+import { rawSessionId, sessionKey } from '@shared/session-keys'
 import { liveContents } from './live-contents'
 import { createLogger } from './log'
 import {
+  bringForward,
   isDevToolsWindow,
   isHiddenBrowserHostWindow,
   isOverlayWindow,
+  mainWindow,
+  sessionWindowOf,
   showMainWindow,
 } from './window'
 
@@ -35,9 +39,11 @@ export function limitBroadcasts(
   else limited.delete(webContents)
 }
 
+/** Sends an event to every page of the app, or to those of the windows `to` takes. */
 export function broadcast<C extends IpcEventChannel>(
   channel: C,
   payload: IpcEventContract[C],
+  to?: (window: BrowserWindow) => boolean,
 ): void {
   for (const window of BrowserWindow.getAllWindows()) {
     const contents = liveContents(window)
@@ -45,7 +51,7 @@ export function broadcast<C extends IpcEventChannel>(
     if (isOverlayWindow(window) || isHiddenBrowserHostWindow(window) || isDevToolsWindow(window)) {
       continue
     }
-    if (limited.get(contents)?.has(channel) === false) continue
+    if (limited.get(contents)?.has(channel) === false || to?.(window) === false) continue
     sendEvent(contents, channel, payload)
   }
 }
@@ -124,9 +130,34 @@ function queueCommand(webContents: WebContents, command: AppCommand): void {
   webContents.on('destroyed', onDestroyed)
 }
 
-/** Brings a window forward and sends it a command once its current page load succeeds. */
-export function sendCommand(command: AppCommand): void {
-  const webContents = liveContents(showMainWindow())
+/** The window of its own that shows the session a command is about, or null when none does. */
+function windowOfCommand(command: AppCommand): BrowserWindow | null {
+  if (command.kind === 'show-tab' || command.kind === 'compose-tab') {
+    const { sessionId } = command.tab
+    return sessionId === null ? null : sessionWindowOf(sessionId)
+  }
+  if (command.kind === 'show-view') {
+    const { panel } = command.view
+    return panel ? sessionWindowOf(panel.sessionId) : null
+  }
+  if (command.kind !== 'open-session') return null
+  const { hostId, sessionId } = command
+  // This computer may name itself, which its own sessions' keys do not.
+  return (
+    (hostId ? sessionWindowOf(sessionKey(hostId, sessionId)) : null) ??
+    sessionWindowOf(rawSessionId(sessionId))
+  )
+}
+
+/**
+ * Brings a window forward and sends it a command once its current page load succeeds: the main
+ * window, or for a session with a window of its own that one. A quiet command leaves the window
+ * where it is.
+ */
+export function sendCommand(command: AppCommand, { quiet = false } = {}): void {
+  const own = windowOfCommand(command)
+  const there = quiet ? (own ?? mainWindow()) : null
+  const webContents = liveContents(there ?? (own ? bringForward(own) : showMainWindow()))
   if (!webContents) return
   if (webContents.isLoadingMainFrame()) {
     queueCommand(webContents, command)

@@ -22,6 +22,7 @@ import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
 import { flushDraft, readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
 import { errorMessage, host } from '@renderer/lib/host'
+import { ownTab } from '@renderer/lib/window-role'
 import { agentName } from '@renderer/stores/agents'
 import {
   setViewerState,
@@ -1442,7 +1443,10 @@ export function useViewerTools(input: ToolsInput) {
           if (index >= 0) editor?.removeFromPickedGroup(index)
         }}
         onAttachToComposer={
-          attachSession ? (draftText) => attachAnchorsToComposer(marqueeAnchors, draftText) : null
+          // The composer that shows what is attached is in another window than the tab's own.
+          attachSession && !ownTab()
+            ? (draftText) => attachAnchorsToComposer(marqueeAnchors, draftText)
+            : null
         }
         targets={targets}
         target={target}

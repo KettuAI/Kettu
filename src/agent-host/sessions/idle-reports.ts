@@ -7,6 +7,7 @@ import type { FromSession, Patch, StopReason } from '@shared/thread'
 import { reportText } from '../session-tools/reports'
 import type { SessionRecord } from '../storage'
 import type { Live, Turn } from './live'
+import { delegatedWorkCallerOf } from './turn-end-attention'
 
 /**
  * Delay before reporting an idle `waitingBackground` reply segment to parent callers when the
@@ -56,6 +57,7 @@ export function parsePendingIdleReports(value: unknown): {
 }
 
 export interface IdleReportHost {
+  syncQueue(live: Live): void
   stopped(): boolean
   now(): number
   getLive(sessionId: string): Live | undefined
@@ -491,6 +493,48 @@ export class IdleReportController {
         pendingWork: null,
       })
       this.sendOne(item.starterId, text, from, isStillValid, settle)
+    }
+  }
+
+  interruptWork(
+    sessionId: string,
+    why: StopReason | 'close' | 'stop' | null,
+    finished?: Turn,
+    batch?: ReadonlySet<string>,
+    dropped?: Live['pendingInterSession'],
+  ): void {
+    const live = this.host.getLive(sessionId)
+    if (this.host.stopped()) return
+    const pending = (live?.record ?? this.host.getRecord(sessionId))?.pendingIdleReports ?? []
+    if (why === 'close') this.clearForStop(sessionId)
+    const { turn, pendingInterSession: queue = [] } = live ?? {}
+    const stopReason = batch || why === 'cancelled' ? ('cancelled' as const) : null
+    const waiting = new Map<string, Partial<PendingIdleReport>>()
+    for (const item of dropped ?? [...queue, live?.startingBotPrompt]) {
+      const id = delegatedWorkCallerOf(item?.from, sessionId)
+      if (!item || !id || this.host.getRecord(id)?.origin !== 'bot_work') continue
+      waiting.set(id, {})
+      if (!dropped && why !== 'stop' && queue.includes(item)) queue.splice(queue.indexOf(item), 1)
+    }
+    if (!dropped) delete live?.startingBotPrompt
+    if (live && !dropped && why !== 'stop' && waiting.size) this.host.syncQueue(live)
+    if (live && batch && turn && !turn.ended && !turn.suppressReport) {
+      turn.suppressReport = true
+      for (const t of this.unreportedTargets(live, turn)) waiting.set(t.starterId, {})
+    }
+    if (live && finished && !finished.suppressReport)
+      for (const target of this.unreportedTargets(live, finished)) waiting.delete(target.starterId)
+    for (const item of pending) waiting.set(item.starterId, item)
+    for (const [id, { entryId, round, pos }] of waiting) {
+      if (batch?.has(id) || (entryId && !batch)) continue
+      if ((!entryId || why !== 'close') && this.host.getRecord(id)?.origin !== 'bot_work') continue
+      const agent = this.host.agentName(sessionId)
+      const ended = { agent, stopReason, completedAt: this.host.now(), entryId, round, pos }
+      const from = { sessionId, title: this.host.toolName(sessionId), ended }
+      const epoch = this.host.stopEpochOf(id)
+      const valid = () => this.host.stopEpochOf(id) === epoch
+      const text = reportText(agent, sessionId, stopReason, round)
+      this.sendOne(id, text, from, valid, this.host.oweReport(id))
     }
   }
 

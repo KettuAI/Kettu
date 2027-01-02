@@ -14,6 +14,8 @@ let lookDue = false
 let timer: number | null = null
 let period = 0
 let lastTick = 0
+let hiddenChannel: MessageChannel | null = null
+let hiddenTaskQueued = false
 
 function isEndless(animation: Animation): animation is CSSAnimation {
   return (
@@ -22,17 +24,22 @@ function isEndless(animation: Animation): animation is CSSAnimation {
   )
 }
 
-/**
- * Holds every loop of the page not held yet. `getAnimations()` goes through all animations of the
- * document, also when asked for those of one element. Asked for each that started, it froze the
- * window for seconds on a long paragraph, so this looks once for all of a frame.
- */
-function holdNew(): void {
+function collectNew(): CSSAnimation[] {
   const found: CSSAnimation[] = []
-  // All are read before any is written, so the styles are worked out once.
   for (const animation of document.getAnimations()) {
     if (!loops.has(animation as CSSAnimation) && isEndless(animation)) found.push(animation)
   }
+  return found
+}
+
+/**
+ * Holds every loop of the page not held yet. `getAnimations()` goes through all animations of the
+ * document, also when asked for those of one element. Asked for each that started, it froze the
+ * window for seconds on a long paragraph, so visible-window starts coalesce onto the shared beat.
+ */
+function holdNew(): void {
+  // All are read before any is written, so the styles are worked out once.
+  const found = collectNew()
   for (const loop of found) {
     loop.playbackRate = 0
     loops.add(loop)
@@ -53,40 +60,81 @@ function tick(): void {
   const passed = Math.min(now - lastTick, RESTING_MS)
   lastTick = now
   const running: CSSAnimation[] = []
-  // All are read before any is written, so the styles are worked out once.
+  // Collect new loops and play states before changing playback rates so styles work out once.
+  let found: CSSAnimation[] = []
+  if (lookDue) {
+    lookDue = false
+    found = collectNew()
+  }
   for (const loop of loops) {
     const state = loop.playState
     if (state === 'idle') loops.delete(loop)
     else if (state === 'running') running.push(loop)
   }
+  for (const loop of found) {
+    loop.playbackRate = 0
+    loops.add(loop)
+  }
   for (const loop of running) loop.currentTime = Number(loop.currentTime ?? 0) + passed
-  sync(running.length > 0)
+  sync(running.length > 0 || found.length > 0)
 }
 
 function sync(moving = true): void {
-  if (loops.size === 0 || isPageHidden()) setPeriod(0)
-  else setPeriod(moving ? BEAT_MS : RESTING_MS)
+  if ((loops.size === 0 && !lookDue) || isPageHidden()) setPeriod(0)
+  else setPeriod(moving || lookDue ? BEAT_MS : RESTING_MS)
 }
 
-function onStart(event: AnimationEvent): void {
-  if (lookDue || !(event.target instanceof Element)) return
-  // Most run once, such as each new word of a reply, which their style tells at little cost.
-  const style = getComputedStyle(event.target, event.pseudoElement || null)
-  if (!style.animationIterationCount.includes('infinite')) return
+function drainPending(): void {
+  hiddenTaskQueued = false
+  if (!lookDue) return
+  lookDue = false
+  if (isBeatHeld()) {
+    holdNew()
+    if (loops.size === 0) sync(false)
+  }
+}
+
+function scheduleHiddenDrain(): void {
+  if (hiddenTaskQueued) return
+  hiddenTaskQueued = true
+  if (typeof MessageChannel === 'function') {
+    if (!hiddenChannel) {
+      hiddenChannel = new MessageChannel()
+      hiddenChannel.port1.onmessage = drainPending
+    }
+    hiddenChannel.port2.postMessage(null)
+    return
+  }
+  setTimeout(drainPending, 0)
+}
+
+function onStart(): void {
+  if (lookDue) return
+  // Coalesce onto the shared beat so one-shot animations never force style recalc on start.
   lookDue = true
-  // These events come before the callbacks of the same frame.
-  requestAnimationFrame(() => {
-    lookDue = false
-    if (isBeatHeld()) holdNew()
-  })
+  if (isPageHidden()) {
+    // Host-hidden windows can still start CSS animations while JS beats are paused; coalesce into
+    // one macrotask so simultaneous native animationstart events trigger a single scan.
+    scheduleHiddenDrain()
+    return
+  }
+  if (period !== BEAT_MS) sync()
 }
 
 function follow(held: boolean): void {
   if (held) {
     document.addEventListener('animationstart', onStart, true)
+    lookDue = false
     holdNew()
   } else {
     document.removeEventListener('animationstart', onStart, true)
+    lookDue = false
+    hiddenTaskQueued = false
+    if (hiddenChannel) {
+      hiddenChannel.port1.close()
+      hiddenChannel.port2.close()
+      hiddenChannel = null
+    }
     const left = [...loops].filter((loop) => loop.playState !== 'idle')
     for (const loop of left) loop.playbackRate = 1
     loops.clear()
@@ -98,6 +146,9 @@ function follow(held: boolean): void {
 export function followLoops(): void {
   if (typeof CSSAnimation === 'undefined' || typeof document.getAnimations !== 'function') return
   subscribeBeatHeld(follow)
-  subscribePageVisibility(() => sync())
+  subscribePageVisibility((hidden) => {
+    if (hidden) drainPending()
+    sync()
+  })
   if (isBeatHeld()) follow(true)
 }

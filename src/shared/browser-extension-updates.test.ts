@@ -9,7 +9,9 @@ import {
   deriveBrowserExtensionUpdateOffer,
   emptyBrowserExtensionDownloadState,
   inferExtensionDownloadTarget,
+  getExtensionDialogCompletedVersion,
   isOfflineUnpackedExtension,
+  type BrowserExtensionUpdateDialogState,
   normalizeExtensionVersion,
   parseBrowserExtensionReleaseNotes,
   parseGitHubExtensionRelease,
@@ -247,6 +249,7 @@ describe('outdated instance filtering and offer derivation', () => {
       checking: false,
       checkedAt: 1_700_000_000_000,
       hasOfflineExtension: true,
+      currentInstances: [],
       latest: {
         version: '0.1.3',
         tag: 'v0.1.3',
@@ -326,4 +329,62 @@ describe('parseBrowserExtensionReleaseNotes', () => {
     expect(zhFallback).toHaveLength(1)
     expect(zhFallback[0]?.text).toContain('automatic reconnect retry')
   })
+})
+
+it('keeps the completed version across releases and recomputes it on target switch', () => {
+  const dialogInitialInstances = computeOutdatedExtensionInstances(
+    [
+      makeInstance({ instanceId: 'chrome', browserId: 'chrome', browserName: 'Chrome' }),
+      makeInstance({ instanceId: 'edge' }),
+    ],
+    '0.1.3',
+  )
+  const state = {
+    dialogOpen: true,
+    dialogTarget: 'chrome',
+    dialogInitialVersion: '0.1.3',
+    dialogInitialInstances,
+    dialogCompletedVersion: null,
+    status: {
+      checking: false,
+      checkedAt: null,
+      hasOfflineExtension: true,
+      latest: {
+        version: '0.1.3',
+        tag: 'v0.1.3',
+        publishedAt: null,
+        notes: null,
+        releaseUrl: '',
+        assets: {},
+      },
+      currentInstances: [{ instanceId: 'edge', target: 'edge' }],
+      outdatedInstances: dialogInitialInstances.filter((inst) => inst.target === 'chrome'),
+      dismissedVersion: null,
+      download: emptyBrowserExtensionDownloadState(),
+      error: null,
+    },
+  } satisfies BrowserExtensionUpdateDialogState
+  expect(getExtensionDialogCompletedVersion(state)).toBeNull()
+  const legacyStatus = { ...state.status }
+  Reflect.deleteProperty(legacyStatus, 'currentInstances')
+  expect(getExtensionDialogCompletedVersion({ ...state, status: legacyStatus }, 'edge')).toBeNull()
+  const newer = { ...state.status.latest, version: '0.1.4', tag: 'v0.1.4' }
+  expect(
+    getExtensionDialogCompletedVersion(
+      { ...state, status: { ...state.status, latest: newer } },
+      'edge',
+    ),
+  ).toBe('0.1.4')
+  const dialogCompletedVersion = getExtensionDialogCompletedVersion(state, 'edge')
+  expect(dialogCompletedVersion).toBe('0.1.3')
+  const edge = { ...state, dialogTarget: 'edge' as const, dialogCompletedVersion }
+  const nextStatus = {
+    ...state.status,
+    latest: newer,
+    currentInstances: [],
+    outdatedInstances: dialogInitialInstances,
+  }
+  expect(getExtensionDialogCompletedVersion({ ...edge, status: nextStatus })).toBe('0.1.3')
+  expect(getExtensionDialogCompletedVersion(edge, 'chrome')).toBeNull()
+  expect(getExtensionDialogCompletedVersion({ ...edge, status: null })).toBe('0.1.3')
 })

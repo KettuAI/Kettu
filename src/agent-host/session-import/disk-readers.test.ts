@@ -848,11 +848,17 @@ describe('opencode, pi, omp, codex, cline, cursor, and other CLI disk readers', 
     })
     expect(dsRes.sessions[0]?.nativeSessionId).toBe('ds-1')
 
-    const kimiSess = path.join(root, '.kimi', 'sessions', 'hash1', 'kimi-1', 'agents', 'main')
+    const kimiSession = path.join(root, '.kimi', 'sessions', 'hash1', 'kimi-1')
+    const kimiSess = path.join(kimiSession, 'agents', 'main')
     await mkdir(kimiSess, { recursive: true })
     await writeFile(
       path.join(kimiSess, 'wire.jsonl'),
       `${JSON.stringify({ role: 'user', content: 'Kimi prompt' })}\n`,
+      'utf8',
+    )
+    await writeFile(
+      path.join(kimiSession, 'state.json'),
+      JSON.stringify({ cwd: '/work/kimi-proj', title: 'Kimi state session' }),
       'utf8',
     )
     const kimiRes = await kimiDiskReader.list({
@@ -862,7 +868,7 @@ describe('opencode, pi, omp, codex, cline, cursor, and other CLI disk readers', 
       platform: 'darwin',
       now: () => Date.now(),
     })
-    expect(kimiRes.sessions[0]?.nativeSessionId).toBe('kimi-1')
+    expect(kimiRes.sessions[0]).toMatchObject({ nativeSessionId: 'kimi-1', cwd: '/work/kimi-proj' })
 
     // Registry covers all 18 local disk harnesses.
     for (const id of [

@@ -14,6 +14,7 @@ import { DEFAULT_SETTINGS } from '@shared/settings'
 import { BotManager } from '../bots/manager'
 import type { BotManagerDeps, BotSessionBridge } from '../bots/manager-deps'
 import { routineBots } from '../host/routine-bots'
+import { followUpReport } from '../session-tools/bot-replies'
 import { hasOpenReportingChildSessions } from '../sessions/routine-children'
 import type { Live } from '../sessions/live'
 import type { SessionRecord } from '../storage'
@@ -340,6 +341,51 @@ async function createBotRoutineHarness(options?: {
 }
 
 describe('allowSubsessions Bot Routine lifecycle (#12918)', () => {
+  it('reports a successful follow-up to a previously quiet Routine child once (#14841)', async () => {
+    const h = await createBotRoutineHarness()
+    const routine = await h.routines.create({
+      name: 'Revision',
+      prompt: 'Delegate a revision',
+      agentId: 'claude-code',
+      projectPath: null,
+      botId: h.bot.id,
+      options: [],
+      trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 60, from: NOW } },
+      scope: { level: 'commands', web: false },
+      allowSubsessions: true,
+      timeLimitMinutes: 30,
+      keptRunSessions: 25,
+    })
+    const run = await h.routines.runNow(routine.id)
+    const caller = await h.waitForRunReady(run.id)
+    h.routines.hooks.turnStarted(caller)
+    const child = await h.bots.dispatch({
+      botId: h.bot.id,
+      parentSessionId: caller,
+      targetHostId: null,
+      projectPath: APP,
+      title: 'Quiet child',
+      prompt: 'Inspect',
+      report: false,
+    })
+    expect(child.source).toMatchObject({ kind: 'routine', reportPolicy: 'on_error' })
+    const generic = followUpReport(
+      {
+        botReportsWorkTo: (...args) => h.bots.reportsWorkSessionTo(...args),
+        botFollowUpReport: (...args) => h.bots.keepFollowUpReport(...args),
+      },
+      null,
+      child.sessionId!,
+      caller,
+      true,
+      null,
+    )
+    expect(generic).toBe(false)
+    await h.finishChild(child, 'Revision ready')
+    expect(h.deliveredReports.map((r) => r.sessionId)).toEqual([caller])
+    expect(h.deliveredReports[0]!.text).toContain('Revision ready')
+  })
+
   it('keeps routine run and parent BotRequest open across Turn 1 while report:true children run, wakes via reportToFolderWork, and finishes on final summary turn', async () => {
     const h = await createBotRoutineHarness()
     const created = await h.routines.create({

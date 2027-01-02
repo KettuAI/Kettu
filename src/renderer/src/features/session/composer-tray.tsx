@@ -17,8 +17,10 @@ import { eventOriginTarget } from '@renderer/lib/affect-popover'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { usePane } from '@renderer/features/split/pane-context'
 import { SwarmWorkerTrayRow } from '@renderer/features/swarm/swarm-worker-bar'
+import { WorkflowStepTrayRow } from '@renderer/features/tasks/step-tray-row'
 import { useBackLayer } from '@renderer/stores/back-layers'
 import { InterSessionQueueStack } from './inter-session-queue'
+import type { SessionHead } from './session-head'
 import { glideTrayRows } from './tray-glide'
 import { SessionLiveDock } from './session-live-dock'
 import { SshForwardsBar } from './ssh-forwards-bar'
@@ -39,7 +41,7 @@ type TrayProps = {
   | {
       /** Only the state row (and optional active SSH forwards or read-only inter-session queue), standing above a non-composer bar. */
       alone: true
-      session?: SessionView
+      session?: SessionHead
       sessionId?: string
       hostId?: string | null
     }
@@ -235,6 +237,9 @@ export function ComposerTray(props: TrayProps) {
         )}
         {!props.alone && props.swarmWorker && (
           <SwarmWorkerTrayRow sessionId={props.session.id} swarmMember={props.swarmWorker} />
+        )}
+        {!props.alone && (
+          <WorkflowStepTrayRow sessionId={props.session.id} session={props.session} />
         )}
         {session && hasInterSessionQueue && (
           <InterSessionQueueStack

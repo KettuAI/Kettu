@@ -56,9 +56,12 @@ import {
 } from './engine'
 import type { WorkflowLibrary } from './library'
 import type { PickInput } from './picks'
-import { SuggestionRefused, type WorkflowSuggestions } from './suggestions'
+import { SuggestionRefused, type SuggestReason, type WorkflowSuggestions } from './suggestions'
 import { questionOf, WAIT_FIELD } from './ask-user'
+import { halfwayLines, toolStepState } from './cut-short'
+import { MANAGE_TASK, MANAGE_TASK_TOOL, manageTask, type ManageTaskDeps } from './manage-task'
 import { PICK_TOOL, REPORT_TOOL } from './prompts'
+import { failure, objectOf, result, text, WorkflowToolError } from './tool-input'
 
 export const LIST_WORKFLOWS_TOOL = 'list_workflows'
 export const GET_WORKFLOW_TOOL = 'get_workflow'
@@ -67,7 +70,7 @@ export const GET_TASK_TOOL = 'get_task'
 export const SUGGEST_WORKFLOW_TOOL = 'suggest_workflow'
 export const REVOKE_WORKFLOW_SUGGESTION_TOOL = 'revoke_workflow_suggestion'
 export const CREATE_WORKFLOW_TOOL = 'create_workflow'
-export { PICK_TOOL, REPORT_TOOL }
+export { MANAGE_TASK_TOOL, PICK_TOOL, REPORT_TOOL }
 
 /** The tools a step's session gets, and only it. */
 export const STEP_TOOL_NAMES: readonly string[] = [REPORT_TOOL, PICK_TOOL]
@@ -86,6 +89,7 @@ export const SUGGEST_TOOL_NAMES: readonly string[] = [
 export const WORKFLOW_TOOL_NAMES: readonly string[] = [
   ...SUGGEST_TOOL_NAMES,
   ...INSPECT_TOOL_NAMES,
+  MANAGE_TASK_TOOL,
   CREATE_WORKFLOW_TOOL,
   ...STEP_TOOL_NAMES,
 ]
@@ -116,9 +120,8 @@ export const WORKFLOW_TOOLS: Tool[] = [
     name: LIST_WORKFLOWS_TOOL,
     title: 'List workflows',
     description:
-      "Lists usable workflows in the user's library and public workflows in the Kettu Marketplace, " +
-      'including step roles, effective permission metadata, and optional file allowlists. ' +
-      'Use it to find a workflow for work that needs stages or spans several platforms or modules.',
+      'Lists usable library and public Marketplace workflows (roles, permissions, allowlists). ' +
+      'Use only when asked for a workflow or for very large multi-part work.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
     // 它和 suggest_workflow 都不预先加载：Claude Code 每次请求都要带上预加载工具的完整 schema，
@@ -208,35 +211,42 @@ export const WORKFLOW_TOOLS: Tool[] = [
     },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   },
+  MANAGE_TASK,
   {
     name: SUGGEST_WORKFLOW_TOOL,
     title: 'Suggest a workflow',
     description:
-      'Suggests running a requirement via a workflow (from list_workflows or create_workflow). ' +
-      'Shows an approval card with its flowchart; nothing runs until the user clicks Start. A ' +
-      'new suggestion invalidates prior unstarted cards in this session. Use only for multi-step ' +
-      'work, and do not execute the work while the card waits.',
+      'Shows a workflow approval card (from list_workflows or create_workflow); nothing runs ' +
+      'until Start. Replaces unstarted cards. Wait while it is pending.',
     inputSchema: {
       type: 'object',
       properties: {
         workflow_id: {
           type: 'string',
           maxLength: ID_CHARS,
-          description: 'An id list_workflows or create_workflow gave.',
+          description: 'Id from list_workflows or create_workflow.',
         },
         task: {
           type: 'string',
           minLength: 1,
           maxLength: TASK_TEXT_CHARS,
-          description: 'The requirement, written so that every step can work from it alone.',
+          description: 'Self-contained requirement for every step.',
+        },
+        reason: {
+          type: 'string',
+          enum: ['user_asked', 'very_large'],
+          description:
+            'user_asked: asked for a workflow, stage approval, or multi-agent stages (not just ' +
+            'multi-step/tests/release). very_large: splits into separately accepted parts (not ' +
+            'the same change on web+mobile or bug fix+release).',
         },
         title: {
           type: 'string',
           maxLength: TASK_TITLE_CHARS,
-          description: 'A short name. If omitted, Kettu titles the task when it starts.',
+          description: 'Optional short task name.',
         },
       },
-      required: ['workflow_id', 'task'],
+      required: ['workflow_id', 'task', 'reason'],
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
@@ -490,6 +500,8 @@ export interface WorkflowToolsDeps {
      * originated from `caller.sessionId` or matching `caller.project`.
      */
     canAccess?(caller: Caller, task: Pick<TaskSummary, 'id' | 'projectPath' | 'from'>): boolean
+    /** What `manage_task` needs; without it the tool is not listed. */
+    manage?: ManageTaskDeps
   }
   report(sessionId: string, input: ReportInput, options?: ReportOptions): Promise<ReportResult>
   pick(sessionId: string, picks: PickInput[]): Promise<PickResult>
@@ -511,55 +523,6 @@ export interface WorkflowToolsDeps {
     sessionId: string,
     text: string,
   ): Promise<ApprovedWorkflowNotice | { problems: WorkflowProblem[] } | null>
-}
-
-type ErrorCode = 'invalid' | 'not_allowed' | 'not_found' | 'timeout' | 'cancelled'
-
-class WorkflowToolError extends Error {
-  constructor(
-    readonly code: ErrorCode,
-    message: string,
-  ) {
-    super(message)
-    this.name = 'WorkflowToolError'
-  }
-}
-
-function failure(error: WorkflowToolError): CallToolResult {
-  return {
-    content: [{ type: 'text', text: error.message }],
-    structuredContent: { code: error.code, message: error.message },
-    isError: true,
-  }
-}
-
-function objectOf(input: unknown, allowed: readonly string[]): Record<string, unknown> {
-  if (typeof input !== 'object' || input === null || Array.isArray(input)) {
-    throw new WorkflowToolError('invalid', 'The arguments must be an object.')
-  }
-  const extra = Object.keys(input).find((key) => !allowed.includes(key))
-  if (extra !== undefined) throw new WorkflowToolError('invalid', `Unknown argument ${extra}.`)
-  return input as Record<string, unknown>
-}
-
-function text(o: Record<string, unknown>, key: string, max: number, required: boolean) {
-  const value = o[key]
-  if (value === undefined || value === null) {
-    if (required) throw new WorkflowToolError('invalid', `${key} is required.`)
-    return null
-  }
-  if (typeof value !== 'string') throw new WorkflowToolError('invalid', `${key} must be a string.`)
-  if (value.length > max) throw new WorkflowToolError('invalid', `${key} is longer than ${max}.`)
-  if (required && value.trim() === '') throw new WorkflowToolError('invalid', `${key} is empty.`)
-  return value
-}
-
-function result(text: string, structured: Record<string, unknown>, error = false): CallToolResult {
-  return {
-    content: [{ type: 'text', text }],
-    structuredContent: structured,
-    ...(error ? { isError: true } : {}),
-  }
 }
 
 function workflowListing(
@@ -959,6 +922,7 @@ export class WorkflowTools {
         tool.name === CREATE_WORKFLOW_TOOL ||
         tool.name === GET_WORKFLOW_TOOL ||
         (hasTasks && (tool.name === LIST_TASKS_TOOL || tool.name === GET_TASK_TOOL)) ||
+        (tool.name === MANAGE_TASK_TOOL && this.deps.tasks?.manage !== undefined) ||
         (this.suggests && SUGGEST_TOOL_NAMES.includes(tool.name)),
     )
   }
@@ -1003,6 +967,8 @@ export class WorkflowTools {
           return await this.listTasks(caller, input)
         case GET_TASK_TOOL:
           return await this.getTask(caller, input)
+        case MANAGE_TASK_TOOL:
+          return await manageTask(this.deps.tasks?.manage, caller, input)
         case SUGGEST_WORKFLOW_TOOL:
           return await this.suggest(caller.sessionId, input)
         case REVOKE_WORKFLOW_SUGGESTION_TOOL:
@@ -1416,7 +1382,8 @@ export class WorkflowTools {
           return {
             id: step.id,
             name: stepName(view.workflow, step.id, locale),
-            state: sum?.state ?? 'not_reached',
+            state: toolStepState(sum),
+            ...(sum?.heldByUser ? { held_by_user: sum.heldByUser } : {}),
             role: step.role ?? null,
             permission: perm.effective,
             agent:
@@ -1447,6 +1414,7 @@ export class WorkflowTools {
           ? [`duplicate_active=${task.duplicate_active_count}`]
           : []),
         ...(task.archived ? ['archived'] : []),
+        ...(task.from_session_id === caller.sessionId ? ['started here'] : []),
       ]
       return `- [${task.id}] ${task.title} (${meta.join(', ')})`
     })
@@ -1500,7 +1468,12 @@ export class WorkflowTools {
         output: step.output ?? (step.handIn === 'document' ? 'document' : 'note'),
         by: step.by,
         you_review: step.youReview,
-        state: summary?.state ?? 'not_reached',
+        state: toolStepState(summary),
+        ...(summary?.skipped ? { left_out: true } : {}),
+        ...(summary?.did ? { did: summary.did } : {}),
+        ...(summary?.question ? { asks_user: summary.question } : {}),
+        ...(summary?.heldByUser ? { held_by_user: summary.heldByUser } : {}),
+        outcomes: step.outcomes.map((outcome) => outcome.name),
         role: step.role ?? null,
         permission,
         allowed_paths: step.allowedPaths ? [...step.allowedPaths] : [],
@@ -1520,6 +1493,7 @@ export class WorkflowTools {
               note: latest.note,
               stuck: latest.stuck,
               asking: latest.asking,
+              ...(latest.heldByUser ? { held_by_user: latest.heldByUser } : {}),
               queued_at: isoTime(latest.queuedAt),
               started_at: isoTime(latest.startedAt),
               ended_at: isoTime(latest.endedAt),
@@ -1569,6 +1543,8 @@ export class WorkflowTools {
       project_path: view.projectPath,
       status: view.status,
       end: view.end,
+      ...(view.endedEarly ? { ended_early: true } : {}),
+      ...(view.result ? { result: view.result } : {}),
       running: view.running,
       queued: isTaskQueued(view),
       needs_you: view.needsYou,
@@ -1594,11 +1570,16 @@ export class WorkflowTools {
       ? `${taskDetail.permission.effective} (${taskDetail.permission.source})`
       : 'inherit'
     const lines = [
-      `Task "${view.title}" (id: ${view.id}, workflow: ${view.workflowName} [${view.workflowId}], status: ${view.status}${view.needsYou && !view.running ? ', stopped until the user acts' : ''}, permission: ${permLabel})`,
+      `Task "${view.title}" (id: ${view.id}, workflow: ${view.workflowName} [${view.workflowId}], status: ${view.status}${view.endedEarly ? ' (the user ended it early, as good as it is)' : ''}${view.needsYou && !view.running ? ', stopped until the user acts' : ''}, permission: ${permLabel})`,
+      ...(view.result ? [`Result: ${view.result}`] : []),
       'Steps:',
       ...steps.map((step) => {
         const meta = [
           `state=${step.state}`,
+          ...(step.left_out ? ['left out by the user'] : []),
+          ...(step.latest_round?.outcome ? [`outcome=${step.latest_round.outcome}`] : []),
+          ...(step.outcomes.length > 1 ? [`outcomes=${step.outcomes.join(' | ')}`] : []),
+          ...(step.held_by_user ? [`held_by_user=${step.held_by_user}`] : []),
           `mode=${step.mode}`,
           `permission=${step.permission.effective}`,
           ...(step.role ? [`role=${step.role}`] : []),
@@ -1608,8 +1589,12 @@ export class WorkflowTools {
             ? [`allowed_paths=${step.allowed_paths.join(', ')}`]
             : []),
         ]
-        return `- ${step.name} (${step.id}: ${meta.join(', ')})`
+        const told = [step.did, step.asks_user && `Asks the user: ${step.asks_user}`]
+        return [`- ${step.name} (${step.id}: ${meta.join(', ')})`, ...told.filter(Boolean)].join(
+          '\n  ',
+        )
       }),
+      ...halfwayLines(view, (step) => stepName(view.workflow, step.id, locale)),
     ]
     if (view.circuitBreaker?.tripped) {
       lines.push(
@@ -1630,10 +1615,17 @@ export class WorkflowTools {
   }
 
   private async suggest(sessionId: string, input: unknown): Promise<CallToolResult> {
-    const o = objectOf(input, ['workflow_id', 'task', 'title', 'pace', 'pace_reason'])
+    const o = objectOf(input, ['workflow_id', 'task', 'reason', 'title', 'pace', 'pace_reason'])
     const workflowId = text(o, 'workflow_id', ID_CHARS, true)!
     const task = text(o, 'task', TASK_TEXT_CHARS, true)!
     const title = text(o, 'title', TASK_TITLE_CHARS, false)
+    let reason: SuggestReason = 'very_large'
+    if (o.reason !== undefined && o.reason !== null) {
+      if (o.reason !== 'user_asked' && o.reason !== 'very_large') {
+        throw new WorkflowToolError('invalid', 'reason must be user_asked or very_large.')
+      }
+      reason = o.reason
+    }
     // Tolerate optional legacy pace / pace_reason fields without exposing them in new task flows.
     if (o.pace !== undefined && !isPace(o.pace)) {
       throw new WorkflowToolError('invalid', 'pace must be quick, balanced or thorough.')
@@ -1648,6 +1640,7 @@ export class WorkflowTools {
       workflowId,
       task,
       title,
+      reason,
     })
     const suggestion = {
       id: card.id,

@@ -5,6 +5,7 @@ import { INSPECT_ENV, isInspectorMessage } from '@shared/log/debug-inspector'
 import { forwardOutputLines } from '@shared/log/forward-output'
 import { logEnvironment, writePerfRecord } from '@shared/log/process-log'
 import { flowAnswer } from '@shared/paced-port'
+import type { HostAhead } from './host-ahead'
 import { createLogger, type Logger } from './log'
 import { onPageGone } from './page-cleanup'
 import { RestartPolicy } from './restart-policy'
@@ -85,7 +86,6 @@ export interface UtilityHostRuntime {
       serviceName: string
       stdio: 'pipe'
       env: NodeJS.ProcessEnv
-      execArgv?: string[]
     },
   ): UtilityProcess
   windowIdOf(webContents: WebContents): number
@@ -94,19 +94,30 @@ export interface UtilityHostRuntime {
   onInspector(label: string, url: string | null): void
 }
 
-export interface UtilityHostConfig<ToChild, FromChild extends { type: string }> {
+/** What a host's process is forked with. */
+export interface HostProcess {
   label: string
+  modulePath: string
+  serviceName: string
+  /** Optional extra environment variables merged into the forked process environment. */
+  env?: Record<string, string | undefined>
+  /** Starts another program in place of the module; null for the module after all. */
+  program?(): UtilityProcess | null
+}
+
+export interface UtilityHostConfig<
+  ToChild,
+  FromChild extends { type: string },
+> extends HostProcess {
   /**
    * Prefix of the preload channels: `<channel>:port` and `<channel>:reset`. A host no page
    * connects to, as the remote host, has none and no `connectMessage`.
    */
   channel?: 'agent-host' | 'terminal-host' | 'device-host'
-  modulePath: string
-  serviceName: string
-  /** Optional Node/V8 arguments passed to `utilityProcess.fork` (e.g. heap ceiling). */
-  execArgv?: string[]
-  /** Optional extra environment variables merged into the forked process environment. */
-  env?: Record<string, string | undefined>
+  /** Its process forked ahead, which the first start takes in place of forking one. */
+  ahead?: HostAhead
+  /** What one forked ahead is told before init, as its environment is from when it was forked. */
+  aheadMessages?(): ToChild[]
   /**
    * Optional idle auto-shutdown timeout in ms. When set, the process cleanly exits once this
    * duration elapses with zero connected page clients (or even with connected page clients when
@@ -129,10 +140,18 @@ export interface UtilityHostConfig<ToChild, FromChild extends { type: string }> 
   initMessage(failedStarts: number, replacesSilent: boolean): ToChild
   /** What follows init at each start, before any other message, as state the process needs first. */
   startMessages?(): ToChild[]
-  /** The message that hands the process a page's port; `webContents` is the page's. */
-  connectMessage?(windowId: number, webContents: WebContents): ToChild
+  /**
+   * The message that hands the process a page's port; `webContents` is the page's. `early`: the
+   * process still starts; null then has the page wait until it is ready.
+   */
+  connectMessage?(windowId: number, webContents: WebContents, early: boolean): ToChild | null
   shutdownMessage: ToChild
   readyType: FromChild['type']
+  /**
+   * Says that the process, which still starts, can answer the first requests of a page. Pages get
+   * their ports from then on, and hear on them when it is ready.
+   */
+  earlyType?: FromChild['type']
   stoppedType: FromChild['type']
   /** Says that the process ends itself and wants another in its place at once, which is no crash. */
   renewingType?: FromChild['type']
@@ -149,7 +168,7 @@ export interface UtilityHostConfig<ToChild, FromChild extends { type: string }> 
    * are told on `<channel>:silent`; it is never restarted for that by itself, since a restart ends
    * what runs in it.
    */
-  alive?: { ask: ToChild; answer: FromChild['type'] }
+  alive?: { ask: ToChild; answer: FromChild['type']; onAnswer?(message: FromChild): void }
   /** Carries a `message` for the user on why it cannot run, shown once it stays down. */
   stuckType?: FromChild['type']
   onMessage(message: FromChild): void
@@ -172,6 +191,18 @@ export const ALIVE_BEAT_MS = 10_000
 /** How long it may say nothing before its pages are told. */
 export const SILENT_AFTER_MS = 30_000
 const HISTORY_LIMIT = 100
+
+export function forkHost(host: HostProcess, runtime: UtilityHostRuntime): UtilityProcess {
+  const program = host.program?.()
+  if (program) return program
+  const env: NodeJS.ProcessEnv = { ...process.env, ...host.env, ...logEnvironment() }
+  delete env[INSPECT_ENV]
+  return runtime.fork(host.modulePath, [], {
+    serviceName: host.serviceName,
+    stdio: 'pipe',
+    env: { ...env, ...runtime.inspectEnv() },
+  })
+}
 
 /** Extracts a safe static step label from a startup progress message. */
 function startStepOf(message: unknown): string | null {
@@ -199,6 +230,8 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
   private restartTimer: NodeJS.Timeout | null = null
   private readyTimer: NodeJS.Timeout | null = null
   private idleTimer: NodeJS.Timeout | null = null
+  /** While it starts: whether it takes ports already. */
+  private early = false
   private startBeganAt = 0
   private startDeadlineAt = 0
   private slowStart = false
@@ -321,6 +354,7 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
       if (this.config.allowIdleWithClients) this.scheduleIdleCheck()
       return
     }
+    if (this.status === 'starting' && this.early && this.handOff(webContents, true)) return
     this.pendingConnects.set(webContents.id, webContents)
     this.start()
   }
@@ -384,6 +418,7 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     shutdownMessage: ToChild = this.config.shutdownMessage,
   ): Promise<void> {
     this.shutDown = true
+    this.config.ahead?.drop()
     this.restartAfterIdleStop = false
     this.clearIdleTimer()
     if (this.restartTimer) clearTimeout(this.restartTimer)
@@ -567,22 +602,13 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     this.idleStopping = false
     this.restartAfterIdleStop = false
     this.status = 'starting'
+    this.early = false
     this.lastActivityAt = this.now()
     this.record('start')
+    const ahead = this.config.ahead?.take()
     let child: UtilityProcess
     try {
-      const env: NodeJS.ProcessEnv = {
-        ...process.env,
-        ...this.config.env,
-        ...logEnvironment(),
-      }
-      delete env[INSPECT_ENV]
-      child = this.runtime.fork(this.config.modulePath, [], {
-        serviceName: this.config.serviceName,
-        stdio: 'pipe',
-        env: { ...env, ...this.runtime.inspectEnv() },
-        ...(this.config.execArgv?.length ? { execArgv: this.config.execArgv } : {}),
-      })
+      child = ahead?.child ?? forkHost(this.config, this.runtime)
     } catch (error) {
       this.record('crash', 'fork failed')
       this.log.error('Could not start', error)
@@ -610,8 +636,9 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     try {
       const init = this.config.initMessage(this.policy.failedStarts, replacesSilent)
       const startMessages = this.config.startMessages?.() ?? []
-      child.postMessage(init)
-      for (const message of startMessages) child.postMessage(message)
+      const first = (ahead && this.config.aheadMessages?.()) ?? []
+      for (const message of [...first, init, ...startMessages]) child.postMessage(message)
+      for (const message of ahead?.said ?? []) this.receive(child, message)
     } catch (error) {
       this.record('crash', 'init failed')
       this.log.error('Could not initialize process', error)
@@ -670,7 +697,10 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     }
     const typed = message as FromChild
     if (typeof typed.type !== 'string') return
-    if (this.config.alive && typed.type === this.config.alive.answer) return
+    if (this.config.alive && typed.type === this.config.alive.answer) {
+      this.config.alive.onAnswer?.(typed)
+      return
+    }
     if (typed.type === this.config.readyType) {
       if (this.readyTimer) clearTimeout(this.readyTimer)
       this.readyTimer = null
@@ -692,6 +722,14 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
       }
       this.watchAlive()
       this.scheduleIdleCheck()
+      return
+    }
+    if (typed.type === this.config.earlyType) {
+      if (this.status !== 'starting') return
+      this.early = true
+      for (const [id, webContents] of [...this.pendingConnects]) {
+        if (this.handOff(webContents, true)) this.pendingConnects.delete(id)
+      }
       return
     }
     if (typed.type === this.config.slowStartType) {
@@ -822,21 +860,24 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     }, decision.delayMs)
   }
 
-  private handOff(webContents: WebContents): void {
+  /** Gives the page a port; false when it is still to get one, once the process is ready. */
+  private handOff(webContents: WebContents, early = false): boolean {
     const { channel, connectMessage } = this.config
-    if (webContents.isDestroyed() || !this.child || !channel || !connectMessage) return
+    if (webContents.isDestroyed() || !this.child || !channel || !connectMessage) return true
     // A page that lost its process asks again once it loads again.
-    if (webContents.isCrashed()) return
-    const windowId = this.runtime.windowIdOf(webContents)
+    if (webContents.isCrashed()) return true
+    const message = connectMessage(this.runtime.windowIdOf(webContents), webContents, early)
+    if (!message) return false
     const { port1, port2 } = this.runtime.createMessageChannel()
     try {
-      webContents.postMessage(`${channel}:port`, null, [port2])
+      webContents.postMessage(`${channel}:port`, early ? { early } : null, [port2])
     } catch (error) {
       // The frame can go before the page's gone event; that page asks again too.
       this.log.warn(`Could not hand a port to a page that is going away: ${String(error)}`)
-      return
+      return true
     }
-    this.child.postMessage(connectMessage(windowId, webContents), [port1])
+    this.child.postMessage(message, [port1])
+    return true
   }
 
   private resetClients(failed: boolean): void {

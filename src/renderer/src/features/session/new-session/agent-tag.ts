@@ -1,12 +1,22 @@
 // The one short tag New session's agent menu writes at the end of a row: what stops the agent from
 // starting a session now, or would soon.
 
+import { accountBalances } from '@shared/account-balances'
 import type { AgentStatus, PlanLimit, ProviderBalance } from '@shared/agent-host'
-import { holdingLimit } from '@shared/plan-limits'
+import { decodeProviderModelChoice } from '@shared/agent-providers'
+import { holdingLimit, limitsHoldingModel, summarizeAgentPlanLimits } from '@shared/plan-limits'
 import type { ConfigOption } from '@shared/thread'
+import { balanceTotal } from '@renderer/features/account/model'
 import { harnessProblem } from '@renderer/features/agents/harness-problem'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
-import { limitPhrase, limitShort, limitShortScope, resetDay, resetTime } from '@renderer/lib/format'
+import {
+  limitPhrase,
+  limitShort,
+  limitShortScope,
+  planBalance,
+  resetDay,
+  resetTime,
+} from '@renderer/lib/format'
 import { i18n } from '@renderer/lib/i18n'
 import { limitPercent, type LimitView } from '@renderer/lib/plan-limit'
 import { joinPlanTier, planTier } from '@renderer/lib/plan-tier'
@@ -65,7 +75,9 @@ function plain(limit: PlanLimit): PlanLimit {
 
 /** The model's provider, which an OpenCode model value starts with: `deepseek/deepseek-v4-pro`. */
 function providerOf(model: ConfigOption | undefined): string | null {
-  return typeof model?.value === 'string' ? (model.value.split('/')[0] ?? null) : null
+  if (typeof model?.value !== 'string') return null
+  const slash = model.value.indexOf('/')
+  return slash > 0 ? model.value.slice(0, slash) : null
 }
 
 /** Whether there are balances and none is left. */
@@ -99,11 +111,15 @@ export function limitsOf(
   limits: readonly PlanLimit[],
   model: ConfigOption | undefined,
 ): readonly PlanLimit[] {
-  const provider = status.harnessId === 'opencode' ? providerOf(model) : null
+  if (status.harnessId === 'opencode') {
+    const provider = providerOf(model)
+    if (!provider) return []
+    const prefix = `${provider}:`
+    const overage = `${prefix}overage`
+    return limits.filter((limit) => limit.window.startsWith(prefix) && limit.window !== overage)
+  }
   // Extra usage is no plan window: it says nothing of whether the plan lets a session start.
-  return limits.filter(
-    (limit) => limit.window !== 'overage' && (!provider || limit.window.startsWith(`${provider}:`)),
-  )
+  return limits.filter((limit) => limit.window !== 'overage')
 }
 
 /**
@@ -211,7 +227,15 @@ export function agentTag(
     )
   }
   const held = holdingLimit(limitsOf(status, options.limits, model), model, now)
-  if (!held) return null
+  return held ? heldLimitTag(held, now, view) : null
+}
+
+function heldLimitTag(
+  held: { limit: PlanLimit; reached: boolean },
+  now: number,
+  view: LimitView,
+): AgentTag {
+  const t = i18n.t.bind(i18n)
   const limit = plain(held.limit)
   const window = limitShort(limit)
   const scope = limitShortScope(limit)
@@ -257,6 +281,109 @@ export function agentTag(
     title: t(`session:newSession.picker.limit.${key}`, { limit: phrase, percent }),
     scope: splitScope(text, window, scope),
     compact: t(`session:newSession.picker.tag.${compactKey}`, { percent }),
+  }
+}
+
+function balanceUnit(unit: string): string {
+  if (unit === 'credits') return i18n.t('usage:limits.units.credits')
+  if (unit === 'requests') return i18n.t('usage:limits.units.premiumRequests')
+  return unit
+}
+
+function quotaBalances(
+  status: AgentStatus,
+  model: ConfigOption | undefined,
+): readonly ProviderBalance[] {
+  if (status.harnessId === 'opencode') {
+    const provider = providerOf(model)
+    if (!provider) return []
+    const usage = status.providers?.find((p) => p.id === provider)?.usage
+    return usage?.state === 'ready' ? usage.balances : []
+  }
+  return accountBalances(status)
+}
+
+export interface AgentQuotaLine {
+  text: string
+  tone: LineTone
+}
+
+/**
+ * Current plan-limit or pay-as-you-go balance summary line for the rail hover tooltip, shown at
+ * every usage level: warning tone at >= 90% or exhausted, muted tone otherwise.
+ */
+export function agentQuotaLine(
+  status: AgentStatus,
+  options: {
+    now: number
+    view: LimitView
+    limits: readonly PlanLimit[]
+    model: ConfigOption | undefined
+    officialDisabled?: boolean
+  },
+): AgentQuotaLine | null {
+  const { now, view, model, officialDisabled = false } = options
+  const need = agentNeed(status)
+  const hasNativeProviders = usesModelProviders(status) || Boolean(status.providers?.length)
+  const isProviderModel =
+    typeof model?.value === 'string' && decodeProviderModelChoice(model.value) !== null
+  if (
+    officialDisabled ||
+    isProviderModel ||
+    Boolean(status.versionWarning) ||
+    need !== null ||
+    (!hasNativeProviders && (!status.account || status.account.kind === 'none'))
+  ) {
+    return null
+  }
+  const t = i18n.t.bind(i18n)
+  if (balanceUsedUp(status, model)) {
+    return { text: t('session:newSession.picker.balanceUsedUp'), tone: 'danger' }
+  }
+  const applicable = limitsOf(status, options.limits, model)
+  const held = holdingLimit(applicable, model, now)
+  if (held) {
+    const heldTag = heldLimitTag(held, now, view)
+    return { text: heldTag.title ?? heldTag.text, tone: heldTag.tone }
+  }
+  const hasModel = typeof model?.value === 'string' && model.value.trim() !== ''
+  const scoped = hasModel ? limitsHoldingModel(applicable, model) : applicable
+  const primary = summarizeAgentPlanLimits(scoped, {
+    harnessId: status.harnessId,
+    now,
+    model,
+  }).primary
+  if (primary) {
+    const limit = plain(primary)
+    const percent = limitPercent(limit, view)
+    if (percent !== null) {
+      const key = view === 'left' ? 'left' : 'used'
+      return {
+        text: t(`session:newSession.picker.limit.${key}`, { limit: limitPhrase(limit), percent }),
+        tone: 'muted',
+      }
+    }
+    if (limit.amount) {
+      const { amount } = limit
+      const showLeft = view === 'left' && amount.total > 0
+      const value = Math.max(0, showLeft ? amount.total - amount.used : amount.used)
+      const key = showLeft ? 'amountLeft' : 'amountUsed'
+      return {
+        text: t(`session:newSession.picker.limit.${key}`, {
+          limit: limitPhrase(limit),
+          amount: planBalance(value, amount.unit, balanceUnit(amount.unit)),
+        }),
+        tone: 'muted',
+      }
+    }
+  }
+  const balance = balanceTotal(quotaBalances(status, model))
+  if (!balance) return null
+  return {
+    text: t('composer:providers.balanceShort', {
+      amount: planBalance(balance.amount, balance.currency, balanceUnit(balance.currency)),
+    }),
+    tone: 'muted',
   }
 }
 

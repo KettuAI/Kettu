@@ -392,8 +392,15 @@ export interface SessionToolsDeps {
    * external channel, or Bot turns). Fail-closed when omitted.
    */
   isDirectUserTurn?(sessionId: string): boolean
+  /** Whether the session works for a workflow step that waits for the user's answer. */
+  stepAsksUser?(sessionId: string, hostId: string | null): boolean
   /** Toggles a local `bot_work` session's visibility (`bot_private` ↔ `project`) in place. */
   setBotWorkVisibility?(sessionId: string, visibility: BotWorkVisibility): void
+  onRemoteBotWorkVisibilityChanged?(
+    hostId: string,
+    sessionId: string,
+    visibility: BotWorkVisibility,
+  ): void
   /** The Bot's name and avatar, which head its message in the user's session. */
   botSender?(botId: string): { name: string; avatar?: BotAvatar } | null
   /** Sends a Bot's message into one of the user's sessions on this host, as a turn of its own. */
@@ -447,6 +454,8 @@ export interface SessionToolsDeps {
     sessionId: string,
     options: { report: boolean; rearmed: boolean },
   ): void
+  /** Notes that `sessionId`'s active turn handed reporting work out. */
+  noteWorkDelegated?(sessionId: string): void
   /** Whether the session's agent has `handoff_to_bot` now. */
   canHandOff?(sessionId: string): boolean
   /**

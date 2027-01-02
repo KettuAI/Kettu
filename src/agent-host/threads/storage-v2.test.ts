@@ -10,8 +10,9 @@ import type { ContentRef, ThreadEntry } from '@shared/thread'
 import { INDEX_FILE, SearchIndex } from '../search/index'
 import { IndexReads } from '../search/reads'
 import { inThreadWorker } from '../testing/thread-worker'
-import { blobFilePath, blobHash, blobsDirForDb } from './blob-store'
-import { schemaAt, SCHEMA_VERSION, ThreadDb } from './db'
+import { blobFilePath, blobHash, blobsDirForDb, writeExternalBlobFile } from './blob-store'
+import { ThreadDb, type ThreadStorageOptions } from './db'
+import { schemaAt, SCHEMA_VERSION } from './schema'
 import {
   DIFF_COMPACTION_STATE_KEY,
   DiffCompactor,
@@ -25,6 +26,7 @@ import { ThreadStore } from './store'
 const dirs: string[] = []
 const stores: ThreadStore[] = []
 const head: ThreadHead = { agentId: 'fake-agent', acpSessionId: 'acp-v2' }
+const LEGACY: ThreadStorageOptions = { entryFormat: 'legacy', externalBlobs: false }
 
 afterEach(async () => {
   for (const store of stores.splice(0)) await store.close()
@@ -66,7 +68,7 @@ function makeTool(
   }
 }
 
-describe('Schema v19 -> v20 migration and Phase 1 compatibility layer', () => {
+describe('Schema v19 -> v20 migration and the formats rows are stored in', () => {
   it('migrates v19 databases cleanly to v20 while preserving legacy entries and blobs', () => {
     const dir = tempDir()
     const file = path.join(dir, 'threads.db')
@@ -172,56 +174,80 @@ describe('Schema v19 -> v20 migration and Phase 1 compatibility layer', () => {
     }
   })
 
-  it('keeps Phase 1 default writes 100% legacy (KTGZ/plaintext + SQLite blobs, no state/blobs created)', () => {
+  it('writes binary zstd rows and media files by default, and the older format when asked', () => {
     const dir = tempDir()
     const file = path.join(dir, 'threads.db')
-    const db = ThreadDb.open(file, () => {})
-    const bigText = 'DEFAULT_LEGACY_WRITE_LINE_0123456789\n'.repeat(200)
+    const bigText = 'DEFAULT_WRITE_LINE_0123456789\n'.repeat(200)
     const imgBytes = Buffer.alloc(INLINE_MEDIA_LIMIT + 512, 0x22)
     const imgHash = blobHash(imgBytes)
 
-    try {
-      db.write('s-default', {
-        head,
-        entries: [
-          {
-            pos: 0,
-            entry: makeTool('t-big', [{ type: 'markdown', markdown: bigText }]),
-          },
-          {
-            pos: 1,
-            entry: makeTool('t-img', [
-              { type: 'markdown', markdown: bigText },
-              {
-                type: 'ref',
-                ref: { kind: 'image', mimeType: 'image/png', data: imgBytes.toString('base64') },
-              },
-            ]),
-          },
-        ],
-      })
-    } finally {
-      db.close()
+    const write = (sessionId: string, storage?: ThreadStorageOptions): void => {
+      const db = ThreadDb.open(file, () => {}, Date.now, null, storage)
+      try {
+        db.write(sessionId, {
+          head,
+          entries: [
+            {
+              pos: 0,
+              entry: makeTool('t-big', [{ type: 'markdown', markdown: bigText }]),
+            },
+            {
+              pos: 1,
+              entry: makeTool('t-img', [
+                { type: 'markdown', markdown: bigText },
+                {
+                  type: 'ref',
+                  ref: { kind: 'image', mimeType: 'image/png', data: imgBytes.toString('base64') },
+                },
+              ]),
+            },
+          ],
+        })
+      } finally {
+        db.close()
+      }
     }
+    const stored = (raw: DatabaseSync, sessionId: string, entryId: string) =>
+      raw
+        .prepare('SELECT json, json_zstd FROM entries WHERE session_id = ? AND entry_id = ?')
+        .get(sessionId, entryId)!
 
+    write('s-old', LEGACY)
     expect(existsSync(blobsDirForDb(file))).toBe(false)
+    write('s-new')
+    expect(existsSync(blobFilePath(blobsDirForDb(file), imgHash))).toBe(true)
+
     const raw = new DatabaseSync(file)
     try {
-      const tBig = raw.prepare("SELECT json, json_zstd FROM entries WHERE entry_id = 't-big'").get()
-      expect(String(tBig!.json).startsWith('KTGZ:')).toBe(true)
-      expect(tBig!.json_zstd).toBeNull()
-
-      const tImg = raw.prepare("SELECT json, json_zstd FROM entries WHERE entry_id = 't-img'").get()
-      expect(String(tImg!.json).startsWith('{')).toBe(true)
-      expect(tImg!.json_zstd).toBeNull()
-
-      expect(raw.prepare('SELECT COUNT(*) AS n FROM blobs').get()!.n).toBe(1)
-      expect(raw.prepare('SELECT COUNT(*) AS n FROM blob_refs').get()!.n).toBe(0)
-      expect(
-        raw.prepare('SELECT hash FROM blobs WHERE session_id = ?').get('s-default')!.hash,
-      ).toBe(imgHash)
+      expect(String(stored(raw, 's-old', 't-big').json).startsWith('KTGZ:')).toBe(true)
+      expect(stored(raw, 's-old', 't-big').json_zstd).toBeNull()
+      expect(String(stored(raw, 's-old', 't-img').json).startsWith('{')).toBe(true)
+      expect(stored(raw, 's-old', 't-img').json_zstd).toBeNull()
+      for (const id of ['t-big', 't-img']) {
+        expect(stored(raw, 's-new', id).json).toBe('')
+        expect(stored(raw, 's-new', id).json_zstd).toBeInstanceOf(Uint8Array)
+      }
+      expect(raw.prepare('SELECT session_id, hash FROM blobs').all()).toEqual([
+        { session_id: 's-old', hash: imgHash },
+      ])
+      expect(raw.prepare('SELECT session_id, hash FROM blob_refs').all()).toEqual([
+        { session_id: 's-new', hash: imgHash },
+      ])
     } finally {
       raw.close()
+    }
+
+    const db = ThreadDb.open(file, () => {})
+    try {
+      expect(db.page('s-new', null)?.entries).toEqual(db.page('s-old', null)?.entries)
+      expect(db.blob('s-new', imgHash)).toEqual(db.blob('s-old', imgHash))
+      // What a crash leaves between writing a file and its row.
+      const lost = Buffer.from('written, never named')
+      writeExternalBlobFile(blobsDirForDb(file), blobHash(lost), lost)
+      expect(db.sweepBlobs()).toBe(1)
+      expect(db.hasBlob('s-new', imgHash)).toBe(true)
+    } finally {
+      db.close()
     }
   })
 
@@ -233,7 +259,7 @@ describe('Schema v19 -> v20 migration and Phase 1 compatibility layer', () => {
     const imgHash = blobHash(imgBytes)
 
     // 1. Seed plaintext + KTGZ rows via default legacy writer.
-    const legacyDb = ThreadDb.open(file, () => {})
+    const legacyDb = ThreadDb.open(file, () => {}, Date.now, null, LEGACY)
     const plainUser: ThreadEntry = {
       kind: 'user',
       id: 'u-plain',
@@ -410,7 +436,7 @@ describe('Schema v19 -> v20 migration and Phase 1 compatibility layer', () => {
       raw.close()
     }
 
-    // 4. Open with Phase 1 DEFAULT (legacy write mode) to verify 100% rollback read compatibility!
+    // 4. Every format reads the same.
     const expectedBlobRefTool: ThreadEntry = makeTool(
       't-zstd-blob',
       [
@@ -642,7 +668,7 @@ describe('Schema v19 -> v20 migration and Phase 1 compatibility layer', () => {
     const asideOnlyHash = blobHash(asideOnlyBytes)
 
     // Write one legacy blob into s1 first.
-    const legacyDb = ThreadDb.open(file, () => {})
+    const legacyDb = ThreadDb.open(file, () => {}, Date.now, null, LEGACY)
     const legacyImgRef: ContentRef = {
       kind: 'image',
       mimeType: 'image/png',

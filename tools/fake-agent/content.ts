@@ -354,6 +354,36 @@ Long paths and a URL, which have no whole words to keep:
 | Chunks | \`src/renderer/src/features/session/markdown/chunks.ts\` | https://github.com/KettuAI/Kettu/blob/main/src/renderer/src/features/session/markdown/chunks.ts |
 | Table fit | \`src/renderer/src/features/session/markdown/table-fit.ts\` | https://github.com/KettuAI/Kettu/blob/main/src/renderer/src/features/session/markdown/table-fit.ts |
 
+Long ids, and a note far longer than the others:
+
+| 到账时间 | 昵称 | 金额 | 档位 | 处理结果 | 备注 |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-31 00:41:43 | **Lin** | ¥10.00 | \`coffee\` | **已在墙上（跳过防重复）** | 已绑定账号 \`lin@example.com\`（\`b5c1f09c-ea73-45e2-ba95-65611ddd7bc7\`） |
+| 2026-12-31 11:11:48 | **爱喝豆浆** | ¥20.00 | \`coffee\` | **新增上墙** | 寄语：「很喜欢你们的设计，加油」；没有匹配到账号 f7ea9dc7-5cb1-4ceb-9950-1566aa9f5ccd |
+| 2026-12-31 21:42:23 | **禾** | ¥50.00 | \`coffee\` | **合并更新至已有节点赞助档案** | 匹配账号 \`hello@example.com\`（原 \`infra\` 档案 \`f71b9e71-786b-4b88-aa0a-00ae6b8e5ce6\`，保留其「德国 · 法兰克福」在役中继节点，展示名设为 \`禾\`，金额记 ¥50.00） |
+
+Sentences, which wrap:
+
+| 做法 | 好处 | 代价 |
+| --- | --- | --- |
+| **SQLite** | 查询快，几十万条也不卡；写到一半断电，数据也不会坏 | 要带一个原生模块，每个平台都得单独编译，安装包大 2 MB 左右 |
+| **JSON 文件** | 打开就能看，出问题时用户自己也能改 | 每次保存都要把整个文件重写一遍，超过 20 MB 会明显变慢 |
+
+A month in each column, which only slides:
+
+| 地区 | ${Array.from({ length: 12 }, (_, i) => `${i + 1} 月`).join(' | ')} | 全年 |
+| --- |${' --- |'.repeat(13)}
+${['华东', '华南', '华北', '西南']
+  .map((region, r) => {
+    const months = Array.from(
+      { length: 12 },
+      (_, i) => 1840 - r * 390 + ((i * 53 + r * 37) % 19) * 9,
+    )
+    const total = months.reduce((sum, value) => sum + value, 0)
+    return `| ${[region, ...[...months, total].map((value) => value.toLocaleString('en-US'))].join(' | ')} |`
+  })
+  .join('\n')}
+
 Nine columns of numbers:
 
 | Day | Sessions | Turns | Tokens in | Tokens out | Cache read | Cache write | Cost | Errors |
@@ -518,6 +548,47 @@ export function dayKey(ts: number) {
   const d = new Date(ts)
   return format(d, 'yyyy-MM-dd')
 }
+`
+
+// The web images scenario's reply. Its pictures load by themselves, except the two whose address
+// carries something, and the preview of its last link waits as well. The key is made up.
+const PICTURES = 'https://raw.githubusercontent.com/KettuAI/Kettu/main/assets'
+const CHART = encodeURIComponent(
+  "{type:'bar',data:{labels:['Q1','Q2','Q3','Q4'],datasets:[{label:'Users',data:[50,60,70,180]}]}}",
+)
+const MADE_UP_KEY = ['ghp', 'aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5'].join('_')
+export const WEB_IMAGES_REPLY = `两张截图的对比：
+
+| 浅色 | 深色 |
+| --- | --- |
+| ![浅色工作台](${PICTURES}/workbench-light.webp) | ![深色工作台](${PICTURES}/workbench-dark.webp) |
+| ![上个月的截图](${PICTURES}/not-there-either.png) | ![各季度用户数](https://quickchart.io/chart?c=${CHART}) |
+
+单独一张，下面还有一句话：
+![Marketplace 首页，说明文字很长时只显示一行，后面的省略掉](${PICTURES}/marketplace-light.webp)
+这句话紧跟在图片后面。
+
+没有说明文字的，和要跳转的：
+
+![](${PICTURES}/mobile-light.webp)
+
+![从 github.com 跳转过来的图片](https://github.com/KettuAI/Kettu/raw/main/assets/workflows-light.webp)
+
+已经不在的，和多人共用的存储地址：
+
+![上周的截图](${PICTURES}/not-there.png)
+
+![存储桶里的图片](https://s3.amazonaws.com/kettu-example-bucket/report.png)
+
+最近一次构建 ![构建状态](https://img.shields.io/badge/build-passing-green) 已通过，可以发布。
+
+地址里带着内容的，先不显示：
+
+![各季度用户数](https://quickchart.io/chart?c=${CHART})
+
+![统计图](https://example.com/pixel.png?token=${MADE_UP_KEY})
+
+链接也一样，普通的 https://github.com/KettuAI/Kettu/releases 直接有预览，这一条先问：https://example.com/report?token=${MADE_UP_KEY}
 `
 
 // The media scenario's reply: pictures, a video and a file that cannot play, which it expects in

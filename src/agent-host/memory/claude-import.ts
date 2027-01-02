@@ -12,7 +12,7 @@ import {
 } from '@shared/memory'
 import type { LogFn } from '../storage'
 import { cut, humanize, normalizeBody, oneLine, splitFrontmatter } from './entry-file'
-import { secretKind } from './secrets'
+import { secretKind } from '@shared/secret-shapes'
 
 /** A file larger than this is no memory entry Claude Code wrote, and is passed over. */
 const MAX_FILE_BYTES = 256 * 1024

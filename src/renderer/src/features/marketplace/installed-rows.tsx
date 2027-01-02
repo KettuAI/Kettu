@@ -5,6 +5,8 @@ import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { InstalledCard } from '@shared/market-cards'
 import type { InstalledAvatarPack } from '@shared/avatar-packs'
+import type { InstalledBotTemplate } from '@shared/bot-templates'
+import type { InstalledMarketRole } from '@shared/role-templates'
 import { isForChosenBots, type BotToolKind } from '@shared/bot-tools'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import { summarizeListDescription } from '@shared/marketplace-discover'
@@ -20,6 +22,8 @@ import { SettingSwitch } from '@renderer/features/settings/controls'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { setCardEnabled } from '@renderer/stores/market-cards'
+import { setMarketRoleEnabled } from '@renderer/stores/market-templates'
+import { openNewBotFromTemplate, useBotsFromTemplate } from './template-get'
 import { useThemesStore } from '@renderer/stores/themes'
 import { setServerOn, setSkillOn } from './actions'
 import { useBotsHere, useBotsOf, useWhoCanUse } from './bots-here'
@@ -58,6 +62,8 @@ const PART_KIND: Record<HereThing['is'], MarketCardKind> = {
   theme: 'theme',
   pack: 'avatarPack',
   card: 'card',
+  botTemplate: 'botTemplate',
+  role: 'role',
 }
 
 /** Keeps a press on a row's own controls from opening the row. */
@@ -171,6 +177,10 @@ export function HereRow({
       return <PackRow thing={thing} pack={thing.pack} query={query} />
     case 'card':
       return <CardRow thing={thing} card={thing.card} work={work} query={query} />
+    case 'botTemplate':
+      return <BotTemplateRow thing={thing} template={thing.template} work={work} query={query} />
+    case 'role':
+      return <MarketRoleRow thing={thing} role={thing.role} work={work} query={query} />
   }
 }
 
@@ -503,6 +513,69 @@ function CardRow({ card, ...row }: RowOf & { card: InstalledCard }) {
           disabled={row.work.offline}
           onChange={(on) =>
             void setCardEnabled(hostId, card.ref, on).catch((error: unknown) =>
+              toast(errorMessage(error), undefined, { tone: 'warning' }),
+            )
+          }
+        />
+      }
+    />
+  )
+}
+
+function BotTemplateRow({ template, ...row }: RowOf & { template: InstalledBotTemplate }) {
+  const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const { hostId } = scope
+  const agentsById = scope.useAgentsStore((s) => s.byId)
+  const listingId = template.source.kind === 'marketplace' ? template.source.listingId : null
+  const createdBots = useBotsFromTemplate(template.id, listingId)
+  const fallbackAgent = (Object.values(agentsById).find(
+    (a) => a !== undefined && a.registered !== false && a.uninstalled !== true,
+  )?.id ?? 'claude-code') as AgentId
+  const shown = useRowState(row, false, {
+    state:
+      createdBots.length > 0
+        ? { tone: 'ok', text: t('templates.usedByBots', { count: createdBots.length }) }
+        : { tone: 'off', text: t('templates.downloaded') },
+  })
+  return (
+    <Row
+      {...row}
+      {...shown}
+      version={template.version}
+      middle={<Middle text={row.thing.line ?? t('market.one.botTemplate')} />}
+      end={
+        <MarketButton
+          deed="own"
+          disabled={row.work.offline}
+          onClick={() => void openNewBotFromTemplate(template, hostId, fallbackAgent)}
+        >
+          {t('templates.createBotShort')}
+        </MarketButton>
+      }
+    />
+  )
+}
+
+function MarketRoleRow({ role, ...row }: RowOf & { role: InstalledMarketRole }) {
+  const { t } = useTranslation('marketplace')
+  const { hostId } = useHostScope()
+  const shown = useRowState(row, !role.enabled, {
+    state: { tone: 'ok', text: t('market.is.on') },
+  })
+  return (
+    <Row
+      {...row}
+      {...shown}
+      version={role.version}
+      middle={<Middle text={row.thing.line ?? t('market.one.role')} />}
+      end={
+        <SettingSwitch
+          label={t('listing.switch', { name: row.thing.name })}
+          checked={role.enabled}
+          disabled={row.work.offline}
+          onChange={(on) =>
+            void setMarketRoleEnabled(hostId, role.id, on).catch((error: unknown) =>
               toast(errorMessage(error), undefined, { tone: 'warning' }),
             )
           }

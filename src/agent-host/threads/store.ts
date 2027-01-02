@@ -1,6 +1,7 @@
 // The host's side of the thread database: a promise API over the thread worker, which owns the
 // SQLite file, so no query runs on the event loop that streams the sessions.
 
+import path from 'node:path'
 import type { Worker } from 'node:worker_threads'
 import type { OutlineTitle } from '@shared/agent-host'
 import {
@@ -18,6 +19,8 @@ import type { RoutineCall, RoutineCallName, RoutineCalls } from '../routines/cal
 import type { TaskCall, TaskCallName, TaskCalls } from '../workflow/model'
 import type { AutoFixCall, AutoFixCallName, AutoFixCalls } from '../autofix/calls'
 import type { BotRecordCall, BotRecordCallName, BotRecordCalls } from '../bots/records/calls'
+import type { CoreProgram } from '../core/program'
+import { CORE_INDEX_FILE, CoreSearch, indexedWrite } from '../search/core-search'
 import type { FindAnswer, SearchAnswer } from '../search/reads'
 import type { Snippet, SnippetPick } from '../search/index'
 import type { LogFn } from '../storage'
@@ -37,7 +40,9 @@ import type {
   ThreadPage,
   ThreadPageWindow,
   ThreadWrite,
+  WriteMarks,
 } from './model'
+import { coreThreadWorker } from './core-worker'
 import type { StoredOrigin } from './origins'
 import type { SentRefsPage } from './sent-refs'
 import type {
@@ -104,6 +109,8 @@ export interface ThreadStoreOptions {
   closeTimeoutMs?: number
   /** Defer initial search index reconcile until `setSearchExcludedSessions` provides exclusions. */
   deferSearchIndex?: boolean
+  /** `kettu-core`, which then keeps the database and the search index instead of the workers. */
+  core?: CoreProgram
   /** Optional storage format settings (default keeps legacy writes for upgrade compatibility). */
   storage?: ThreadWorkerStorageOptions
 }
@@ -170,6 +177,7 @@ export async function decodeThreadLoad(
   }
   return {
     ...payload.window,
+    ...(payload.costCleared && { costCleared: true }),
     head: payload.head,
     session: payload.session,
     entries,
@@ -205,6 +213,8 @@ type DomainKind = 'artifact' | 'runtime' | 'routine' | 'task' | 'autofix'
 /** A worker that stops more often than this within a minute is not started again. */
 const MAX_RESTARTS = 3
 const RESTART_WINDOW_MS = 60_000
+/** How long closing waits for the program's search index, ahead of the workers. */
+const MOST_CORE_CLOSE_MS = 1_000
 
 type SlotKind = 'writer' | 'reader'
 
@@ -239,6 +249,8 @@ export class ThreadStore {
   private writer: Slot
   /** The reader once it opened the file; until then, and without one, the writer reads. */
   private reader: Slot | null = null
+  /** A reader that is not ready yet, but may have the files open. */
+  private starting: Slot | null = null
   /** Priority queues for reader requests so page/tail reads jump ahead of search/find/outline. */
   private readonly readerHighQueue: QueuedRead[] = []
   private readonly readerNormalQueue: QueuedRead[] = []
@@ -248,6 +260,10 @@ export class ThreadStore {
   private searchReaderSuspended = false
   /** Remembered search exclusion set so writer restarts preserve archived bot_work exclusions. */
   private searchExcluded: Set<string> | null = null
+  /** Whether the program keeps the search index, and its service once the file is open. */
+  private searchInCore: boolean
+  private coreSearch: CoreSearch | null = null
+  private coreReady: Promise<void> | null = null
   /** Counts the reader's starts, so only the latest becomes the reader. */
   private readerStarts = 0
   private readonly restarts: Record<SlotKind, number[]> = { writer: [], reader: [] }
@@ -262,9 +278,44 @@ export class ThreadStore {
   private closing: Promise<void> | null = null
 
   constructor(private readonly options: ThreadStoreOptions) {
+    this.searchInCore = options.core !== undefined
     this.writer = this.spawn('writer')
     this.ready = this.writer.ready
+    if (options.core) this.coreReady = this.startCoreSearch(options.core)
     void this.startReader()
+  }
+
+  /** Has the program open the index once the writer has the file at this version. */
+  private async startCoreSearch(program: CoreProgram): Promise<void> {
+    const status = await this.ready
+    if (this.closing || !this.searchInCore) return
+    const { file, log, deferSearchIndex } = this.options
+    if (status === 'ok' || status === 'created' || status === 'recovered') {
+      const search = new CoreSearch(program, {
+        file: path.join(path.dirname(file), CORE_INDEX_FILE),
+        threads: file,
+        excluded: this.searchExcluded ? [...this.searchExcluded] : deferSearchIndex ? null : [],
+        log,
+        failed: () => this.searchInWorkers(),
+      })
+      if (search.isOpen) {
+        this.coreSearch = search
+        return
+      }
+    }
+    this.searchInWorkers()
+  }
+
+  /** The writer keeps an index from now on, which it brings up to what was written meanwhile. */
+  private searchInWorkers(): void {
+    this.coreSearch = null
+    if (!this.searchInCore) return
+    this.searchInCore = false
+    if (this.closing || this.stopped) return
+    void this.request<null>({
+      op: 'openSearchIndex',
+      ...(this.searchExcluded ? { excludedSessionIds: [...this.searchExcluded] } : {}),
+    }).catch(() => undefined) // The writer has stopped, and the next one opens it at once.
   }
 
   private spawn(kind: SlotKind): Slot {
@@ -272,14 +323,15 @@ export class ThreadStore {
     const ready = new Promise<ThreadDbStatus>((resolve) => {
       settleReady = resolve
     })
-    const { file, contentDir, deferSearchIndex, storage } = this.options
-    const worker = this.options.createWorker(
+    const { file, contentDir, core, createWorker, deferSearchIndex, storage } = this.options
+    const data: ThreadWorkerData =
       kind === 'writer'
         ? {
             file,
             contentDir: contentDir ?? null,
             ...(storage ? { storage } : {}),
             coordinateSearchReader: true,
+            ...(this.searchInCore ? { searchInCore: true } : {}),
             ...(this.searchExcluded !== null
               ? { excludedSearchSessions: [...this.searchExcluded] }
               : deferSearchIndex
@@ -292,8 +344,9 @@ export class ThreadStore {
             reader: true,
             ...(storage ? { storage } : {}),
             ...(this.searchReaderSuspended ? { suspendSearchReader: true } : {}),
-          },
-    )
+          }
+    const inNode = (): ThreadWorker => createWorker(data)
+    const worker = (core && coreThreadWorker(core, data, inNode)) ?? inNode()
     const slot: Slot = {
       kind,
       worker,
@@ -310,6 +363,7 @@ export class ThreadStore {
         case 'recovered':
           // The reader still has the damaged file open.
           this.restartReader()
+          this.coreSearch?.recovered()
           break
         case 'searchReader':
           void this.handleSearchReaderControl(slot, reply.action, reply.token)
@@ -351,7 +405,7 @@ export class ThreadStore {
     const status = await writer.ready
     if (status !== 'ok' && status !== 'created' && status !== 'recovered') return
     if (this.closing || this.stopped || start !== this.readerStarts) return
-    const slot = this.spawn('reader')
+    const slot = (this.starting = this.spawn('reader'))
     const opened = await slot.ready
     if (
       opened !== 'ok' ||
@@ -360,7 +414,7 @@ export class ThreadStore {
       slot.retired ||
       start !== this.readerStarts
     ) {
-      this.retire(slot)
+      void this.retire(slot)
       return
     }
     while (slot.searchSuspended !== this.searchReaderSuspended) {
@@ -370,12 +424,13 @@ export class ThreadStore {
         suspending ? { op: 'closeSearchReader', suspend: true } : { op: 'resumeSearchReader' },
       ).catch(() => undefined)
       if (this.closing || this.stopped || slot.retired || start !== this.readerStarts) {
-        this.retire(slot)
+        void this.retire(slot)
         return
       }
       slot.searchSuspended = suspending
     }
     this.reader = slot
+    this.starting = null
     this.drainReaderQueue()
   }
 
@@ -408,16 +463,17 @@ export class ThreadStore {
   }
 
   private restartReader(): void {
-    if (this.reader) this.retire(this.reader)
+    if (this.reader) void this.retire(this.reader)
     this.reader = null
     this.failReaderQueues(new ThreadStoreError('The thread reader was replaced', 'unavailable'))
     void this.startReader()
   }
 
-  private retire(slot: Slot): void {
+  private retire(slot: Slot): Promise<unknown> {
+    if (this.starting === slot) this.starting = null
     slot.retired = true
     this.fail(slot, new ThreadStoreError('The thread reader was replaced', 'unavailable'))
-    void slot.worker.terminate()
+    return slot.worker.terminate()
   }
 
   /** A worker stopped on its own: its requests fail, and it starts again unless it keeps stopping. */
@@ -451,6 +507,8 @@ export class ThreadStore {
           .catch(() => undefined)
       }
       this.writer = this.spawn('writer')
+      // What the one before wrote last may not have been answered.
+      void this.writer.ready.then(() => this.coreSearch?.recovered())
       if (!this.reader) void this.startReader()
     } else {
       this.restartReader()
@@ -559,6 +617,10 @@ export class ThreadStore {
 
   private send<T>(slot: Slot, request: Request, enqueuedAt = performance.now()): Promise<T> {
     if (this.stopped) return Promise.reject(new ThreadStoreError(this.stopped, 'unavailable'))
+    return this.post(slot, request, enqueuedAt)
+  }
+
+  private post<T>(slot: Slot, request: Request, enqueuedAt = performance.now()): Promise<T> {
     const id = this.nextId++
     const sentAt = performance.now()
     const promise = new Promise<T>((resolve, reject) => {
@@ -580,8 +642,19 @@ export class ThreadStore {
   }
 
   /** A write of these sessions, which their reads wait for. */
-  private sessionWrite<T>(request: Request, sessionIds: readonly string[]): Promise<T> {
-    const promise = this.request<T>(request)
+  private sessionWrite<T>(
+    request: Request,
+    sessionIds: readonly string[],
+    committed?: (answer: T) => void,
+  ): Promise<T> {
+    const answered = this.request<T>(request)
+    // Those that wait for the write find the program told of it.
+    const promise = committed
+      ? answered.then((answer) => {
+          committed(answer)
+          return answer
+        })
+      : answered
     for (const sessionId of sessionIds) {
       let writes = this.writes.get(sessionId)
       if (!writes) this.writes.set(sessionId, (writes = new Set()))
@@ -632,9 +705,28 @@ export class ThreadStore {
 
   /** A read of every session, by the reader after all the writes in flight. */
   private readAll<T>(request: Request): Promise<T> {
+    return this.readAfter(request, this.allWrites())
+  }
+
+  private allWrites(): Set<Promise<unknown>> {
     const writes = new Set<Promise<unknown>>()
     for (const pending of this.writes.values()) for (const write of pending) writes.add(write)
-    return this.readAfter(request, writes)
+    return writes
+  }
+
+  /** A question to the search index after these writes, for the workers when the program failed. */
+  private readIndex<T>(
+    ask: (search: CoreSearch) => Promise<T | null>,
+    request: Request,
+    writes: ReadonlySet<Promise<unknown>> | undefined,
+  ): Promise<T> {
+    if (!this.searchInCore) return this.readAfter(request, writes)
+    const read = async (): Promise<T> => {
+      await Promise.allSettled([this.coreReady, ...(writes ?? [])])
+      const answer = this.coreSearch && (await ask(this.coreSearch))
+      return answer ?? this.readAfter<T>(request, undefined)
+    }
+    return this.track(read())
   }
 
   private readAfter<T>(
@@ -761,8 +853,15 @@ export class ThreadStore {
   }
 
   write(sessionId: string, change: ThreadWrite): Promise<void> {
+    const indexed = this.searchInCore ? indexedWrite(change) : null
     // 写入失败后上层会话重试逻辑会重读 `change.blobs`，故 host -> worker 方向保留结构化安全拷贝，不 detach 其缓冲区。
-    return this.sessionWrite({ op: 'write', sessionId, change }, [sessionId])
+    return this.sessionWrite<WriteMarks | null>(
+      { op: 'write', sessionId, change },
+      [sessionId],
+      (marks) => {
+        if (marks && indexed) this.coreSearch?.written(sessionId, indexed, marks)
+      },
+    ).then(() => undefined)
   }
 
   /** Drops the sessions' threads; answers the sent copies of attachments they referred to. */
@@ -770,7 +869,9 @@ export class ThreadStore {
     if (this.searchExcluded) {
       for (const sessionId of sessionIds) this.searchExcluded.delete(sessionId)
     }
-    return this.sessionWrite({ op: 'remove', sessionIds: [...sessionIds] }, sessionIds)
+    return this.sessionWrite({ op: 'remove', sessionIds: [...sessionIds] }, sessionIds, () =>
+      this.coreSearch?.removed(sessionIds),
+    )
   }
 
   /** The sent copies of attachments the sessions after `after` refer to, a page at a time. */
@@ -790,7 +891,11 @@ export class ThreadStore {
 
   /** The sessions with a message that holds every word, most recently changed first. */
   search(words: readonly string[]): Promise<SearchAnswer> {
-    return this.readAll({ op: 'search', words: [...words] })
+    return this.readIndex(
+      (core) => core.search(words),
+      { op: 'search', words: [...words] },
+      this.allWrites(),
+    )
   }
 
   /**
@@ -803,7 +908,8 @@ export class ThreadStore {
     limit: number,
     messagesOnly = false,
   ): Promise<FindAnswer> {
-    return this.read(
+    return this.readIndex(
+      (core) => core.find(sessionId, words, limit, messagesOnly),
       {
         op: 'find',
         sessionId,
@@ -811,13 +917,17 @@ export class ThreadStore {
         limit,
         ...(messagesOnly ? { messagesOnly } : {}),
       },
-      sessionId,
+      this.writes.get(sessionId),
     )
   }
 
   /** The text around the first word in each message picked. */
   snippets(words: readonly string[], picks: readonly SnippetPick[]): Promise<Snippet[]> {
-    return this.readAll({ op: 'snippets', words: [...words], picks: [...picks] })
+    return this.readIndex(
+      (core) => core.snippets(words, picks),
+      { op: 'snippets', words: [...words], picks: [...picks] },
+      this.allWrites(),
+    )
   }
 
   /** The user messages of the stored thread, with their titles; null when it has none. */
@@ -936,6 +1046,10 @@ export class ThreadStore {
    */
   setSearchExcludedSessions(sessionIds: readonly string[]): Promise<void> {
     this.searchExcluded = new Set(sessionIds)
+    if (this.searchInCore) {
+      this.coreSearch?.setExcluded(sessionIds)
+      return Promise.resolve()
+    }
     return this.request<null>({
       op: 'setSearchExcluded',
       sessionIds: [...this.searchExcluded],
@@ -947,6 +1061,10 @@ export class ThreadStore {
     if (sessionIds.length === 0) return Promise.resolve()
     this.searchExcluded ??= new Set()
     for (const sessionId of sessionIds) this.searchExcluded.add(sessionId)
+    if (this.searchInCore) {
+      this.coreSearch?.exclude(sessionIds)
+      return Promise.resolve()
+    }
     return this.request<null>({ op: 'excludeSearchSessions', sessionIds: [...sessionIds] }).then(
       () => undefined,
     )
@@ -957,6 +1075,10 @@ export class ThreadStore {
     if (sessionIds.length === 0) return Promise.resolve()
     if (this.searchExcluded) {
       for (const sessionId of sessionIds) this.searchExcluded.delete(sessionId)
+    }
+    if (this.searchInCore) {
+      this.coreSearch?.include(sessionIds)
+      return Promise.resolve()
     }
     return this.request<null>({ op: 'includeSearchSessions', sessionIds: [...sessionIds] }).then(
       () => undefined,
@@ -972,6 +1094,8 @@ export class ThreadStore {
       this.searchExcluded = new Set(excludedSessionIds)
     }
     const excluded = this.searchExcluded ? [...this.searchExcluded] : undefined
+    await this.coreReady
+    if (await this.coreSearch?.rebuild(excluded)) return
     this.searchRebuildDepth++
     try {
       if (this.reader) {
@@ -991,6 +1115,7 @@ export class ThreadStore {
   async shrinkMemory(): Promise<void> {
     if (this.stopped || this.closing) return
     const tasks: Promise<unknown>[] = []
+    this.coreSearch?.shrinkMemory()
     if (!this.writer.retired) {
       tasks.push(this.send<null>(this.writer, { op: 'shrinkMemory' }).catch(() => undefined))
     }
@@ -1007,13 +1132,15 @@ export class ThreadStore {
       const reader = this.reader
       this.reader = null
       if (reader) reader.retired = true
+      const starting = this.starting && this.retire(this.starting)
       this.writer.retired = true
       const slots = reader ? [reader, this.writer] : [this.writer]
       if (!this.stopped) {
+        this.stopped = 'The thread store is closed'
+        if (this.coreSearch) await this.closeCoreSearch(this.coreSearch)
         // Post close to the reader first so an idle reader releases its snapshot ahead of the
         // writer's WAL checkpoint, while bounding both workers under one timeout window.
         const closing = slots.map((slot) => this.closeSlot(slot))
-        this.stopped = 'The thread store is closed'
         this.failReaderQueues(new ThreadStoreError('The thread store is closed', 'unavailable'))
         await Promise.all(
           slots.map(async (slot, index) => {
@@ -1022,28 +1149,46 @@ export class ThreadStore {
             await slot.worker.terminate()
           }),
         )
+        await starting
         return
       }
       this.stop('The thread store is closed')
+      void this.coreSearch?.close()
       if (reader)
         this.fail(reader, new ThreadStoreError('The thread store is closed', 'unavailable'))
-      await Promise.all(slots.map((slot) => slot.worker.terminate()))
+      await Promise.all([starting, ...slots.map((slot) => slot.worker.terminate())])
     })()
     return this.closing
   }
 
+  /**
+   * Once it was told of the last writes, and ahead of the writer, so that the writer's is the last
+   * connection and folds the WAL. What it does not get done it finds when it starts again.
+   */
+  private async closeCoreSearch(search: CoreSearch): Promise<void> {
+    const closed = Promise.allSettled(this.allWrites()).then(() => search.close())
+    await this.inTime(closed, 'The search index', MOST_CORE_CLOSE_MS)
+  }
+
   private async closeSlot(slot: Slot): Promise<void> {
-    const closed = this.send<null>(slot, { op: 'close' }).catch((error: unknown) => {
+    const closed = this.post<null>(slot, { op: 'close' }).catch((error: unknown) => {
       this.options.log('warn', `Closing the thread database failed: ${(error as Error).message}`)
     })
+    await this.inTime(closed, `The thread ${slot.kind}`)
+  }
+
+  private async inTime(
+    closed: Promise<unknown>,
+    what: string,
+    most = this.options.closeTimeoutMs ?? 2_000,
+  ): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | null = null
     const timeout = new Promise<'timeout'>((resolve) => {
-      timer = setTimeout(() => resolve('timeout'), this.options.closeTimeoutMs ?? 2_000)
+      timer = setTimeout(() => resolve('timeout'), most)
     })
     const outcome = await Promise.race([closed, timeout])
     if (timer) clearTimeout(timer)
-    if (outcome === 'timeout') {
-      this.options.log('warn', `The thread ${slot.kind} did not close in time; stopping it`)
-    }
+    if (outcome === 'timeout')
+      this.options.log('warn', `${what} did not close in time; stopping it`)
   }
 }

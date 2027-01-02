@@ -126,3 +126,17 @@
   syntax: '*';
   inherits: false;
 }
+
+/* How much of a table's right edge fades: what is left to slide, up to 40 px. */
+@property --table-fade {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+/* Git's history: how far the pictures of a commit's authors are spread. */
+@property --kg-au-p {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}

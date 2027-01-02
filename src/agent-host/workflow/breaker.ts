@@ -16,17 +16,62 @@ import type { TaskRecord } from './model'
  */
 export const MAX_BREAKER_TIMER_STEP_MS = 60_000
 
-/** Active wall-clock milliseconds elapsed for `task`, excluding time spent paused by the breaker. */
+/** Whether a running task is completely paused under user hold with no active autonomous work. */
+export function isTaskFullyHeldByUser(task: TaskRecord): boolean {
+  if (task.status !== 'running' || task.circuitBreaker?.tripped != null) return false
+  let hasHeld = false
+  for (const round of task.rounds) {
+    const working =
+      round.state === 'starting' || round.state === 'working' || round.state === 'picking'
+    if (working && round.heldByUser !== undefined) {
+      hasHeld = true
+      continue
+    }
+    if (
+      round.state === 'queued' ||
+      (working &&
+        !round.limited &&
+        !round.awaitingUser &&
+        !round.question &&
+        !round.pausedByCircuitBreaker)
+    ) {
+      return false
+    }
+  }
+  return hasHeld
+}
+
+/** Synchronizes `task.heldSince` with user-hold state so held time never burns `maxDurationMinutes`. */
+export function syncHeldBreakerPause(task: TaskRecord, now: number): boolean {
+  if (isTaskFullyHeldByUser(task)) {
+    if (typeof task.heldSince === 'number') return false
+    task.heldSince = now
+    return true
+  }
+  if (typeof task.heldSince !== 'number') return false
+  if (task.circuitBreaker) {
+    task.circuitBreaker.pausedMs += Math.max(0, now - task.heldSince)
+  }
+  delete task.heldSince
+  return true
+}
+
+/** Active wall-clock milliseconds elapsed for `task`, excluding time spent paused by the breaker or user hold. */
 export function activeElapsedMs(task: TaskRecord, now: number): number {
   const cb = task.circuitBreaker
   const paused = cb?.pausedMs ?? 0
+  const heldPaused =
+    typeof task.heldSince === 'number' && !cb?.tripped && task.status === 'running'
+      ? Math.max(0, now - task.heldSince)
+      : 0
   const end = cb?.tripped ? cb.tripped.at : (task.endedAt ?? now)
-  return Math.max(0, end - task.createdAt - paused)
+  return Math.max(0, end - task.createdAt - paused - heldPaused)
 }
 
 /** Wall-clock deadline in ms when `task` crosses its global duration cap, or null when unlimited/paused. */
 export function taskDurationDeadline(task: TaskRecord): number | null {
   if (task.status !== 'running') return null
+  if (typeof task.heldSince === 'number') return null
   const cb = task.circuitBreaker
   if (!cb || cb.tripped || cb.maxDurationMinutes === null) return null
   return task.createdAt + cb.pausedMs + cb.maxDurationMinutes * 60_000
@@ -132,5 +177,7 @@ export function reopenEndedTask(task: TaskRecord, now: number): void {
   task.end = null
   task.endedAt = null
   task.ending = null
+  delete task.endedEarly
+  delete task.heldSince
   for (const round of task.rounds) delete round.pausedByCircuitBreaker
 }

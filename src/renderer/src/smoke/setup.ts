@@ -43,6 +43,9 @@ const kettu = new Proxy(
     relayPage: undefined,
     clientVersion: undefined,
     webLock: undefined,
+    // The main window's page, with no session in a window of its own: the launch waits to know.
+    sessionWindows: { own: null, list: () => Promise.resolve([]), onChanged: answer },
+    tabWindows: { own: null, list: () => Promise.resolve([]), onChanged: answer },
   } as Record<PropertyKey, unknown>,
   {
     get(known, key) {

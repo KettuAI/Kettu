@@ -4,6 +4,8 @@
 // - Lazy right detail pane (440px for workflows, 392px for sessions/Bots/routines)
 // - Pure local visibility/focus tracker driving the "While you were away" card
 
+import '@renderer/features/inbox/inbox.css'
+import './overview.css'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Archive03Icon,
@@ -126,9 +128,9 @@ export default function OverviewPage() {
   useEffect(() => {
     if (kind === 'all') return
     if (model.counts[kind] > 0) return
-    if (kind === 'chat' && model.idleSessions.length > 0) return
+    if (kind === 'chat' && model.idleCount > 0) return
     setKind('all')
-  }, [kind, model.counts, model.idleSessions.length, setKind])
+  }, [kind, model.counts, model.idleCount, setKind])
 
   const selectedItem = useMemo(() => {
     if (pickMode || !selectedKey) return null
@@ -253,10 +255,9 @@ export default function OverviewPage() {
   const visibleFilterKinds = useMemo(
     () =>
       FILTER_ORDER.filter(
-        (k) =>
-          k === 'all' || model.counts[k] > 0 || (k === 'chat' && model.idleSessions.length > 0),
+        (k) => k === 'all' || model.counts[k] > 0 || (k === 'chat' && model.idleCount > 0),
       ),
-    [model.counts, model.idleSessions.length],
+    [model.counts, model.idleCount],
   )
 
   const filterLabel = (k: OverviewFilterKind): string => {
@@ -294,8 +295,7 @@ export default function OverviewPage() {
   const allSelected =
     selectableItems.length > 0 && selectableItems.every((item) => pickedKeys.includes(item.key))
 
-  const showQuietEmpty =
-    model.groups.length === 0 && !(kind === 'chat' && model.idleSessions.length > 0)
+  const showQuietEmpty = model.groups.length === 0 && !(kind === 'chat' && model.idleCount > 0)
 
   return (
     <div className="k-ov-page" data-kettu-region="overview" data-narrow={narrow ? '' : undefined}>
@@ -545,7 +545,7 @@ export default function OverviewPage() {
                     })}
 
                     {/* Idle ordinary sessions foldable section under Sessions filter */}
-                    {kind === 'chat' && model.idleSessions.length > 0 && (
+                    {kind === 'chat' && model.idleCount > 0 && (
                       <section
                         className="k-ov-group k-ov-group--idle"
                         data-shut={!idleExpanded ? '' : undefined}
@@ -559,7 +559,7 @@ export default function OverviewPage() {
                         >
                           <Icon icon={ArrowDown01Icon} size={13} stroke={2} />
                           <b>{t('overview.idleSessions')}</b>
-                          <span>{model.idleSessions.length}</span>
+                          <span>{model.idleCount}</span>
                         </button>
                         {idleExpanded &&
                           model.idleSessions.map((item) => (

@@ -470,6 +470,7 @@
       },
       "held": {
         "title_other": "{{server}} 有 {{count}} 个工具被拦下",
+        "project": "你接受它的工具以后，服务器改动或新增了 {{names}}，所以智能体暂时用不了。打开本会话的「上下文用量」，在「MCP 服务器」下点「查看」，确认改动后即可接受。",
         "description": "你接受它的工具以后，服务器改动或新增了 {{names}}，所以智能体暂时用不了。在市场里打开这个服务器的页面，看过改动后接受即可。"
       }
     },
@@ -1379,6 +1380,7 @@
       "switched": "Claude 从 {{from}} 换到了 {{to}}",
       "switchedOnce": "这一次由 {{to}} 代替 {{from}} 回答",
       "declined": "Claude 的安全审核拦下了这次请求",
+      "uncheckedRetry": "回答已完成。自动模式未能审核以下工具，因此未执行这些调用：{{tools}}。",
       "retrying": "Claude 的安全审核中断了上面的回复，Claude 正在重试一次。",
       "reason": {
         "cyber": "原因：安全审核认为内容涉及网络安全。",
@@ -2090,6 +2092,10 @@
     },
     "held": "智能体正在这一轮里写这一处，这一轮结束后才能修改。评论照常能留。",
     "needDatabase": "产物需要对话数据库",
+    "noFolder": "这个文件夹已经不在了",
+    "tooManyFolders": "最多只能有 {{max}} 个文件夹",
+    "shelfNewer": "这些产物的整理方式是更新版本的 Kettu 保存的，要更新 Kettu 才能修改。",
+    "shelfNotSaved": "无法保存更改，产物的整理方式已恢复原样。",
     "deleted": "{{id}} 在最近删除中",
     "noHtmlFile": "{{id}} 里没有 HTML 文件 {{path}}",
     "notUtf8": "{{path}} 不是 UTF-8 文本",
@@ -2179,7 +2185,7 @@
     "done": "{{title}} 做完了",
     "dropped": "{{title}} 结束了，没有做",
     "cancelled": "{{title}} 已取消",
-    "endedBody": "{{workflow}} · {{steps}} 步",
+    "endedBody_other": "{{workflow}} · {{count}} 步",
     "liveReviewing": "等待审阅",
     "livePerson": "等待你的回答",
     "liveAwaitingUser": "等待你的回复",
@@ -2196,7 +2202,15 @@
     "crossReviewSwitched": "交叉审查已自动切换为 {{agent}}，避免使用同一模型审查",
     "crossReviewSwitchedModel": "交叉审查已自动切换为 {{agent}}（{{model}}），避免使用同一模型审查",
     "crossReviewNoOtherInPool": "Auto 候选池中没有其他可用模型，继续由同一模型审查",
-    "crossReviewNoOtherInAuto": "Auto 允许的智能体中没有其他可用模型，继续由同一模型审查"
+    "crossReviewNoOtherInAuto": "Auto 允许的智能体中没有其他可用模型，继续由同一模型审查",
+    "cannotSkip": "“{{step}}”不能跳过",
+    "skipAlreadyDone": "“{{step}}”已经做完了，不能跳过",
+    "skipUncommitted": "这一步的文件夹里还有 {{count}} 个文件没有提交，跳过后下一步拿不到这些改动。请先提交，或保留这一步。",
+    "finishEarlyNoDone": "还没有做完的步骤，请改用停止。",
+    "changeOutcomeNotDone": "只有最近一轮已经做完的步骤才能改选结果",
+    "changeOutcomeSame": "结果已经是“{{outcome}}”，请选择另一个结果",
+    "changeOutcomeUncommitted": "这一步的文件夹里还有 {{count}} 个文件没有提交，改选后后面的步骤拿不到这些改动。请先提交，或保留原来的结果。",
+    "changeOutcomeCancelled": "已停止的需求不能改选步骤结果"
   },
   "marketPublish": {
     "writeNoAgent": "没有可用来写条目文字的智能体。请先开启可用智能体，或在「设置 › 通用 › 轻量任务的模型」中检查配置。",
@@ -3078,6 +3092,7 @@
     "promptEmpty": "消息是空的",
     "textTooLarge": "文本超过了 1 MiB",
     "artifactTitle": "标题需要 1 到 {{max}} 个字符，不能只有空白",
+    "artifactFolderName": "文件夹名字需要 1 到 {{max}} 个字符",
     "branchTemplate": "分支名模板最多 {{max}} 个字符",
     "defaultWorkspace": "默认工作区必须为 inherit、local 或 worktree",
     "copyCount": "要复制的文件最多 {{max}} 个",
@@ -3154,6 +3169,7 @@
       "targetNeedsUpdate": "请先把 {{name}} 上的 Kettu 更新到 {{version}} 或更高版本，再把 Bot 搬过去。两边都没有改动。",
       "unverifiedKept": "「{{name}}」已搬到 {{host}}，但对方未返回文件核对结果。本机原目录保留在 {{path}}。",
       "verifyFailedKept": "「{{name}}」已搬到 {{host}}，但文件核对不一致（{{detail}}）。本机原目录保留在 {{path}}。",
+      "fileChanged": "读取「{{path}}」时文件发生了变化，请重试。",
       "unsupportedEntry": "无法搬运不支持的文件类型「{{path}}」，已保留本机原目录。",
       "symlinkWindowsPermission": "无法在 Windows 上创建符号链接「{{path}}」：权限不足。请开启 Windows 开发者模式或以管理员身份运行后再试。",
       "symlinkFailed": "无法创建符号链接「{{path}}」：{{reason}}。"

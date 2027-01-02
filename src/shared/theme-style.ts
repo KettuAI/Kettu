@@ -65,7 +65,13 @@ function valueTokenLines(
   const merged = { ...shared, ...variant }
   return Object.entries(merged).flatMap(([token, raw]) => {
     const formatted = formatValueToken(token, raw)
-    return formatted === null ? [] : [`  --${token}: ${formatted};`]
+    if (formatted === null) return []
+    const line = `  --${token}: ${formatted};`
+    // The toasts above the last one of a stack leave the built-in shadow's wide part out; one the
+    // theme sets is theirs too.
+    return token === 'elevation-toast'
+      ? [line, '  --elevation-toast-stacked: var(--elevation-toast);']
+      : [line]
   })
 }
 

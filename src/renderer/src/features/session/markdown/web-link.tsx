@@ -15,6 +15,7 @@ import {
   Link01Icon,
   LinkSquare02Icon,
   Tag01Icon,
+  ViewIcon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
@@ -31,6 +32,8 @@ import {
   ContextMenuShortcut,
   ContextMenuTrigger,
 } from '@renderer/components/ui/context-menu'
+import { Button } from '@renderer/components/ui/button'
+import { Spinner } from '@renderer/components/ui/spinner'
 import { SiteIconImage } from '@renderer/components/site-icon-image'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -66,12 +69,15 @@ import {
   type LinkPlan,
 } from '../link-open'
 import { openLinkIn, rememberDestination, useLinkSessionId } from '../open-link'
-import { InsideLink } from './live'
+import { RiskyAddress } from '../risky-address'
+import { alwaysLoadRiskyLinks, siteInWords, useLoadsRiskyLinks } from '../risky-links'
+import { InsideLink, LiveContext } from './live'
 import { LinkCardView, PluginReferenceCard, PluginReferenceText } from './plugin-link'
 import {
   clipLinkTitle,
   usePluginLink,
   useWebPreview,
+  type HeldPreview,
   type PluginLink,
   type PluginLinkFailure,
 } from './use-plugin-link'
@@ -184,6 +190,41 @@ function WebPreviewCard({ card, url }: { card: PluginLinkCard; url: string }) {
       defaultIcon="globe"
       fallbackFooterImage={siteIcon}
     />
+  )
+}
+
+/** In place of the card of a link whose address seems to carry something: why, and the address. */
+function HeldPreviewCard({ held, url }: { held: HeldPreview; url: string }) {
+  const { t } = useTranslation('session')
+  const { risk, status, show } = held
+  const site = siteInWords(url)
+  return (
+    <>
+      <div className="flex flex-col gap-0.5">
+        <div className="text-menu font-medium text-primary">
+          {status === 'empty' ? t('link.noPreview') : t('link.heldTitle')}
+        </div>
+        {status !== 'empty' && (
+          <div className="text-small text-secondary [overflow-wrap:anywhere]">
+            {risk.kind === 'secret'
+              ? t('link.heldSecret', { site })
+              : t('link.heldLong', { site, count: risk.length })}
+          </div>
+        )}
+      </div>
+      <RiskyAddress url={url} risk={risk} />
+      {status !== 'empty' && (
+        <div className="flex flex-wrap gap-2">
+          <Button variant="secondary" size="sm" disabled={status === 'loading'} onClick={show}>
+            {status === 'loading' && <Spinner />}
+            {t('link.showPreview')}
+          </Button>
+          <Button variant="secondary" size="sm" onClick={() => void alwaysLoadRiskyLinks()}>
+            {t('riskyLinks.always')}
+          </Button>
+        </div>
+      )}
+    </>
   )
 }
 
@@ -357,6 +398,7 @@ function OuterWebLink({
   const { sessionId, context } = useLinkContext()
   const thread = useSettingsStore((s) => s.settings.thread)
   const browser = useDefaultBrowser()
+  const noHover = useNoHover()
   const [menuOpen, setMenuOpen] = useState(false)
   // The dialog's run: a new key each time, so its choices start afresh.
   const [ask, setAsk] = useState<{ key: number; destination: LinkDestination; open: boolean }>()
@@ -386,10 +428,13 @@ function OuterWebLink({
   } = usePluginLink(url, link)
   const webLinkPreviews = thread.webLinkPreviews ?? DEFAULT_SETTINGS.thread.webLinkPreviews
   // Ordinary public web links auto-render metadata cards; failures keep the plain link & tooltip.
-  const webPreview = useWebPreview(
+  // An address still being written would be asked for piece by piece.
+  const written = !useContext(LiveContext)
+  const { card: webPreview, held: heldPreview } = useWebPreview(
     url,
     link,
-    preview && webLinkPreviews && !reference && !pluginMatched && !isLocalLink(url),
+    preview && written && webLinkPreviews && !reference && !pluginMatched && !isLocalLink(url),
+    useLoadsRiskyLinks(),
   )
   // Drawn again once the list of domains is here, which the remembered sites are told by.
   useSiteDomains()
@@ -475,7 +520,7 @@ function OuterWebLink({
   return (
     <>
       <ContextMenu open={menuOpen} onOpenChange={setMenuOpen}>
-        {preview && (reference || pluginLink || webPreview) ? (
+        {preview && (reference || pluginLink || webPreview || heldPreview) ? (
           <HoverCard>
             <HoverCardTrigger delay={400} render={anchor}>
               {text}
@@ -490,8 +535,10 @@ function OuterWebLink({
                 <ReferenceCard reference={reference} />
               ) : pluginLink ? (
                 <PluginReferenceCard link={pluginLink} url={url} />
+              ) : webPreview ? (
+                <WebPreviewCard card={webPreview} url={url} />
               ) : (
-                <WebPreviewCard card={webPreview!} url={url} />
+                heldPreview && <HeldPreviewCard held={heldPreview} url={url} />
               )}
             </HoverCardContent>
           </HoverCard>
@@ -553,6 +600,13 @@ function OuterWebLink({
             {t('link.openInSession')}
             {context.session && <ContextMenuShortcut>{shortcut('session')}</ContextMenuShortcut>}
           </ContextMenuItem>
+          {/* Where nothing hovers, the card that offers it does not show. */}
+          {noHover && heldPreview?.status === 'waiting' && (
+            <ContextMenuItem onClick={heldPreview.show}>
+              <HugeiconsIcon icon={ViewIcon} strokeWidth={1.9} aria-hidden />
+              {t('link.showPreview')}
+            </ContextMenuItem>
+          )}
           <ContextMenuSeparator />
           <ContextMenuItem onClick={() => copy(url)}>
             <HugeiconsIcon icon={Copy01Icon} strokeWidth={1.9} aria-hidden />

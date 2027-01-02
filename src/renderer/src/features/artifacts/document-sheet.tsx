@@ -71,7 +71,6 @@ import {
 } from '@shared/artifact-scroll'
 import { Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { openPicture } from '@renderer/features/session/markdown/open-picture'
-import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { useDark } from '@renderer/hooks/use-dark'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { host } from '@renderer/lib/host'
@@ -173,6 +172,7 @@ interface Draft {
   box: DocBox
   /** The words selected, which the frame marks while the comment is written. */
   quote: string | null
+  quoteRange?: CommentAnchor['quoteRange']
   /** Words are written in it, so nothing but its own buttons closes it. */
   typed?: boolean
 }
@@ -305,18 +305,11 @@ export function DocumentSheet({
   useLayoutEffect(() => {
     const el = root.current
     if (!el) return
-    const resizeDefer = createShellResizeDeferrer(el, () => {
-      setRoom(Math.round(el.clientWidth))
-    })
     const observer = new ResizeObserver(([entry]) => {
-      if (resizeDefer.defer()) return
       if (entry) setRoom(Math.round(entry.contentRect.width))
     })
     observer.observe(el)
-    return () => {
-      resizeDefer.dispose()
-      observer.disconnect()
-    }
+    return () => observer.disconnect()
   }, [])
   const walked = !!walk && latest && version === walk.to
   const marking = walked && walk.marking
@@ -535,7 +528,7 @@ export function DocumentSheet({
     () => (walk && marking ? Object.fromEntries(walk.marks) : undefined),
     [walk, marking],
   )
-  const quote = draft ? draft.quote : (open?.thread.anchor.quote ?? null)
+  const { quote = null, quoteRange } = draft ?? open?.thread.anchor ?? {}
   const bylineKey = byline.join('\n')
   useEffect(() => {
     const state: DocState = {
@@ -560,6 +553,7 @@ export function DocumentSheet({
       compact,
       room: focus !== null && roomHeight ? { at: focus, height: roomHeight } : null,
       quote,
+      quoteRange,
       byline: bylineKey ? bylineKey.split('\n') : [],
     }
     link.post({ v: RUNTIME_VERSION, kind: 'select-doc', channel: link.channel, state })
@@ -586,6 +580,7 @@ export function DocumentSheet({
     compact,
     roomHeight,
     quote,
+    quoteRange,
     bylineKey,
   ])
 
@@ -701,16 +696,7 @@ export function DocumentSheet({
           ) {
             // Comment mode: releasing a text selection opens the comment box directly without
             // needing an extra click on the selection bar, and does not block the next single click.
-            selectionRef.current = null
-            setSelection(null)
-            setOpenThread(null)
-            setDraft({
-              at: next.at,
-              tag: next.tag,
-              text: next.text || snippet(next.quote),
-              box: next.box,
-              quote: snippet(next.quote),
-            })
+            commentOn(next)
             return
           }
           selectionRef.current = next
@@ -1331,20 +1317,20 @@ export function DocumentSheet({
       setSave(null)
   }
 
-  const commentOn = (
-    target: { at: number; tag: string; text: string; box: DocBox },
-    words: string | null,
-  ) => {
+  function commentOn(target: Selection | NonNullable<Format['caret']>) {
+    const selected = 'quote' in target ? target : null
+    const quote = selected ? snippet(selected.quote) : null
+    selectionRef.current = null
     setSelection(null)
     setOpenThread(null)
     setDraft({
       at: target.at,
       tag: target.tag,
-      // Keep the block's leading words in `text` so host re-anchoring across versions matches;
-      // keep the selected words in `quote` for display and prompt context.
-      text: target.text || (words ? snippet(words) : ''),
+      // Re-anchoring uses the block's leading words even when the quote is further along.
+      text: target.text || quote || '',
       box: target.box,
-      quote: words ? snippet(words) : null,
+      quote,
+      quoteRange: selected?.quoteRange,
     })
   }
 
@@ -1584,7 +1570,9 @@ export function DocumentSheet({
             {draft &&
               (() => {
                 const base = anchorAt(draft.at, draft.tag, draft.text)
-                const anchor = draft.quote ? { ...base, quote: draft.quote } : base
+                const anchor = draft.quote
+                  ? { ...base, quote: draft.quote, quoteRange: draft.quoteRange }
+                  : base
                 const place = placeOf(draft.at) ?? {
                   y: draft.box.y,
                   height: draft.box.height,
@@ -1618,7 +1606,7 @@ export function DocumentSheet({
           agent={agent}
           format={editing ? (format?.marks ?? []) : null}
           onFormat={ask}
-          onComment={canComment ? () => commentOn(selection, selection.quote) : null}
+          onComment={canComment ? () => commentOn(selection) : null}
           onAsk={
             onAsk
               ? () => {
@@ -1663,8 +1651,8 @@ export function DocumentSheet({
         onComment={
           canComment
             ? () => {
-                if (selection) commentOn(selection, selection.quote)
-                else if (editing && caret) commentOn(caret, null)
+                if (selection) commentOn(selection)
+                else if (editing && caret) commentOn(caret)
                 else onComments()
               }
             : null

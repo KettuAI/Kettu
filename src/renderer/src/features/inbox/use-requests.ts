@@ -14,9 +14,10 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { isAway, useHostsStore } from '@renderer/stores/hosts'
 import { revealMessage } from '@renderer/stores/reveal'
 import { useSessionsStore, waitingSessionSummaries } from '@renderer/stores/sessions'
+import { openTaskOn } from '@renderer/stores/task-absence'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { openSession, openTask } from '@renderer/stores/view'
+import { openSession } from '@renderer/stores/view'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import {
   entryToInboxItem,
@@ -454,7 +455,7 @@ export function resetInboxRequestsStore(): void {
 /** Opens the session or task behind a blocking request and scrolls to its entry. */
 export function openRequestSession(item: InboxRequestItem): void {
   if (item.source === 'task') {
-    openTask(item.task.id)
+    openTaskOn(item.task.id, item.hostId)
     return
   }
   const entryId = item.source === 'entry' ? item.entryId : null

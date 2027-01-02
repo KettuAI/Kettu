@@ -5,7 +5,6 @@ import {
   ArrowTurnBackwardIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { SessionSummary } from '@shared/agent-host'
 import type { RoundView, TaskSummary, TaskView } from '@shared/workflow'
 import { backTo } from '@renderer/app/history'
 import { Button } from '@renderer/components/ui/button'
@@ -13,6 +12,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { Glyph } from '@renderer/features/shell/glyph'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { agentName } from '@renderer/stores/agents'
+import type { SteadySummary } from '@renderer/stores/session-nodes'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { openTask } from '@renderer/stores/view'
 import { stepTitle } from './model'
@@ -31,7 +31,7 @@ const WORKING = new Set(['queued', 'starting', 'working', 'picking', 'stuck'])
  * A step's session at the start of its top bar: its task's ring and name, back to the task's page,
  * then a chevron before the step's own mark and name; with the round it is on past the first.
  */
-export function TaskCrumb({ summary }: { summary: SessionSummary }) {
+export function TaskCrumb({ summary }: { summary: SteadySummary }) {
   const ref = summary.task!
   const task = useTasksStore((s) => s.summaries[ref.taskId])
   // Read here for the round and the sent back note, which the bar and the thread show.
@@ -71,7 +71,7 @@ export function TaskCrumbLink({ task }: { task: TaskSummary }) {
 }
 
 /** After a step's title in its top bar: the round its session works on, past the first. */
-export function StepRoundBadge({ summary }: { summary: SessionSummary }) {
+export function StepRoundBadge({ summary }: { summary: SteadySummary }) {
   const { t } = useTranslation('tasks')
   const view = useTasksStore((s) => (summary.task ? s.views[summary.task.taskId] : undefined))
   const round = sessionRound(view, summary.id)
@@ -90,7 +90,7 @@ export function StepRoundBadge({ summary }: { summary: SessionSummary }) {
  * On top of a step's thread while its round works: who sent it back and why, and how often it may
  * still be. One quiet line, which opens to the whole note and the document's comments.
  */
-export function StepSentBack({ summary }: { summary: SessionSummary }) {
+export function StepSentBack({ summary }: { summary: SteadySummary }) {
   const { t } = useTranslation('tasks')
   const ref = summary.task!
   const { view } = useTaskView(ref.taskId)

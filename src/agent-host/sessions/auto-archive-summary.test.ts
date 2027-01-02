@@ -9,9 +9,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { attentionNotice, attentionNoticeCommand, attentionTarget } from '@shared/attention'
-import type { BotRequest } from '@shared/bots'
+import type { BotRemoteCall, BotRequest } from '@shared/bots'
+import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { AgentId, ConfigOption, StopReason } from '@shared/thread'
 import type { AgentManager } from '../agents'
+import { BotManager } from '../bots/manager'
+import type { BotManagerDeps, BotSessionBridge } from '../bots/manager-deps'
 import { buildBotWorkAutoArchiveSummary } from '../bots/work-auto-archive-summary'
 import type { AgentConnection, PromptBlock, PromptResult, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
@@ -67,6 +70,7 @@ async function flushMicrotasks(): Promise<void> {
 async function createAutoArchiveHarness(options?: {
   dir?: string
   autoArchiveFinishedSessions?: boolean
+  autoArchiveFinishedBotWork?: boolean
   onPrompt?: (
     acpId: string,
     text: string,
@@ -80,6 +84,7 @@ async function createAutoArchiveHarness(options?: {
   let acpSeq = 0
   let msgSeq = 0
   let finishedSessions = options?.autoArchiveFinishedSessions ?? true
+  let finishedBotWork = options?.autoArchiveFinishedBotWork ?? false
   let clock = 1_770_000_000_000
   const targets = new Map<string, SessionTarget>()
   const promptCalls: { acpId: string; text: string }[] = []
@@ -166,6 +171,8 @@ async function createAutoArchiveHarness(options?: {
     sessions: () => ({
       has: (id) => holder.sessions!.has(id),
       inboxSessionMeta: (id) => holder.sessions!.inboxSessionMeta(id),
+      beginAutoArchiveBotWork: (id, recheck) =>
+        holder.sessions!.beginAutoArchiveBotWork(id, recheck),
       buildAutoArchiveFinished: (id, fallbackMs) =>
         holder.sessions!.buildAutoArchiveFinished(id, fallbackMs),
       noteTurnPostedFailedInbox: (id) => holder.sessions!.noteTurnPostedFailedInbox(id),
@@ -200,7 +207,8 @@ async function createAutoArchiveHarness(options?: {
     } as unknown as AgentManager,
     projects: {
       list: () => [],
-      find: () => null,
+      find: (p: string) =>
+        p === repoDir ? ({ id: 'p-1', path: repoDir, name: 'repo' } as never) : null,
       resolveDirectory: async (folder: string) => folder,
       add: async () => {},
     } as unknown as Projects,
@@ -257,7 +265,7 @@ async function createAutoArchiveHarness(options?: {
       ({
         startModes: {},
         autoArchiveFinishedSessions: finishedSessions,
-        autoArchiveFinishedBotWork: false,
+        autoArchiveFinishedBotWork: finishedBotWork,
       }) as never,
   })
   holder.sessions = sessions
@@ -271,7 +279,7 @@ async function createAutoArchiveHarness(options?: {
     archiveAfterTurn: (id, agentName, opts) => sessions.archiveWhenIdle(id, agentName, opts),
     archiveNow: (id, agentName) => sessions.archiveStarted(id, agentName),
     postAutoArchiveSummary: (id, summary) => inboxController.postAutoArchiveSummary(id, summary),
-    autoArchiveSettings: () => ({ finishedSessions, finishedBotWork: false }),
+    autoArchiveSettings: () => ({ finishedSessions, finishedBotWork }),
   }
   const tools = new SessionTools(toolDeps as SessionToolsDeps)
 
@@ -290,6 +298,9 @@ async function createAutoArchiveHarness(options?: {
     },
     setFinishedSessions: (value: boolean) => {
       finishedSessions = value
+    },
+    setFinishedBotWork: (value: boolean) => {
+      finishedBotWork = value
     },
   }
 }
@@ -798,7 +809,7 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
   })
 
   it('writes Bot work autoArchiveSummary before archiving, reuses existing open item, and skips archive on write failure', async () => {
-    const fx = await createAutoArchiveHarness()
+    const fx = await createAutoArchiveHarness({ autoArchiveFinishedBotWork: true })
     const created = await fx.sessions.create(
       {
         agentId: 'claude-code',
@@ -909,5 +920,627 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
     failSpy.mockRestore()
     expect(doArchive2).not.toHaveBeenCalled()
     expect(fx.sessions.summary(created2.id).archivedAt).toBeNull()
+  })
+
+  it('refuses archiveWithBotWorkSummary on project, detached, disabled, or overlapping calls and releases lock on errors (#13808)', async () => {
+    const fx = await createAutoArchiveHarness({ autoArchiveFinishedBotWork: true })
+    const projectWork = await fx.sessions.create(
+      {
+        agentId: 'claude-code',
+        projectPath: fx.repoDir,
+        title: 'Collaborative task',
+        bot: { botId: 'bot-ju', botName: 'Dev', role: 'work', visibility: 'project' },
+      },
+      'win-1',
+    )
+    const projectPayload = { title: 'Done', context: 'Finished work.' }
+    const doProjectArchive = vi.fn(async () => {})
+    await expect(
+      fx.inboxController.archiveWithBotWorkSummary(
+        projectWork.id,
+        projectPayload,
+        doProjectArchive,
+      ),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    expect(doProjectArchive).not.toHaveBeenCalled()
+    expect(fx.inboxStore.list()).toHaveLength(0)
+    expect(fx.sessions.summary(projectWork.id).archivedAt).toBeNull()
+
+    const detached = await fx.sessions.create(
+      {
+        agentId: 'claude-code',
+        projectPath: fx.repoDir,
+        title: 'Detached task',
+        bot: { botId: 'bot-ju', botName: 'Dev', role: 'work', visibility: 'bot_private' },
+      },
+      'win-1',
+    )
+    expect(fx.sessions.detachSession(detached.id)).toBe(true)
+    const doDetachedArchive = vi.fn(async () => {})
+    await expect(
+      fx.inboxController.archiveWithBotWorkSummary(detached.id, projectPayload, doDetachedArchive),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    expect(doDetachedArchive).not.toHaveBeenCalled()
+    expect(fx.inboxStore.openItems().filter((i) => i.sessionId === detached.id)).toHaveLength(0)
+    expect(fx.sessions.summary(detached.id).archivedAt).toBeNull()
+
+    const disabledWork = await fx.sessions.create(
+      {
+        agentId: 'claude-code',
+        projectPath: fx.repoDir,
+        title: 'Disabled setting task',
+        bot: { botId: 'bot-ju', botName: 'Dev', role: 'work', visibility: 'bot_private' },
+      },
+      'win-1',
+    )
+    const existingReport = fx.inboxController.postFromTool(disabledWork.id, {
+      kind: 'report',
+      renderKind: 'report',
+      title: 'Original report',
+      context: 'Keep untouched.',
+      blobs: [],
+    })!
+    fx.setFinishedBotWork(false)
+    await expect(
+      fx.inboxController.archiveWithBotWorkSummary(disabledWork.id, projectPayload, vi.fn()),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    await expect(
+      fx.sessions.archiveFromTool(disabledWork.id, true, {
+        autoArchive: { inboxItemId: 'bypass' },
+      }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    expect(fx.sessions.summary(disabledWork.id).archivedAt).toBeNull()
+    expect(fx.inboxStore.get(existingReport.id)).toMatchObject({
+      title: 'Original report',
+      context: 'Keep untouched.',
+    })
+    expect(fx.inboxStore.get(existingReport.id)?.autoArchiveSummary).toBeUndefined()
+    fx.setFinishedBotWork(true)
+
+    const privateWork = await fx.sessions.create(
+      {
+        agentId: 'claude-code',
+        projectPath: fx.repoDir,
+        title: 'Private task',
+        bot: { botId: 'bot-ju', botName: 'Dev', role: 'work', visibility: 'bot_private' },
+      },
+      'win-1',
+    )
+    const syncSpy = vi.spyOn(fx.sessions, 'buildAutoArchiveFinished').mockImplementationOnce(() => {
+      throw new Error('sync fail')
+    })
+    await expect(
+      fx.inboxController.archiveWithBotWorkSummary(privateWork.id, projectPayload, vi.fn()),
+    ).rejects.toThrow('sync fail')
+    syncSpy.mockRestore()
+    fx.sessions.setBotWorkVisibility(privateWork.id, 'project')
+    expect(fx.sessions.summary(privateWork.id).bot?.visibility).toBe('project')
+    fx.sessions.setBotWorkVisibility(privateWork.id, 'bot_private')
+
+    const origUpsert = fx.inboxStore.upsertAutoArchiveSummary.bind(fx.inboxStore)
+    const asyncFailSpy = vi
+      .spyOn(fx.inboxStore, 'upsertAutoArchiveSummary')
+      .mockRejectedValueOnce(new Error('async fail'))
+    await expect(
+      fx.inboxController.archiveWithBotWorkSummary(privateWork.id, projectPayload, vi.fn()),
+    ).rejects.toThrow('async fail')
+    asyncFailSpy.mockRestore()
+    fx.sessions.setBotWorkVisibility(privateWork.id, 'project')
+    expect(fx.sessions.summary(privateWork.id).bot?.visibility).toBe('project')
+    fx.sessions.setBotWorkVisibility(privateWork.id, 'bot_private')
+
+    const enteredWrite = Promise.withResolvers<void>()
+    const releaseWrite = Promise.withResolvers<void>()
+    const spy = vi
+      .spyOn(fx.inboxStore, 'upsertAutoArchiveSummary')
+      .mockImplementationOnce(async (input, opts) => {
+        enteredWrite.resolve()
+        await releaseWrite.promise
+        return origUpsert(input, opts)
+      })
+    const archiving = fx.inboxController.archiveWithBotWorkSummary(
+      privateWork.id,
+      projectPayload,
+      (inboxItemId) => fx.sessions.archive(privateWork.id, true, { autoArchive: { inboxItemId } }),
+    )
+    await enteredWrite.promise
+    expect(() => fx.sessions.setBotWorkVisibility(privateWork.id, 'project')).toThrowError(
+      /archiving/,
+    )
+    expect(() => fx.sessions.detachSession(privateWork.id)).toThrowError(/archiving/)
+    expect(fx.sessions.detachSession(detached.id)).toBe(false)
+    const secondArchive = vi.fn(async () => {})
+    await expect(
+      fx.inboxController.archiveWithBotWorkSummary(privateWork.id, projectPayload, secondArchive),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    expect(secondArchive).not.toHaveBeenCalled()
+    releaseWrite.resolve()
+    await archiving
+    spy.mockRestore()
+    expect(fx.sessions.summary(privateWork.id).archivedAt).not.toBeNull()
+
+    // Retrying archiveWithBotWorkSummary on an already-archived session must fail without rewriting Inbox.
+    const inboxCountBeforeRetry = fx.inboxStore
+      .list()
+      .filter((i) => i.sessionId === privateWork.id).length
+    const doRetryArchive = vi.fn(async () => {})
+    await expect(
+      fx.inboxController.archiveWithBotWorkSummary(
+        privateWork.id,
+        { title: 'Duplicate retry', context: 'Should not be written.' },
+        doRetryArchive,
+      ),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    expect(doRetryArchive).not.toHaveBeenCalled()
+    expect(fx.inboxStore.list().filter((i) => i.sessionId === privateWork.id)).toHaveLength(
+      inboxCountBeforeRetry,
+    )
+  })
+
+  it('rechecks autoArchiveFinishedBotWork after buildAutoArchiveFinished and waits for teardown in releaseBotSessions (#13808)', async () => {
+    const fx = await createAutoArchiveHarness({ autoArchiveFinishedBotWork: true })
+    const payload = { title: 'Done', context: 'Finished work.' }
+
+    // 1. Disabling the setting while buildAutoArchiveFinished awaits leaves zero Inbox items.
+    const cleanWork = await fx.sessions.create(
+      {
+        agentId: 'claude-code',
+        projectPath: fx.repoDir,
+        title: 'Clean task',
+        bot: { botId: 'bot-ju', botName: 'Dev', role: 'work', visibility: 'bot_private' },
+      },
+      'win-1',
+    )
+    const origBuild = fx.sessions.buildAutoArchiveFinished.bind(fx.sessions)
+    const disableNoItemSpy = vi
+      .spyOn(fx.sessions, 'buildAutoArchiveFinished')
+      .mockImplementationOnce(async (id, fallbackMs) => {
+        const res = await origBuild(id, fallbackMs)
+        fx.setFinishedBotWork(false)
+        return res
+      })
+    const doArchive1 = vi.fn(async () => {})
+    await expect(
+      fx.inboxController.archiveWithBotWorkSummary(cleanWork.id, payload, doArchive1),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    disableNoItemSpy.mockRestore()
+    expect(doArchive1).not.toHaveBeenCalled()
+    expect(fx.inboxStore.list().filter((i) => i.sessionId === cleanWork.id)).toHaveLength(0)
+    expect(fx.sessions.summary(cleanWork.id).archivedAt).toBeNull()
+
+    // 2. Disabling during buildAutoArchiveFinished must not overwrite an existing report and releases the lock.
+    fx.setFinishedBotWork(true)
+    const existingReport = fx.inboxController.postFromTool(cleanWork.id, {
+      kind: 'report',
+      renderKind: 'report',
+      title: 'Original report',
+      context: 'Keep untouched.',
+      blobs: [],
+    })!
+    const disableWithItemSpy = vi
+      .spyOn(fx.sessions, 'buildAutoArchiveFinished')
+      .mockImplementationOnce(async (id, fallbackMs) => {
+        const res = await origBuild(id, fallbackMs)
+        fx.setFinishedBotWork(false)
+        return res
+      })
+    const doArchive2 = vi.fn(async () => {})
+    await expect(
+      fx.inboxController.archiveWithBotWorkSummary(cleanWork.id, payload, doArchive2),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    disableWithItemSpy.mockRestore()
+    expect(doArchive2).not.toHaveBeenCalled()
+    expect(fx.inboxStore.get(existingReport.id)).toMatchObject({
+      title: 'Original report',
+      context: 'Keep untouched.',
+    })
+    expect(fx.inboxStore.get(existingReport.id)?.autoArchiveSummary).toBeUndefined()
+    fx.sessions.setBotWorkVisibility(cleanWork.id, 'project')
+    expect(fx.sessions.summary(cleanWork.id).bot?.visibility).toBe('project')
+
+    // 3. releaseBotSessions waits for active teardown before detaching a project bot_work session.
+    fx.setFinishedBotWork(true)
+    const releaseWork = await fx.sessions.create(
+      {
+        agentId: 'claude-code',
+        projectPath: fx.repoDir,
+        title: 'Release while archiving',
+        bot: { botId: 'bot-release', botName: 'Rel', role: 'work', visibility: 'bot_private' },
+      },
+      'win-1',
+    )
+    const entered = Promise.withResolvers<void>()
+    const allowWrite = Promise.withResolvers<void>()
+    const origUpsert = fx.inboxStore.upsertAutoArchiveSummary.bind(fx.inboxStore)
+    const upsertSpy = vi
+      .spyOn(fx.inboxStore, 'upsertAutoArchiveSummary')
+      .mockImplementationOnce(async (input, opts) => {
+        entered.resolve()
+        await allowWrite.promise
+        return origUpsert(input, opts)
+      })
+    const archiving = fx.inboxController.archiveWithBotWorkSummary(
+      releaseWork.id,
+      payload,
+      (inboxItemId) => fx.sessions.archive(releaseWork.id, true, { autoArchive: { inboxItemId } }),
+    )
+    await entered.promise
+    const releasing = fx.sessions.releaseBotSessions('bot-release', path.join(fx.dir, 'bot-space'))
+    await Promise.resolve()
+    expect(fx.sessions.summary(releaseWork.id).origin).toBe('bot_work')
+    allowWrite.resolve()
+    await Promise.all([archiving, releasing])
+    upsertSpy.mockRestore()
+    expect(fx.sessions.summary(releaseWork.id).origin).toBe('user')
+    expect(fx.sessions.summary(releaseWork.id).bot).toBeNull()
+
+    // 4. Manually archiving while buildAutoArchiveFinished awaits blocks Inbox summary write.
+    const manualWork = await fx.sessions.create(
+      {
+        agentId: 'claude-code',
+        projectPath: fx.repoDir,
+        title: 'Archived mid-summary',
+        bot: { botId: 'bot-ju', botName: 'Dev', role: 'work', visibility: 'bot_private' },
+      },
+      'win-1',
+    )
+    const manualEntered = Promise.withResolvers<void>()
+    const manualRelease = Promise.withResolvers<void>()
+    const manualBuildSpy = vi
+      .spyOn(fx.sessions, 'buildAutoArchiveFinished')
+      .mockImplementationOnce(async (id, fallbackMs) => {
+        manualEntered.resolve()
+        await manualRelease.promise
+        return origBuild(id, fallbackMs)
+      })
+    const doManualArchive = vi.fn(async () => {})
+    const manualArchiving = fx.inboxController.archiveWithBotWorkSummary(
+      manualWork.id,
+      payload,
+      doManualArchive,
+    )
+    await manualEntered.promise
+    await fx.sessions.archive(manualWork.id, true)
+    manualRelease.resolve()
+    await expect(manualArchiving).rejects.toMatchObject({ code: 'conflict' })
+    manualBuildSpy.mockRestore()
+    expect(doManualArchive).not.toHaveBeenCalled()
+    expect(fx.inboxStore.list().filter((i) => i.sessionId === manualWork.id)).toHaveLength(0)
+
+    // 5. Pinned bot_private sessions are refused before writing an Inbox summary.
+    const pinnedWork = await fx.sessions.create(
+      {
+        agentId: 'claude-code',
+        projectPath: fx.repoDir,
+        title: 'Pinned task',
+        bot: { botId: 'bot-ju', botName: 'Dev', role: 'work', visibility: 'bot_private' },
+      },
+      'win-1',
+    )
+    fx.sessions.pin(pinnedWork.id, true)
+    const doPinnedArchive = vi.fn(async () => {})
+    await expect(
+      fx.inboxController.archiveWithBotWorkSummary(pinnedWork.id, payload, doPinnedArchive),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    expect(doPinnedArchive).not.toHaveBeenCalled()
+    expect(fx.inboxStore.list().filter((i) => i.sessionId === pinnedWork.id)).toHaveLength(0)
+    expect(fx.sessions.summary(pinnedWork.id).archivedAt).toBeNull()
+
+    // 6. Post-postAutoArchiveSummary TOCTOU: disabling, manually archiving, pinning, or activating
+    //    the session while upsertAutoArchiveSummary awaits prevents doArchive and releases lock.
+    for (const mutate of [
+      () => fx.setFinishedBotWork(false),
+      async (sessionId: string) => {
+        await fx.sessions.archive(sessionId, true)
+      },
+      (sessionId: string) => fx.sessions.pin(sessionId, true),
+      (sessionId: string) => {
+        vi.spyOn(fx.sessions, 'isWorkSessionActive').mockImplementationOnce(
+          (id) => id === sessionId,
+        )
+      },
+    ]) {
+      fx.setFinishedBotWork(true)
+      const raceWork = await fx.sessions.create(
+        {
+          agentId: 'claude-code',
+          projectPath: fx.repoDir,
+          title: 'Post-summary TOCTOU',
+          bot: { botId: 'bot-ju', botName: 'Dev', role: 'work', visibility: 'bot_private' },
+        },
+        'win-1',
+      )
+      const raceEntered = Promise.withResolvers<void>()
+      const raceRelease = Promise.withResolvers<void>()
+      const raceUpsertSpy = vi
+        .spyOn(fx.inboxStore, 'upsertAutoArchiveSummary')
+        .mockImplementationOnce(async (input, opts) => {
+          raceEntered.resolve()
+          await raceRelease.promise
+          return origUpsert(input, opts)
+        })
+      const doRaceArchive = vi.fn(async () => {})
+      const raceArchiving = fx.inboxController.archiveWithBotWorkSummary(
+        raceWork.id,
+        payload,
+        doRaceArchive,
+      )
+      await raceEntered.promise
+      await mutate(raceWork.id)
+      raceRelease.resolve()
+      await expect(raceArchiving).rejects.toMatchObject({ code: 'conflict' })
+      raceUpsertSpy.mockRestore()
+      expect(doRaceArchive).not.toHaveBeenCalled()
+      if (!fx.sessions.summary(raceWork.id).archivedAt) {
+        fx.sessions.setBotWorkVisibility(raceWork.id, 'project')
+        expect(fx.sessions.summary(raceWork.id).bot?.visibility).toBe('project')
+      }
+    }
+    fx.setFinishedBotWork(true)
+
+    // 7. releaseBotSessions isolates detachAfterTeardown failures so sibling sessions still detach.
+    const isoFail = await fx.sessions.create(
+      {
+        agentId: 'claude-code',
+        projectPath: fx.repoDir,
+        title: 'Detach fails',
+        bot: { botId: 'bot-iso', botName: 'Iso', role: 'work', visibility: 'bot_private' },
+      },
+      'win-1',
+    )
+    const isoOk = await fx.sessions.create(
+      {
+        agentId: 'claude-code',
+        projectPath: fx.repoDir,
+        title: 'Detach succeeds',
+        bot: { botId: 'bot-iso', botName: 'Iso', role: 'work', visibility: 'bot_private' },
+      },
+      'win-1',
+    )
+    const origDetach = fx.sessions.detachAfterTeardown.bind(fx.sessions)
+    const detachSpy = vi
+      .spyOn(fx.sessions, 'detachAfterTeardown')
+      .mockImplementation(async (sessionId) => {
+        if (sessionId === isoFail.id) throw new Error('boom')
+        return origDetach(sessionId)
+      })
+    await expect(
+      fx.sessions.releaseBotSessions('bot-iso', path.join(fx.dir, 'bot-iso-space')),
+    ).resolves.toEqual([])
+    detachSpy.mockRestore()
+    expect(fx.sessions.summary(isoFail.id).origin).toBe('bot_work')
+    expect(fx.sessions.summary(isoOk.id).origin).toBe('user')
+    expect(fx.sessions.summary(isoOk.id).bot).toBeNull()
+  })
+
+  it('waits for remote auto-archive teardown during Bot deletion and detaches when archive aborts mid-summary (#13808)', async () => {
+    const remoteFx = await createAutoArchiveHarness({ autoArchiveFinishedBotWork: true })
+    const homeDir = await makeTempDir('kettu-home-bot-del-')
+    const remoteBotDir = await makeTempDir('kettu-remote-bot-del-')
+    const noopBridge = {
+      createMainSession: vi.fn(async () => ({ sessionId: `main-${Math.random()}` })),
+      createWorkSession: vi.fn(async () => ({ sessionId: `work-${Math.random()}`, branch: null })),
+      sendMessage: vi.fn(async () => {}),
+      deliverReport: vi.fn(async () => true),
+      readLatestReply: vi.fn(async () => 'Done.'),
+      archiveSession: vi.fn(async () => {}),
+      deleteSession: vi.fn(async () => {}),
+      stopSession: vi.fn(async () => {}),
+      countBotWorkSessions: () => 0,
+      isSessionRunning: () => false,
+      upsertReceiptJob: vi.fn(),
+      refreshRelease: vi.fn(),
+      addHandoffEntry: vi.fn(() => 'handoff-1'),
+      updateHandoffEntry: vi.fn(),
+    }
+    const remoteBots = new BotManager({
+      userDataPath: remoteBotDir,
+      platform: 'darwin',
+      hostName: () => 'Remote Box',
+      settings: () => ({ ...DEFAULT_SETTINGS, autoArchiveFinishedBotWork: true }),
+      projects: () => [],
+      agents: () => [],
+      sessions: {
+        ...noopBridge,
+        detachSession: (sessionId: string) => remoteFx.sessions.detachAfterTeardown(sessionId),
+      } as unknown as BotSessionBridge,
+      emit: () => {},
+      log: () => {},
+    } as unknown as BotManagerDeps)
+    const homeBots = new BotManager({
+      userDataPath: homeDir,
+      platform: 'darwin',
+      hostName: () => 'Home',
+      settings: () => ({ ...DEFAULT_SETTINGS, autoArchiveFinishedBotWork: false }),
+      projects: () => [],
+      agents: () => [
+        {
+          id: 'claude-code',
+          name: 'Claude Code',
+          harnessId: 'claude-code',
+          harnessName: 'Claude Code',
+          registered: true,
+          disabled: false,
+          found: true,
+          state: 'ready',
+          kettuServer: { runs: true },
+          signIn: 'signed-in',
+          capabilities: { mcp: true, resumeSession: true, mcpHttp: true },
+        },
+      ],
+      sessions: {
+        ...noopBridge,
+        detachSession: vi.fn(async () => true),
+      } as unknown as BotSessionBridge,
+      remote: async (call: BotRemoteCall) => {
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'remote-box',
+                name: 'Remote Box',
+                platform: 'darwin',
+                online: true,
+                self: false,
+                projects: [{ path: '/srv/app', name: 'app' }],
+                agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+              },
+            ],
+          }
+        }
+        if (call.kind === 'dispatch_session') {
+          const created = await remoteFx.sessions.create(
+            {
+              agentId: 'claude-code',
+              projectPath: remoteFx.repoDir,
+              title: call.title,
+              bot: { ...call.bot, visibility: call.bot.visibility ?? 'bot_private' },
+            },
+            'win-1',
+          )
+          return { ok: true, data: { sessionId: created.id, branch: null, worktree: false } }
+        }
+        if (call.kind === 'detach_session') {
+          try {
+            await remoteBots.detachSession(call.sessionId)
+            return { ok: true, data: null }
+          } catch (error) {
+            return { ok: false, code: 'failed', message: (error as Error).message }
+          }
+        }
+        return { ok: true, data: null }
+      },
+      emit: () => {},
+      log: () => {},
+    } as unknown as BotManagerDeps)
+
+    try {
+      await remoteBots.load()
+      await homeBots.load()
+      const origBuild = remoteFx.sessions.buildAutoArchiveFinished.bind(remoteFx.sessions)
+      const payload = { title: 'Done', context: 'Summary' }
+
+      // Case 1: archive aborts mid-summary when remote autoArchiveFinishedBotWork turns off;
+      // Home Host delete(bot.id, true) waits for teardown and still detaches instead of leaving an orphan.
+      const bot1 = await homeBots.create({
+        name: 'RemoteBot1',
+        handle: 'remote-bot-del-1',
+        agentId: 'claude-code',
+        grants: [{ kind: 'project', hostId: 'remote-box', path: '/srv/app', level: 'read' }],
+      })
+      const main1 = await homeBots.ensureMainSession(bot1.id)
+      const req1 = await homeBots.dispatch({
+        botId: bot1.id,
+        targetHostId: 'remote-box',
+        projectPath: '/srv/app',
+        title: 'Abort mid-summary',
+        prompt: 'Inspect',
+        visibility: 'bot_private',
+        source: { kind: 'main', sessionId: main1 },
+      })
+      await homeBots.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'remote-box',
+        sessionId: req1.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: 1_770_000_001_000,
+        lastTurnReason: 'end_turn',
+        visibility: 'bot_private',
+      })
+      const entered1 = Promise.withResolvers<void>()
+      const release1 = Promise.withResolvers<void>()
+      const spy1 = vi
+        .spyOn(remoteFx.sessions, 'buildAutoArchiveFinished')
+        .mockImplementationOnce(async (id, fallbackMs) => {
+          entered1.resolve()
+          await release1.promise
+          return origBuild(id, fallbackMs)
+        })
+      const archiving1 = remoteFx.inboxController.archiveWithBotWorkSummary(
+        req1.sessionId!,
+        payload,
+        (inboxItemId) =>
+          remoteFx.sessions.archive(req1.sessionId!, true, {
+            autoArchive: { inboxItemId },
+          }),
+      )
+      await entered1.promise
+      expect(() => remoteFx.sessions.detachSession(req1.sessionId!)).toThrowError(/archiving/)
+      const deleting1 = homeBots.delete(bot1.id, true)
+      await Promise.resolve()
+      expect(remoteFx.sessions.summary(req1.sessionId!).origin).toBe('bot_work')
+      remoteFx.setFinishedBotWork(false)
+      release1.resolve()
+      await expect(archiving1).rejects.toMatchObject({ code: 'conflict' })
+      spy1.mockRestore()
+      await deleting1
+      expect(
+        remoteFx.inboxStore.list().filter((i) => i.sessionId === req1.sessionId!),
+      ).toHaveLength(0)
+      expect(remoteFx.sessions.summary(req1.sessionId!).origin).toBe('user')
+      expect(remoteFx.sessions.summary(req1.sessionId!).bot).toBeNull()
+      expect(remoteFx.sessions.summary(req1.sessionId!).archivedAt).toBeNull()
+
+      // Case 2: archive completes normally via sessions.archive({ autoArchive }) and detaches after teardown.
+      remoteFx.setFinishedBotWork(true)
+      const bot2 = await homeBots.create({
+        name: 'RemoteBot2',
+        handle: 'remote-bot-del-2',
+        agentId: 'claude-code',
+        grants: [{ kind: 'project', hostId: 'remote-box', path: '/srv/app', level: 'read' }],
+      })
+      const main2 = await homeBots.ensureMainSession(bot2.id)
+      const req2 = await homeBots.dispatch({
+        botId: bot2.id,
+        targetHostId: 'remote-box',
+        projectPath: '/srv/app',
+        title: 'Complete archive then detach',
+        prompt: 'Inspect',
+        visibility: 'bot_private',
+        source: { kind: 'main', sessionId: main2 },
+      })
+      await homeBots.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'remote-box',
+        sessionId: req2.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: 1_770_000_002_000,
+        lastTurnReason: 'end_turn',
+        visibility: 'bot_private',
+      })
+      const entered2 = Promise.withResolvers<void>()
+      const release2 = Promise.withResolvers<void>()
+      const spy2 = vi
+        .spyOn(remoteFx.sessions, 'buildAutoArchiveFinished')
+        .mockImplementationOnce(async (id, fallbackMs) => {
+          entered2.resolve()
+          await release2.promise
+          return origBuild(id, fallbackMs)
+        })
+      const archiving2 = remoteFx.inboxController.archiveWithBotWorkSummary(
+        req2.sessionId!,
+        payload,
+        (inboxItemId) =>
+          remoteFx.sessions.archive(req2.sessionId!, true, {
+            autoArchive: { inboxItemId },
+          }),
+      )
+      await entered2.promise
+      const deleting2 = homeBots.delete(bot2.id, true)
+      await Promise.resolve()
+      expect(remoteFx.sessions.summary(req2.sessionId!).origin).toBe('bot_work')
+      release2.resolve()
+      await Promise.all([archiving2, deleting2])
+      spy2.mockRestore()
+      expect(remoteFx.sessions.summary(req2.sessionId!).origin).toBe('user')
+      expect(remoteFx.sessions.summary(req2.sessionId!).bot).toBeNull()
+      expect(remoteFx.sessions.summary(req2.sessionId!).archivedAt).not.toBeNull()
+    } finally {
+      await homeBots.dispose()
+      await remoteBots.dispose()
+    }
   })
 })

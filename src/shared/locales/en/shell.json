@@ -279,6 +279,27 @@
     "closeOthers": "Close others",
     "closeRight": "Close to the right"
   },
+  "tabWindow": {
+    "open": "Open in its own window",
+    "show": "Show window",
+    "away": "In its own window · Click to show",
+    "mark": "Show {{name}} in its own window",
+    "putBack": "Put back",
+    "showSession": "Show session",
+    "pin": "Keep window on top",
+    "close": "Close window",
+    "more": "More",
+    "endPage": "Close page",
+    "endTerminal": "End terminal…",
+    "endTerminals": "End terminals…",
+    "endDevice": "Disconnect device",
+    "deleteSide": "Delete side chat",
+    "composed": "Added to the message box of “{{title}}”",
+    "drop": "Release to open a window here",
+    "terminalLost": "The terminal could not be opened",
+    "pageGone": "This page is closed",
+    "back": "Back"
+  },
   "turnNotice": {
     "open": "Open",
     "dismissAll": "Dismiss all",

@@ -1,8 +1,10 @@
+import { useRef } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { ReplyToSelection } from '@renderer/features/session/reply-selection'
+import { useSelectedText } from '@renderer/features/session/use-selected-text'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { mountGuard, seedStores, settle } from './fixtures'
 
@@ -141,5 +143,221 @@ describe('ReplyToSelection quote and reply popover timing (#10985)', () => {
     fireEvent.click(blank)
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Reply' })).toBeNull())
     expect(document.getSelection()?.toString().trim() ?? '').toBe('')
+  })
+
+  it('skips selection scans and rAF scheduling when typing with a collapsed selection outside the thread', () => {
+    mountSelection()
+    const input = document.createElement('textarea')
+    document.body.append(input)
+    input.focus()
+
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame')
+    try {
+      act(() => {
+        fireEvent.keyUp(input, { key: 'a' })
+        document.dispatchEvent(new Event('selectionchange'))
+      })
+      expect(rafSpy).not.toHaveBeenCalled()
+      expect(screen.queryByRole('button', { name: 'Reply' })).toBeNull()
+    } finally {
+      rafSpy.mockRestore()
+    }
+  })
+
+  it('useSelectedText skips selection reads when idle and stays accurate through direct collapse and DOM mutation', () => {
+    function Probe({ tick }: { tick: number }) {
+      const ref = useRef<HTMLDivElement>(null)
+      const selected = useSelectedText(ref)
+      return (
+        <div>
+          <div ref={ref} data-testid="vp" data-selected={selected ? 'yes' : 'no'} data-tick={tick}>
+            <span data-testid="head">Prefix text </span>
+            <span data-testid="tail">Streaming block</span>
+          </div>
+          <div data-testid="out">Outside thread text</div>
+        </div>
+      )
+    }
+
+    const { rerender, unmount } = render(<Probe tick={0} />)
+    const vp = screen.getByTestId('vp')
+    const head = screen.getByTestId('head')
+    const tail = screen.getByTestId('tail')
+    const out = screen.getByTestId('out')
+    expect(vp.dataset.selected).toBe('no')
+
+    // Repeated rerenders with no selection must not touch document.getSelection().
+    const getSelectionSpy = vi.spyOn(document, 'getSelection')
+    try {
+      rerender(<Probe tick={1} />)
+      rerender(<Probe tick={2} />)
+      rerender(<Probe tick={3} />)
+      expect(getSelectionSpy).not.toHaveBeenCalled()
+      expect(vp.dataset.selected).toBe('no')
+
+      // Repeated collapsed caret events do not wake snapshots or cause extra reads.
+      const collapsed = document.createRange()
+      collapsed.setStart(out.firstChild!, 2)
+      collapsed.collapse(true)
+      act(() => {
+        const sel = document.getSelection()!
+        sel.removeAllRanges()
+        sel.addRange(collapsed)
+        getSelectionSpy.mockClear()
+        document.dispatchEvent(new Event('selectionchange'))
+        document.dispatchEvent(new Event('selectionchange'))
+      })
+      expect(getSelectionSpy).toHaveBeenCalledTimes(2)
+      expect(vp.dataset.selected).toBe('no')
+
+      // Selecting text inside viewport updates snapshot to yes, then direct collapse flips yes -> no.
+      const insideRange = document.createRange()
+      insideRange.setStart(head.firstChild!, 0)
+      insideRange.setEnd(head.firstChild!, 6)
+      act(() => {
+        const sel = document.getSelection()!
+        sel.removeAllRanges()
+        sel.addRange(insideRange)
+        document.dispatchEvent(new Event('selectionchange'))
+      })
+      expect(vp.dataset.selected).toBe('yes')
+
+      act(() => {
+        document.getSelection()?.removeAllRanges()
+        document.dispatchEvent(new Event('selectionchange'))
+      })
+      expect(vp.dataset.selected).toBe('no')
+
+      // After collapsing, rerenders return to zero document.getSelection() queries.
+      getSelectionSpy.mockClear()
+      rerender(<Probe tick={4} />)
+      rerender(<Probe tick={5} />)
+      expect(getSelectionSpy).not.toHaveBeenCalled()
+
+      // Active selection revalidates against live selection when DOM mutation collapses or retargets without selectionchange.
+      const liveRange = document.createRange()
+      liveRange.setStart(tail.firstChild!, 0)
+      liveRange.setEnd(tail.firstChild!, 9)
+      act(() => {
+        const sel = document.getSelection()!
+        sel.removeAllRanges()
+        sel.addRange(liveRange)
+        document.dispatchEvent(new Event('selectionchange'))
+      })
+      expect(vp.dataset.selected).toBe('yes')
+
+      // Simulate Chromium detaching the anchor subtree and retargeting the live anchor inside vp without selectionchange.
+      tail.remove()
+      const retargeted = { isCollapsed: false, anchorNode: head.firstChild } as unknown as Selection
+      getSelectionSpy.mockReturnValue(retargeted)
+      rerender(<Probe tick={6} />)
+      expect(vp.dataset.selected).toBe('yes')
+
+      // Simulate DOM mutation collapsing the live selection without firing selectionchange.
+      const silentlyCollapsed = {
+        isCollapsed: true,
+        anchorNode: head.firstChild,
+      } as unknown as Selection
+      getSelectionSpy.mockReturnValue(silentlyCollapsed)
+      rerender(<Probe tick={7} />)
+      expect(vp.dataset.selected).toBe('no')
+
+      // Unmounting the last subscriber removes the document listener and clears cached state.
+      getSelectionSpy.mockRestore()
+      unmount()
+      const afterUnmountSpy = vi.spyOn(document, 'getSelection')
+      try {
+        document.dispatchEvent(new Event('selectionchange'))
+        expect(afterUnmountSpy).not.toHaveBeenCalled()
+      } finally {
+        afterUnmountSpy.mockRestore()
+      }
+    } finally {
+      getSelectionSpy.mockRestore()
+    }
+  })
+
+  it('useSelectedText coordinates multiple viewports, partial unmounts, and pre-existing selections', () => {
+    function Pane({ id }: { id: string }) {
+      const ref = useRef<HTMLDivElement>(null)
+      const selected = useSelectedText(ref)
+      return (
+        <div ref={ref} data-testid={id} data-selected={selected ? 'yes' : 'no'}>
+          Text in {id}
+        </div>
+      )
+    }
+
+    const { rerender, unmount } = render(
+      <div>
+        <Pane key="pane-a" id="pane-a" />
+        <Pane key="pane-b" id="pane-b" />
+      </div>,
+    )
+    const paneA = screen.getByTestId('pane-a')
+    const paneB = screen.getByTestId('pane-b')
+    expect(paneA.dataset.selected).toBe('no')
+    expect(paneB.dataset.selected).toBe('no')
+
+    // Selecting in pane A activates only pane A.
+    const rangeA = document.createRange()
+    rangeA.setStart(paneA.firstChild!, 0)
+    rangeA.setEnd(paneA.firstChild!, 4)
+    act(() => {
+      const sel = document.getSelection()!
+      sel.removeAllRanges()
+      sel.addRange(rangeA)
+      document.dispatchEvent(new Event('selectionchange'))
+    })
+    expect(paneA.dataset.selected).toBe('yes')
+    expect(paneB.dataset.selected).toBe('no')
+
+    // Moving selection directly from pane A to pane B without an intermediate collapse updates both panes.
+    act(() => {
+      const node = paneB.firstChild!
+      document.getSelection()!.setBaseAndExtent(node, 0, node, 4)
+    })
+    expect(paneA.dataset.selected).toBe('no')
+    expect(paneB.dataset.selected).toBe('yes')
+
+    // Unmounting pane A while pane B stays mounted keeps pane B subscribed through collapse.
+    rerender(
+      <div>
+        <Pane key="pane-b" id="pane-b" />
+      </div>,
+    )
+    expect(screen.getByTestId('pane-b').dataset.selected).toBe('yes')
+    act(() => {
+      document.getSelection()?.removeAllRanges()
+      document.dispatchEvent(new Event('selectionchange'))
+    })
+    expect(screen.getByTestId('pane-b').dataset.selected).toBe('no')
+    unmount()
+
+    // Mounting fresh when a selection already exists syncs it on initial subscription.
+    const existing = document.createElement('div')
+    existing.textContent = 'Pre-selected text'
+    document.body.append(existing)
+    const range = document.createRange()
+    range.setStart(existing.firstChild!, 0)
+    range.setEnd(existing.firstChild!, 12)
+    const sel = document.getSelection()!
+    sel.removeAllRanges()
+    sel.addRange(range)
+
+    function ExistingProbe() {
+      const ref = useRef<HTMLDivElement | null>(existing)
+      const selected = useSelectedText(ref)
+      return <span data-testid="state">{selected ? 'yes' : 'no'}</span>
+    }
+
+    const existingRender = render(<ExistingProbe />)
+    try {
+      expect(screen.getByTestId('state').textContent).toBe('yes')
+    } finally {
+      existingRender.unmount()
+      document.getSelection()?.removeAllRanges()
+      existing.remove()
+    }
   })
 })

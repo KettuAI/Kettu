@@ -102,12 +102,13 @@ import { processControl, stopTrees, type ProcessId } from '../agent-host/process
 import { ContentCache } from './artifacts/content-cache'
 import type { BrowserOriginStore } from './browser/origins'
 import { computerHostOptions } from './computer-use'
+import { corePath } from './core-path'
 import { copyProtectedAttachmentInMain, fullDiskAccessStatus, pickAndCopyFile } from './file-access'
 import { saveFileAccessReopen } from '../agent-host/file-access/reopen'
 import type { AgentId } from '@shared/thread'
 import { GrantRequests } from './grant-requests'
 import { HostAckRequests } from './host-ack-requests'
-import { AGENT_HOST_EXEC_ARGV } from './idle-gc'
+import type { HostAhead } from './host-ahead'
 import { openExternalHttpUrl, revealLocalPath, trashAll } from './agent-host-shell'
 import type { MarketKeysPush } from './market-keys'
 import { marketCallOf } from './market-api'
@@ -118,6 +119,7 @@ import { withoutDesktop, type PluginSystemEvent } from '@shared/plugin-system'
 import { logLevel, verboseRecords } from '@shared/log/process-log'
 import { isMainPerfSampling, markStartupStage, onMainPerfSamplingChanged } from './perf'
 import { createLogger } from './log'
+import { noteHostMemory } from './memory-log'
 import { processControlPath } from './process-control'
 import { ChangeHandover } from './sync/change-handover'
 import { readRecallList } from '../agent-host/plugins/recall-match'
@@ -128,15 +130,35 @@ import type { TerminalHost } from './terminal-host'
 import { updaterUserAgent } from './update-sources'
 import {
   queryUtilityHostBusy,
+  startAhead,
   UtilityHost,
   type BusyQueryResult,
+  type HostProcess,
   type UtilityHostEvent,
   type UtilityHostState,
 } from './utility-host'
 
 const log = createLogger('agent-host')
 
+const HOST_PROCESS: HostProcess = {
+  label: 'agent-host',
+  modulePath: agentHostPath,
+  serviceName: 'Kettu Agent Host',
+  env: { UV_THREADPOOL_SIZE: process.env.UV_THREADPOOL_SIZE || '16' },
+}
+
+/** Has the host's process load its code while main reads what its first message holds. */
+export const startAgentHostAhead = (): HostAhead => startAhead(HOST_PROCESS)
+
+/** How this process logs, which the host's does as well. */
+function logState(perf = isMainPerfSampling()): MainToHost {
+  const level = logLevel() === 'debug' ? 'debug' : 'info'
+  return { type: 'host:log-level', level, verbose: verboseRecords(), perf }
+}
+
 export interface AgentHostDeps {
+  /** Its process forked ahead, for the first start. */
+  ahead?: HostAhead
   settings(): HostSettings
   /** The only events a page's port takes, as the menu bar panel's; undefined for every event. */
   portEvents?(webContents: WebContents): readonly string[] | undefined
@@ -606,12 +628,10 @@ export class AgentHost {
       this.host.post({ type: 'plugin-system-event', event }),
     )
     this.host = new UtilityHost<MainToHost, HostToMain>({
-      label: 'agent-host',
+      ...HOST_PROCESS,
       channel: 'agent-host',
-      modulePath: agentHostPath,
-      serviceName: 'Kettu Agent Host',
-      execArgv: [...AGENT_HOST_EXEC_ARGV],
-      env: { UV_THREADPOOL_SIZE: process.env.UV_THREADPOOL_SIZE || '16' },
+      ...(deps.ahead ? { ahead: deps.ahead } : {}),
+      aheadMessages: () => [logState()],
       initMessage: (failedStarts, replacesSilent) => ({
         type: 'host:init',
         userDataPath: app.getPath('userData'),
@@ -624,6 +644,7 @@ export class AgentHost {
           : join(app.getAppPath(), 'tools/fake-agent/main.ts'),
         threadWorkerPath,
         usageWorkerPath,
+        corePath: corePath(),
         agyWorkerPath,
         // The router runs on the user's Node.js, which cannot read inside app.asar.
         sessionRouterPath: unpackedPath(sessionRouterPath),
@@ -670,16 +691,21 @@ export class AgentHost {
           })),
         ]
       },
-      connectMessage: (windowId, webContents) => {
+      connectMessage: (windowId, webContents, early) => {
         const events = deps.portEvents?.(webContents)
-        return events
-          ? { type: 'host:connect', windowId, events }
-          : { type: 'host:connect', windowId }
+        // What the menu bar panel shows is none of what a host that still starts can answer.
+        if (events) return early ? null : { type: 'host:connect', windowId, events }
+        return { type: 'host:connect', windowId, ...(early ? { early } : {}) }
       },
       shutdownMessage: { type: 'host:shutdown' },
       readyType: 'host:ready',
+      earlyType: 'host:early',
       stoppedType: 'host:stopped',
-      alive: { ask: { type: 'host:alive' }, answer: 'host:alive' },
+      alive: {
+        ask: { type: 'host:alive' },
+        answer: 'host:alive',
+        onAnswer: (message) => message.type === 'host:alive' && noteHostMemory(message),
+      },
       renewingType: 'host:renewing',
       slowStartType: 'host:slow-start',
       progressType: 'host:startup-progress',
@@ -692,13 +718,7 @@ export class AgentHost {
       onExit: (clean) => this.exited(clean),
     })
     this.unsubPerf = onMainPerfSamplingChanged((perf) => {
-      const current = logLevel()
-      this.host.post({
-        type: 'host:log-level',
-        level: current === 'debug' ? 'debug' : 'info',
-        verbose: verboseRecords(),
-        perf,
-      })
+      this.host.post(logState(perf))
     })
   }
 

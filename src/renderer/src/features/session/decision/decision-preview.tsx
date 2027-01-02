@@ -220,6 +220,10 @@ export function DecisionCompareStage({
     forSelectedId: string | null
     pair: [number, number]
   } | null>(null)
+  const [flipPreviewOverride, setFlipPreviewOverride] = useState<{
+    forSelectedId: string | null
+    optionId: string
+  } | null>(null)
   const [pairMenuOpen, setPairMenuOpen] = useState(false)
   const [swipePct, setSwipePct] = useState(50)
   const [peekingCurrent, setPeekingCurrent] = useState(false)
@@ -346,8 +350,14 @@ export function DecisionCompareStage({
     return wL ?? wR ?? undefined
   }, [leftOpt.preview.width, rightOpt.preview.width])
 
+  const activeFlipId =
+    readOnly && flipPreviewOverride && flipPreviewOverride.forSelectedId === selectedId
+      ? flipPreviewOverride.optionId
+      : selectedId
   const flipOption =
-    isPeeking && currentOpt ? currentOpt : (options.find((o) => o.id === selectedId) ?? options[0]!)
+    isPeeking && currentOpt
+      ? currentOpt
+      : (options.find((o) => o.id === activeFlipId) ?? options[0]!)
 
   return (
     <>
@@ -520,9 +530,11 @@ export function DecisionCompareStage({
                         </small>
                       )}
                     </div>
-                    <span className="ks-dec__key" aria-hidden>
-                      {index + 1}
-                    </span>
+                    {!readOnly && (
+                      <span className="ks-dec__key" aria-hidden>
+                        {index + 1}
+                      </span>
+                    )}
                   </div>
                 ) : (
                   <div className="ks-dec__col-cap">
@@ -554,7 +566,13 @@ export function DecisionCompareStage({
                   role="tab"
                   aria-pressed={active}
                   aria-selected={active}
-                  onClick={() => !readOnly && onSelect(opt.id)}
+                  onClick={() => {
+                    if (readOnly) {
+                      setFlipPreviewOverride({ forSelectedId: selectedId, optionId: opt.id })
+                      return
+                    }
+                    onSelect(opt.id)
+                  }}
                 >
                   {index + 1} {optionShortTag(opt, options, currentLabel)}
                 </button>

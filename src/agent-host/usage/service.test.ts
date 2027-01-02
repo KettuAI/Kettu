@@ -43,6 +43,54 @@ function makeRow(
   }
 }
 
+describe('usage asked for as the host starts', () => {
+  it('answers from the logs an earlier run imported, whose rows decide what counts', async () => {
+    const root = tempDir()
+    const file = path.join(root, 'state', 'usage.db')
+    const readers = [claudeReader]
+    const options = { file, log: () => {}, onChanged: () => {}, onProgress: () => {} }
+    const open = () =>
+      new UsageStore({
+        ...options,
+        createWorker: (dbFile) => inUsageWorker(dbFile, readers),
+        onStatus: () => {},
+      })
+    const before = open()
+    await before.ready
+    await before.write([
+      makeRow({ key: 'log:1', source: 'log', agentId: 'claude-code' }),
+      // An agent whose logs Kettu does not read, known only from its rows.
+      makeRow({ key: 'ob:f1:t1:fake', source: 'kettu', agentId: 'fake-agent', model: 'fake' }),
+    ])
+    await before.close()
+
+    const manager = new UsageManager({
+      store: open(),
+      readers,
+      fromComputer: true,
+      platform: process.platform,
+      home: path.join(root, 'home'),
+      env: async () => ({}),
+      isScratch: () => false,
+      log: () => {},
+      changed: () => {},
+      status: () => {},
+      timings: { firstScanMs: 60_000, intervalMs: 60_000, enableWatcher: false },
+    })
+    const dayStart = Date.UTC(2026, 11, 18)
+    const dayEnd = Date.UTC(2026, 11, 19)
+    try {
+      manager.start()
+      const total = manager.total(dayStart, dayEnd)
+      const summary = manager.summary([dayStart, dayEnd], dayStart, dayEnd, 'computer')
+      expect((await total).byAgent).toEqual({ 'claude-code': 1200, 'fake-agent': 1200 })
+      expect((await summary).sources).toMatchObject({ 'claude-code': 'log', 'fake-agent': 'kettu' })
+    } finally {
+      await manager.close()
+    }
+  })
+})
+
 describe('usage log scan error handling (#7697)', () => {
   it('returns found: null instead of found: true when reader.scan throws', async () => {
     const root = tempDir()

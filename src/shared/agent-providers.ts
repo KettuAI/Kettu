@@ -1357,8 +1357,7 @@ export function providerModelEffortLevels(
         if (levels.some((level) => level !== 'off')) return levels
         if (levels.length > 0) return []
       }
-      if (model?.reasoning === true) return [...DEEPSEEK_DEFAULT_EFFORT_LEVELS]
-      return []
+      return [...DEEPSEEK_DEFAULT_EFFORT_LEVELS]
     }
     case 'dirac': {
       if (model?.reasoningLevels && model.reasoningLevels.length > 0) {

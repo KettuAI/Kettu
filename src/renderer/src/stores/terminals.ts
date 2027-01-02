@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
 import { create } from 'zustand'
+import { useShallow } from 'zustand/react/shallow'
 import {
   isSummaryBotWorkReadOnly,
   resolveShownBotChatSession,
@@ -31,6 +32,7 @@ import {
 } from '@renderer/features/terminal/terminal-size'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
+import { ownTab } from '@renderer/lib/window-role'
 import {
   replyRunClosed,
   replyRunData,
@@ -39,6 +41,7 @@ import {
 } from '@renderer/stores/reply-runs'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { foldSurface } from '@renderer/stores/surface-tabs'
+import { awayTabs, showTabWindow, tabWindowOf, useAwayTabs } from '@renderer/stores/tab-windows'
 import {
   agentOpenedTerminals,
   clearTerminalOpenRequest,
@@ -231,6 +234,32 @@ export function terminalsOf(
   )
 }
 
+/**
+ * Whether the terminal can show here by itself: not in a window of its own, and not in such a
+ * window, which shows its own terminals and no other of their panel.
+ */
+function isDocked(id: string): boolean {
+  return ownTab() === null && tabWindowOf('terminal', id) === null
+}
+
+/** The panel's terminals that show in this window, in tab order. */
+export function dockedTerminals(panel: string): TerminalState[] {
+  const { byId, order } = useTerminalsStore.getState()
+  return terminalsOf(byId, panel, order[panel]).filter((t) => isDocked(t.id))
+}
+
+/** `dockedTerminals` as a hook; in a terminal's own window, that one and what it is split with. */
+export function useDockedTerminals(panel: string): TerminalState[] {
+  const away = useAwayTabs('terminal')
+  return useTerminalsStore(
+    useShallow((s) =>
+      terminalsOf(s.byId, panel, s.order[panel]).filter((t) =>
+        ownTab() ? t.id === s.active[panel] || t.id === s.split[panel] : !away.has(t.id),
+      ),
+    ),
+  )
+}
+
 /** Adds or updates a terminal as its host describes it. */
 function upsert(info: TerminalInfo, announceArrival = true): void {
   // A host before terminals had sessions, owners, control or password prompts sends none of them.
@@ -261,7 +290,7 @@ function upsert(info: TerminalInfo, announceArrival = true): void {
           localUrl: info.localUrl !== undefined ? info.localUrl : (previous?.localUrl ?? null),
         },
       },
-      active: s.active[panel] ? s.active : { ...s.active, [panel]: info.id },
+      active: s.active[panel] || !isDocked(info.id) ? s.active : { ...s.active, [panel]: info.id },
       controls: withControl(s.controls, info.id, info.control),
     }
   })
@@ -331,7 +360,7 @@ function isSessionShownOnScreen(sessionId: string): boolean {
  * keyboard; elsewhere it only joins the tabs.
  */
 function agentTerminalArrived(panel: string, id: string, owner: TerminalOwner): void {
-  if (!isSessionShownOnScreen(owner.sessionId)) return
+  if (!isSessionShownOnScreen(owner.sessionId) || calledAway(id)) return
   useTerminalsStore.setState((s) =>
     s.split[panel] === id ? s : { active: { ...s.active, [panel]: id } },
   )
@@ -342,12 +371,22 @@ function agentTerminalArrived(panel: string, id: string, owner: TerminalOwner): 
 }
 
 /**
+ * Whether the terminal that needs the user is in a window of its own. It comes forward while the
+ * user is here, and never over another app.
+ */
+function calledAway(id: string): boolean {
+  if (tabWindowOf('terminal', id) === null) return false
+  if (document.hasFocus()) showTabWindow('terminal', id)
+  return true
+}
+
+/**
  * A terminal of a session on screen asks for a password an agent waits on: the pane opens on it
  * and the keyboard goes to it, for the user to type it there.
  */
 function passwordAsked(panel: string, info: TerminalInfo): void {
   const sessionId = info.owner?.sessionId ?? info.sessionId
-  if (!sessionId || !isSessionShownOnScreen(sessionId)) return
+  if (!sessionId || !isSessionShownOnScreen(sessionId) || calledAway(info.id)) return
   openAgentTerminal(panel)
   showTerminal(panel, info.id)
 }
@@ -376,10 +415,12 @@ export function useMentionTerminals(panel: string | null): MentionTerminal[] {
 /** Opens a terminal's pane on it and gives it the keyboard, such as from a code block's run. */
 export function revealTerminal(id: string): void {
   const t = useTerminalsStore.getState().byId[id]
-  if (!t) return
+  if (!t || showTabWindow('terminal', id)) return
   const panel = terminalPanel(t)
-  keepSidePanelOpen(panel)
-  toggleTerminal(panel, true, { explicit: false })
+  if (!ownTab()) {
+    keepSidePanelOpen(panel)
+    toggleTerminal(panel, true, { explicit: false })
+  }
   showTerminal(panel, id)
 }
 
@@ -446,7 +487,7 @@ export function finishTerminalLoad(
   options: { explicitOpen: boolean; stale: boolean; loaded: boolean },
 ): void {
   if (!options.loaded || options.stale || createInFlight(panel)) return
-  if (terminalsOf(useTerminalsStore.getState().byId, panel).length > 0) {
+  if (dockedTerminals(panel).length > 0) {
     if (options.explicitOpen) {
       useTerminalsStore.setState((s) => ({
         focusing:
@@ -492,17 +533,35 @@ export function forgetTerminal(id: string): void {
       return { byId, active, order, controls, ...unsplit(s, panel) }
     }
     if (active[panel] === id) {
-      const next = terminalsOf(byId, panel, order[panel]).at(-1)
+      const next = terminalsOf(byId, panel, order[panel]).findLast((t) => isDocked(t.id))
       if (next) active[panel] = next.id
       else delete active[panel]
     }
     return { byId, active, order, controls }
   })
   if (!removedFrom || createInFlight(removedFrom)) return
-  const left = terminalsOf(useTerminalsStore.getState().byId, removedFrom)
+  const left = dockedTerminals(removedFrom)
   const agents = left.some((t) => t.owner && !t.owner.fromReply)
   if (!agents && closeAgentOpenedPanel(removedFrom)) return
   if (left.length === 0) foldSurface(removedFrom, 'terminal')
+}
+
+/** Panels here go on with the terminals they have left once others are in windows of their own. */
+export function leaveAwayTerminals(): void {
+  const away = new Set(awayTabs('terminal'))
+  if (away.size === 0) return
+  const { active, split } = useTerminalsStore.getState()
+  for (const panel of new Set([...Object.keys(active), ...Object.keys(split)])) {
+    const shown = [active[panel], split[panel]].filter((id) => !!id)
+    if (!shown.some((id) => away.has(id!))) continue
+    const left = shown.find((id) => !away.has(id!)) ?? dockedTerminals(panel).at(-1)?.id
+    useTerminalsStore.setState((s) => {
+      const active = { ...s.active }
+      if (left) active[panel] = left
+      else delete active[panel]
+      return { active, ...unsplit(s, panel) }
+    })
+  }
 }
 
 function unsplit(s: TerminalsStore, panel: string): Pick<TerminalsStore, 'split' | 'focusedSide'> {
@@ -548,7 +607,7 @@ export function takeTerminalEvent(event: TerminalEvent): void {
       // Nobody draws it: acknowledge at once so the process keeps running, and mark the tab.
       notifyTerminal('terminals.ack', { id: event.id, chars: event.data.length })
       const t = useTerminalsStore.getState().byId[event.id]
-      if (t && !t.activity) {
+      if (t && !t.activity && tabWindowOf('terminal', event.id) === null) {
         useTerminalsStore.setState((s) => ({
           byId: { ...s.byId, [event.id]: { ...t, activity: true } },
         }))
@@ -756,6 +815,14 @@ export async function assignTerminals(projectPath: string, sessionId: string): P
   }
 }
 
+/** Whether the terminal belongs to a session the user can only look at. */
+export function isTerminalReadOnly(id: string): boolean {
+  const terminal = useTerminalsStore.getState().byId[id]
+  const sessionId = terminal?.sessionId ?? terminal?.owner?.sessionId
+  if (!sessionId) return false
+  return isSummaryBotWorkReadOnly(useSessionsStore.getState().byId[sessionId])
+}
+
 /** Whether closing `t` would stop a command that is still running or not yet confirmed idle. */
 export function isRunningTerminal(
   t: Pick<TerminalState, 'busy' | 'commandPending' | 'exitCode' | 'stale'>,
@@ -791,6 +858,19 @@ export function showTerminal(panel: string, id: string): void {
       ...(side === 'right'
         ? { split: { ...s.split, [panel]: id } }
         : { active: { ...s.active, [panel]: id } }),
+    }
+  })
+}
+
+/** Shows two terminals of the panel side by side, as the window they shared did. */
+export function showTerminalPair(panel: string, left: string, right: string): void {
+  useTerminalsStore.setState((s) => {
+    if (!s.byId[left] || !s.byId[right]) return s
+    return {
+      active: { ...s.active, [panel]: left },
+      split: { ...s.split, [panel]: right },
+      focusedSide: { ...s.focusedSide, [panel]: 'left' },
+      focusing: left,
     }
   })
 }

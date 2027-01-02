@@ -1049,8 +1049,18 @@
   gap: calc(4 * var(--rc-px)) calc(11 * var(--rc-px));
   margin-top: 0;
 }
+/* Counts say something else once cut: without room beside the title they go under it. */
+.rc-head:has(> .rc-head-aside > .rc-sum) {
+  flex-wrap: wrap;
+  row-gap: calc(2 * var(--rc-px));
+}
+.rc-head:has(> .rc-head-aside > .rc-sum) > h4 {
+  flex-basis: 40%;
+}
+.rc-head-aside:has(> .rc-sum) {
+  max-width: 100%;
+}
 .rc-head-aside > .rc-sum {
-  flex-wrap: nowrap;
   margin: 0;
 }
 .rc-sum > [data-state='bad'] > b {
@@ -1336,7 +1346,8 @@
 .rc-facts .rc-copy:not([data-copied], :focus-visible) {
   opacity: 0;
 }
-.rc-facts > div:hover .rc-copy {
+/* By its steps: looked for at any depth, every `div` around the card is asked for the pointer. */
+.rc-facts > div:hover > dd > .rc-copy {
   opacity: 1;
 }
 

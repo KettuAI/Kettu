@@ -396,6 +396,14 @@ export function refreshLimits(
   })
 }
 
+/** `agents` with the chosen one first: the host reads the limits of a few at a time, in order. */
+export function chosenFirst<T extends { id: AgentId }>(
+  agents: readonly T[],
+  chosen: AgentId | null | undefined,
+): T[] {
+  return [...agents].sort((a, b) => Number(b.id === chosen) - Number(a.id === chosen))
+}
+
 /**
  * Refreshes configured OpenCode agents' provider usage on network reconnect or window focus so
  * failed or empty readings recover automatically without visiting Settings > Agents > Providers.

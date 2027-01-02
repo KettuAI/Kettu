@@ -1,5 +1,6 @@
 // Checks the parameters of the Bot calls.
 
+import { normalizeBotFromTemplate } from '@shared/bot-templates'
 import { isAgentId, isExternalAgent } from '@shared/agents'
 import {
   MAX_BOT_TOOLS,
@@ -260,6 +261,11 @@ export function botDraft(value: unknown): BotDraft {
   if (o.createdBy !== undefined && !createdBy) {
     throw invalidParams('createdBy is invalid')
   }
+  const fromTemplate =
+    o.fromTemplate === undefined ? undefined : normalizeBotFromTemplate(o.fromTemplate)
+  if (o.fromTemplate !== undefined && !fromTemplate) {
+    throw invalidParams('fromTemplate is invalid')
+  }
   return {
     name,
     handle,
@@ -294,6 +300,7 @@ export function botDraft(value: unknown): BotDraft {
     ...(limits === undefined ? {} : { limits }),
     ...(roleMarkdown === undefined ? {} : { roleMarkdown }),
     ...(createdBy ? { createdBy } : {}),
+    ...(fromTemplate ? { fromTemplate } : {}),
   }
 }
 

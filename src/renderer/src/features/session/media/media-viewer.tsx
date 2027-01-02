@@ -30,7 +30,7 @@ import {
   isWeb,
 } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
-import { selectDraft, useAttachmentsStore } from '@renderer/stores/attachments'
+import { useAttachmentsStore } from '@renderer/stores/attachments'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
   closedViewer,
@@ -159,14 +159,17 @@ async function fileSource(
 function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: boolean }) {
   const { t } = useTranslation(['session', 'common'])
   const reduceMotion = useReducedMotionConfig()
+  const standalone = request.items !== undefined
   const thread = useThreadsStore((s) =>
-    request.sessionId ? (s.replicas[request.sessionId]?.state ?? null) : null,
+    !standalone && request.sessionId ? s.replicas[request.sessionId]?.state : undefined,
   )
-  const draft = useAttachmentsStore(selectDraft(request.draft ?? ''))
+  const draft = useAttachmentsStore((s) =>
+    !standalone && request.draft ? s.byDraft[request.draft] : undefined,
+  )
   const all = useMemo(() => {
-    const items = [
+    const items = request.items ?? [
       ...(thread ? threadItems(thread, request.projectPath) : []),
-      ...(request.draft ? draftItems(request.draft, draft) : []),
+      ...(request.draft && draft ? draftItems(request.draft, draft) : []),
     ]
     return items.some((item) => item.key === request.item.key) ? items : [...items, request.item]
   }, [thread, draft, request])

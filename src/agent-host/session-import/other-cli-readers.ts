@@ -736,7 +736,7 @@ async function listKimiSessions(
         if (!sess.isDirectory() && !sess.isSymbolicLink()) continue
         const sessDir = p.join(wsDir, sess.name)
         let project: string | null = null
-        for (const metaName of ['session.json', 'meta.json']) {
+        for (const metaName of ['session.json', 'meta.json', 'state.json']) {
           const meta = await readJsonBounded(p.join(sessDir, metaName))
           if (meta && isRecord(meta.data)) {
             project =

@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { Chatting01Icon } from '@hugeicons/core-free-icons'
-import { lazySoon } from '@renderer/components/lazy-part'
+import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import {
   DropdownMenu,
@@ -11,20 +11,22 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { TurnDots } from '@renderer/features/session/turn-dots'
-import { PaneIcon } from '@renderer/features/shell/panel-button'
+import { AwayCorner, PaneIcon } from '@renderer/features/shell/panel-button'
 import { useWindowAction } from '@renderer/features/shell/window-actions'
 import { drawnKey } from '@renderer/features/theme-components/hooks'
 import { cn } from '@renderer/lib/utils'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openNewSide } from './side-actions'
 
-const SideHeaderMenuBody = lazySoon(() =>
+const SideHeaderMenuBody = lazyPart(() =>
   import('./side-header-menu-body').then((module) => ({ default: module.SideHeaderMenuBody })),
 )
 
 export interface SideToolState {
   label: string
   open: boolean
+  /** No float is open, and one of them is in a window of its own. */
+  away: boolean
   floatCount: number
   hasAny: boolean
   canTidy: boolean
@@ -71,6 +73,7 @@ export function SideHeaderButton({
   )
 
   const pressed = side.open || menuOpen
+  const away = side.away && !menuOpen
   const hasMenu = side.hasAny || old
   const preloadMenu = () => {
     if (hasMenu) void SideHeaderMenuBody.preload().catch(() => {})
@@ -81,6 +84,7 @@ export function SideHeaderButton({
       type="button"
       aria-label={side.label}
       aria-pressed={pressed}
+      data-away={away || undefined}
       className={cn('kp-tool', showCount && 'kp-tool--count')}
       onPointerEnter={preloadMenu}
       onFocus={preloadMenu}
@@ -103,6 +107,7 @@ export function SideHeaderButton({
   const buttonBody = (
     <>
       {iconNode}
+      {away && <AwayCorner />}
       {showCount && <span>{side.floatCount}</span>}
       {dotNode}
     </>

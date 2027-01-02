@@ -8,6 +8,7 @@ import type { AgentInboxOption, AgentInboxOptionPreview } from '@shared/agent-in
 import type { DecisionOption } from '@shared/decision'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { DecisionPreviewMedia } from '@renderer/features/session/decision/decision-preview'
+import { ignoreRepeatClick } from './repeat-click'
 
 function toPreviewOption(
   option: AgentInboxOption,
@@ -41,7 +42,12 @@ export function InboxOptionsList({
   const { t } = useTranslation('overview')
 
   return (
-    <div className="k-ib-dopts" data-kettu-region="inbox-options" role="group">
+    <div
+      className="k-ib-dopts"
+      data-kettu-region="inbox-options"
+      role="group"
+      onClickCapture={ignoreRepeatClick}
+    >
       {options.map((opt) => {
         const isChosen = selectedOptionId === opt.id
         const hasPros = Boolean(opt.pros && opt.pros.length > 0)

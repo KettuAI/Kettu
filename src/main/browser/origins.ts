@@ -172,6 +172,8 @@ interface Waiting {
 
 interface Shown {
   request: BrowserOriginRequest
+  /** The tab whose page asks, when a page does. */
+  tabId: string | null
   /** Clears the answer from the pane once it has been read. */
   timer: ReturnType<typeof setTimeout> | null
 }
@@ -240,7 +242,7 @@ export class BrowserOrigins {
   /** Waits for the user to answer a new origin; an unanswered one counts as a refusal. */
   ask(sessionId: string, origin: string, tabId?: string): Promise<BrowserOriginAnswer> {
     const id = this.nextId++
-    this.show(sessionId, { id, origin, decision: null })
+    this.show(sessionId, { id, origin, decision: null }, tabId)
     return new Promise((resolve) => {
       const timer = setTimeout(() => this.settle(id, 'timeout'), this.deps.waitMs ?? ORIGIN_WAIT_MS)
       timer.unref?.()
@@ -279,6 +281,11 @@ export class BrowserOrigins {
     return this.shown.get(sessionId)?.request ?? null
   }
 
+  /** The tab whose page the request of `requestOf` comes from, or null. */
+  askingTab(sessionId: string): string | null {
+    return this.shown.get(sessionId)?.tabId ?? null
+  }
+
   /**
    * Cancels pending origin requests initiated by a closed tab without touching other live tabs'
    * pending prompts or the session's approved origins.
@@ -299,7 +306,7 @@ export class BrowserOrigins {
       if (waiting.sessionId === sessionId) next = waiting
     }
     if (next) {
-      this.show(sessionId, { id: next.id, origin: next.origin, decision: null })
+      this.show(sessionId, { id: next.id, origin: next.origin, decision: null }, next.tabId)
       this.deps.changed(sessionId)
     }
   }
@@ -403,10 +410,14 @@ export class BrowserOrigins {
     waiting.resolve(decision)
   }
 
-  private show(sessionId: string, request: BrowserOriginRequest): void {
+  private show(
+    sessionId: string,
+    request: BrowserOriginRequest,
+    tabId: string | null = null,
+  ): void {
     const previous = this.shown.get(sessionId)
     if (previous?.timer) clearTimeout(previous.timer)
-    this.shown.set(sessionId, { request, timer: null })
+    this.shown.set(sessionId, { request, tabId, timer: null })
   }
 
   private clearShown(sessionId: string): void {

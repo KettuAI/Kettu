@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import type { HostEvent } from '@shared/agent-host'
 import { setLogLevel, setPerfSampling, setVerboseRecords, writeLog } from '@shared/log/process-log'
-import { emitHostScaleBaseline, noteHostAliveProbe, startAgentHostPerf } from './perf'
+import { emitHostScaleBaseline, hostMemory, noteHostAliveProbe, startAgentHostPerf } from './perf'
 import { ARTIFACT_ID } from '@shared/artifacts'
 import type { AttachmentGrant } from '@shared/attachments'
 import { parseSessionBrowserTabs, type SessionBrowserTab } from '@shared/browser'
@@ -16,26 +16,33 @@ import type { HostToMain, MainToHost } from '@shared/host-control'
 import type { AgentToPluginHost } from '@shared/plugin-host'
 import { isProtocolBridgeFailureCode } from '@shared/protocol-bridge'
 import type { ControlChannel, PortChannel } from '@shared/port-channel'
-import type { FromPort } from '@shared/port-rpc'
+import type { FromPort, PortReady } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
 import { configureAgyWorker } from './acp/agy-worker-client'
 import type { ProtocolBridgeAnswer } from './bridge'
 import { createGitService } from './git'
 import { AgentHost } from './host'
+import { EarlyPort } from './host/early-port'
 import type { HostOptions } from './host/options'
+import { noteCodeRead } from './host/startup'
+import { because } from './spawn-counts'
 import { nodeThreadWorker } from './threads/store'
-import { nodeUsageWorker } from './usage/store'
+import { coreUsageWorkers } from './usage/core-worker'
+import { CoreProgram } from './core/program'
+import { nodeUsageWorker, type UsageWorkerFactory } from './usage/store'
 
 export interface StartedAgentHost {
   /**
    * A window's port, or a paired device's when `device` names it; it is served once the host has
-   * started, and closed if it never was. With `events`, the port takes only those events.
+   * started, and closed if it never was. With `events`, the port takes only those events. An
+   * `early` one gets the answers a host that still starts can give, and hears when it has started.
    */
   connect(
-    port: PortChannel<FromPort<HostEvent>>,
+    port: PortChannel<FromPort<HostEvent> | PortReady>,
     device: PortDevice | null,
     events?: readonly string[] | null,
     windowId?: number | null,
+    early?: boolean,
   ): void
   /** The plugin host's port, once that process is ready. */
   connectPluginHost(port: PortChannel<AgentToPluginHost>): void
@@ -80,6 +87,7 @@ function fakeExternalOf(env: NodeJS.ProcessEnv): HostOptions['fakeExternal'] {
 }
 
 export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>): StartedAgentHost {
+  noteCodeRead()
   const send = (message: HostToMain): void => control.send(message)
   let host: Promise<AgentHost> | null = null
   let createdHost: AgentHost | null = null
@@ -96,6 +104,11 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
     }
     configureAgyWorker(message.agyWorkerPath ?? null)
     userDataPath = message.userDataPath
+    const usageWorker: UsageWorkerFactory = (file) =>
+      nodeUsageWorker(new Worker(message.usageWorkerPath, { workerData: { file } }))
+    const core = message.corePath
+      ? new CoreProgram(message.corePath, (level, text) => writeLog(level, 'host', text))
+      : null
     host = AgentHost.start({
       userDataPath: message.userDataPath,
       appVersion: message.appVersion,
@@ -133,8 +146,8 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       mirrorTraffic: !message.isPackaged && process.env.KETTU_ACP_LOG === '1',
       threadWorker: (data) =>
         nodeThreadWorker(new Worker(message.threadWorkerPath, { workerData: data })),
-      usageWorker: (file) =>
-        nodeUsageWorker(new Worker(message.usageWorkerPath, { workerData: { file } })),
+      usageWorker: core ? coreUsageWorkers(core, usageWorker) : usageWorker,
+      ...(core ? { core } : {}),
     })
     host.then(
       () => {
@@ -181,11 +194,11 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
   control.onMessage((message) => {
     switch (message.type) {
       case 'host:init':
-        init(message)
+        because('start', () => init(message))
         break
       case 'host:alive':
         noteHostAliveProbe()
-        send({ type: 'host:alive' })
+        send({ type: 'host:alive', ...hostMemory() })
         break
       case 'host:settings':
         withHost((h) => h.updateSettings(message.settings))
@@ -763,8 +776,17 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
   })
 
   return {
-    connect: (port, device, events = null, windowId = null) => {
-      if (!withHost((h) => h.connect(port, device, events, windowId))) port.close()
+    connect: (port, device, events = null, windowId = null, early = false) => {
+      if (!early) {
+        if (!withHost((h) => h.connect(port, device, events, windowId))) port.close()
+        return
+      }
+      const served = new EarlyPort(port)
+      if (withCreatedHost((h) => h.connect(served, device, events, windowId))) {
+        withHost(() => served.started())
+      } else {
+        port.close()
+      }
     },
     connectPluginHost: (port) => {
       if (!withCreatedHost((h) => h.connectPluginHost(port))) port.close()

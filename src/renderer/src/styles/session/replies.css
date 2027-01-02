@@ -86,6 +86,8 @@
   border-radius: calc(var(--radius) * 0.25);
   background: var(--thread-fox);
   vertical-align: 0.1em;
+  /* from its place behind the text to the edge of what has appeared (reveal-motion.ts) */
+  translate: var(--reveal-caret, none);
   animation: ks-caret calc(1s * var(--motion-scale)) steps(10, end) infinite;
   /* paused by globals.css while the window is hidden or without the focus */
   animation-play-state: var(--loop-play, running);
@@ -439,7 +441,9 @@
   contain: paint style;
   isolation: isolate;
 }
-/* Status glint stepped by DotLoopScheduler on the 60 ms dot beat (1620 ms = 27 beats). */
+/* Status glint stepped by DotLoopScheduler on the 60 ms dot beat (1620 ms = 27 beats). Only its
+   mask moves, the middle from half a width before the text to half a width after it: a transform
+   would have the browser rebuild the layers of the whole page on every beat. */
 .ks-status__glint {
   --ks-glint-progress: 0;
   position: absolute;
@@ -447,9 +451,9 @@
   contain: paint;
   pointer-events: none;
   user-select: none;
-  mask: linear-gradient(90deg, transparent 38%, black 50%, transparent 62%) center / 300% 100%
+  mask: linear-gradient(90deg, transparent 38%, black 50%, transparent 62%) 0 0 / 300% 100%
     no-repeat;
-  transform: translateX(calc(var(--ks-glint-progress) * 200% - 100%));
+  mask-position: calc(100% - var(--ks-glint-progress) * 100%) 0;
 }
 .ks-status__glint::after {
   content: attr(data-text);
@@ -459,7 +463,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--thread-shimmer);
-  transform: translateX(calc(100% - var(--ks-glint-progress) * 200%));
 }
 @media (prefers-reduced-motion: reduce) {
   .ks-status__glint {

@@ -99,7 +99,7 @@ import {
   type MemoryToolAccess,
 } from './index-text'
 import { PluginMemoryDriver } from './plugin-driver'
-import { secretKind } from './secrets'
+import { secretKind } from '@shared/secret-shapes'
 
 export { projectDirName } from './builtin-driver'
 export { MemoryError, type MemoryErrorCode } from './errors'
@@ -1266,7 +1266,9 @@ export class MemoryService {
       updatedAt: number
     },
   ): Promise<void> {
-    if (!isValidBuiltinMemoryId(input.id)) return
+    if (!isValidBuiltinMemoryId(input.id)) {
+      throw new MemoryError('invalid', 'Invalid memory ID.')
+    }
     const driverScope = await this.toDriverScope(scope, false)
     const layer = this.builtin.layerFor(driverScope)
     const clean = this.clean({
@@ -1275,10 +1277,15 @@ export class MemoryService {
       body: input.body,
     })
     await this.exclusive(async () => {
-      const saved = await inLayerTurn(layer, async () => {
+      await inLayerTurn(layer, async () => {
         const entries = await this.builtin.readLayer(layer)
         const existing = await this.builtin.readEntry(layer, input.id)
-        if (!existing && entries.length >= MEMORY_ENTRIES_PER_LAYER) return false
+        if (!existing && entries.length >= MEMORY_ENTRIES_PER_LAYER) {
+          throw new MemoryError(
+            'full',
+            `This memory has reached its limit of ${MEMORY_ENTRIES_PER_LAYER} entries.`,
+          )
+        }
         const entry: MemoryEntry = {
           id: input.id,
           ...clean,
@@ -1300,9 +1307,8 @@ export class MemoryService {
           ...entries.filter((other) => other.id !== entry.id),
           entry,
         ])
-        return true
       })
-      if (saved) this.changed(scope)
+      this.changed(scope)
     })
   }
 
@@ -1763,22 +1769,26 @@ export class MemoryService {
    * The text a session starts with; `project` is null for a session without one.
    * Never throws on external backend timeout or error (fails open per layer so session startup is
    * never blocked).
+   *
+   * @param botSession Selects owner-scoped guidance even when the Bot memory layer is off.
+   * Defaults to `botMemory` for callers that only pass the layer flag.
    */
   async index(
     project: string | null,
     tools: boolean | MemoryToolAccess,
     botMemory = false,
+    botSession = botMemory,
   ): Promise<string> {
     const globalPromise = this.fetchLayerContext({ layer: 'global' }, INDEX_BYTES)
     if (project === null) {
       const global = await globalPromise
-      return indexText({ project: null, global, tools, botMemory })
+      return indexText({ project: null, global, tools, botMemory, botSession })
     }
     const known = this.knownProject(project)
     if (!known) {
       this.deps.log('warn', `Memory has no project at ${project}; the session gets global memory`)
       const global = await globalPromise
-      return indexText({ project: null, global, tools, botMemory })
+      return indexText({ project: null, global, tools, botMemory, botSession })
     }
     const [global, projectCtx] = await Promise.all([
       globalPromise,
@@ -1789,6 +1799,7 @@ export class MemoryService {
       global,
       tools,
       botMemory,
+      botSession,
     })
   }
 

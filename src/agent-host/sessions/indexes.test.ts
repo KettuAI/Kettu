@@ -114,12 +114,14 @@ describe('SessionIndexes', () => {
 
     expect(indexes.takeFoldersDirty()).toBe(true)
     expect(indexes.sessionFolders().sort()).toEqual(['/repo/a', '/repo/b', '/wt/s1'])
-    expect(indexes.unarchivedListedIds().sort()).toEqual(['s1', 's3'])
+    const unarchived = indexes.unarchivedListedIds()
+    expect(unarchived).toEqual(['s1', 's3'])
     expect(indexes.unarchivedTopLevelIds().sort()).toEqual(['s1', 's3'])
     expect(indexes.listedSessionsInProject('/repo/a').sort()).toEqual(['s1', 's2'])
 
     // Updating a session without changing its folders leaves foldersDirty false.
     indexes.upsert({ ...s1, updatedAt: 9_999 }, { listed: true, inRecords: true, prepared: false })
+    expect(indexes.unarchivedListedIds()).toBe(unarchived)
     expect(indexes.takeFoldersDirty()).toBe(false)
 
     // PR lookup queries branchPullRequests at most once per project, not once per session.
@@ -135,6 +137,15 @@ describe('SessionIndexes', () => {
     expect(indexes.sessionsMatchingPrUrl('https://github.com/org/repo/pull/10', null)).toEqual([
       's1',
     ])
+
+    // An archived, restored or deleted session changes the ids at once.
+    indexes.upsert({ ...s3, archivedAt: 3_000 }, { listed: true, inRecords: true, prepared: false })
+    expect(indexes.unarchivedListedIds()).toEqual(['s1'])
+    const restored = makeRecord({ id: 's2', projectPath: '/repo/a', branch: 'feat/y' })
+    indexes.upsert(restored, { listed: true, inRecords: true, prepared: false })
+    expect(indexes.unarchivedListedIds()).toEqual(['s1', 's2'])
+    indexes.remove('s1')
+    expect(indexes.unarchivedListedIds()).toEqual(['s2'])
   })
 })
 

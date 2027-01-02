@@ -80,6 +80,7 @@ class FakeWebContents extends EventEmitter {
   title = ''
   destroyed = false
   focused = false
+  audible = false
   backgroundThrottling = true
   devToolsTarget: FakeWebContents | null = null
   devToolsOpen = false
@@ -158,6 +159,10 @@ class FakeWebContents extends EventEmitter {
 
   isLoading(): boolean {
     return false
+  }
+
+  isCurrentlyAudible(): boolean {
+    return this.audible
   }
 
   isFocused(): boolean {
@@ -293,6 +298,18 @@ class FakeBrowserWindow extends EventEmitter {
   }
 }
 
+/** Electron calls a listener only for the types of request its filter names. */
+function filtered<T extends { resourceType: string }>(
+  filter: Electron.WebRequestFilter,
+  listener: ((details: T) => void) | null,
+): ((details: T) => void) | null {
+  const { types } = filter
+  if (!listener || !types) return listener
+  return (details) => {
+    if (types.some((type) => type === details.resourceType)) listener(details)
+  }
+}
+
 const createdViews = vi.hoisted(() => [] as FakeWebContentsView[])
 const closeAllConnectionsSpy = vi.hoisted(() => vi.fn(async () => {}))
 const openExternalSpy = vi.hoisted(() => vi.fn(async () => {}))
@@ -325,14 +342,16 @@ vi.mock('electron', () => ({
       webRequest: {
         onBeforeSendHeaders: () => {},
         onSendHeaders: (
+          filter: Electron.WebRequestFilter,
           listener: ((details: Electron.OnSendHeadersListenerDetails) => void) | null,
         ) => {
-          webRequestHooks.onSendHeaders = listener
+          webRequestHooks.onSendHeaders = filtered(filter, listener)
         },
         onResponseStarted: (
+          filter: Electron.WebRequestFilter,
           listener: ((details: Electron.OnResponseStartedListenerDetails) => void) | null,
         ) => {
-          webRequestHooks.onResponseStarted = listener
+          webRequestHooks.onResponseStarted = filtered(filter, listener)
         },
         onBeforeRequest: (
           listener:
@@ -345,19 +364,22 @@ vi.mock('electron', () => ({
           webRequestHooks.onBeforeRequest = listener
         },
         onBeforeRedirect: (
+          filter: Electron.WebRequestFilter,
           listener: ((details: Electron.OnBeforeRedirectListenerDetails) => void) | null,
         ) => {
-          webRequestHooks.onBeforeRedirect = listener
+          webRequestHooks.onBeforeRedirect = filtered(filter, listener)
         },
         onCompleted: (
+          filter: Electron.WebRequestFilter,
           listener: ((details: Electron.OnCompletedListenerDetails) => void) | null,
         ) => {
-          webRequestHooks.onCompleted = listener
+          webRequestHooks.onCompleted = filtered(filter, listener)
         },
         onErrorOccurred: (
+          filter: Electron.WebRequestFilter,
           listener: ((details: Electron.OnErrorOccurredListenerDetails) => void) | null,
         ) => {
-          webRequestHooks.onErrorOccurred = listener
+          webRequestHooks.onErrorOccurred = filtered(filter, listener)
         },
       },
       setPermissionRequestHandler: () => {},
@@ -409,6 +431,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     const navigationNotices: { tabId: string; message: string }[] = []
     const originRequests: { id: number; sessionId: string; origin: string }[] = []
     const originAnswers: { id: number; sessionId: string; decision: BrowserOriginAnswer }[] = []
+    const tabWindows: { sessionId: string; tabId: string; beside: string; quiet: boolean }[] = []
 
     const toolsRef: { current: InstanceType<typeof BrowserTools> | null } = { current: null }
     const views = new BrowserViews({
@@ -436,6 +459,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
       control: (sessionId) =>
         options?.linkControl ? toolsRef.current!.control(sessionId) : currentControl,
       created: (tabId, contents) => toolsRef.current!.watch(tabId, contents),
+      reattached: (tabId, contents) => toolsRef.current!.reattached(tabId, contents),
       isInjecting: (tabId) => injectingTabs.has(tabId),
       send: (state) => {
         states.push(state)
@@ -443,6 +467,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
       findResult: (result) => {
         findResults.push(result)
       },
+      openTabWindow: (tab) => tabWindows.push(tab),
       ...(options?.idleReleaseMs !== undefined ? { idleReleaseMs: options.idleReleaseMs } : {}),
     })
 
@@ -505,6 +530,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
       hiddenWindows,
       originRequests,
       originAnswers,
+      tabWindows,
       setVisibleWindow(next: FakeBrowserWindow | null) {
         activeWindow = next
       },
@@ -2517,6 +2543,47 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     expect(page.landed.every(({ x, y }) => x > 0 && x <= 630 && y > 0 && y <= 415)).toBe(true)
   }, 20_000)
 
+  it('has a page keep its accessibility tree only during the turns that use it (#14805)', async () => {
+    const { views, external, tools } = await setup(new FakeBrowserWindow(), { linkControl: true })
+    const sessionId = 'sess-tree-14805'
+    const url = 'http://127.0.0.1:3000/'
+    const tabId = views.newTab(sessionId, url)!
+    const page = createdViews[0]!.webContents
+    pinchPage(page)
+    commit(page, url)
+    const sent = () =>
+      page.debugger.commands
+        .splice(0)
+        .map(({ method }) => method)
+        .filter((method) => method.startsWith('Accessibility.'))
+    const snapshot = () => tools.call(1, sessionId, 'browser_snapshot', {}, '', undefined, tabId)
+    expect(sent()).toEqual([])
+
+    await snapshot()
+    await snapshot()
+    expect(sent()).toEqual([
+      'Accessibility.enable',
+      'Accessibility.getFullAXTree',
+      'Accessibility.getFullAXTree',
+    ])
+    // A call that gives up on a stalled capture ends the debugger's session, and its domains with it.
+    const call = new AbortController()
+    const stalled = views.steady(tabId, () => new Promise(() => call.abort()), {
+      signal: call.signal,
+    })
+    await expect(stalled).rejects.toThrow()
+    expect(sent()).toEqual(['Accessibility.enable'])
+    tools.turnEnded(sessionId)
+    expect(sent()).toEqual(['Accessibility.disable'])
+
+    // The next turn goes on in another browser and ends there.
+    await snapshot()
+    expect(sent()).toEqual(['Accessibility.enable', 'Accessibility.getFullAXTree'])
+    external.setSessionEngine(sessionId, 'autoconnect')
+    tools.turnEnded(sessionId)
+    expect(sent()).toEqual(['Accessibility.disable'])
+  })
+
   it('zooms each tab by a pinch of its own, up to 3, until a double tap or a new page (#8570)', async () => {
     const { views } = await setup(new FakeBrowserWindow())
     const sessionId = 'sess-pinch-user-8570'
@@ -2967,6 +3034,64 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     expect(view.webContents.loadedUrls.at(-1)).toBe('https://target-302.example/done')
   })
 
+  it('opens what the user opens from a page in its own window beside it, and what the agent opens in the panel (#6819)', async () => {
+    const { views, states, tabWindows, setControl } = await setup(new FakeBrowserWindow())
+    const sessionId = 'sess-own-window'
+    views.show(sessionId, null, false)
+    const first = views.newTab(sessionId)!
+    views.navigate(sessionId, 'http://127.0.0.1:3000/')
+    const opener = createdViews.at(-1)!
+    const open = (url: string) => {
+      const before = new Set(views.agentTabs(sessionId).tabs.map((tab) => tab.id))
+      opener.webContents.windowOpenHandler!({
+        url,
+        frameName: '_blank',
+        features: '',
+        disposition: 'foreground-tab',
+        referrer: { url: '', policy: 'default' },
+      } as Electron.HandlerDetails & { postBody: undefined }).createWindow?.({})
+      return views.agentTabs(sessionId).tabs.find((tab) => !before.has(tab.id))!.id
+    }
+    const selected = () => states.filter((state) => state.sessionId === sessionId).at(-1)?.selected
+
+    expect(views.popOut(sessionId, first)).toBe(true)
+    const beside = open('http://127.0.0.1:3000/beside')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(tabWindows).toEqual([{ sessionId, tabId: beside, beside: first, quiet: false }])
+
+    setControl({ kind: 'agent', acting: true })
+    const panel = open('http://127.0.0.1:3000/agent')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(tabWindows).toHaveLength(1)
+    setControl({ kind: 'idle' })
+
+    views.selectTab(sessionId, panel)
+    expect(selected()).toBe(panel)
+    // Back in the panel, a page opens the next one there too.
+    views.dock(first)
+    open('http://127.0.0.1:3000/docked')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(tabWindows).toHaveLength(1)
+  })
+
+  it('moves a page to its own window and back without loading it again (#6819)', async () => {
+    const { views } = await setup(new FakeBrowserWindow())
+    const sessionId = 'sess-own-window-move'
+    views.show(sessionId, null, false)
+    const tab = views.newTab(sessionId)!
+    views.navigate(sessionId, 'http://127.0.0.1:3000/')
+    const view = createdViews.at(-1)!
+    const made = createdViews.length
+
+    expect(views.popOut(sessionId, 'gone')).toBe(false)
+    expect(views.popOut('another session', tab)).toBe(false)
+    expect(views.popOut(sessionId, tab)).toBe(true)
+    views.dock(tab)
+    expect(createdViews).toHaveLength(made)
+    expect(view.webContents.loadedUrls).toEqual(['http://127.0.0.1:3000/'])
+    expect(view.webContents.reloadCount).toBe(0)
+  })
+
   it('forwards popup details.postBody to loadURL after approval and on MAX_SESSION_TABS reuse (#11208)', async () => {
     const win = new FakeBrowserWindow()
     const { views, originRequests, setControl } = await setup(win)
@@ -3342,6 +3467,116 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
       expect(first.isDestroyed()).toBe(true)
       expect(second.isDestroyed()).toBe(true)
       expect(selected.isDestroyed()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('releases a hidden tab whose load hangs, and keeps one whose load gets on (#14491)', async () => {
+    const { views, states } = await setup(new FakeBrowserWindow(), { idleReleaseMs: 50 })
+    const sessionId = 'sess-hung-load-14491'
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, { x: 0, y: 0, width: 1200, height: 800, radius: 0 })
+    const load = (url: string) => {
+      const id = views.newTab(sessionId)!
+      views.navigate(sessionId, url)
+      const contents = createdViews.at(-1)!.webContents
+      contents.emit('did-start-loading')
+      return { id, contents }
+    }
+    vi.useFakeTimers()
+    try {
+      const hung = load('https://hung.example/')
+      const slow = load('https://slow.example/')
+      const playing = load('https://playing.example/')
+      playing.contents.audible = true
+      const shown = load('https://shown.example/')
+      const gone = () => [hung, slow, playing, shown].map((tab) => tab.contents.isDestroyed())
+
+      vi.advanceTimersByTime(45)
+      slow.contents.debugger.emit('message', {}, 'Network.dataReceived', {})
+      vi.advanceTimersByTime(10)
+      expect(gone()).toEqual([true, false, false, false])
+      expect(states.at(-1)?.tabs.find((tab) => tab.id === hung.id)).toMatchObject({
+        released: true,
+        loading: false,
+      })
+
+      // Data stops coming, then the sound stops; the tab on screen stays, however long it takes.
+      vi.advanceTimersByTime(45)
+      expect(gone()).toEqual([true, true, false, false])
+      playing.contents.audible = false
+      playing.contents.emit('audio-state-changed', { audible: false })
+      vi.advanceTimersByTime(49)
+      expect(gone()).toEqual([true, true, false, false])
+      vi.advanceTimersByTime(1)
+      expect(gone()).toEqual([true, true, true, false])
+
+      views.selectTab(sessionId, hung.id)
+      expect(createdViews.at(-1)!.webContents.loadedUrls).toEqual(['https://hung.example/'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('looks at a hidden tab again when its load fails or its page stops responding (#14491)', async () => {
+    const { views } = await setup(new FakeBrowserWindow(), { idleReleaseMs: 50 })
+    const sessionId = 'sess-failed-load-14491'
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, { x: 0, y: 0, width: 1200, height: 800, radius: 0 })
+    const url = 'https://slow.example/'
+    const load = () => {
+      views.newTab(sessionId)
+      views.navigate(sessionId, url)
+      return createdViews.at(-1)!.webContents
+    }
+    vi.useFakeTimers()
+    try {
+      const failing = load()
+      const stuck = load()
+      load()
+      vi.advanceTimersByTime(45)
+      for (const contents of [failing, stuck]) {
+        contents.debugger.emit('message', {}, 'Network.dataReceived', {})
+      }
+      vi.advanceTimersByTime(10)
+      expect([failing.isDestroyed(), stuck.isDestroyed()]).toEqual([false, false])
+      failing.emit('did-fail-load', {}, -101, 'ERR_CONNECTION_RESET', url, true)
+      expect([failing.isDestroyed(), stuck.isDestroyed()]).toEqual([true, false])
+      stuck.emit('unresponsive')
+      expect(stuck.isDestroyed()).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('releases a hidden tab an agent left hanging, whether its turn or its wait ends last (#14491)', async () => {
+    const { views, tools } = await setup(new FakeBrowserWindow(), {
+      idleReleaseMs: 50,
+      linkControl: true,
+    })
+    const open = async (sessionId: string) => {
+      void tools.call(1, sessionId, 'browser_navigate', { url: 'http://127.0.0.1:3000/' })
+      await vi.advanceTimersByTimeAsync(0)
+      return views.tabContents(views.agentTab(sessionId)!)!
+    }
+    vi.useFakeTimers()
+    try {
+      const turnLast = await open('sess-turn-last')
+      await vi.advanceTimersByTimeAsync(NAVIGATION_TIMEOUT_MS)
+      expect(turnLast.isDestroyed()).toBe(false)
+      tools.turnEnded('sess-turn-last')
+      await vi.advanceTimersByTimeAsync(49)
+      expect(turnLast.isDestroyed()).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(turnLast.isDestroyed()).toBe(true)
+
+      const waitLast = await open('sess-wait-last')
+      tools.turnEnded('sess-wait-last')
+      await vi.advanceTimersByTimeAsync(NAVIGATION_TIMEOUT_MS - 1)
+      expect(waitLast.isDestroyed()).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(waitLast.isDestroyed()).toBe(true)
     } finally {
       vi.useRealTimers()
     }

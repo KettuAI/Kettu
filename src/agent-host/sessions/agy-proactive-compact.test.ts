@@ -1864,15 +1864,18 @@ describe('Antigravity configurable idle auto-compact threshold (#10199)', () => 
     await new Promise((resolve) => setTimeout(resolve, 25))
     expect(compactCalls).toBe(1)
 
-    // Once the aborted run settles, its own divider becomes cancelled with trigger 'threshold'.
-    releaseFirstCompact({ stopReason: 'cancelled', tokens: null, models: [] })
-    await vi.waitFor(async () => {
-      const dividers = (await h.sessions.open(id)).entries.filter(
-        (entry) => entry.kind === 'compaction',
-      )
-      expect(dividers).toEqual([
-        expect.objectContaining({ id: 'compact-run-1', status: 'cancelled', trigger: 'threshold' }),
-      ])
-    })
+    // Its own divider is cancelled by the time the message goes out, and stays so once it settles.
+    const dividers = async () =>
+      (await h.sessions.open(id)).entries.filter((entry) => entry.kind === 'compaction')
+    const cancelled = { id: 'compact-run-1', status: 'cancelled', trigger: 'threshold' }
+    expect(await dividers()).toEqual([expect.objectContaining(cancelled)])
+    // Agy finished it after all, which the policy hears as it shows: given up on.
+    releaseFirstCompact({ stopReason: 'end_turn', tokens: null, models: [] })
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(await dividers()).toEqual([expect.objectContaining(cancelled)])
+    const { live } = h.sessions as unknown as {
+      live: Map<string, { agyAutoCompact: { lastAttempt: { outcome: string } | null } }>
+    }
+    expect(live.get(id)!.agyAutoCompact.lastAttempt).toMatchObject({ outcome: 'aborted' })
   })
 })

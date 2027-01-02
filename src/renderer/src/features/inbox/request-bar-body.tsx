@@ -2,9 +2,11 @@
 // narrow-window Inbox list). Lazy-loaded by `request-bar.tsx` only when a request is waiting
 // or the Request Card / Undo bar is open, so the first frame pays nothing when idle.
 
+import './inbox.css'
 import { useCallback, useMemo, useRef } from 'react'
 import { ArrowUp01Icon, FlowIcon, TimeScheduleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { useShallow } from 'zustand/react/shallow'
 import type { AgentId } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -15,6 +17,7 @@ import {
   buildTaskStepSessionMap,
   canonicalWaitingKeyForRequest,
   useOverviewWaitingTargets,
+  type OverviewWaitingEntry,
 } from '@renderer/features/overview/overview-model'
 import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
 import { cn } from '@renderer/lib/utils'
@@ -35,7 +38,6 @@ export default function RequestBarBody({
   const { t, i18n } = useTranslation('overview')
   const requests = useInboxRequests(i18n.language)
   const waitingTargets = useOverviewWaitingTargets()
-  const sessionsById = useSessionsStore((s) => s.byId)
   const tasksById = useTasksStore((s) => s.summaries)
   const botsById = useBotsStore((s) => s.byId)
   const open = useInboxUiStore((s) => s.requestCardOpen)
@@ -45,20 +47,18 @@ export default function RequestBarBody({
   const buttonRef = useRef<HTMLButtonElement>(null)
 
   const taskIdByStepSession = useMemo(() => buildTaskStepSessionMap(tasksById), [tasksById])
-  const inlineCanonicalKeys = useMemo(() => {
-    const keys = new Set<string>()
-    for (const req of requests) {
-      keys.add(canonicalWaitingKeyForRequest(req, sessionsById, taskIdByStepSession))
-    }
-    return keys
-  }, [requests, sessionsById, taskIdByStepSession])
+  const inlineCanonicalKeys = useSessionsStore(
+    useShallow((s) =>
+      requests.map((req) => canonicalWaitingKeyForRequest(req, s.byId, taskIdByStepSession)),
+    ),
+  )
 
   // Put inline-answerable waiting targets first (matching Request Card order), then Inbox-only ones.
   const orderedWaiting = useMemo(() => {
-    const inline: typeof waitingTargets = []
-    const inboxOnly: typeof waitingTargets = []
+    const inline: OverviewWaitingEntry[] = []
+    const inboxOnly: OverviewWaitingEntry[] = []
     for (const target of waitingTargets) {
-      if (inlineCanonicalKeys.has(target.key)) inline.push(target)
+      if (inlineCanonicalKeys.includes(target.key)) inline.push(target)
       else inboxOnly.push(target)
     }
     return { all: [...inline, ...inboxOnly], inboxOnly }

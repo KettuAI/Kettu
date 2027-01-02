@@ -17,6 +17,14 @@ afterEach(async () => {
 })
 
 describe("the daemon's own requests", () => {
+  it.each(['http', 'https'])('applies %s custom credentials with literal percents', (scheme) => {
+    const url = `${scheme}://u%:p%2f%25%%@127.0.0.1:18080`
+    const expected = `${scheme}://u%25:p%2f%25%25%25@127.0.0.1:18080`
+    const proxy = { mode: 'custom' as const, url, noProxy: '' }
+    expect(applyDaemonProcessProxy(proxy, {}).HTTP_PROXY).toBe(expected)
+    expect(daemonProcessProxyFallback()).toEqual({ direct: false, reason: null })
+  })
+
   it('goes direct to an address in a range of the list, and through the proxy elsewhere', async () => {
     const seen: string[] = []
     const server = createServer((req, res) => {
@@ -177,6 +185,8 @@ describe("the daemon's own requests", () => {
       [{ HTTP_PROXY: 'http://alice:s3cr3t@127.0.0.1:99999' }, /1 to 65535/i],
       [{ HTTPS_PROXY: 'socks4://127.0.0.1:1080' }, /not supported/i],
       [{ HTTP_PROXY: 'http://alice:p/w@127.0.0.1:3128' }, /path, query, or fragment|http/i],
+      [{ HTTPS_PROXY: 'http://alice:p#ss@proxy.test:8' }, /http.*https.*socks5/i],
+      [{ HTTPS_PROXY: 'http://alice:123#p#ss@proxy.test:8' }, /path, query, or fragment/i],
     ] as Array<[NodeJS.ProcessEnv, RegExp]>) {
       resetDaemonProcessProxyForTests()
       const warnings: string[] = []
@@ -196,6 +206,7 @@ describe("the daemon's own requests", () => {
       expect(warnings[0]).not.toContain('alice')
       expect(warnings[0]).not.toContain('s3cr3t')
       expect(warnings[0]).not.toContain('p/w')
+      expect(warnings[0]).not.toContain('p#ss')
 
       const fallback = daemonProcessProxyFallback()
       expect(fallback.direct).toBe(true)

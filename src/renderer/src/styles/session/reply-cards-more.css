@@ -175,7 +175,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.rc-link :is(.rc-name > :first-child, .rc-detail) [data-file-ref] {
+.rc-link :is(.rc-name, .rc-detail) [data-file-ref] {
   white-space: nowrap;
 }
 /* The whole row opens the link of its name; links inside the detail stay above it. */
@@ -850,7 +850,7 @@ button.rc-picture.rc-picture-retry {
     .rc-gallery > figure,
     .rc-share-parts > div,
     .rc-option,
-    .rc-questions > fieldset,
+    .ks-ask__q,
     .rc-todo > li,
     .rc-field
   ) {

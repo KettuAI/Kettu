@@ -196,6 +196,8 @@ export interface BotSessionBridge {
   }>
   /** Work was asked for in `sessionId`, whose desktop app its session opens pages in. */
   workAsked?(requestId: string, sessionId: string): void
+  /** Notes that `sessionId`'s active turn handed reporting work out. */
+  noteWorkDelegated?(sessionId: string): void
   /** A Bot's own skills and servers, or its switch, changed: its open sessions take the new set. */
   botToolsChanged?(): void
   /** Sends user or Kettu system content to a local session. */
@@ -206,6 +208,7 @@ export interface BotSessionBridge {
       kettu?: true
       from?: FromSession
       channel?: FromChannel
+      language?: string
       portId?: string
       device?: FromDevice
     },
@@ -304,6 +307,8 @@ export interface BotSessionBridge {
   pluginCeiling?(pluginId: string, agentId: AgentId): Promise<ModeRank>
   /** Bot ownership metadata for a local session, if it belongs to a Bot. */
   botRefOf?(sessionId: string): BotSessionRef | null
+  /** Effective visibility of a local `bot_work` session, or null when absent/not `bot_work`. */
+  botWorkVisibility?(sessionId: string): BotWorkVisibility | null
   /** Applies updated Bot `model` / `effort` settings to an already-live idle main session. */
   syncBotModelOptions?(
     sessionId: string,

@@ -1,3 +1,4 @@
+import '@renderer/styles/session-import.css'
 import {
   Fragment,
   useEffect,

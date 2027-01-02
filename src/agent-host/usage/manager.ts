@@ -40,7 +40,7 @@ import type {
 } from './db'
 import { deduplicateReaderLocations, type RealpathFn } from './locations'
 import { PRICES, type LogReader, type UsageRow } from './model'
-import type { ScanResult } from './protocol'
+import type { LogChanges, ScanResult } from './protocol'
 import type { UsageStore } from './store'
 import { UsageLogWatcher } from './watcher'
 
@@ -106,6 +106,9 @@ interface LogState {
   error: string | null
 }
 
+/** Each with whether its log folders are to be walked, whatever the watcher noticed. */
+type ScannedAgents = Map<AgentId, boolean>
+
 interface DedupeDiff {
   changedLocations: AgentId[]
   unshared: AgentId[]
@@ -133,15 +136,22 @@ export class UsageManager {
   private readonly readerById = new Map<AgentId, LogReader>()
   private readonly logs = new Map<AgentId, LogState>()
   private stats: SourceStats[] = []
+  /** The last time they were asked for, and how often rows had changed by then. */
+  private statsAsked: { changes: number; answered: Promise<void> } | null = null
+  /** The first read of them, without which it is not known what an agent's usage counts from. */
+  private statsRead: Promise<void> = Promise.resolve()
+  /** The status every window and device has, as text; null when they may not have the same. */
+  private sent: string | null = null
+  private readonly summaries = new Map<string, Promise<UsageSummary>>()
   private unavailable = false
   private firstTimer: ReturnType<typeof setTimeout> | null = null
   private interval: ReturnType<typeof setInterval> | null = null
   /** The scan that runs or is queued last; it resolves with its error, if it failed. */
   private scanning: Promise<Error | null> | null = null
   /** The scan under way; `cancelled` once the setting was turned off, so none joins it. */
-  private runningScan: { agents: Set<AgentId> | null; cancelled: boolean } | null = null
+  private runningScan: { agents: ScannedAgents | null; cancelled: boolean } | null = null
   /** The one scan that waits to start, which later asks join; null `agents` stands for all. */
-  private waitingScan: { agents: Set<AgentId> | null } | null = null
+  private waitingScan: { agents: ScannedAgents | null } | null = null
   private stopped = false
   /** The database is closing: what an agent still reports while the host quits is not recorded. */
   private closed = false
@@ -157,6 +167,8 @@ export class UsageManager {
   private dedupeGen = 0
   /** Bounded OS directory watcher that triggers incremental scans on external CLI writes. */
   private watcher: UsageLogWatcher | null = null
+  /** Where the agents' logs are, kept while a scan runs, since finding them lists folders. */
+  private located: Map<string, string[]> | null = null
   /** Pending agents awaiting debounced log sync after a Kettu turn completed. */
   private readonly pendingTurnSync = new Set<AgentId>()
   private turnSyncTimer: ReturnType<typeof setTimeout> | null = null
@@ -237,9 +249,9 @@ export class UsageManager {
       this.unavailable = true
       return
     }
-    void store.ready.then((status) => {
+    this.statsRead = store.ready.then((status) => {
       this.unavailable = unusable(status)
-      void this.refreshStats()
+      return this.refreshStats()
     })
     void this.readEnvs(this.activeReaders.map((r) => r.agentId)).then(() => this.publish())
     this.firstTimer = setTimeout(() => {
@@ -308,13 +320,7 @@ export class UsageManager {
       const id = reader.agentId
       if (this.disabledLogAgents.has(id) || this.sharedWith.has(id)) continue
       if (!(id in this.envs) && id.includes('~')) continue
-      const locations = reader.locations(
-        this.envs[id] ?? {},
-        this.deps.home,
-        this.deps.platform,
-        this.customLogPaths[id],
-        this.excludePathsFor(id),
-      )
+      const locations = this.locationsOf(reader, this.excludePathsFor(id))
       if (locations.length > 0) targets.set(id, locations)
     }
     if (targets.size === 0) {
@@ -328,11 +334,27 @@ export class UsageManager {
         debounceMs: this.timings.watchDebounceMs,
         onAgentsChanged: (agentIds) => {
           if (!this.fromComputer || this.stopped) return
-          void this.syncAgents(agentIds)
+          void this.syncAgents(agentIds, () => false)
         },
       })
     }
     this.watcher.update(targets)
+  }
+
+  private locationsOf(reader: LogReader, excluded?: readonly string[]): string[] {
+    const id = reader.agentId
+    const key = excluded ? `${id} exclusive` : id
+    const known = this.located?.get(key)
+    if (known) return known
+    const locations = reader.locations(
+      this.envs[id] ?? {},
+      this.deps.home,
+      this.deps.platform,
+      this.customLogPaths[id],
+      excluded,
+    )
+    this.located?.set(key, locations)
+    return locations
   }
 
   private excludePathsFor(agentId: AgentId): string[] | undefined {
@@ -343,14 +365,7 @@ export class UsageManager {
     for (const reader of this.activeReaders) {
       if (reader.agentId === agentId || harnessOf(reader.agentId) !== agentId) continue
       if (!(reader.agentId in this.envs)) continue
-      excluded.push(
-        ...reader.locations(
-          this.envs[reader.agentId] ?? {},
-          this.deps.home,
-          this.deps.platform,
-          this.customLogPaths[reader.agentId],
-        ),
-      )
+      excluded.push(...this.locationsOf(reader))
     }
     return excluded.length > 0 ? excluded : undefined
   }
@@ -364,14 +379,7 @@ export class UsageManager {
     if (!peer) return []
     return this.activeReaders
       .filter((reader) => harnessOf(reader.agentId) === peer)
-      .flatMap((reader) =>
-        reader.locations(
-          this.envs[reader.agentId] ?? {},
-          this.deps.home,
-          this.deps.platform,
-          this.customLogPaths[reader.agentId],
-        ),
-      )
+      .flatMap((reader) => this.locationsOf(reader))
   }
 
   /** The agents that read the same log format as these, whose files may change owner with them. */
@@ -404,7 +412,8 @@ export class UsageManager {
       if (!this.fromComputer || this.stopped || this.pendingTurnSync.size === 0) return
       const batch = [...this.pendingTurnSync]
       this.pendingTurnSync.clear()
-      void this.syncAgents(batch)
+      // A turn may have gone into a log the watcher does not follow.
+      void this.syncAgents(batch, (id) => !this.watcher?.follows(id))
     }, this.timings.turnSyncDebounceMs)
     this.turnSyncTimer.unref?.()
   }
@@ -576,10 +585,15 @@ export class UsageManager {
     if (error) throw error
   }
 
-  /** Reads what is new in these agents' logs, after any scan that runs; a failure is logged. */
-  async syncAgents(agentIds: AgentId[]): Promise<void> {
-    const seen = new Set<AgentId>()
-    const agents: AgentId[] = []
+  /**
+   * Reads what is new in these agents' logs, after any scan that runs; a failure is logged. Where
+   * `walks` is false, an agent's folders are walked only when the watcher cannot say what changed.
+   */
+  async syncAgents(
+    agentIds: AgentId[],
+    walks: (agentId: AgentId) => boolean = () => true,
+  ): Promise<void> {
+    const agents = new Set<AgentId>()
     for (const id of agentIds) {
       let target: AgentId | null = null
       if (this.readerById.has(id)) {
@@ -588,12 +602,9 @@ export class UsageManager {
         const base = harnessOf(id)
         if (this.readerById.has(base)) target = this.sharedWith.get(base) ?? base
       }
-      if (target && !seen.has(target)) {
-        seen.add(target)
-        agents.push(target)
-      }
+      if (target) agents.add(target)
     }
-    if (agents.length > 0) await this.scan(agents)
+    if (agents.size > 0) await this.scan([...agents], walks)
   }
 
   /** Updates dynamic per-instance readers when added agents or config folders change. */
@@ -650,7 +661,10 @@ export class UsageManager {
   }
 
   /** A failure is logged, and the promise resolves with it for the callers that report it. */
-  private scan(agents?: AgentId[]): Promise<Error | null> {
+  private scan(
+    agents?: AgentId[],
+    walks: (agentId: AgentId) => boolean = () => true,
+  ): Promise<Error | null> {
     const { store } = this.deps
     if (!store || !this.fromComputer || this.stopped || this.unavailable) {
       return this.scanning ?? Promise.resolve(null)
@@ -663,11 +677,14 @@ export class UsageManager {
     // Whatever is asked for while a scan still waits joins that one, widening it as needed, so a
     // burst of log writes during a long import queues one scan instead of one per quiet moment.
     if (this.waitingScan && this.scanning) {
+      const waiting = this.waitingScan.agents
       if (!agents) this.waitingScan.agents = null
-      else for (const id of agents) this.waitingScan.agents?.add(id)
+      else for (const id of agents) waiting?.set(id, walks(id) || (waiting.get(id) ?? false))
       return this.scanning
     }
-    const request = { agents: agents ? new Set(agents) : null }
+    const request: { agents: ScannedAgents | null } = {
+      agents: agents ? new Map(agents.map((id) => [id, walks(id)])) : null,
+    }
     this.waitingScan = request
     const run = (this.scanning ?? Promise.resolve(null))
       .then(async () => {
@@ -677,7 +694,7 @@ export class UsageManager {
         // The setting may have been turned off while this scan waited for the one before.
         if (!this.fromComputer || this.stopped) return null
         const requested = wanted
-          ? [...wanted].filter((id) => this.readerById.has(id))
+          ? [...wanted.keys()].filter((id) => this.readerById.has(id))
           : this.activeReaders.map((r) => r.agentId)
         if (requested.length === 0) return null
         const diff = await this.readEnvs(requested)
@@ -695,6 +712,7 @@ export class UsageManager {
         const extraPaths: Partial<Record<AgentId, readonly string[]>> = {}
         const excludePaths: Partial<Record<AgentId, readonly string[]>> = {}
         const peerPaths: Partial<Record<AgentId, readonly string[]>> = {}
+        const changed: Partial<Record<AgentId, LogChanges>> = {}
         for (const id of scanned) {
           envs[id] = this.envs[id] ?? {}
           const custom = this.customLogPaths[id]
@@ -703,6 +721,10 @@ export class UsageManager {
           if (excluded && excluded.length > 0) excludePaths[id] = excluded
           const peers = this.peerPathsFor(id)
           if (peers.length > 0) peerPaths[id] = peers
+          // Asked also for a walk, which covers what was noticed until now.
+          const noticed = this.watcher?.take(id)
+          const walk = (wanted?.get(id) ?? true) || this.pendingFullScan.has(id)
+          if (noticed && !walk) changed[id] = noticed
         }
         const sharesFormat = scanned.some((id) => LOG_FORMAT_PEERS[harnessOf(id)])
         const ignoreCursors = scanned.filter((id) => this.pendingFullScan.has(id))
@@ -717,6 +739,7 @@ export class UsageManager {
             ? { peerFolders: { pi: this.peerPathsFor('omp'), omp: this.peerPathsFor('pi') } }
             : {}),
           ...(ignoreCursors.length > 0 ? { ignoreCursors } : {}),
+          ...(Object.keys(changed).length > 0 ? { changed } : {}),
           home: this.deps.home,
           platform: this.deps.platform,
         })
@@ -732,11 +755,13 @@ export class UsageManager {
       })
       .catch((error: unknown) => {
         this.deps.log('warn', `The usage scan failed: ${(error as Error).message}`)
+        this.publish()
         return error as Error
       })
     const tracked: Promise<Error | null> = run.finally(() => {
       // The scan that waits, if any, starts only after this.
       this.runningScan = null
+      this.located = null
       if (this.scanning === tracked) this.scanning = null
     })
     this.scanning = tracked
@@ -771,18 +796,13 @@ export class UsageManager {
 
   private async recomputeDeduplication(): Promise<DedupeDiff> {
     const gen = ++this.dedupeGen
+    this.located = this.runningScan ? new Map() : null
     // Exclude disabled instances so they never claim a shared folder and block enabled siblings.
     const entries = this.activeReaders
       .filter((reader) => !this.disabledLogAgents.has(reader.agentId))
       .map((reader) => ({
         agentId: reader.agentId,
-        locations: reader.locations(
-          this.envs[reader.agentId] ?? {},
-          this.deps.home,
-          this.deps.platform,
-          this.customLogPaths[reader.agentId],
-          this.excludePathsFor(reader.agentId),
-        ),
+        locations: this.locationsOf(reader, this.excludePathsFor(reader.agentId)),
       }))
     const result = await deduplicateReaderLocations(
       entries,
@@ -860,7 +880,7 @@ export class UsageManager {
     await store.removeLogs(agentId, includeAdded)
     if (!this.logs.has(agentId)) return
     this.logs.set(agentId, { found: null, syncedAt: null, error: null })
-    await this.refreshStats()
+    await this.refreshStats(true)
     this.deps.changed()
     const error = await this.scan([agentId])
     if (error) throw error
@@ -869,14 +889,14 @@ export class UsageManager {
   async clearRecord(): Promise<void> {
     this.agySubagents.clear()
     await this.deps.store?.clearRecord()
-    await this.refreshStats()
+    await this.refreshStats(true)
     this.deps.changed()
   }
 
   /** The store restarted its worker, or stopped trying; the page reads again either way. */
   storeStatus(status: UsageDbStatus): void {
     this.unavailable = unusable(status)
-    void this.refreshStats().then(() => this.deps.changed())
+    void this.refreshStats(true).then(() => this.deps.changed())
   }
 
   /** The store wrote rows; the page reads again, once the first days and counts are current. */
@@ -886,22 +906,39 @@ export class UsageManager {
 
   progressed(progress: ScanProgress | null): void {
     this.progress = progress
+    // The end of a scan is told together with what it found.
+    if (progress === null && this.runningScan) return
     this.publish()
   }
 
-  private async refreshStats(): Promise<void> {
+  /** Asks for the first days and counts again when rows changed since, or when told to. */
+  private async refreshStats(always = false): Promise<void> {
     const { store } = this.deps
     if (!store) return
-    try {
-      this.stats = await store.stats()
-    } catch {
-      // The database is not open; the status says so.
+    if (always || this.statsAsked?.changes !== store.changes) {
+      const answered = store.stats().then(
+        (stats) => {
+          this.stats = stats
+        },
+        () => {
+          // The database is not open; the status says so.
+          if (this.statsAsked === asked) this.statsAsked = null
+        },
+      )
+      const asked = { changes: store.changes, answered }
+      this.statsAsked = asked
     }
+    await this.statsAsked?.answered
     this.publish()
   }
 
   private publish(): void {
-    if (!this.stopped) this.deps.status(this.status())
+    if (this.stopped) return
+    const status = this.currentStatus()
+    const text = JSON.stringify(status)
+    if (text === this.sent) return
+    this.sent = text
+    this.deps.status(status)
   }
 
   /** The source each agent counts from in a scope. */
@@ -960,6 +997,7 @@ export class UsageManager {
     )
   }
 
+  /** Whoever asks for the same while it is worked out shares the answer. */
   async summary(
     dayStarts: number[],
     from: number,
@@ -968,12 +1006,33 @@ export class UsageManager {
     clock?: ClockRequest,
     filter?: UsageSummaryFilter,
   ): Promise<UsageSummary> {
+    await this.statsRead
     const sources = this.sources(scope)
-    const { store } = this.deps
     const first = this.stats
       .filter((s) => sources[s.agentId] === s.source)
       .reduce<number | null>((min, s) => (min === null || s.first < min ? s.first : min), null)
     const agents = this.agentsWithUsage()
+    const { changes } = this.deps.store ?? {}
+    const asked = { dayStarts, from, to, clock, filter, sources, first, agents, changes }
+    const key = JSON.stringify(asked)
+    const running = this.summaries.get(key)
+    if (running) return running
+    const answer = this.summarize(dayStarts, from, to, clock, filter, { sources, first, agents })
+    this.summaries.set(key, answer)
+    const done = (): boolean => this.summaries.delete(key)
+    answer.then(done, done)
+    return answer
+  }
+
+  private async summarize(
+    dayStarts: number[],
+    from: number,
+    to: number,
+    clock: ClockRequest | undefined,
+    filter: UsageSummaryFilter | undefined,
+    { sources, first, agents }: Pick<UsageSummary, 'sources' | 'first' | 'agents'>,
+  ): Promise<UsageSummary> {
+    const { store } = this.deps
     const empty: UsageSummary = {
       days: [],
       clock: [],
@@ -1055,6 +1114,7 @@ export class UsageManager {
   }
 
   async total(from: number, to: number): Promise<UsageTotal> {
+    await this.statsRead
     const { store } = this.deps
     if (!store || this.unavailable) {
       return {
@@ -1094,7 +1154,14 @@ export class UsageManager {
     return sum
   }
 
+  /** For one that asks. If it is not what was sent last, not all have the same any more. */
   status(): UsageStatus {
+    const status = this.currentStatus()
+    if (JSON.stringify(status) !== this.sent) this.sent = null
+    return status
+  }
+
+  private currentStatus(): UsageStatus {
     const record = this.stats.filter((s) => s.source === 'kettu')
     const logs: UsageLogStatus[] = this.activeReaders.map((reader) => {
       const sharedWith = this.sharedWith.get(reader.agentId)
@@ -1107,13 +1174,7 @@ export class UsageManager {
       const locations =
         !hasEnv && reader.agentId.includes('~')
           ? []
-          : reader.locations(
-              this.envs[reader.agentId] ?? {},
-              this.deps.home,
-              this.deps.platform,
-              this.customLogPaths[reader.agentId],
-              this.excludePathsFor(reader.agentId),
-            )
+          : this.locationsOf(reader, this.excludePathsFor(reader.agentId))
       return {
         agentId: reader.agentId,
         locations,

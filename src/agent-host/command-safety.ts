@@ -834,6 +834,8 @@ function unsafeArgs(words: readonly string[], open: boolean): boolean {
   const head = commandName(words[0]!)
   const args = words.slice(1)
   if (head === '' || /^[-=]/.test(head) || /^(?:mkfs|newfs)[._]/.test(head)) return true
+  if (head === 'sc' && /\.exe$/i.test(words[0]!)) return !/^(query(ex)?|qc)$/i.test(args[0] ?? '')
+  if (/^(set-content|sc|out-file)$/.test(head)) return true
   if (DESTRUCTIVE.has(head) || OPAQUE.has(head)) return true
   if (SHELLS.has(head) || SCRIPTS.has(head) || PYTHON.test(head)) {
     return unsafeInterpreter(args, open, PYTHON.test(head))
@@ -847,6 +849,7 @@ function unsafeArgs(words: readonly string[], open: boolean): boolean {
   }
   const manager = PACKAGE_MANAGERS.get(head)
   if (manager) return unsafePackageManager(manager, args, open)
+  if (/^(docker|docker-compose|kubectl|terraform)$/.test(head)) return unsafeInfra(head, args, open)
   switch (head) {
     case 'git':
       return unsafeGit(args, open)
@@ -860,7 +863,7 @@ function unsafeArgs(words: readonly string[], open: boolean): boolean {
     case 'gawk':
     case 'mawk':
     case 'nawk':
-      return open || args.some((arg) => /system|getline|[|>]/.test(arg)) || awkWrites(args)
+      return open || awkWrites(args) || maskAwkArgs(args).some((a) => /[|>]/.test(a))
     case 'sed':
       return open || unsafeSed(args)
     case 'npx':
@@ -1050,6 +1053,34 @@ function unsafeDeno(args: readonly string[], open: boolean): boolean {
   return false
 }
 
+const INFRA_OPT =
+  /^(docker:(-[cl]|--context|--log-level)|(docker-)?compose:(-[fp]|--(file|project-name|project-directory|env-file|profile|ansi|progress))|buildx:--builder|kubectl:(-[nv]|--(namespace|context|cluster|user|v)))$/
+const KUBE_BAD =
+  /^--(as([-_](group|uid|user[-_]extra))?|cache[-_]dir|certificate[-_]authority|client[-_](certificate|key)|insecure[-_]skip[-_]tls[-_]verify|kubeconfig|kuberc|password|profile([-_]output)?|server|tls[-_]server[-_]name|token|username)(=|$)|^-[^-onlLcv=]*s/
+const DOCKER_SUB = /^(compose|buildx|builder|system|container|image|volume|network|context|stack)$/
+const INFRA_OK =
+  /^(kubectl:(get|describe|logs|explain|top|version|api-resources|api-versions|diff)|docker:(ps|logs|inspect|top|port|history|info|version|images|stats)|(docker-)?compose:(ps|ls|logs|top|port|images|version)|buildx:(ls|du|version)|history:(ls|logs|inspect)|system:(df|info)|container:(ls|list|ps|logs|inspect|top|port|stats)|image:(ls|list|inspect|history)|(network|volume|context):(ls|list|inspect)|context:show|stack:(ls|ps))$/
+function unsafeInfra(group: string, args: readonly string[], open: boolean): boolean {
+  const option = (name: string): boolean => INFRA_OPT.test(`${group}:${name}`)
+  const risky = (flag: RegExp): boolean => open || args.some((a) => flag.test(a))
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!
+    if (option(arg)) i++
+    else if (option(arg.slice(0, 2)) || option(arg.split('=', 1)[0]!)) continue
+    else if (VERSION_FLAGS.has(arg) || (group === 'docker' && /^(-D|--debug)$/.test(arg))) continue
+    else if (group === 'docker' && DOCKER_SUB.test(arg)) group = arg === 'builder' ? 'buildx' : arg
+    else if (group === 'buildx' && arg === 'history') group = arg
+    else if (group === 'buildx' && arg === 'inspect') return risky(/^--bootstrap(=|$)/)
+    else if (group === 'kubectl' && risky(KUBE_BAD)) return true
+    else if (group !== 'terraform') return !INFRA_OK.test(`${group}:${arg}`)
+    else if (arg.startsWith('-chdir=')) continue
+    else if (arg === 'plan') return risky(/^--?(out|generate-config-out|state-out|backup)(=|$)/)
+    else if (/^(state|workspace)$/.test(arg)) return !/^(list|show)$/.test(args[i + 1] ?? '')
+    else return !/^(version|validate|show|output|graph)$/.test(arg)
+  }
+  return open
+}
+
 const GIT_OPTIONS = new Set([
   '--no-pager',
   '-P',
@@ -1232,6 +1263,41 @@ const AWK_VALUE_OPTIONS = new Set(['--assign', '--field-separator', '--source'])
 const AWK_WRITES =
   /system|getline|print[\s\S]*(?:>|(?<!\|)\|(?!\|))|@\s*(?:load|include)|@\s*[A-Za-z_][\w:]*\s*\(/
 
+const AWK_VAL = /^(?!(?:do|else|exit|print|printf|return)$)[A-Za-z_]|^[\d\]]|^\+\+$|^--$/
+const AWK_STR = /"(?:\\[^\r\n]|[^"\\\r\n])*"/y
+const AWK_RE = /\/(?:\\[^\r\n]|[^/\\[\r\n]|\[(?:\^?[^^\]\\/"[\r\n])[^\]\\/"[\r\n]*\])*\//y
+const AWK_TOK = /[ \t\r]+|\n|#[^\n]*|[A-Za-z_]\w*(?:::\w+)*|\d+(?:\.\d*)?|\+\+|--|[!-[\]-~]/y
+// Mask strings in one unambiguous awk program arg; return raw args on ambiguity or -e/--source.
+export function maskAwkArgs(args: readonly string[]): readonly string[] {
+  let prog = -1
+  for (let i = 0, end = false; i < args.length; i++) {
+    const a = args[i]!
+    if (!end && a === '--') end = true
+    else if (!end && a[0] === '-' && a.length > 1) {
+      if (/^--source(?:=|$)|^-[^-FvL]*e/.test(a)) return args
+      if (AWK_VALUE_OPTIONS.has(a) || /^-[^-FvL]*[Fv]$/.test(a)) i++
+    } else if (prog < 0) prog = i
+  }
+  if (prog < 0) return args
+  const src = args[prog]!
+  let out = ''
+  let prev: 'op' | 'val' | 'ambig' = 'op'
+  for (let i = 0; i < src.length;) {
+    const ch = src[i]!
+    if (ch === '/' && prev === 'ambig') return args
+    const re: RegExp = ch === '"' ? AWK_STR : ch === '/' && prev === 'op' ? AWK_RE : AWK_TOK
+    re.lastIndex = i
+    const tok = re.exec(src)?.[0]
+    if (tok === undefined) return args
+    out += re === AWK_STR ? '""' : tok
+    i = re.lastIndex
+    if (re !== AWK_TOK) prev = re === AWK_STR ? 'val' : 'ambig'
+    else if (!/[ \t\r#]/.test(ch))
+      prev = /^(?:\)|case|length)$/.test(tok) ? 'ambig' : AWK_VAL.test(tok) ? 'val' : 'op'
+  }
+  return args.map((a, i) => (i === prog ? out : a))
+}
+
 /**
  * Whether awk writes a file, runs a command, or takes code from a file or an extension. Options
  * are read after the program too, since not every awk stops at it.
@@ -1256,7 +1322,7 @@ export function awkWrites(args: readonly string[]): boolean {
       }
     }
   }
-  return AWK_WRITES.test(args.join('\n'))
+  return AWK_WRITES.test(maskAwkArgs(args).join('\n'))
 }
 
 /** Shell words that stand before a command in the same step. */

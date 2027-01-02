@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, type MouseEvent, type ReactNode } from 'react'
 import { Alert02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SidebarMarketplaceSignal } from '@shared/marketplace-updates'
@@ -7,6 +7,7 @@ import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { useHasSessionDraft } from '@renderer/features/session/composer/drafts'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { formatHomeBadgeCount } from '@shared/home-inbox'
+import { useOverviewNavBadge } from '@renderer/features/overview/overview-nav-badge'
 import { strongestSignal } from '@renderer/features/routines/model'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -35,6 +36,21 @@ export function DraftHeld({
   children: (drafted: boolean) => ReactNode
 }): ReactNode {
   return children(useHasSessionDraft(draftKey))
+}
+
+export interface OverviewNumbers {
+  overviewWaiting: number
+  overviewUnread: number
+}
+
+/** Draws what shows Overview's numbers, so a change of one renders that and not the shell. */
+export function OverviewHeld({
+  children,
+}: {
+  children: (numbers: OverviewNumbers) => ReactNode
+}): ReactNode {
+  const { waiting, unread } = useOverviewNavBadge()
+  return children({ overviewWaiting: waiting, overviewUnread: unread })
 }
 
 /**
@@ -87,15 +103,36 @@ export function PluginBadgeMark({ badge }: { badge: PluginBadge }) {
  * Marketplace nav row end (dual-tier):
  * - Fox-orange count pill when blocking/review items exist (`attention`)
  * - Single quiet 7px Kettu-blue dot when only routine updates are available (`updates`)
+ * When `onClick` is supplied, clicking the badge directly jumps to local Installed › Pending
+ * without affecting the row body's state-restoring click behavior.
  */
-export function MarketplaceSignalMark({ signal }: { signal: SidebarMarketplaceSignal }) {
+export function MarketplaceSignalMark({
+  signal,
+  onClick,
+}: {
+  signal: SidebarMarketplaceSignal
+  onClick?: () => void
+}) {
   const { t } = useTranslation('sidebar')
   if (!signal) return null
+  const handleClick = onClick
+    ? (event: MouseEvent<HTMLSpanElement>) => {
+        event.stopPropagation()
+        event.preventDefault()
+        onClick()
+      }
+    : undefined
   if (signal.kind === 'attention') {
     const label = t('nav.marketplaceAttention', { count: signal.count })
     return (
       <>
-        <span className="kettu-overview-badge__pill" title={label} aria-label={label}>
+        <span
+          className="kettu-overview-badge__pill"
+          data-clickable={onClick ? '' : undefined}
+          title={label}
+          aria-label={label}
+          onClick={handleClick}
+        >
           {formatHomeBadgeCount(signal.count)}
         </span>
         <span aria-hidden className="kettu-overview-badge__dot" />
@@ -104,7 +141,13 @@ export function MarketplaceSignalMark({ signal }: { signal: SidebarMarketplaceSi
   }
   const label = t('nav.marketplaceUpdates', { count: signal.count })
   return (
-    <span className="kettu-market-signal__slot" title={label} aria-label={label}>
+    <span
+      className="kettu-market-signal__slot"
+      data-clickable={onClick ? '' : undefined}
+      title={label}
+      aria-label={label}
+      onClick={handleClick}
+    >
       <span aria-hidden className="kettu-market-signal__dot" />
     </span>
   )

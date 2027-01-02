@@ -1,11 +1,13 @@
 /* Global drag-and-drop overlays for board status references (desktop Trash + mobile 3-zone +
    spring-pendulum floating ghost). Every color comes from theme tokens in tokens.css. */
 
-body.kb-drag-active,
-body.kb-drag-active * {
-  cursor: grabbing !important;
-  user-select: none !important;
-  -webkit-user-select: none !important;
+/* Over the whole window while a reference is dragged: one cursor wherever the pointer is, without
+   styling every element again. */
+.kb-drag-cursor {
+  position: fixed;
+  inset: 0;
+  z-index: 85;
+  cursor: grabbing;
 }
 
 .kb-desktop-trash {

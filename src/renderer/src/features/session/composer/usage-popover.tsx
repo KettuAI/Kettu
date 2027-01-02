@@ -16,9 +16,10 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentAccount, ContextList, PlanLimit } from '@shared/agent-host'
+import { takesKettuAutoCompact } from '@shared/auto-compact'
 import { contextKey, type ContextDefinitionEstimate, type ContextReport } from '@shared/context'
 import { changedCount, type McpRunState, type SessionMcpServer } from '@shared/mcp-insight'
-import { McpToolChangesTag } from '@renderer/features/marketplace/mcp-tool-changes'
+import { McpToolChangesTag } from '@renderer/features/marketplace/mcp-tool-changes-tag'
 import { cacheHitShare } from '@shared/model-requests'
 import {
   FORK_SUGGESTION_CONTEXT_LIMIT,
@@ -824,9 +825,14 @@ function ContextPart({
           className="kettu-ctx__note tabular"
           title={t('usage.context.tokens', { tokens: exactCount(summary.modelCap) })}
         >
-          {t('usage.context.autoCompactLimit', {
-            size: tokens(summary.modelCap, tokenUnit),
-          })}
+          {t(
+            summary.over > 0
+              ? takesKettuAutoCompact(agentId) && !idle && !subagent
+                ? 'usage.context.autoCompactBetweenTurns'
+                : 'usage.context.autoCompactPassed'
+              : 'usage.context.autoCompactLimit',
+            { size: tokens(summary.modelCap, tokenUnit) },
+          )}
         </p>
       )}
 

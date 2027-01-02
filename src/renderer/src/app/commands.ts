@@ -14,6 +14,7 @@ import { hasUsableBotSession } from '@renderer/features/bots/bot-tasks'
 import { openBotChat, openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { runGitMenuAction } from '@renderer/features/git/git-menu'
 import { askRemoveDevice } from '@renderer/features/settings/device-remove'
+import { archiveNow } from '@renderer/features/sidebar/archive-with-undo'
 import { openMarketplaceLink } from '@renderer/features/marketplace/open-link'
 import { openInboxItem, openInboxRequest } from '@renderer/features/inbox/inbox-store'
 import { pickSide } from '@renderer/features/side-window/side-actions'
@@ -41,8 +42,8 @@ import { useProjectsStore } from '@renderer/stores/projects'
 import { queuePendingProviderImport } from '@renderer/stores/providers'
 import { showQuitHint } from '@renderer/stores/quit-hint'
 import { openReport } from '@renderer/stores/report'
-import { takeScreenBack } from '@renderer/stores/screen-windows'
 import { revealMessage } from '@renderer/stores/reveal'
+import { queueScreenHandover } from '@renderer/stores/screen-windows-init'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { checkForUpdates } from '@renderer/stores/updates'
@@ -50,6 +51,7 @@ import { showZoomHint } from '@renderer/stores/zoom-hint'
 import {
   MAIN_ARTIFACT_PANEL,
   openArtifact,
+  openArtifactTab,
   openArtifacts,
   openBot,
   openMarketplace,
@@ -71,6 +73,8 @@ import { takeAreaCaptures } from './area-capture'
 import { setWindowHidden } from './bootstrap'
 import { disableTerminalWebgl } from '@renderer/features/terminal/xterm-registry'
 import { closeCurrent } from './close'
+import { showViewHere } from './session-window'
+import { composeTab, openPanelHere, showTabHere } from './tab-window'
 import { navigateHistory, toggleHistory } from './history'
 import { hostListed, hostListsFailed, subscribeHostLists } from './host-sessions'
 import { isAutomaticNavigation } from './navigation-context'
@@ -354,6 +358,9 @@ export function useAppCommands(): void {
           break
         case 'open-session':
           coordinator.submit(command)
+          if (command.artifactId) {
+            openArtifactTab(commandSessionId(command.sessionId, command.hostId), command.artifactId)
+          }
           if (command.reminderId) {
             const { reminderId: id } = command
             const sessionId = commandSessionId(command.sessionId, command.hostId)
@@ -416,9 +423,27 @@ export function useAppCommands(): void {
         case 'open-task':
           coordinator.submit(command)
           break
+        case 'archive-session':
+          archiveNow([commandSessionId(command.sessionId, command.hostId)], command.subSessions)
+          break
+        case 'show-view':
+          coordinator.cancel()
+          if (command.view.panel) openPanelHere(command.view.panel)
+          else showViewHere(command.view)
+          break
+        case 'show-tab': {
+          const { tab } = command
+          if (tab.sessionId === null) coordinator.cancel()
+          else coordinator.submit({ kind: 'open-session', sessionId: tab.sessionId })
+          showTabHere(tab)
+          break
+        }
+        case 'compose-tab':
+          composeTab(command.tab, command.content)
+          break
         case 'show-screen':
           coordinator.cancel()
-          takeScreenBack(command.handover)
+          queueScreenHandover(command.handover)
           break
         // The menu and native swipe/app-command events share these commands; keep Settings openable.
         case 'go-back':

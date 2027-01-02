@@ -5,6 +5,7 @@ import {
   replaceSurfaceKeyInOrder,
   stageSurfaceRestoreKeys,
 } from '@shared/browser'
+import { isAwayTab } from './tab-windows'
 import {
   closeBottomTerminal,
   docKey,
@@ -163,22 +164,42 @@ export function foldSurface(panel: string, kind: SurfaceKind): void {
     return
   }
   if (view.sidePane[panel] !== kind) return
+  showNearest(panel, (key) => kindOfKey(key) === kind)
+}
+
+/**
+ * The tab the panel shows went to a window of its own: the panel goes on with the nearest. The
+ * kinds a session has several of fold once their last tab is gone, with `foldSurface`.
+ */
+export function leaveAwayTab(panel: string): void {
+  const { sidePane, sideDoc } = useViewStore.getState()
+  const pane = sidePane[panel]
+  if (!pane || isSurfaceKind(pane)) return
+  const shown = pane === 'file' ? 'files:' : isDocKind(pane) ? sideDoc[panel] : `${pane}:`
+  if (!shown || !isAwayTab(panel, shown)) return
+  showNearest(panel, (key) => key === shown)
+}
+
+/** Shows the tab nearest to those that `left`, or an empty panel when the row has no other. */
+function showNearest(panel: string, left: (key: string) => boolean): void {
+  const view = useViewStore.getState()
   const order = view.sideOrder[panel] ?? []
-  const last = order.findLastIndex((key) => kindOfKey(key) === kind)
-  const singleTabs = new Set<string>(view.sideTabs[panel] ?? [])
-  const docKeys = new Set((view.sideDocs[panel] ?? []).map(docKey))
+  const last = order.findLastIndex(left)
+  const singles = (view.sideTabs[panel] ?? []).filter((tab) => !isAwayTab(panel, `${tab}:`))
+  const singleTabs = new Set<string>(singles)
+  const docKeys = (view.sideDocs[panel] ?? []).map(docKey).filter((key) => !isAwayTab(panel, key))
   const others = order
     .map((key, index) => ({ key, kind: kindOfKey(key), index }))
     .filter((other) => {
-      if (other.kind === kind || other.kind === 'surfaces') return false
-      if (isDocKind(other.kind)) return docKeys.has(other.key)
+      if (left(other.key) || other.kind === 'surfaces' || isAwayTab(panel, other.key)) return false
+      if (isDocKind(other.kind)) return docKeys.includes(other.key)
       if (isSurfaceKind(other.kind)) return true
       return singleTabs.has(other.kind)
     })
   const next = others.find((other) => other.index > last) ?? others.at(-1)
   if (next && isDocKind(next.kind)) selectDoc(panel, next.key)
   else if (next) toggleSidePane(panel, next.kind, true)
-  else if (view.sideDocs[panel]?.[0]) selectDoc(panel, docKey(view.sideDocs[panel][0]))
-  else if (view.sideTabs[panel]?.[0]) toggleSidePane(panel, view.sideTabs[panel][0], true)
+  else if (docKeys[0]) selectDoc(panel, docKeys[0])
+  else if (singles[0]) toggleSidePane(panel, singles[0], true)
   else leaveEmptySidePanel(panel)
 }

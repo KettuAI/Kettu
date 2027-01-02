@@ -19,6 +19,7 @@ import {
   ArrowUp01Icon,
   AtIcon,
   File01Icon,
+  Link01Icon,
   Layout2ColumnIcon,
   Layout2RowIcon,
   MoreHorizontalIcon,
@@ -35,7 +36,7 @@ import type { ChangedFile, PullRequest } from '@shared/git'
 import type { PullRequestDiscussionThread } from '@shared/git-discussions'
 import { prepareDiffTabView } from '@shared/inline-diff-model'
 import { mediaKindOfName } from '@shared/media'
-import { buildSplitLayout } from '@shared/split-diff'
+import { buildSplitLayout, type SplitDiffLayout } from '@shared/split-diff'
 import {
   extractSplitSelectionText,
   isSplitSelectionCollapsed,
@@ -67,6 +68,7 @@ import { LineCounts } from '@renderer/features/git/parts/counts'
 import { GIT_MENU_CLASS } from '@renderer/features/git/parts/menu'
 import { LinkSessionContext } from '@renderer/features/session/open-link'
 import { useWideEnough } from '@renderer/features/session/markdown/use-wide-enough'
+import { useTitleMenu } from '@renderer/features/shell/pane-title'
 import { PaneContext, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
@@ -101,6 +103,7 @@ import {
 } from '@renderer/stores/git-partial-selection'
 import type { EncodingTarget } from '@renderer/stores/text-encodings'
 import { panelSession, useViewStore, type DocTab } from '@renderer/stores/view'
+import { encodingMenuItem } from './encoding-choice'
 import { EncodingPassedOver, EncodingSubmenu } from './encoding-menu'
 import { FileTypeIcon } from './file-type-icon'
 import { PathCopy } from './file-header'
@@ -118,7 +121,7 @@ import { DiffFindBar } from './diff-find-bar'
 import { DiffImagesView, type ImageLayout } from './diff-images'
 import { onlyWhitespaceDiffers, useParsedDiffTab } from './diff-nav'
 import { DiffNotice, type DiffNoticeView } from './diff-notice'
-import { DiffOverview } from './diff-overview'
+import { SplitOverview, UnifiedOverview } from './diff-overview'
 import {
   extractDiffChangeContext,
   extractDiffSelectionContext,
@@ -138,6 +141,7 @@ import {
 } from './diff-stepper'
 import { FilesDiff } from './files-diff'
 import { hunkHeader } from './hunk-header'
+import { copyPaths } from './operations'
 import {
   buildDomMarkdownFindIndex,
   buildDomMarkdownFindMatches,
@@ -813,6 +817,34 @@ function More({
   encoding?: ShownDiffEncoding
 }) {
   const { t } = useTranslation('files')
+  const { projectFile } = diff
+  const openIt = projectFile && (() => openFile(projectPath, projectFile, null, FROM_PANEL))
+  const titled = useTitleMenu(() => [
+    {
+      label: t('diff.openFile'),
+      icon: File01Icon,
+      divider: true,
+      ...(openIt ? { onSelect: openIt } : { disabled: true }),
+    },
+    {
+      label: t('tree.copyPath'),
+      icon: Link01Icon,
+      onSelect: () =>
+        projectFile !== null
+          ? copyPaths(projectPath, [projectFile], false)
+          : copyPaths(diff.repoPath ?? projectPath, [diff.path], false),
+    },
+    ...(encoding
+      ? [
+          encodingMenuItem({
+            target: encodingTargetOf(projectPath, diff),
+            shown: encoding,
+            onChosen: () => showOpenDiff(projectPath, diff),
+          }),
+        ]
+      : []),
+  ])
+  if (titled) return null
   return (
     <DropdownMenu>
       <Tooltip>
@@ -834,12 +866,7 @@ function More({
         <TooltipContent>{t('panel.more')}</TooltipContent>
       </Tooltip>
       <DropdownMenuContent align="end" className={cn(GIT_MENU_CLASS, 'w-56')}>
-        <DropdownMenuItem
-          disabled={diff.projectFile === null}
-          onClick={() =>
-            diff.projectFile !== null && openFile(projectPath, diff.projectFile, null, FROM_PANEL)
-          }
-        >
+        <DropdownMenuItem disabled={!openIt} onClick={openIt || undefined}>
           <PaneIcon icon={File01Icon} size={14} />
           {t('diff.openFile')}
         </DropdownMenuItem>
@@ -1137,8 +1164,9 @@ function Changes({
       const viewport = scroller.current
       if (!viewport) return
       const el = viewport.querySelector<HTMLElement>(`[data-thread-id="${CSS.escape(mark.id)}"]`)
-      if (el) {
-        const rect = el.getBoundingClientRect()
+      const rect = el?.getBoundingClientRect()
+      // Match the overview's fallback for an unslotted discussion in a partial patch.
+      if (rect && (rect.width !== 0 || rect.height !== 0)) {
         const bounds = viewport.getBoundingClientRect()
         viewport.scrollTop = Math.max(
           0,
@@ -1153,6 +1181,18 @@ function Changes({
   )
 
   const stepper = useChangeStepper(projectPath, diff, scroller, changes, splitRef, isSplit)
+  const renderSplitOverview = useCallback(
+    (layout: SplitDiffLayout, height: number) => (
+      <SplitOverview
+        layout={layout}
+        height={height}
+        onGoTo={stepper.goTo}
+        discussions={discussionMarks}
+        onGoToDiscussion={handleGoToDiscussion}
+      />
+    ),
+    [stepper.goTo, discussionMarks, handleGoToDiscussion],
+  )
   useLayoutEffect(() => {
     stepperRef.current = stepper
     return () => {
@@ -1804,16 +1844,7 @@ function Changes({
               renderNote={splitNotes.length > 0 ? renderSplitNote : undefined}
               revert={revertControl}
               partial={partialControl}
-              overview={
-                <DiffOverview
-                  changes={changes}
-                  split
-                  gone={false}
-                  onGoTo={stepper.goTo}
-                  discussions={discussionMarks.length > 0 ? discussionMarks : undefined}
-                  onGoToDiscussion={handleGoToDiscussion}
-                />
-              }
+              overview={renderSplitOverview}
             />
           ) : (
             <>
@@ -1854,12 +1885,13 @@ function Changes({
                   />
                 )}
               </div>
-              <DiffOverview
-                changes={changes}
-                split={false}
+              <UnifiedOverview
+                changes={changes.list}
+                scrollerRef={scroller}
+                drawnTick={unifiedDrawTick}
                 gone={fileDiff.type === 'deleted'}
                 onGoTo={stepper.goTo}
-                discussions={discussionMarks.length > 0 ? discussionMarks : undefined}
+                discussions={discussionMarks}
                 onGoToDiscussion={handleGoToDiscussion}
               />
             </>

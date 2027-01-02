@@ -1,10 +1,12 @@
 import {
   useCallback,
+  useContext,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
+  type ComponentProps,
   type KeyboardEvent,
   type ReactNode,
 } from 'react'
@@ -23,6 +25,7 @@ import {
   SmartPhone01Icon,
   Tablet01Icon,
 } from '@hugeicons/core-free-icons'
+import { createPortal } from 'react-dom'
 import { useDefaultLayout } from 'react-resizable-panels'
 import { useTranslation } from 'react-i18next'
 import { useSessionBotWorkReadOnly } from '@renderer/stores/bots'
@@ -68,12 +71,14 @@ import {
   ResizablePanelGroup,
 } from '@renderer/components/ui/resizable'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import { PaneBody, PaneEmpty, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { siteOf, useSlotActions } from '@renderer/features/slots/slot-actions'
 import { SlotButtons } from '@renderer/features/slots/slot-buttons'
 import { isShellResizing, observeShellResize } from '@renderer/features/shell/shell-resize'
 import { isInGlidingSidePanel } from '@renderer/features/shell/side-panel-glide'
 import { known } from '@renderer/features/theme-components/data'
+import { TitleSlotContext } from '@renderer/features/tab-window/title-room'
 import { ThemePart } from '@renderer/features/theme-components/theme-part'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMac } from '@renderer/lib/platform'
@@ -84,6 +89,7 @@ import { useBrowserStore } from '@renderer/stores/browser'
 import { useOpenOverlays, useOverlayStore } from '@renderer/stores/overlays'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { newSessionPanelHost, panelBrowserSession, panelSession } from '@renderer/stores/view'
+import { AnnotateBar } from './annotate-bar'
 import { addressText } from './address'
 import { AddressField } from './address-field'
 import { BrowserDevToolsDock } from './browser-devtools-dock'
@@ -131,6 +137,7 @@ function sameReportedBounds(a: ReportedBoundsState, b: ReportedBounds): boolean 
  */
 export function BrowserPane({ panel, maximized }: { panel: string; maximized: boolean }) {
   const { t } = useTranslation(['browser', 'common'])
+  const titled = useContext(TitleSlotContext)
   const persistedSessionId = panelSession(panel)
   const sessionId = panelBrowserSession(panel)
   const draftHostId = persistedSessionId === null ? newSessionPanelHost(panel) : null
@@ -869,7 +876,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
       ((isFixedViewport || isClampedAdaptive) && fitted.bounds.height < frameSize.height))
 
   // The bar's own pieces, placed by Kettu's bar or by the theme's.
-  const engineSwitcher = !readOnly && sessionId && (
+  const engineSwitcher = !readOnly && sessionId && !titled && (
     <BrowserEngineSwitcher
       engine="builtin"
       connected={externalState?.connected ?? false}
@@ -979,8 +986,8 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
           />
         ) : state && (url || state.page) ? (
           <>
-            <ThemePart id="browser.bar" draw={drawBar}>
-              <div className="kp-ctx kp-addr-row">
+            <PageBar slot={titled?.slot ?? null} draw={drawBar}>
+              <>
                 {engineSwitcher}
                 {!readOnly && (
                   <>
@@ -1018,7 +1025,14 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                     )}
                   </>
                 )}
-                {addressField}
+                {titled ? (
+                  <span className="k-tw-address">
+                    {agentOwnsSelected && <TurnDots phase="working" />}
+                    {addressField}
+                  </span>
+                ) : (
+                  addressField
+                )}
                 {!readOnly && (
                   <>
                     <AnnotateToggleButton
@@ -1028,76 +1042,58 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                       disabled={!annotating && !canAnnotate}
                       onToggle={toggleAnnotate}
                     />
-                    {pageSize}
+                    {titled?.room !== 'narrow' && pageSize}
                   </>
                 )}
-                <BrowserToggleButton
-                  label={t('find.toggle')}
-                  tooltip={t('find.toggle')}
-                  shortcut={isMac ? '⌘F' : 'Ctrl+F'}
-                  active={findOpen}
-                  onToggle={toggleFind}
-                  dataAttr="data-browser-find-toggle"
-                >
-                  <PaneIcon icon={Search01Icon} />
-                </BrowserToggleButton>
-                <BrowserToggleButton
-                  label={t('devtools.toggle')}
-                  tooltip={
-                    devtoolsMode === 'detached'
-                      ? t('devtools.detachedTooltip')
-                      : devtoolsMode === 'docked'
-                        ? t('devtools.close')
-                        : t('devtools.open')
-                  }
-                  shortcut={isMac ? '⌥⌘I' : 'Ctrl+Shift+I'}
-                  active={devtoolsActive}
-                  badge={consoleErrorCount > 0}
-                  onToggle={toggleDevTools}
-                  dataAttr="data-browser-devtools-toggle"
-                >
-                  <PaneIcon icon={CodeSquareIcon} />
-                </BrowserToggleButton>
-                <SlotButtons bar="browser" actions={pageActions} />
-                <PanelButton
-                  label={t('actions.openExternal')}
-                  disabled={!url}
-                  onClick={() => sessionId && void window.kettu.browser.openExternal(sessionId)}
-                >
-                  <PaneIcon icon={LinkSquare02Icon} />
-                </PanelButton>
+                {titled?.room !== 'narrow' && (
+                  <BrowserToggleButton
+                    label={t('find.toggle')}
+                    tooltip={t('find.toggle')}
+                    shortcut={isMac ? '⌘F' : 'Ctrl+F'}
+                    active={findOpen}
+                    onToggle={toggleFind}
+                    dataAttr="data-browser-find-toggle"
+                  >
+                    <PaneIcon icon={Search01Icon} />
+                  </BrowserToggleButton>
+                )}
+                {(!titled || titled.room === 'wide') && (
+                  <>
+                    <BrowserToggleButton
+                      label={t('devtools.toggle')}
+                      tooltip={
+                        devtoolsMode === 'detached'
+                          ? t('devtools.detachedTooltip')
+                          : devtoolsMode === 'docked'
+                            ? t('devtools.close')
+                            : t('devtools.open')
+                      }
+                      shortcut={isMac ? '⌥⌘I' : 'Ctrl+Shift+I'}
+                      active={devtoolsActive}
+                      badge={consoleErrorCount > 0}
+                      onToggle={toggleDevTools}
+                      dataAttr="data-browser-devtools-toggle"
+                    >
+                      <PaneIcon icon={CodeSquareIcon} />
+                    </BrowserToggleButton>
+                    <SlotButtons bar="browser" actions={pageActions} />
+                    <PanelButton
+                      label={t('actions.openExternal')}
+                      disabled={!url}
+                      onClick={() => sessionId && void window.kettu.browser.openExternal(sessionId)}
+                    >
+                      <PaneIcon icon={LinkSquare02Icon} />
+                    </PanelButton>
+                  </>
+                )}
                 {state.loading && (
                   // A line that runs along the address bar: it never says how far the page is.
                   // eslint-disable-next-line kettu/shared-parts
                   <span role="progressbar" aria-label={t('loading')} className="kp-load" />
                 )}
-              </div>
-            </ThemePart>
-            {!readOnly && annotating && sessionId && (
-              <div role="status" className="kp-annotate-bar" data-browser-annotate-bar="">
-                <span className="kp-annotate-bar__text">
-                  <PaneIcon
-                    icon={CursorRectangleSelection01Icon}
-                    size={14}
-                    className="kp-annotate-bar__icon"
-                  />
-                  <span className="truncate">{t('annotate.activeHint')}</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void window.kettu.browser
-                      .setAnnotate(sessionId, false)
-                      .catch((error: unknown) =>
-                        console.error('Could not exit page annotation', error),
-                      )
-                  }
-                  className="kp-link"
-                >
-                  {t('annotate.done')}
-                </button>
-              </div>
-            )}
+              </>
+            </PageBar>
+            {!readOnly && annotating && sessionId && <AnnotateBar sessionId={sessionId} />}
             {!readOnly && sessionId && state.originRequest && (
               <OriginBar
                 key={`${sessionId}:${state.originRequest.id}`}
@@ -1241,7 +1237,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                 </div>
               )}
               {sessionId && !readOnly && <BringSignInsOffer />}
-              {sessionId && !readOnly && (
+              {sessionId && !readOnly && !titled && (
                 <div className="mt-3 flex justify-center">
                   <BrowserEngineSwitcher
                     engine="builtin"
@@ -1260,6 +1256,24 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
         )}
       </div>
     </PaneBody>
+  )
+}
+
+/** The page's tools: the pane's own bar, the theme's, or in a page's own window the title row. */
+function PageBar({
+  slot,
+  draw,
+  children,
+}: {
+  slot: HTMLElement | null
+  draw: ComponentProps<typeof ThemePart<'browser.bar'>>['draw']
+  children: ReactNode
+}) {
+  if (slot) return createPortal(children, slot)
+  return (
+    <ThemePart id="browser.bar" draw={draw}>
+      <div className="kp-ctx kp-addr-row">{children}</div>
+    </ThemePart>
   )
 }
 

@@ -22,6 +22,7 @@ function makeController(overrides: Partial<HostInboxSessions> = {}) {
   const sessions: HostInboxSessions = {
     has: () => true,
     inboxSessionMeta: () => null,
+    beginAutoArchiveBotWork: () => () => {},
     storeSessionBlobs: () => true,
     deliverInboxAnswer,
     isMarkedUnread: () => false,
@@ -155,5 +156,37 @@ describe('HostInboxController.answer delivery rollback', () => {
     const completed = await controller.answer({ id: withOptions.id, answer: 'approve' })
     expect(completed.item.status).toBe('done')
     expect(store.get(withOptions.id)?.status).toBe('done')
+  })
+
+  it('fails closed when beginAutoArchiveBotWork refuses or is missing (#13808)', async () => {
+    const { store, controller } = makeController({
+      beginAutoArchiveBotWork: () => {
+        throw new HostError('conflict', 'Only idle private Bot work sessions can be auto-archived.')
+      },
+    })
+    const doArchive = vi.fn(async () => {})
+    await expect(
+      controller.archiveWithBotWorkSummary(
+        'sess-private',
+        { title: 'Done', context: 'Finished.' },
+        doArchive,
+      ),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    expect(doArchive).not.toHaveBeenCalled()
+    expect(store.list()).toHaveLength(0)
+
+    const missingHook = makeController({
+      beginAutoArchiveBotWork: undefined as unknown as HostInboxSessions['beginAutoArchiveBotWork'],
+    })
+    const doArchiveMissing = vi.fn(async () => {})
+    await expect(
+      missingHook.controller.archiveWithBotWorkSummary(
+        'sess-private',
+        { title: 'Done', context: 'Finished.' },
+        doArchiveMissing,
+      ),
+    ).rejects.toThrow(TypeError)
+    expect(doArchiveMissing).not.toHaveBeenCalled()
+    expect(missingHook.store.list()).toHaveLength(0)
   })
 })

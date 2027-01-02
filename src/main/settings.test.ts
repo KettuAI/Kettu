@@ -32,6 +32,7 @@ import {
   INBOX_MIN_FREE_BYTES_MAX,
   isOnboardingModeSelected,
   normalizeCustomProxyUrl,
+  questionLayoutOf,
   resolveEffectiveAgentProxy,
   stepZoom,
   TERMINAL_FONT_SIZE_PRESETS,
@@ -2921,33 +2922,45 @@ describe('showing compact activity time on sidebar session rows', () => {
 })
 
 describe('closing the side panel with its last tab', () => {
-  it('defaults to false and keeps a stored boolean on load', async () => {
-    expect((await SettingsStore.load(dir)).get().appearance.closeSidePanelWithLastTab).toBe(false)
-    await save({ version: 1, appearance: { closeSidePanelWithLastTab: true } })
+  it('defaults to true, migrates older false once, and keeps a stored boolean on load', async () => {
     expect((await SettingsStore.load(dir)).get().appearance.closeSidePanelWithLastTab).toBe(true)
-    await save({ version: 1, appearance: { closeSidePanelWithLastTab: false } })
+    await save({
+      version: 1,
+      closeSidePanelWithLastTabVersion: 1,
+      appearance: { closeSidePanelWithLastTab: true },
+    })
+    expect((await SettingsStore.load(dir)).get().appearance.closeSidePanelWithLastTab).toBe(true)
+    await save({
+      version: 1,
+      closeSidePanelWithLastTabVersion: 1,
+      appearance: { closeSidePanelWithLastTab: false },
+    })
     expect((await SettingsStore.load(dir)).get().appearance.closeSidePanelWithLastTab).toBe(false)
     for (const bad of ['yes', 1, null, {}]) {
-      await save({ version: 1, appearance: { closeSidePanelWithLastTab: bad } })
-      expect((await SettingsStore.load(dir)).get().appearance.closeSidePanelWithLastTab).toBe(false)
+      await save({
+        version: 1,
+        closeSidePanelWithLastTabVersion: 1,
+        appearance: { closeSidePanelWithLastTab: bad },
+      })
+      expect((await SettingsStore.load(dir)).get().appearance.closeSidePanelWithLastTab).toBe(true)
     }
   })
 
   it('validates, merges, persists and keeps the setting on the client', async () => {
-    const patch = validateSettingsPatch({ appearance: { closeSidePanelWithLastTab: true } })
-    expect(patch).toEqual({ appearance: { closeSidePanelWithLastTab: true } })
+    const patch = validateSettingsPatch({ appearance: { closeSidePanelWithLastTab: false } })
+    expect(patch).toEqual({ appearance: { closeSidePanelWithLastTab: false } })
     const next = mergeSettings(DEFAULT_SETTINGS, patch)
-    expect(next.appearance.closeSidePanelWithLastTab).toBe(true)
+    expect(next.appearance.closeSidePanelWithLastTab).toBe(false)
     expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
     expect(
       withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).appearance
         .closeSidePanelWithLastTab,
-    ).toBe(true)
+    ).toBe(false)
 
     const store = await SettingsStore.load(dir)
     store.update(patch)
     await store.flush()
-    expect((await SettingsStore.load(dir)).get().appearance.closeSidePanelWithLastTab).toBe(true)
+    expect((await SettingsStore.load(dir)).get().appearance.closeSidePanelWithLastTab).toBe(false)
 
     for (const bad of ['true', 1, null, []]) {
       expect(() =>
@@ -4142,6 +4155,45 @@ describe('thread auto-expand settings', () => {
   })
 })
 
+describe('question layout setting', () => {
+  it('defaults to steps, loads valid values, and falls back to steps on unknown or invalid values', async () => {
+    expect((await SettingsStore.load(dir)).get().thread.questionLayout).toBe('steps')
+    expect(questionLayoutOf(undefined)).toBe('steps')
+    expect(questionLayoutOf('unknown')).toBe('steps')
+    expect(questionLayoutOf('all')).toBe('all')
+
+    await save({ version: 1, thread: { questionLayout: 'all' } })
+    expect((await SettingsStore.load(dir)).get().thread.questionLayout).toBe('all')
+    await save({ version: 1, thread: { questionLayout: 'steps' } })
+    expect((await SettingsStore.load(dir)).get().thread.questionLayout).toBe('steps')
+    for (const bad of ['tiled', 'one', 1, true, null, {}]) {
+      await save({ version: 1, thread: { questionLayout: bad } })
+      expect((await SettingsStore.load(dir)).get().thread.questionLayout).toBe('steps')
+    }
+  })
+
+  it('validates, merges, persists, stays client-side, and syncs as a portable setting', async () => {
+    const patch = validateSettingsPatch({ thread: { questionLayout: 'all' } })
+    expect(patch).toEqual({ thread: { questionLayout: 'all' } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.thread.questionLayout).toBe('all')
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    expect(withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).thread.questionLayout).toBe(
+      'all',
+    )
+    expect(PORTABLE_SETTINGS_KEYS).toContain('thread.questionLayout')
+
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().thread.questionLayout).toBe('all')
+
+    for (const bad of ['tiled', '', 1, true, null, []]) {
+      expect(() => validateSettingsPatch({ thread: { questionLayout: bad } })).toThrow()
+    }
+  })
+})
+
 describe('guided questions setting', () => {
   it('defaults to false, loads stored booleans, and falls back to false on invalid values', async () => {
     expect((await SettingsStore.load(dir)).get().thread.guidedQuestions).toBe(false)
@@ -4403,6 +4455,44 @@ describe('web link previews setting', () => {
 
     for (const bad of ['false', 0, null, []]) {
       expect(() => validateSettingsPatch({ thread: { webLinkPreviews: bad } })).toThrow()
+    }
+  })
+})
+
+describe('loading what an address seems to carry without asking', () => {
+  it('is off unless the user turned it on, and stays with the client', async () => {
+    expect((await SettingsStore.load(dir)).get().thread.loadRiskyLinks).toBe(false)
+    const patch = validateSettingsPatch({ thread: { loadRiskyLinks: true } })
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().thread.loadRiskyLinks).toBe(true)
+    for (const bad of ['true', 1, null, []]) {
+      expect(() => validateSettingsPatch({ thread: { loadRiskyLinks: bad } })).toThrow()
+      await save({ version: 1, thread: { loadRiskyLinks: bad } })
+      expect((await SettingsStore.load(dir)).get().thread.loadRiskyLinks).toBe(false)
+    }
+  })
+})
+
+describe('the sites whose pictures load by themselves', () => {
+  it('starts empty, replaces the list whole and takes nothing but hosts', async () => {
+    expect(DEFAULT_SETTINGS.thread.autoLoadImagesFrom).toEqual([])
+    const patch = validateSettingsPatch({ thread: { autoLoadImagesFrom: ['a.example.com'] } })
+    const next = mergeSettings(
+      {
+        ...DEFAULT_SETTINGS,
+        thread: { ...DEFAULT_SETTINGS.thread, autoLoadImagesFrom: ['b.com'] },
+      },
+      patch,
+    )
+    expect(next.thread.autoLoadImagesFrom).toEqual(['a.example.com'])
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    for (const bad of ['a.com', { 'a.com': true }, ['https://a.com'], ['*.a.com'], ['com'], [1]]) {
+      expect(() => validateSettingsPatch({ thread: { autoLoadImagesFrom: bad } })).toThrow()
+      await save({ version: 1, thread: { autoLoadImagesFrom: bad } })
+      expect((await SettingsStore.load(dir)).get().thread.autoLoadImagesFrom).toEqual([])
     }
   })
 })
@@ -4692,6 +4782,7 @@ describe('proxy.applyToBrowser setting (#3546)', () => {
       'socks5://127.0.0.1:1080/path',
     ]) {
       expect(checkCustomProxyUrl(bad), bad).toBe('path-query-fragment')
+      expect(normalizeCustomProxyUrl(bad)).toBe(bad)
       expect(() =>
         validateSettingsPatch({ proxy: { mode: 'custom', url: bad, noProxy: '' } }),
       ).toThrow(/path, query, or fragment/i)
@@ -4710,9 +4801,18 @@ describe('proxy.applyToBrowser setting (#3546)', () => {
       ['http://127.0.0.1:7890/', 'http://127.0.0.1:7890'],
       ['  https://user:pass@proxy.example.com:8443/  ', 'https://user:pass@proxy.example.com:8443'],
       ['socks5://127.0.0.1:1080/', 'socks5://127.0.0.1:1080'],
+      ['http://u%:p%@h:8/', 'http://u%25:p%25@h:8'],
+      ['https://u:p%z%%@h:8', 'https://u:p%25z%25%25@h:8'],
+      ['http://u%2f:p%2F%25@h:8', 'http://u%2f:p%2F%25@h:8'],
+      ['http://u:p%C3%A9%e4%b8%ad@h:8', 'http://u:p%C3%A9%e4%b8%ad@h:8'],
+      ['http://u:p%41%80@h:8', 'http://u:p%41%2580@h:8'],
     ] as const) {
       expect(checkCustomProxyUrl(input)).toBeNull()
       expect(normalizeCustomProxyUrl(input)).toBe(expected)
+      expect(normalizeCustomProxyUrl(expected)).toBe(expected)
+      await save({ version: 1, proxy: { mode: 'custom', url: input, noProxy: '' } })
+      const savedProxy = (await SettingsStore.load(dir)).get().proxy
+      expect(savedProxy).toEqual({ mode: 'custom', url: expected, noProxy: '' })
       expect(
         validateSettingsPatch({ proxy: { mode: 'custom', url: input, noProxy: '' } }).proxy,
       ).toEqual({ mode: 'custom', url: expected, noProxy: '' })
@@ -6967,6 +7067,47 @@ describe('notifications.botWork setting (#5503)', () => {
       await rm(dir, { recursive: true, force: true })
     }
     expect(DEFAULT_SETTINGS.usage.fromComputer).toBe(true)
+  })
+
+  it('turns closing the side panel with its last tab on once for a file from before it defaulted to on', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-settings-close-side-panel-'))
+    const file = join(dir, 'settings.json')
+    const base = {
+      version: 1,
+      agentRegistrationVersion: 1,
+      remoteDirectVersion: 1,
+      startedSessionsLimitsVersion: 1,
+      usageLogsVersion: 1,
+      initialSetup: { done: true },
+      onboarding: { done: true, step: 'welcome' },
+    }
+    try {
+      await writeFile(
+        file,
+        JSON.stringify({ ...base, appearance: { closeSidePanelWithLastTab: false } }),
+        'utf8',
+      )
+      const migrated = await SettingsStore.load(dir)
+      expect(migrated.get().appearance.closeSidePanelWithLastTab).toBe(true)
+      expect(migrated.get().closeSidePanelWithLastTabVersion).toBe(1)
+      await migrated.flush()
+      expect(JSON.parse(await readFile(file, 'utf8')).closeSidePanelWithLastTabVersion).toBe(1)
+
+      // Once marked, an owner's own choice to turn it off again stays.
+      await writeFile(
+        file,
+        JSON.stringify({
+          ...base,
+          closeSidePanelWithLastTabVersion: 1,
+          appearance: { closeSidePanelWithLastTab: false },
+        }),
+        'utf8',
+      )
+      expect((await SettingsStore.load(dir)).get().appearance.closeSidePanelWithLastTab).toBe(false)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+    expect(DEFAULT_SETTINGS.appearance.closeSidePanelWithLastTab).toBe(true)
   })
 
   it("has a project's servers and skills follow it to its new folder, once for each move", async () => {

@@ -7,6 +7,7 @@ import { isFullAccessMode, isUnrestrictedSandboxMode, takesOptionalPermissionMod
 import { atLimitEntries } from './settings-catalog-at-limit'
 import { compactEntries } from './settings-catalog-compact'
 import { guardrailEntries } from './settings-catalog-guardrail'
+import { ROLE_SETTINGS_CATALOG } from './settings-catalog-roles'
 import { IN_APP_TOAST_DURATIONS } from './attention-toast'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from './autofix'
 import {
@@ -29,6 +30,7 @@ import type { Platform } from './platform'
 import type { PluginSetting } from './plugin-settings'
 import { modelLineEntries } from './settings-catalog-model-line'
 import { pluginSettingEntries } from './settings-catalog-plugins'
+import { questionSettingEntries } from './settings-catalog-questions'
 import { remoteDesktopEntries } from './settings-catalog-remote-desktop'
 import { replyCardEntries } from './settings-catalog-reply-cards'
 import {
@@ -917,17 +919,7 @@ const ENTRIES = {
     part: 'desktop',
     kind: 'info',
   },
-  'conversation.guided-questions': {
-    section: 'conversation',
-    row: 'guided-questions',
-    group: 'conversation.groups.question',
-    name: 'conversation.guidedQuestions.name',
-    description: 'conversation.guidedQuestions.description',
-    keywords: 'conversation.guidedQuestions.keywords',
-    part: 'desktop',
-    access: 'change',
-    ...flag('thread', 'guidedQuestions', (file) => file.thread.guidedQuestions),
-  },
+  ...questionSettingEntries,
   'conversation.restore-prompt-on-cancel': {
     section: 'conversation',
     row: 'restore-prompt-on-cancel',
@@ -2377,6 +2369,29 @@ const ENTRIES = {
     kind: 'list',
     get: (file) => Object.keys(file.thread.alwaysOpenIn).length,
   },
+  // Without `access`, so an agent that was tricked cannot open the way out it is asked to use.
+  'browser.risky-links': {
+    section: 'permissions',
+    row: 'risky-links',
+    group: 'permissions.groups.alwaysAllow',
+    name: 'browser.riskyLinks.name',
+    description: 'browser.riskyLinks.description',
+    keywords: 'browser.riskyLinks.keywords',
+    part: 'desktop',
+    plugins: 'closed',
+    ...flag('thread', 'loadRiskyLinks', (file) => file.thread.loadRiskyLinks),
+  },
+  'browser.image-sites': {
+    section: 'permissions',
+    row: 'image-sites',
+    group: 'permissions.groups.alwaysAllow',
+    name: 'browser.imageSites.name',
+    description: 'browser.imageSites.description',
+    keywords: 'browser.imageSites.keywords',
+    part: 'desktop',
+    kind: 'list',
+    get: (file) => file.thread.autoLoadImagesFrom.length,
+  },
   'browser.clear-data': {
     section: 'browser',
     row: 'clear-data',
@@ -2618,26 +2633,7 @@ const ENTRIES = {
     part: 'host',
     kind: 'info',
   },
-  'agents.user-roles': {
-    section: 'roles',
-    row: 'roles-custom',
-    group: 'roles.groups.custom',
-    name: 'roles.groups.custom',
-    description: 'pages.roles',
-    keywords: 'roles.keywords',
-    part: 'host',
-    kind: 'list',
-  },
-  'roles.plugins': {
-    section: 'roles',
-    row: 'roles-plugins',
-    group: 'roles.groups.plugins',
-    name: 'roles.groups.plugins',
-    description: 'roles.plugins.description',
-    keywords: 'roles.keywords',
-    part: 'host',
-    kind: 'list',
-  },
+  ...ROLE_SETTINGS_CATALOG,
   'agents.account': {
     section: 'agents',
     row: 'account',

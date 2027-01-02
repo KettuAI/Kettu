@@ -127,6 +127,12 @@ export interface BusyCounts {
   waiting: number
 }
 
+/** The memory of the host's process in MB: its JavaScript heap, and all of it. */
+export interface HostMemory {
+  heapMb: number
+  rssMb: number
+}
+
 /**
  * The program that runs a script as Node.js, for the shell probe and the agents that are scripts:
  * Electron's binary (its LSUIElement Helper binary on macOS) with ELECTRON_RUN_AS_NODE in the
@@ -166,6 +172,8 @@ export type MainToHost =
       fakeAgentPath: string | null // tools/fake-agent/main.ts in development, or from KETTU_FAKE_AGENT
       threadWorkerPath: string // the thread worker's bundle, which main builds beside the host's
       usageWorkerPath: string // the usage worker's bundle, built the same way
+      // `kettu-core`, which does the usage worker's work in a process of its own; absent for the worker.
+      corePath?: string | null
       // The Antigravity SQLite worker's bundle, built the same way; optional in tests.
       agyWorkerPath?: string
       // The session router's bundle, which a per-session agent's process runs under the user's Node.js.
@@ -204,7 +212,9 @@ export type MainToHost =
     }
   // The port travels in the transfer list. `events` names the only events the port takes, as the
   // menu bar panel's takes its agents and routines alone; without it the port takes every event.
-  | { type: 'host:connect'; windowId: number; events?: readonly string[] }
+  // With `early`, the host still starts: it answers the first requests of a launch, keeps the others
+  // until it has started, and says so on the port.
+  | { type: 'host:connect'; windowId: number; events?: readonly string[]; early?: true }
   // A paired device's session, which may do less than a window. In the desktop app the port
   // travels in the transfer list; under Node.js this is the first message on the socket's port.
   | { type: 'host:connect'; device: PortDevice }
@@ -772,8 +782,10 @@ export type HostToMain =
   // Makes the key store's backup key if it has none; main pushes host:market-keys with it, then answers.
   | { type: 'host:mcp-backup-key'; callId: number }
   | { type: 'host:ready' }
-  /** The answer to main's own `host:alive`. */
-  | { type: 'host:alive' }
+  // It still starts, but has read what a launch asks for first, so the app's windows may connect.
+  | { type: 'host:early' }
+  /** The answer to main's own `host:alive`, with what the process holds. */
+  | ({ type: 'host:alive' } & HostMemory)
   // The harnesses whose user program the host's first start found, in the order to add them: the
   // settings' owner adds their default agents and records the first start as done.
   | { type: 'host:first-start'; harnesses: HarnessId[] }

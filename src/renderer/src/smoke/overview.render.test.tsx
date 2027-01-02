@@ -2085,4 +2085,318 @@ describe('OverviewPage render smoke', () => {
       resetInboxRequestsStore()
     }
   })
+
+  it('keeps cancelled workflows out of waiting despite due reminders or unmuted remote step hand-offs (#13596, #13817)', async () => {
+    await applyLanguage('zh-CN')
+    const now = 1_770_010_000_000
+    const cancelledTask = makeThreeWayTask({
+      id: 'task-stopped-rem',
+      title: '已停止带提醒需求',
+      status: 'cancelled',
+      needsYou: false,
+      running: false,
+      error: false,
+      endedAt: now - 10_000,
+      steps: [
+        {
+          id: 'build',
+          name: 'Build',
+          state: 'done',
+          rounds: 1,
+          agentId: 'claude-code',
+          sessionId: 'sess-stopped-step-1',
+          startedAt: now - 60_000,
+          endedAt: now - 30_000,
+        },
+        {
+          id: 'deploy',
+          name: 'Deploy',
+          state: 'not_reached',
+          rounds: 1,
+          agentId: 'codex',
+          sessionId: 'sess-stopped-step-2',
+          hostId: 'host-b',
+          startedAt: now - 30_000,
+          endedAt: now - 10_000,
+        },
+      ],
+    })
+    const runningTask = makeThreeWayTask({
+      id: 'task-running-rem',
+      title: '进行中带提醒需求',
+      status: 'running',
+      needsYou: false,
+      running: true,
+      error: false,
+      steps: [
+        {
+          id: 'step-1',
+          name: 'Step 1',
+          state: 'running',
+          rounds: 1,
+          agentId: 'claude-code',
+          sessionId: 'sess-running-step-1',
+          startedAt: now - 30_000,
+          endedAt: null,
+        },
+      ],
+    })
+
+    act(() => {
+      useSessionsStore.setState({ byId: {} })
+      useTasksStore.setState({
+        summaries: {
+          [cancelledTask.id]: cancelledTask,
+          [runningTask.id]: runningTask,
+        },
+        views: {},
+        hosts: {
+          [cancelledTask.id]: null,
+          [runningTask.id]: null,
+        },
+        loaded: true,
+      })
+      useRemindersStore.setState({
+        byId: {
+          'rem-cancelled': {
+            id: 'rem-cancelled',
+            hostId: null,
+            sessionId: 'sess-stopped-step-1',
+            projectPath: '/work/kettu',
+            title: '检查已停步骤',
+            note: null,
+            dueAt: now - 5_000,
+            status: 'due',
+            createdAt: now - 40_000,
+            updatedAt: now - 5_000,
+          },
+          'rem-running': {
+            id: 'rem-running',
+            hostId: null,
+            sessionId: 'sess-running-step-1',
+            projectPath: '/work/kettu',
+            title: '检查进行中步骤',
+            note: null,
+            dueAt: now - 4_000,
+            status: 'due',
+            createdAt: now - 40_000,
+            updatedAt: now - 4_000,
+          },
+        } as never,
+      })
+      useAgentInboxStore.setState({
+        byId: {
+          'inbox-remote-handoff': {
+            id: 'inbox-remote-handoff',
+            kind: 'hand_off',
+            status: 'open',
+            unread: true,
+            createdAt: now - 3_000,
+            updatedAt: now - 3_000,
+            sessionId: 'kettu-host:host-b:sess-stopped-step-2',
+            projectPath: '/work/kettu',
+            title: '远端步骤仍待确认',
+            summary: '远端步骤 hand-off',
+            sender: { kind: 'session', id: 'kettu-host:host-b:sess-stopped-step-2' },
+          },
+        } as never,
+        hosts: { 'inbox-remote-handoff': null },
+        loadedHosts: { local: true },
+        mutedByHost: { local: [] },
+      })
+    })
+
+    let badgeWaiting = -1
+    let waitingKeys: string[] = []
+    let cancelledState = ''
+    function Probe() {
+      const badge = useOverviewNavBadge()
+      const model = useOverviewModel('all')
+      badgeWaiting = badge.waiting
+      waitingKeys = model.waitingItems.map((item) => item.key)
+      cancelledState =
+        model.groups.flatMap((g) => g.items).find((item) => item.id === cancelledTask.id)?.state ??
+        ''
+      return <OverviewPage />
+    }
+
+    try {
+      render(
+        <TooltipProvider>
+          <Probe />
+        </TooltipProvider>,
+      )
+      await settle()
+
+      // Cancelled workflow stays 'cut' and excluded from waiting; running workflow with due reminder counts as 1.
+      expect(cancelledState).toBe('cut')
+      expect(waitingKeys).toEqual(['task:task-running-rem'])
+      expect(badgeWaiting).toBe(1)
+
+      // Opening the cancelled workflow in the detail pane shows "已停止" (never "等待中") and hides the retrigger composer.
+      const row = await screen.findByText('已停止带提醒需求')
+      fireEvent.click(row)
+      await settle()
+      const detail = document.querySelector('[data-kettu-region="overview-detail"]')!
+      expect(detail.textContent).toContain('已停止')
+      expect(detail.textContent).not.toContain('等待中')
+      expect(detail.querySelector('[data-testid="overview-flow-composer"]')).toBeNull()
+    } finally {
+      act(() => {
+        useRemindersStore.setState({ byId: {} })
+        useAgentInboxStore.setState({ byId: {}, hosts: {}, loadedHosts: {}, mutedByHost: {} })
+      })
+    }
+  })
+
+  it('offers Stop workflow alongside Open task on RequestCard for a stale running workflow (#13948)', async () => {
+    await applyLanguage('zh-CN')
+    resetInboxRequestsStore()
+    openSession('sess-other', '/work/kettu')
+
+    const staleTask = makeThreeWayTask({
+      id: 'task-stale-closed',
+      title: '僵死等待需求',
+      status: 'running',
+      needsYou: true,
+      needKinds: ['person'],
+      running: false,
+      error: false,
+      steps: [
+        {
+          id: 'step-1',
+          name: 'Step 1',
+          state: 'needs_you',
+          rounds: 1,
+          agentId: 'claude-code',
+          sessionId: 'sess-closed-step',
+          startedAt: 1_770_000_000_000,
+          endedAt: null,
+        },
+      ],
+    })
+
+    act(() => {
+      useRemindersStore.setState({ byId: {} })
+      useAgentInboxStore.setState({ byId: {}, hosts: {}, loadedHosts: {}, mutedByHost: {} })
+      useSessionsStore.setState({
+        byId: {
+          'sess-other': {
+            id: 'sess-other',
+            agentId: 'claude-code',
+            projectPath: '/work/kettu',
+            title: '普通会话',
+            status: 'ready',
+            permissionCount: 0,
+            attention: 'idle',
+            archivedAt: null,
+            createdAt: 1_770_000_000_000,
+            updatedAt: 1_770_000_000_000,
+          } as never,
+          'sess-closed-step': {
+            id: 'sess-closed-step',
+            agentId: 'claude-code',
+            projectPath: '/work/kettu',
+            title: '已关闭步骤',
+            status: 'closed',
+            permissionCount: 0,
+            attention: 'idle',
+            archivedAt: null,
+            createdAt: 1_770_000_000_000,
+            updatedAt: 1_770_000_000_000,
+            task: { taskId: staleTask.id, stepId: 'step-1', roundId: 'r1' },
+          } as never,
+        },
+      })
+      useTasksStore.setState({
+        summaries: { [staleTask.id]: staleTask },
+        views: {},
+        hosts: { [staleTask.id]: null },
+        loaded: true,
+      })
+    })
+
+    const origKettu = window.kettu
+    const cancelledTaskIds: string[] = []
+    const mockRequest = vi.fn(async (method: string, params?: unknown) => {
+      if (method === 'tasks.cancel') {
+        const taskId = (params as { taskId: string }).taskId
+        cancelledTaskIds.push(taskId)
+        return {
+          ...staleTask,
+          status: 'cancelled' as const,
+          needsYou: false,
+          needKinds: [],
+          running: false,
+          workflow: {
+            format: 2,
+            name: staleTask.workflowName,
+            description: '',
+            locales: {},
+            sendBackLimit: 3,
+            steps: [],
+          },
+          text: '',
+          rounds: [],
+          waiting: [],
+          needs: [],
+          arrows: [],
+          pins: {},
+          notes: [],
+          deliverables: [],
+          keptWorktrees: [],
+        }
+      }
+      return origKettu.agents.request(method as never, params as never)
+    })
+    Object.defineProperty(window, 'kettu', {
+      value: new Proxy(origKettu, {
+        get(target, prop) {
+          if (prop === 'agents') {
+            return new Proxy(target.agents, {
+              get(agentTarget, agentProp) {
+                if (agentProp === 'request') return mockRequest
+                return Reflect.get(agentTarget, agentProp)
+              },
+            })
+          }
+          return Reflect.get(target, prop)
+        },
+      }),
+      configurable: true,
+    })
+
+    try {
+      render(
+        <TooltipProvider>
+          <RequestBar variant="activity" />
+        </TooltipProvider>,
+      )
+      await settle()
+
+      const bar = await screen.findByText('1 件等你')
+      fireEvent.click(bar.closest('button')!)
+      await settle()
+
+      expect(await screen.findByText('打开需求')).toBeTruthy()
+      const stopBtn = await screen.findByRole('button', { name: '停止工作流' })
+      fireEvent.click(stopBtn)
+      await settle()
+
+      // Confirmation AlertDialog opens without dismissing RequestCard prematurely.
+      const dialog = await screen.findByRole('alertdialog')
+      expect(dialog.textContent).toContain('停止工作流「僵死等待需求」')
+      const confirmBtn = Array.from(dialog.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === '停止工作流',
+      )!
+      fireEvent.click(confirmBtn)
+      await settle()
+
+      expect(cancelledTaskIds).toEqual([staleTask.id])
+      expect(useInboxUiStore.getState().requestCardOpen).toBe(false)
+    } finally {
+      Object.defineProperty(window, 'kettu', { value: origKettu, configurable: true })
+      resetInboxRequestsStore()
+    }
+  })
 })

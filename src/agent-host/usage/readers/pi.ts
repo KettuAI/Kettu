@@ -3,7 +3,7 @@
 // PI_CODING_AGENT_SESSION_DIR and settings.json sessionDir.
 
 import { existsSync, type Dirent } from 'node:fs'
-import { readdir, realpath, stat } from 'node:fs/promises'
+import { stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
@@ -17,6 +17,7 @@ import {
 } from '../../pi/usage'
 import { FailedReads } from '../failed-reads'
 import { eachLine, openLog, resumeOffset, tailHash, unchanged } from '../lines'
+import { readdir, realpath } from '../log-folders'
 import {
   normalizeModel,
   type FileCursor,

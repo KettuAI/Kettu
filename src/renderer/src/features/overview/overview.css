@@ -983,6 +983,10 @@
   font-weight: var(--weight-normal);
 }
 
+.k-ov-node[data-left-out] b {
+  text-decoration: line-through;
+}
+
 .k-ov-node[data-s='todo'] svg {
   color: var(--thread-faint);
 }
@@ -1543,7 +1547,7 @@
   gap: 11px;
 }
 
-.k-ov-thread > li + li {
+.k-ov-thread > li:not(:first-child) {
   margin-top: 16px;
 }
 
@@ -1742,7 +1746,7 @@
   border-radius: 9999px;
 }
 
-.k-ov-trail li + li::before {
+.k-ov-trail li:not(:first-child)::before {
   content: '';
   position: absolute;
   top: -6px;

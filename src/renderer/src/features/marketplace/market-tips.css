@@ -239,7 +239,7 @@ button.mkt-tip-sum:hover {
   border-radius: 7px;
   box-shadow: 0 0 0 2.5px var(--bg-raised, var(--bg-surface));
 }
-.mkt-box .mkt-tip-face > .k-mkt-tile svg {
+.mkt-box .mkt-tip-face > .k-mkt-tile > svg {
   width: 15px;
   height: 15px;
 }
@@ -301,7 +301,7 @@ button.mkt-tip-sum:hover {
   width: calc(22px * var(--ui-scale));
   height: calc(22px * var(--ui-scale));
 }
-.mkt-tip-pile i:not(:first-child) .mkt-tip-coin {
+.mkt-tip-pile i:not(:first-child) > .mkt-tip-coin {
   filter: var(--brand-coin-shadow);
 }
 .mkt-tip-amt[aria-checked='true'] i {
@@ -492,7 +492,7 @@ button.mkt-tip-sum:hover {
   width: calc(42px * var(--ui-scale));
   height: calc(42px * var(--ui-scale));
 }
-.mkt-tip-purse > div:nth-child(2) b {
+.mkt-tip-purse > .mkt-tip-coin + div > b {
   display: block;
   font-size: calc(24px * var(--ui-scale));
   font-weight: 600;
@@ -501,7 +501,7 @@ button.mkt-tip-sum:hover {
   color: var(--ink);
   font-variant-numeric: tabular-nums;
 }
-.mkt-tip-purse > div:nth-child(2) span {
+.mkt-tip-purse > .mkt-tip-coin + div > span {
   font-size: calc(12.5px * var(--ui-scale));
   line-height: calc(17px * var(--ui-scale));
   color: var(--text-secondary);

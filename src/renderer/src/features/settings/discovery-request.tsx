@@ -4,6 +4,9 @@
 // computer may all use are asked as one, under the batch's combined code. Web clients never approve
 // discovery requests; they only hear when a device joined.
 
+import '@renderer/styles/affect/settings-appearance.css'
+import '@renderer/styles/affect/settings-harnesses.css'
+import '@renderer/styles/affect/settings-ssh.css'
 import {
   useCallback,
   useEffect,

@@ -1,7 +1,8 @@
 // What the Claude Code mapper makes of the SDK's messages, against the same thread model ACP fills.
 
 import os from 'node:os'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { LastRequest } from '@shared/model-requests'
 import {
   applyPatches,
   threadEntries,
@@ -17,6 +18,7 @@ function run(
   messages: Record<string, unknown>[],
   usage: ThreadState['session']['usage'] = null,
   initialEntries: ThreadEntry[] = [],
+  windowOf?: ConstructorParameters<typeof ClaudeMapper>[2],
 ) {
   let thread: ThreadState = threadFromSnapshot({
     session: {
@@ -44,7 +46,7 @@ function run(
     entries: initialEntries,
     seq: initialEntries.length,
   })
-  const mapper = new ClaudeMapper('claude-1', os.tmpdir())
+  const mapper = new ClaudeMapper('claude-1', os.tmpdir(), windowOf)
   const scope = newTurnScope()
   let n = 0
   const patches: unknown[] = []
@@ -885,6 +887,23 @@ describe('hook lifecycle events (#7029)', () => {
     expect(rows('PreToolUse:LS', 'PreToolUse:mcp__kettu__remember', 'UserPromptSubmit')).toEqual([])
     expect(rows('PreToolUse:TaskCreate', 'PreToolUse:mcp__kettu__set_plan')).toHaveLength(2)
     expect(rows('Stop', 'PostToolUse', 'PostToolUseFailure', 'PermissionRequest')).toHaveLength(4)
+    expect(rows('PreToolUse:Task', 'PreToolUse:Write', 'PreToolUse:mcp__kettu__')).toHaveLength(3)
+    const hook = (hook_name: string) => ({ ...failed, hook_event: 'PreToolUse', hook_name })
+    const send = (...content: object[]) => ({ type: 'assistant', message: { content } })
+    const bash = { type: 'tool_use', id: 'b', name: 'Bash' }
+    const web = { type: 'server_tool_use', id: 'w', name: 'web_search' }
+    const done = send({ type: 'web_search_tool_result', tool_use_id: 'w' })
+    const star = { ...hook('PreToolUse:*'), stderr: 'denied' }
+    expect(run([send({ ...bash, name: 'TaskCreate' }), star]).entries).toMatchObject([
+      { status: 'failed', content: [{ markdown: expect.stringContaining(star.stderr) }] },
+    ])
+    expect(run([send(web, bash), star, hook('PreToolUse:web_search')]).entries).toHaveLength(4)
+    expect(run([send(web, bash), done, star]).entries).toHaveLength(2)
+    const inline = hook(`PreToolUse: ${fullPsCommand}`)
+    expect(run([send(bash), inline, hook(fullPsCommand)]).entries).toHaveLength(3)
+    const agent = { ...bash, id: 'a', name: 'Agent' }
+    const task = { type: 'system', subtype: 'task_started', task_id: 's', task_type: 'local_agent' }
+    expect(run([send(agent, bash), { ...task, tool_use_id: 'a' }, star]).entries).toHaveLength(1)
   })
 
   it('preserves full PowerShell command, exit code, stderr, and stdout on failed hook_response', () => {
@@ -1768,6 +1787,153 @@ describe('system/quick_reply mapping', () => {
       session_id: 'claude-1',
     } as SdkMessage)
     expect(thread.byId['e:1']).toMatchObject({ quickReply: null })
+  })
+})
+
+describe('streaming context usage', () => {
+  const estimate = {
+    id: 'msg',
+    model: 'gateway-model',
+    usage: { input_tokens: 400_000, output_tokens: 0 },
+  }
+  const startEstimate = {
+    type: 'stream_event',
+    uuid: 'start',
+    event: { type: 'message_start', message: estimate },
+  }
+  const intermediate = {
+    type: 'assistant',
+    uuid: 'intermediate',
+    message: {
+      ...estimate,
+      stop_reason: null,
+      content: [{ type: 'thinking', thinking: 'Checking...' }],
+    },
+  }
+
+  it('uses the compact limit before the model window is known', () => {
+    const windowOf = () => ({ size: null, autoCompactWindow: 400_000 })
+    const { thread } = run([startEstimate, intermediate], null, [], windowOf)
+    expect(thread.session.usage).toMatchObject({ used: 0, size: 0 })
+    expect(thread.session.lastRequest?.input).toBeNull()
+  })
+
+  it('does not confirm a matching intermediate assistant count at the compact limit', () => {
+    const windowOf = () => ({ size: 1_000_000, autoCompactWindow: 400_000 })
+    const previous = { used: 400_000, size: 1_000_000, cost: null, tokens: null }
+    const { thread } = run([startEstimate, intermediate], previous, [], windowOf)
+    expect(thread.session.lastRequest?.input).toBeNull()
+  })
+
+  it('records a request after compaction without settling usage on its estimate', () => {
+    const windowOf = () => ({ size: 1_000_000, autoCompactWindow: 400_000 })
+    const previous = { used: 0, size: 1_000_000, cost: null, tokens: null, pending: true }
+    const { thread, effects } = run([startEstimate, intermediate], previous, [], windowOf)
+    expect(thread.session.usage).toMatchObject(previous)
+    expect(thread.session.lastRequest).toMatchObject({ input: null, cacheRead: null })
+    expect(effects.filter((effect) => effect.kind === 'request')).toHaveLength(1)
+
+    const final = {
+      type: 'assistant',
+      uuid: 'final',
+      message: {
+        ...estimate,
+        stop_reason: 'end_turn',
+        content: [{ type: 'text', text: 'Done.' }],
+        usage: { input_tokens: 120, cache_read_input_tokens: 300, output_tokens: 12 },
+      },
+    }
+    const result = run([startEstimate, intermediate, final], previous, [], windowOf)
+    expect(result.thread.session.usage?.pending).toBeUndefined()
+    expect(result.thread.session.usage?.used).toBe(432)
+    expect(result.thread.session.lastRequest).toMatchObject({ input: 120, cacheRead: 300 })
+    expect(result.effects.filter((effect) => effect.kind === 'request')).toHaveLength(1)
+  })
+
+  afterEach(() => vi.useRealTimers())
+
+  it('numbers each request, and a later count of one keeps its number', () => {
+    vi.useFakeTimers({ now: 7_000 })
+    const event = (fields: object) => ({ type: 'stream_event', uuid: 'event', event: fields })
+    const start = (usage?: object) =>
+      event({ type: 'message_start', message: { id: 'msg', ...(usage ? { usage } : {}) } })
+    const end = (output: number) => [
+      event({ type: 'message_delta', delta: {}, usage: { output_tokens: output } }),
+      event({ type: 'message_stop' }),
+    ]
+    const whole = (input: number) => ({
+      type: 'assistant',
+      uuid: `whole-${input}`,
+      message: {
+        id: 'msg',
+        stop_reason: 'end_turn',
+        content: [{ type: 'text', text: 'Done.' }],
+        usage: { input_tokens: input, output_tokens: 12 },
+      },
+    })
+    // Every state of the latest request, with its number counted from the first one's.
+    const states = (...messages: Record<string, unknown>[]) => {
+      const all = run(messages).patches.flatMap((patch) => {
+        const { changes } = patch as { changes?: { lastRequest?: LastRequest } }
+        return changes?.lastRequest ? [changes.lastRequest] : []
+      })
+      return { ids: all.map((state) => state.id! - all[0]!.id!), last: all.at(-1)! }
+    }
+    const first = [start({ input_tokens: 5_000, output_tokens: 1 }), ...end(200)]
+    expect(states(...first).last).toMatchObject({ at: 1_000, output: 200 })
+    const counted = [...first, whole(5_100)]
+    expect(states(...counted).last).toMatchObject({ input: 5_100, output: 200 })
+    const second = [start({ input_tokens: 5_300, output_tokens: 1 }), ...end(30), whole(5_400)]
+    const both = states(...counted, ...second)
+    expect(both.last).toMatchObject({ input: 5_400, output: 30 })
+    expect(both.ids).toEqual([0, 0, 0, 1, 1, 1])
+    // One whose start names no counts has them from its whole message, and a time and output of its own.
+    const unnamed = [...first, start(), ...end(30)]
+    expect(states(...unnamed).last).toMatchObject({ at: 7_000, input: null, output: 30 })
+    const late = states(...unnamed, whole(5_400))
+    expect(late.last).toMatchObject({ at: 7_000, input: 5_400, output: 30 })
+    expect(late.ids).toEqual([0, 0, 1, 1, 1])
+    // The next connection goes on from there, whatever the clock says.
+    vi.setSystemTime(0)
+    expect(states(...first).last.id).toBe(late.last.id! + 1)
+  })
+
+  it.each([
+    [400_000, 255_000],
+    [450_000, 450_000],
+  ])('defers an estimate of %i until the provider confirms %i tokens', (input, confirmed) => {
+    const previous = {
+      used: 250_000,
+      size: 1_000_000,
+      autoCompactWindow: 400_000,
+      cost: null,
+      tokens: null,
+    }
+    const start = {
+      type: 'stream_event',
+      uuid: 'start',
+      event: {
+        type: 'message_start',
+        message: { id: 'msg', usage: { input_tokens: input, output_tokens: 0 } },
+      },
+    }
+    const { thread } = run([start], previous)
+    expect(thread.session.usage).toMatchObject(previous)
+    expect(thread.session.lastRequest?.input).toBeNull()
+
+    const final = {
+      type: 'assistant',
+      uuid: 'final',
+      message: {
+        id: 'msg',
+        stop_reason: 'end_turn',
+        content: [{ type: 'text', text: 'Done.' }],
+        usage: { input_tokens: confirmed, output_tokens: 12 },
+      },
+    }
+    const { session } = run([start, final], previous).thread
+    expect(session.usage?.used).toBe(confirmed + 12)
+    expect(session.lastRequest?.input).toBe(confirmed)
   })
 
   it('filters initial streaming placeholder usage records until real token usage arrives (#12887)', () => {

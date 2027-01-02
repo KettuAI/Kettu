@@ -1,7 +1,9 @@
+import '@renderer/styles/git.css'
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import {
   Cancel01Icon,
   FolderAddIcon,
+  GitBranchIcon,
   GitCompareIcon,
   Layers01Icon,
   RefreshIcon,
@@ -21,7 +23,10 @@ import { HostFolderDialog } from '@renderer/features/session/new-session/host-fo
 import { LinkSessionContext } from '@renderer/features/session/open-link'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { PaneTitleContext } from '@renderer/features/shell/pane-title'
+import { TitlePlace } from '@renderer/features/shell/title-place'
 import { PaneBody, PaneEmpty, PaneIcon } from '@renderer/features/shell/panel-button'
+import { TabName } from '@renderer/features/tab-window/window-menu'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { platform } from '@renderer/lib/platform'
@@ -66,6 +71,7 @@ import {
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { usePanelProjectOwner } from '@renderer/stores/panel-owner'
+import { showRepositories } from '@renderer/stores/turn-repositories'
 import { panelSession } from '@renderer/stores/view'
 import { handOffText } from '../hand-off'
 import { HistoryScopePicker, HistorySearchButton } from '../history/history-controls'
@@ -105,6 +111,7 @@ import { prPageHasPrimaryAction } from './pr-data'
 import { PrHeaderTools, PullRequestPage } from './pr-page'
 import { formatDeepScanProgress, notifyDeepScanResult } from './repo-discovery'
 import { useSessionTouchedPaths } from './session-changes'
+import { GitTitleMenu } from './title-menu'
 
 const MAX_SAVED_SELECTIONS = 24
 const savedHistorySelection = new Map<string, ListSelectionState>()
@@ -553,9 +560,7 @@ export default function GitPane({
   const shouldLoadSummaries =
     !!worktreeRoot || (!!ownerProject && needsRepositorySummaries(ownerProject))
   useEffect(() => {
-    if (summaryKey && shouldLoadSummaries) {
-      void loadProjectRepositories(summaryKey).catch(() => {})
-    }
+    if (summaryKey && shouldLoadSummaries) return showRepositories(summaryKey)
   }, [summaryKey, shouldLoadSummaries])
 
   // Opening the pane shows the active repository as it is now, not as the last watch event left it.
@@ -873,7 +878,12 @@ export default function GitPane({
     <LinkSessionContext value={sessionId}>
       <PaneBody data-git-pane={activeRepoRoot ?? projectPath} onKeyDown={handlePaneKeyDown}>
         {body || !status ? (
-          <div className="kp-body">{body}</div>
+          <>
+            <TitlePlace>
+              <TabName icon={<Glyph icon={GitBranchIcon} size={15} />} name="Git" />
+            </TitlePlace>
+            <div className="kp-body">{body}</div>
+          </>
         ) : (
           <Tabs
             value={tab}
@@ -1036,138 +1046,155 @@ export default function GitPane({
                 }
               />
             )}
+            <GitTitleMenu
+              status={status}
+              page={tab}
+              files={files}
+              changesError={changes.error}
+              stashes={stashes.data ?? []}
+              prefs={viewPrefs}
+              fetches={!maximized}
+              onStashDone={stashes.refresh}
+              onCompareAll={handleCompareAll}
+            />
             {refused && <RefusedPush status={status} onRebase={askToRebase} />}
             {status.stale && <GitNotice tone="warn">{t('pane.stale')}</GitNotice>}
-            <div className="flex min-h-0 flex-1 flex-col">
-              <TabsContent value="changes" className={CHANGES_PAGE}>
-                {maximized ? (
-                  <MaximizedChanges
-                    key={status.projectPath}
-                    panel={panel}
-                    panelProjectPath={projectPath}
-                    sessionId={sessionId}
+            {/* A change beside its list keeps a bar of its own, also in Git's window. */}
+            <PaneTitleContext value={null}>
+              <div className="flex min-h-0 flex-1 flex-col">
+                <TabsContent value="changes" className={CHANGES_PAGE}>
+                  {maximized ? (
+                    <MaximizedChanges
+                      key={status.projectPath}
+                      panel={panel}
+                      panelProjectPath={projectPath}
+                      sessionId={sessionId}
+                      status={status}
+                      changes={changes}
+                      viewPrefs={viewPrefs}
+                      maximizedPrefs={maximizedPrefs}
+                      sessionTouchedPaths={sessionTouchedPaths}
+                      selectedFile={activeSelectedChange}
+                      onSelectFile={handleSelectFile}
+                      commitBoxRef={commitBoxRef}
+                      focusCommit={focusCommit}
+                      onHandOff={handOff}
+                    />
+                  ) : (
+                    <ChangesPage
+                      key={status.projectPath}
+                      panel={panel}
+                      panelProjectPath={projectPath}
+                      sessionId={sessionId}
+                      status={status}
+                      changes={changes}
+                      flat={viewPrefs.flat}
+                      groupBySession={viewPrefs.groupBySession}
+                      sessionTouchedPaths={sessionTouchedPaths}
+                      focusCommit={focusCommit}
+                      selectedFilePath={activeSelectedChange?.path ?? null}
+                      onSelectFile={handleSelectFile}
+                      onHandOff={handOff}
+                    />
+                  )}
+                </TabsContent>
+                <TabsContent
+                  value="history"
+                  className="flex min-h-0 flex-1 flex-col overflow-hidden"
+                >
+                  {maximized ? (
+                    <MaximizedHistory
+                      status={status}
+                      panelProjectPath={projectPath}
+                      scope={graphTarget.scope}
+                      graph={activeMaximizedGraph}
+                      filterKey={activeFilterKey}
+                      onClearFilter={historyFilter.clearFilters}
+                      prefs={maximizedPrefs}
+                      branchList={branches.data}
+                      stashes={stashes.data ?? []}
+                      source={effectiveHistorySource}
+                      onSelectSource={handleSelectHistorySource}
+                      onStashChanged={stashes.refresh}
+                      sort={historySort}
+                      onSortChange={setHistorySort}
+                      selection={historySelection}
+                      onSelectionChange={handleHistorySelectionChange}
+                      getInitialScrollTop={getInitialHistoryScrollTop}
+                      onScrollTopChange={handleHistoryScrollTopChange}
+                      onOpenChanges={() => setGitPaneTab(panel, 'changes')}
+                      onFocusSearch={handleFocusMaximizedSearch}
+                      onLeftFoldedChange={setHistoryLeftFolded}
+                      onCompactSearchChange={setHistoryCompactSearch}
+                    />
+                  ) : (
+                    <HistoryPage
+                      status={status}
+                      panelProjectPath={projectPath}
+                      scope={historyScope}
+                      graph={sideHistoryGraph}
+                      searchOpen={historySearchOpen}
+                      onOpenSearch={historyFilter.openSearch}
+                      onCloseSearch={historyFilter.closeSearch}
+                      fadeMatchOids={sideFadeMatchOids}
+                      activeMatchOid={sideFadeMatchOids ? sideMatchStepper.activeCommitOid : null}
+                      activeMatchPosition={
+                        sideFadeMatchOids ? sideMatchStepper.activeMatchPosition : -1
+                      }
+                      hideGraph={sideDirectMatches}
+                      filterStatus={sideFilterStatus}
+                      filterHasPickaxe={filteredHistoryGraph.hasPickaxe}
+                      onStopFilter={filteredHistoryGraph.stop}
+                      onRetryFilter={filteredHistoryGraph.refresh}
+                      onClearFilter={historyFilter.clearFilters}
+                      selection={historySelection}
+                      onSelectionChange={handleHistorySelectionChange}
+                      getInitialScrollTop={getInitialHistoryScrollTop}
+                      onScrollTopChange={handleHistoryScrollTopChange}
+                      onOpenChanges={() => setGitPaneTab(panel, 'changes')}
+                    />
+                  )}
+                </TabsContent>
+                <TabsContent value="pr" className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                  {maximized ? (
+                    <MaximizedPullRequest
+                      status={status}
+                      pr={pr}
+                      gh={gh}
+                      glab={glab}
+                      files={files}
+                      changesError={changes.error}
+                      panel={panel}
+                      panelProjectPath={projectPath}
+                      maximizedPrefs={maximizedPrefs}
+                      onHandOff={handOff}
+                    />
+                  ) : (
+                    <PullRequestPage
+                      status={status}
+                      pr={pr}
+                      gh={gh}
+                      glab={glab}
+                      files={files}
+                      changesError={changes.error}
+                      panel={panel}
+                      panelProjectPath={projectPath}
+                      onHandOff={handOff}
+                    />
+                  )}
+                </TabsContent>
+                {!maximized && tab === 'changes' && !hasConflicts && tickable > 0 && (
+                  <CommitBox
+                    key={`commit:${status.projectPath}`}
+                    ref={commitBoxRef}
                     status={status}
-                    changes={changes}
-                    viewPrefs={viewPrefs}
-                    maximizedPrefs={maximizedPrefs}
-                    sessionTouchedPaths={sessionTouchedPaths}
-                    selectedFile={activeSelectedChange}
-                    onSelectFile={handleSelectFile}
-                    commitBoxRef={commitBoxRef}
-                    focusCommit={focusCommit}
-                    onHandOff={handOff}
-                  />
-                ) : (
-                  <ChangesPage
-                    key={status.projectPath}
-                    panel={panel}
-                    panelProjectPath={projectPath}
-                    sessionId={sessionId}
-                    status={status}
-                    changes={changes}
-                    flat={viewPrefs.flat}
-                    groupBySession={viewPrefs.groupBySession}
-                    sessionTouchedPaths={sessionTouchedPaths}
-                    focusCommit={focusCommit}
-                    selectedFilePath={activeSelectedChange?.path ?? null}
-                    onSelectFile={handleSelectFile}
-                    onHandOff={handOff}
-                  />
-                )}
-              </TabsContent>
-              <TabsContent value="history" className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                {maximized ? (
-                  <MaximizedHistory
-                    status={status}
-                    panelProjectPath={projectPath}
-                    scope={graphTarget.scope}
-                    graph={activeMaximizedGraph}
-                    filterKey={activeFilterKey}
-                    onClearFilter={historyFilter.clearFilters}
-                    prefs={maximizedPrefs}
-                    branchList={branches.data}
-                    stashes={stashes.data ?? []}
-                    source={effectiveHistorySource}
-                    onSelectSource={handleSelectHistorySource}
-                    onStashChanged={stashes.refresh}
-                    sort={historySort}
-                    onSortChange={setHistorySort}
-                    selection={historySelection}
-                    onSelectionChange={handleHistorySelectionChange}
-                    getInitialScrollTop={getInitialHistoryScrollTop}
-                    onScrollTopChange={handleHistoryScrollTopChange}
-                    onOpenChanges={() => setGitPaneTab(panel, 'changes')}
-                    onFocusSearch={handleFocusMaximizedSearch}
-                    onLeftFoldedChange={setHistoryLeftFolded}
-                    onCompactSearchChange={setHistoryCompactSearch}
-                  />
-                ) : (
-                  <HistoryPage
-                    status={status}
-                    panelProjectPath={projectPath}
-                    scope={historyScope}
-                    graph={sideHistoryGraph}
-                    searchOpen={historySearchOpen}
-                    onOpenSearch={historyFilter.openSearch}
-                    onCloseSearch={historyFilter.closeSearch}
-                    fadeMatchOids={sideFadeMatchOids}
-                    activeMatchOid={sideFadeMatchOids ? sideMatchStepper.activeCommitOid : null}
-                    activeMatchPosition={
-                      sideFadeMatchOids ? sideMatchStepper.activeMatchPosition : -1
-                    }
-                    hideGraph={sideDirectMatches}
-                    filterStatus={sideFilterStatus}
-                    filterHasPickaxe={filteredHistoryGraph.hasPickaxe}
-                    onStopFilter={filteredHistoryGraph.stop}
-                    onRetryFilter={filteredHistoryGraph.refresh}
-                    onClearFilter={historyFilter.clearFilters}
-                    selection={historySelection}
-                    onSelectionChange={handleHistorySelectionChange}
-                    getInitialScrollTop={getInitialHistoryScrollTop}
-                    onScrollTopChange={handleHistoryScrollTopChange}
-                    onOpenChanges={() => setGitPaneTab(panel, 'changes')}
-                  />
-                )}
-              </TabsContent>
-              <TabsContent value="pr" className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                {maximized ? (
-                  <MaximizedPullRequest
-                    status={status}
-                    pr={pr}
-                    gh={gh}
-                    glab={glab}
                     files={files}
                     changesError={changes.error}
                     panel={panel}
-                    panelProjectPath={projectPath}
-                    maximizedPrefs={maximizedPrefs}
-                    onHandOff={handOff}
-                  />
-                ) : (
-                  <PullRequestPage
-                    status={status}
-                    pr={pr}
-                    gh={gh}
-                    glab={glab}
-                    files={files}
-                    changesError={changes.error}
-                    panel={panel}
-                    panelProjectPath={projectPath}
-                    onHandOff={handOff}
                   />
                 )}
-              </TabsContent>
-              {!maximized && tab === 'changes' && !hasConflicts && tickable > 0 && (
-                <CommitBox
-                  key={`commit:${status.projectPath}`}
-                  ref={commitBoxRef}
-                  status={status}
-                  files={files}
-                  changesError={changes.error}
-                  panel={panel}
-                />
-              )}
-            </div>
+              </div>
+            </PaneTitleContext>
           </Tabs>
         )}
       </PaneBody>

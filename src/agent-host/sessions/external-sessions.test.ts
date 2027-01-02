@@ -230,12 +230,14 @@ describe('SessionManager with ExternalConnection first-read history ordering', (
           unread: boolean
         }
       >
-      flushed(live: unknown): Promise<void>
+      checkpoints: {
+        flushed(live: unknown): Promise<void>
+      }
     }
     const live = internals.live.get(summary.id)!
     // Wait until prompt() adds the user entry, then force a SQLite checkpoint at pos 0.
     await expect.poll(() => live.thread.order.length).toBe(1)
-    await internals.flushed(live)
+    await internals.checkpoints.flushed(live)
     expect(db.load(summary.id)?.entries.map(({ entry }) => entry.kind)).toEqual(['user'])
 
     // Release the first history read while send() is still paused so we inspect mid-turn state.
@@ -252,7 +254,7 @@ describe('SessionManager with ExternalConnection first-read history ordering', (
     expect(live.unread).toBe(false)
 
     // Checkpoint after truncate + prepend + re-add must succeed without a position conflict.
-    await internals.flushed(live)
+    await internals.checkpoints.flushed(live)
     expect(writeErrors).toEqual([])
     const storedMid = db.load(summary.id)
     expect(storedMid?.entries.map(({ entry }) => entry.id)).toEqual(
@@ -263,7 +265,7 @@ describe('SessionManager with ExternalConnection first-read history ordering', (
     releaseSend()
     await sendPromise
     await expect.poll(() => live.turn).toBeNull()
-    await internals.flushed(live)
+    await internals.checkpoints.flushed(live)
     expect(writeErrors).toEqual([])
 
     const finalStored = db.load(summary.id)

@@ -14,6 +14,7 @@ import {
   type ToolOptions,
 } from './process-tree'
 import { QUIT_KILL_WAIT_MS } from './quit'
+import { countSpawn } from './spawn-counts'
 import {
   DEFAULT_SPAWN_BUSY_RETRY_DELAYS_MS,
   SpawnRetryAbortedError,
@@ -129,6 +130,7 @@ export function spawnAgent(spec: LaunchSpec, options: SpawnOptions): SpawnedAgen
     windowsHide: true,
     windowsVerbatimArguments,
   })
+  if (child.pid !== undefined) countSpawn('agent')
   const startedAt = Date.now()
   let hasExited = false
   const exited = new Promise<ExitInfo>((resolve) => {

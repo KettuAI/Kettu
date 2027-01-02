@@ -21,7 +21,6 @@ import { UtilityHost, type UtilityHostEvent, type UtilityHostState } from './uti
 
 const log = createLogger('device-host')
 const DEVICE_HOST_IDLE_MS = 5 * 60 * 1000
-const DEVICE_HOST_EXEC_ARGV = ['--max-old-space-size=256']
 const MAX_PENDING_ENDED_SESSIONS = 2_000
 
 export interface DeviceHostDeps {
@@ -67,7 +66,6 @@ export class DeviceHost {
       channel: 'device-host',
       modulePath: deviceHostPath,
       serviceName: 'Kettu Device Host',
-      execArgv: DEVICE_HOST_EXEC_ARGV,
       idleTimeoutMs: DEVICE_HOST_IDLE_MS,
       isIdle: () =>
         this.calls.size === 0 &&

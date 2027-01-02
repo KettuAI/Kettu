@@ -128,10 +128,12 @@ import { loseSteers, withdrawSteers } from './unread-steers'
 import { findClaudeTranscript } from '../prompt-cache'
 import { ReplayGate } from '../replay-pace'
 import { claudeRequestError, isProviderKeyError } from './request-errors'
+import { noteRetry, takeUncheckedRetry, type RetryState } from './refusal'
 import { replayHistory } from './replay'
 import { lastRunningTotal } from './running-total'
 import { isOutsideStepAllowedPaths } from '../routines/scope'
 import { applyEntrypoint, usesCustomClaudeEndpoint } from './entrypoint'
+import { ignoreSdkCostOnOpen, isNonClaudeModel as nonClaude } from './result-usage'
 import { removeFlagSettings, writeFlagSettings, writeMcpConfig } from './flag-settings'
 import { applyHiddenUserSettings } from './hidden-settings'
 import {
@@ -380,16 +382,18 @@ function replyMatchesResultText(reply: TurnAssistantReply, resultText: string): 
 /**
  * Detects a false-positive `result.is_error` on a normally completed Claude Code turn where
  * `result.result` repeats the already-completed non-synthetic assistant reply instead of
- * carrying a genuine error.
+ * carrying a genuine error. Only pass `skipped` for denials verified by takeUncheckedRetry.
  */
 export function isFalseErrorClaudeResult(
   result: ResultMessage,
   lastReply: TurnAssistantReply | null,
   failure: string | null,
+  skipped: string | null = null,
 ): boolean {
   if (!result.is_error || result.subtype !== 'success') return false
   if (failure !== null || !lastReply || lastReply.hasToolUse) return false
   if (
+    !skipped &&
     Array.isArray(result.errors) &&
     result.errors.some((item) => typeof item === 'string' && item.trim() !== '')
   ) {
@@ -449,7 +453,7 @@ class Input implements AsyncIterable<UserInput> {
   }
 }
 
-interface Turn {
+interface Turn extends RetryState {
   resolve(result: PromptResult): void
   reject(error: unknown): void
   /** Claude Code said it runs the turn: an `idle` before that is from before it. */
@@ -521,6 +525,7 @@ interface Session {
   rawWindows: Map<string, number>
   /** Tells its model provider apart from others that may serve a model of the same id. */
   provider: string
+  ignoreSdkCost?: boolean
   /** Whether Claude Code sends its state changes, which end a turn. */
   states: boolean
   /** Claude Code has not gone idle since it last ran, as while background agents hold it. */
@@ -1751,7 +1756,7 @@ export class ClaudeConnection implements AgentConnection {
       foregroundSteer: createForegroundSteerState(),
     }
     // A fork that reads another session's history keeps no log of its own to go on from.
-    if (how.resume && !how.from) void this.inheritTotals(session, previous?.totals ?? null)
+    const prior = how.resume && !how.from && this.inheritTotals(session, previous?.totals ?? null)
     const providerFlagEnv = options.providerLaunch?.claudeFlagEnv
       ? {
           ...buildForeignClaudeCompactWindowClear(settings.values, this.env, cliPlatform),
@@ -1854,20 +1859,15 @@ export class ClaudeConnection implements AgentConnection {
       ...settings.values,
       env: { ...baseSettingsEnv, ...flagEnv },
     }
+    const envOf = (name: string): string | null =>
+      effectiveClaudeEnv(env as Env, effectiveTitleSettings, name, cliPlatform)
     // Claude Code runs every request at this variable's level, whatever level the session picks, and
     // reads it again whenever its settings change. The session only starts at it.
-    const pinnedEffort = effectiveClaudeEnv(
-      env as Env,
-      effectiveTitleSettings,
-      EFFORT_ENV,
-      cliPlatform,
-    )?.toLowerCase()
+    const pinnedEffort = envOf(EFFORT_ENV)?.toLowerCase()
     if (pinnedEffort || !hidden) flags.env = { ...flagEnv, [EFFORT_ENV]: '' }
     session.inheritedEffort = { ...session.inheritedEffort, env: pinnedEffort }
     const startEffort = startingEffort(pinnedEffort, session.customEffortLevels)
-    session.provider = providerKey((name) =>
-      effectiveClaudeEnv(env as Env, effectiveTitleSettings, name, cliPlatform),
-    )
+    session.provider = providerKey(envOf)
     session.foregroundSteer.disabled = isBackgroundTasksDisabled(
       env as Env,
       effectiveTitleSettings,
@@ -1995,6 +1995,8 @@ export class ClaudeConnection implements AgentConnection {
       }
     }
     const effectiveSettings = { ...settings.values, env: effectiveEntrypointEnv }
+    const url = effectiveClaudeEnv(env as Env, effectiveSettings, 'ANTHROPIC_BASE_URL', cliPlatform)
+    session.ignoreSdkCost = ignoreSdkCostOnOpen(url, previous?.ignoreSdkCost)
     applyEntrypoint(env as Env, cliPlatform, {
       customEndpoint: usesCustomClaudeEndpoint(env as Env, effectiveSettings, cliPlatform),
     })
@@ -2104,8 +2106,8 @@ export class ClaudeConnection implements AgentConnection {
       ...(bare ? {} : { disallowedTools: [...WORKTREE_TOOLS] }),
       permissionMode: mode,
       allowDangerouslySkipPermissions: allowBypass,
-      canUseTool: (name, toolInput, permission) =>
-        this.canUseTool(session, name, toolInput, permission),
+      canUseTool: (...call) => this.canUseTool(session, ...call),
+      ...(hidden ? {} : { askWhenAutoModeCannotCheck: true }),
       onElicitation: (request, { signal, requestId }) =>
         this.elicit(session, request, requestId, signal),
       hooks: {
@@ -2168,7 +2170,7 @@ export class ClaudeConnection implements AgentConnection {
     }
     session.query = query
     this.context.hooks.traffic('out', { method: 'query', sessionId, resume: how.resume })
-    const reading = this.read(session, query)
+    const reading = this.read(session, query, prior)
     const diskSkills = bare
       ? Promise.resolve(new Set<string>())
       : scanClaudeSkillsOnDisk(cwd, home, configDir, options.localPlugins).catch(
@@ -2206,7 +2208,7 @@ export class ClaudeConnection implements AgentConnection {
     }
     const gateway = (await gatewayModels) ?? null
     session.models = claudeModelsOn(
-      namedAsLaunched(init.models ?? [], settings.values.modelPicker, providerFlagEnv ?? {}),
+      namedAsLaunched(init.models ?? [], settings.values.modelPicker, providerFlagEnv ?? {}, envOf),
       // A folder's own settings may send its sessions elsewhere.
       gateway && claudeGoesTo(gateway.address, env as Env, effectiveSettings, cliPlatform)
         ? gateway
@@ -2317,7 +2319,7 @@ export class ClaudeConnection implements AgentConnection {
     })
   }
 
-  private async read(session: Session, query: Query): Promise<void> {
+  private async read(session: Session, query: Query, prior: Promise<void> | false): Promise<void> {
     let failure: unknown = null
     try {
       for await (const message of query) {
@@ -2325,6 +2327,7 @@ export class ClaudeConnection implements AgentConnection {
         this.context.hooks.traffic('in', message)
         const replayed = this.gate.released(session.id)
         if (replayed) await replayed
+        if (message.type === 'result' && prior) prior = (await prior, false)
         if (session.query !== query) break
         this.handle(session, message)
       }
@@ -2499,15 +2502,7 @@ export class ClaudeConnection implements AgentConnection {
       ) {
         resumeTurnActivity(turn, true)
       }
-      if (
-        turn &&
-        !user.parent_tool_use_id &&
-        !user.agent_id &&
-        Array.isArray(user.message.content) &&
-        user.message.content.some((block) => block.type === 'tool_result')
-      ) {
-        turn.lastReply = null
-      }
+      if (turn) noteRetry(turn, user)
     } else if (message.type === 'assistant') {
       const assistant = message as AssistantMessage
       const top = !assistant.parent_tool_use_id && !assistant.agent_id
@@ -2541,6 +2536,7 @@ export class ClaudeConnection implements AgentConnection {
           return
         }
       }
+      session.ignoreSdkCost ||= nonClaude(assistant.message.model ?? null)
       if (top && !synthetic) {
         if (assistant.message.model) session.model = assistant.message.model
         if (typeof assistant.uuid === 'string' && assistant.uuid !== '') {
@@ -2880,6 +2876,7 @@ export class ClaudeConnection implements AgentConnection {
         ? spentSinceResume(totals, session.inherited, result.usage, session.model)
         : spentSince(totals, session.totals ?? {})
     session.totals = totals
+    session.ignoreSdkCost ||= Object.keys({ ...session.inherited, ...totals }).some(nonClaude)
     for (const [model, usage] of Object.entries(totals)) {
       const size = positiveContextWindow(usage.contextWindow)
       // A window equal to the auto-compact one may be clamped to it, so it says nothing sure.
@@ -2888,10 +2885,8 @@ export class ClaudeConnection implements AgentConnection {
     }
     const mainModel = mainModelWithSuffix(session, session.model)
     const resolved = mainModel ? this.resolveWindow(session, mainModel, true) : null
-    this.deliver({
-      sessionId: session.id,
-      map: (ctx) => usageOutput(ctx, result.total_cost_usd, resolved),
-    })
+    const cost = session.ignoreSdkCost ? null : (result.total_cost_usd ?? undefined)
+    this.deliver({ sessionId: session.id, map: (ctx) => usageOutput(ctx, cost, resolved) })
     for (const delivery of session.mapper.resized()) this.deliver(delivery)
     const claimed = turn?.models ?? session.unclaimed
     for (const [model, tokens] of spent) {
@@ -2917,6 +2912,11 @@ export class ClaudeConnection implements AgentConnection {
     }
     const waitingForSteer =
       !turn.cancelled && turn.pendingSteers.size > 0 && (aborted || resultUuids.length > 0)
+    const { lastReply, failure } = turn
+    const tools = takeUncheckedRetry(turn, result)
+    // Only recover a user's reply. Autonomous wakeups and internal callers keep their errors.
+    const skipped =
+      session.options.hidden || turn.byAgent || turn.texts || turn.onText ? null : tools
     turn.error = null
     if (turn.cancelled || aborted) {
       turn.stopReason = 'cancelled'
@@ -2925,7 +2925,7 @@ export class ClaudeConnection implements AgentConnection {
     else if (result.stop_reason === 'refusal') turn.stopReason = 'refusal'
     else if (result.subtype === 'error_max_turns' || result.subtype === 'error_max_budget_usd') {
       turn.stopReason = 'max_turn_requests'
-    } else if (result.is_error && !isFalseErrorClaudeResult(result, turn.lastReply, turn.failure)) {
+    } else if (result.is_error && !isFalseErrorClaudeResult(result, lastReply, failure, skipped)) {
       const text =
         (result.subtype === 'success' ? result.result : result.errors?.join('\n')) ||
         turn.notice ||
@@ -2933,6 +2933,7 @@ export class ClaudeConnection implements AgentConnection {
       turn.error = this.requestError(session, turn, text)
       if (turn.error.code === RESOURCE_NOT_FOUND) session.stale = true
     } else {
+      if (skipped) this.deliver(session.mapper.uncheckedRetry(skipped))
       if (result.is_error) {
         this.context.hooks.log(
           'warn',
@@ -4337,7 +4338,7 @@ export class ClaudeConnection implements AgentConnection {
     const targetId = own ? permission.agentID! : session.id
     const target = this.targets.get(targetId)
     if (!target) return permissionResult(null, input, permission)
-    if (session.stepApprovedTools.delete(permission.toolUseID)) {
+    if (session.stepApprovedTools.delete(permission.toolUseID) && !permission.autoModeUnchecked) {
       if (!isClaudeRowlessCall(toolName)) {
         target.apply(
           session.mapper.toolStatus(target.context(), permission.toolUseID, 'in_progress'),
@@ -4346,10 +4347,10 @@ export class ClaudeConnection implements AgentConnection {
       return { behavior: 'allow', updatedInput: input, toolUseID: permission.toolUseID }
     }
     const blockedByStepPaths = this.isOutsideStepAllowedPaths(session, toolName, input)
-    const mcpAutoAllow = this.isAutoAllowedMcpTool(session, toolName, input)
+    const userOnly = blockedByStepPaths || permission.autoModeUnchecked
     if (
-      !blockedByStepPaths &&
-      (mcpAutoAllow ||
+      !userOnly &&
+      (this.isAutoAllowedMcpTool(session, toolName, input) ||
         (session.choices.mode === 'bypassPermissions' &&
           toolName !== 'AskUserQuestion' &&
           toolName !== 'ExitPlanMode'))
@@ -4411,7 +4412,7 @@ export class ClaudeConnection implements AgentConnection {
       targetId,
       toolName,
       input,
-      blockedByStepPaths ? { ...permission, suppressAlwaysAllowRule: true } : permission,
+      userOnly ? { ...permission, suppressAlwaysAllowRule: true } : permission,
     )
   }
 
@@ -4451,6 +4452,7 @@ export class ClaudeConnection implements AgentConnection {
             toolEntryId: entryId,
             output,
             options,
+            ...(permission.autoModeUnchecked ? { mustAsk: true as const } : {}),
             ...(plan ? { plan: typeof input.plan === 'string' ? input.plan : '' } : {}),
             ...(toolName === 'PowerShell' ? { shell: 'powershell' as const } : {}),
             ...(mcpOrigin && mcpOrigin.direct
@@ -4916,7 +4918,7 @@ function ownWindow(totals: Record<string, ModelUsage> | undefined, model: string
 /** The session's cost so far and its context window, after a result. */
 function usageOutput(
   ctx: MapperContext,
-  cost: number,
+  cost: number | null | undefined,
   window: ResolvedContextWindow | null,
 ): MapperOutput {
   const previous = ctx.thread.session.usage
@@ -4925,6 +4927,7 @@ function usageOutput(
     window !== null ? window.autoCompactWindow : (previous?.autoCompactWindow ?? null)
   const autoCompactWindow =
     rawCompact !== null && rawCompact > 0 && rawCompact < size ? rawCompact : undefined
+  const old = cost === null ? null : (previous?.cost ?? null)
   return {
     patches: [
       {
@@ -4934,9 +4937,7 @@ function usageOutput(
             used: previous?.used ?? 0,
             size,
             ...(autoCompactWindow !== undefined ? { autoCompactWindow } : {}),
-            cost: Number.isFinite(cost)
-              ? { amount: cost, currency: 'USD' }
-              : (previous?.cost ?? null),
+            cost: cost != null && Number.isFinite(cost) ? { amount: cost, currency: 'USD' } : old,
             tokens: previous?.tokens ?? null,
             ...(previous?.cache ? { cache: previous.cache } : {}),
             ...(previous?.pending ? { pending: true } : {}),

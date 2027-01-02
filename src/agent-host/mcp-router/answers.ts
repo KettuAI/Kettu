@@ -17,6 +17,7 @@ export interface ServerAnswers {
   init: Record<string, unknown>
   /** The first page of each list, as the server last answered it. */
   lists: Partial<Record<ListMethod, Record<string, unknown>>>
+  /** When it last answered, to the day while the answers stay the same. */
   at: number
 }
 
@@ -28,6 +29,8 @@ export interface AnswersFile {
 /** The most kept of one server, as JSON; a larger answer is not kept and the process starts. */
 export const MAX_ANSWER_BYTES = 1024 * 1024
 export const MAX_ANSWER_SERVERS = 200
+/** How far off an unchanged answer's time may get. It only says which server to forget first. */
+const TIME_KEPT_MS = 24 * 60 * 60 * 1000
 /** How long a server that speaks only the old protocol is opened in it before the new is tried. */
 const OLD_PROTOCOL_MS = 24 * 60 * 60 * 1000
 
@@ -45,6 +48,11 @@ export function specDigest(spec: McpSpec): string {
 
 function bytes(value: unknown): number {
   return Buffer.byteLength(JSON.stringify(value))
+}
+
+/** Whether two answers say the same, their times apart. */
+function sameAnswers(a: ServerAnswers, b: ServerAnswers): boolean {
+  return JSON.stringify({ ...a, at: 0 }) === JSON.stringify({ ...b, at: 0 })
 }
 
 function readAnswers(raw: unknown): ServerAnswers | null {
@@ -163,6 +171,8 @@ export class Answers {
   }
 
   private put(serverId: string, answers: ServerAnswers): void {
+    const held = this.data.servers[serverId]
+    if (held && Math.abs(answers.at - held.at) < TIME_KEPT_MS && sameAnswers(held, answers)) return
     const servers = { ...this.data.servers, [serverId]: answers }
     const ids = Object.keys(servers)
     if (ids.length > MAX_ANSWER_SERVERS) {

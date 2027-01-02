@@ -1,4 +1,3 @@
-import { useInstalledText } from './use-item-text'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import {
@@ -29,15 +28,7 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { useMarketplaceStore } from '@renderer/stores/marketplace'
 import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { errorMessage } from '@renderer/lib/host'
-import {
-  catalogEntry,
-  fromCatalog,
-  fromKept,
-  matchesQuery,
-  matchesText,
-  oauthFlow,
-  type Listing,
-} from './model'
+import { catalogEntry, fromCatalog, fromKept, oauthFlow, type Listing } from './model'
 
 /** An agent's name on the host the page shows. */
 export function useAgentName(): (agentId: AgentId) => string {
@@ -331,28 +322,6 @@ export function useKettuSwitches() {
       .catch((e: unknown) => setError(errorMessage(e)))
   }
   return { agents, off, error, set }
-}
-
-export function useKeptServers(query: string): { server: MarketServer; listing: Listing }[] {
-  const scope = useHostScope()
-  const { useSettingsStore, useMarketplaceStore } = scope
-  const kept = useSettingsStore((s) => s.settings.marketplace.mcp)
-  // The catalog gives a kept server its mark, badge and line once it has answered.
-  useMarketplaceStore((s) => s.catalog)
-  const texts = useInstalledText()
-  const named = useMemo(
-    () =>
-      kept.map((server) => {
-        const title = texts.server(server).name
-        return title === server.title ? server : { ...server, title }
-      }),
-    [kept, texts],
-  )
-  return named
-    .map((server) => ({ server, listing: listingOf(scope, server) }))
-    .filter(
-      ({ listing, server }) => matchesQuery(listing, query) || matchesText([server.name], query),
-    )
 }
 
 export function listingOf(scope: HostScope, server: MarketServer): Listing {

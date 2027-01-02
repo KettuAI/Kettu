@@ -14,26 +14,27 @@ import type { AgentStatus, Project } from '@shared/agent-host'
 import type { ReportOrigin } from '@shared/report'
 import type { AgentId, UserContent } from '@shared/thread'
 import { unarchiveProject, unarchiveSession } from '@renderer/app/actions'
+import { ChatComposer } from '@renderer/components/affect/chat-composer'
+import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
 import { Button } from '@renderer/components/ui/button'
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupTextarea,
-} from '@renderer/components/ui/input-group'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { openInstall, type MissingCopy } from '@renderer/features/settings/harness-install'
 import { connectionText } from '@renderer/features/settings/host-text'
 import { HostAwayAction } from '@renderer/features/shell/host-away-action'
+import { useSideChat } from '@renderer/features/side-window/side-context'
+import { useThemeLayout } from '@renderer/features/theme-components/hooks'
 import { errorMessage } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { agentName, agentsOn, useAgentsStore } from '@renderer/stores/agents'
+import { composerBoxHeightValue, useComposerHeight } from '@renderer/stores/composer-height'
 import type { OtherHost } from '@renderer/stores/hosts'
 import { openReport } from '@renderer/stores/report'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { TrayStyles } from './composer/affect-styles'
 import { contentAttachments } from './composer/attachments'
+import { COMPOSER_EDITOR_SIZE } from './composer/box-height'
 import { SentAttachments, UserContentView } from './entries/user-content'
 import { StatusGlint, TurnDots } from './turn-dots'
 import { TurnClock } from './turn-status'
@@ -159,6 +160,73 @@ export function StartingAgent({ agentId, hostId }: { agentId: AgentId; hostId: s
 }
 
 /**
+ * Disabled ChatComposer shell shared by `StartingComposer` and `ComposerPlaceholder`, matching the
+ * live session composer's card, editor height, tool row, and tray height so nothing shifts when
+ * the live composer takes over.
+ */
+function ComposerFramePlaceholder({
+  label,
+  field,
+  send,
+  foot,
+}: {
+  label: string
+  field: ReactNode
+  send: ReactNode
+  foot?: ReactNode
+}) {
+  const inSide = useSideChat() !== null
+  const fixed = useComposerHeight((s) => (inSide ? null : s.height))
+  const footLayout = useThemeLayout('composer.foot')
+  const showFoot = !inSide && footLayout?.show !== false && footLayout?.at !== 'window.bottom'
+  const editorStyle: CSSProperties = {
+    minHeight: COMPOSER_EDITOR_SIZE.minHeight,
+    lineHeight: COMPOSER_EDITOR_SIZE.lineHeight,
+    ...(fixed !== null ? { height: composerBoxHeightValue(fixed) } : {}),
+  }
+  return (
+    <div className="kettu-composer" data-kettu-region="composer" data-starting="">
+      <ThemeRegionBackground region="composer" />
+      <ChatComposer
+        field={
+          <div className="kettu-prompt" data-disabled="">
+            <div
+              className="kettu-prompt__editor flex items-start text-(length:--thread-prose-size) text-(--ui-ccc-hint)"
+              style={editorStyle}
+            >
+              {field}
+            </div>
+          </div>
+        }
+        addSections={[]}
+        approvalModes={[]}
+        models={[]}
+        voice={false}
+        send={send}
+        labels={{
+          composer: label,
+          add: '',
+          addMenu: '',
+          approvalMenu: '',
+          selected: () => '',
+          voiceInput: '',
+          discardRecording: '',
+          useRecording: '',
+        }}
+        foot={
+          showFoot ? (
+            <div className="ui-as-composer__tray kettu-tray">
+              <TrayStyles />
+              {foot}
+            </div>
+          ) : null
+        }
+      />
+    </div>
+  )
+}
+
+/**
  * The composer's frame while a session opens, saying what it waits for where the prompt goes:
  * "Starting Codex…", or "Loading the conversation…" once the agent runs, with the agent's latest
  * line under it. The composer takes its place without a shift.
@@ -171,49 +239,86 @@ export function ComposerPlaceholder({
   hostId: string | null
 }) {
   const { t } = useTranslation('session')
+  const name = agentName(agentId, hostId)
   const progress = useAgentsStore((s) => agentsOn(s, hostId).byId[agentId]?.progress.at(-1))
   const state = useAgentsStore((s) => agentsOn(s, hostId).byId[agentId]?.state)
   const sdk = useInstallsSdk(agentId, hostId)
   const text =
     state === 'ready' ? t('agentStart.loading') : startLine(t, state, sdk, agentId, hostId)
   return (
-    <div className="flex flex-col">
-      <InputGroup variant="composer">
-        <div
-          role="status"
-          className="flex min-h-(--composer-min) min-w-0 flex-1 items-center py-[15px] pr-1 pl-4 text-prose leading-[1.55] text-muted-foreground"
-        >
+    <ComposerFramePlaceholder
+      label={t('newSession.messageAgent', { agent: name })}
+      field={
+        <div role="status" className="flex min-w-0 flex-1 items-center text-muted-foreground">
           <span className="flex min-w-0 animate-in items-center gap-2 fade-in fill-mode-backwards delay-200 animation-duration-(--duration-base)">
             <TurnDots phase="working" className={cn(state === 'installing' && 'text-info')} />
             <StatusGlintLabel text={text} />
           </span>
         </div>
-        <InputGroupAddon
-          align="inline-end"
-          className="self-end pr-2.5 pb-2.5 pl-1.5 has-[>button]:mr-0"
-        >
-          <InputGroupButton
-            size="round"
-            variant="secondary"
-            disabled
-            tabIndex={-1}
-            aria-hidden
-            className="disabled:text-disabled disabled:opacity-100"
-          >
-            <HugeiconsIcon icon={ArrowUp02Icon} strokeWidth={1.9} aria-hidden />
-          </InputGroupButton>
-        </InputGroupAddon>
-      </InputGroup>
-      <div className="flex min-h-9 items-center px-2">
-        {progress && (
+      }
+      send={
+        <button type="button" className="ui-ccc__send" disabled tabIndex={-1} aria-hidden="true">
+          <HugeiconsIcon icon={ArrowUp02Icon} strokeWidth={1.9} aria-hidden />
+        </button>
+      }
+      foot={
+        progress && (
           <span
             key={progress}
-            className="truncate font-mono text-meta text-tertiary animate-in fade-in animation-duration-(--duration-base)"
+            className="truncate px-1.5 font-mono text-meta text-tertiary animate-in fade-in animation-duration-(--duration-base)"
           >
             {progress}
           </span>
-        )}
-      </div>
+        )
+      }
+    />
+  )
+}
+
+/**
+ * The last row of a composer whose session is not there yet: empty, or the agent that has to start
+ * for it, with the latest line it printed. The conversation itself says when it could not be read.
+ */
+export function OpeningFoot({
+  agentId,
+  hostId,
+  failed,
+  error,
+}: {
+  agentId: AgentId
+  hostId: string | null
+  failed: boolean
+  error: string | null
+}) {
+  const { t } = useTranslation('session')
+  const layout = useThemeLayout('composer.foot')
+  const progress = useAgentsStore((s) => agentsOn(s, hostId).byId[agentId]?.progress.at(-1))
+  const state = useAgentsStore((s) => agentsOn(s, hostId).byId[agentId]?.state)
+  const sdk = useInstallsSdk(agentId, hostId)
+  const starts = state === 'starting' || state === 'installing'
+  if (layout?.show === false || layout?.at === 'window.bottom') return null
+  return (
+    <div className="ui-as-composer__tray kettu-tray">
+      <TrayStyles />
+      {error ? (
+        <p className="kettu-tray__error" role="alert" title={error}>
+          {error}
+        </p>
+      ) : failed ? null : (
+        <div role="status" className={cn(!starts && 'sr-only', 'min-w-0 px-1.5 text-meta')}>
+          {starts ? (
+            <span className="flex min-w-0 animate-in items-center gap-2 text-muted-foreground fade-in fill-mode-backwards delay-200 animation-duration-(--duration-base)">
+              <TurnDots phase="working" className={cn(state === 'installing' && 'text-info')} />
+              <StatusGlintLabel text={startLine(t, state, sdk, agentId, hostId)} />
+              {progress && (
+                <span className="min-w-0 truncate font-mono text-tertiary">{progress}</span>
+              )}
+            </span>
+          ) : (
+            t('agentStart.loading')
+          )}
+        </div>
+      )}
     </div>
   )
 }
@@ -323,29 +428,32 @@ export function StartingComposer({
       <div className="ks-composer-gutter__inner flex min-h-0 flex-col px-8 pb-6">
         <div
           data-thread-column=""
-          className="ks-composer-column mx-auto flex min-h-0 w-full max-w-(--thread-column) flex-col"
+          className="ks-composer-column mx-auto flex min-h-0 w-full max-w-(--thread-column) flex-col gap-2"
         >
-          <InputGroup variant="composer" data-disabled>
-            <InputGroupTextarea
-              rows={1}
-              disabled
-              aria-label={t('newSession.messageAgent', { agent: name })}
-              placeholder={placeholder}
-              className="min-h-(--composer-min) py-[15px] pl-4 text-prose leading-[1.55] md:text-prose"
+          <div className="flex min-h-0 flex-col">
+            <ComposerFramePlaceholder
+              label={t('newSession.messageAgent', { agent: name })}
+              field={<span className="min-w-0 truncate">{placeholder}</span>}
+              send={
+                <button
+                  type="button"
+                  className="ui-ccc__send"
+                  disabled
+                  tabIndex={-1}
+                  aria-hidden="true"
+                >
+                  {error ? (
+                    <HugeiconsIcon icon={ArrowUp02Icon} strokeWidth={1.9} aria-hidden />
+                  ) : (
+                    <TurnDots
+                      phase="working"
+                      className={cn(state === 'installing' && 'text-info')}
+                    />
+                  )}
+                </button>
+              }
             />
-            {!error && (
-              <InputGroupAddon
-                align="inline-end"
-                className="self-end pr-2.5 pb-2.5 pl-1.5"
-                aria-hidden
-              >
-                <span className="grid size-7 place-items-center rounded-full bg-subtle">
-                  <TurnDots phase="working" className={cn(state === 'installing' && 'text-info')} />
-                </span>
-              </InputGroupAddon>
-            )}
-          </InputGroup>
-          <div className="h-9" />
+          </div>
         </div>
       </div>
     </div>

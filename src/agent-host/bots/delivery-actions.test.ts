@@ -8,6 +8,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
+import type { BotRequest } from '@shared/bots'
 import type { WorktreeInspection } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import { DEFAULT_SETTINGS } from '@shared/settings'
@@ -150,6 +151,7 @@ async function startHost(
 
   const sessions: SessionManager = new SessionManager({
     platform: PLATFORM,
+    userDataPath: dir,
     agents: {
       has: (id: AgentId) => id === 'codex',
       name: () => 'Codex',
@@ -187,6 +189,10 @@ async function startHost(
     }) as unknown as SessionEvents,
     settings: () => ({ startModes: {} }) as never,
     botWorkHasActiveRequest: (sessionId) => bots.hasActiveRequestForWorkSession(sessionId),
+    botDefaultWorkVisibility: (botId, sessionId) => bots.defaultWorkVisibility(botId, sessionId),
+    onBotWorkVisibilityChanged: (sessionId, visibility) => {
+      bots.onWorkVisibilityChanged(sessionId, visibility)
+    },
   } as ConstructorParameters<typeof SessionManager>[0])
 
   const reports: string[] = []
@@ -213,6 +219,11 @@ async function startHost(
     sessionHoldReason: (id) => sessions.sessionHoldReason(id),
     hasRunningWork: (id) => sessions.runningWork([id]).length > 0,
     botRefOf: (id) => sessions.botRefOf(id),
+    botWorkVisibility: (id) => {
+      if (!sessions.has(id)) return null
+      const summary = sessions.summary(id)
+      return summary.origin === 'bot_work' ? sessions.botWorkVisibilityOf(summary) : null
+    },
     workState: (id) => (sessions.has(id) ? stateOf(sessions.summary(id)) : null),
     upsertReceiptJob: () => {},
     addHandoffEntry: () => null,
@@ -334,6 +345,10 @@ async function startHost(
     bots,
     sessions,
     bot,
+    mainSessionId,
+    turns,
+    reports,
+    removeCompleted,
     inspectSpy,
     enableGitFetch: () => {
       gitFetchEnabled = true
@@ -622,6 +637,239 @@ describe(
       )
       expect(delivered || queued).toBe(true)
       expect(() => h.sessions.assertUserWritable(w.sessionId)).toThrow()
+    })
+
+    it('skips auto-archiving a local work session switched to project visibility via setBotWorkVisibility (#13808)', async () => {
+      const { dir, repo } = await makeTempRepo()
+      const h = await startHost(dir, repo, { autoArchiveFinishedBotWork: true })
+
+      const req = await h.bots.dispatch({
+        botId: h.bot.id,
+        targetHostId: null,
+        projectPath: repo,
+        title: 'Switch to project while running',
+        prompt: 'Inspect repo without changing files',
+        worktree: true,
+        source: { kind: 'main', sessionId: h.mainSessionId },
+      })
+      const sessionId = req.sessionId!
+      await vi.waitFor(() => expect(h.turns.length).toBeGreaterThan(0), { timeout: 10_000 })
+
+      h.sessions.setBotWorkVisibility(sessionId, 'project')
+      expect(h.sessions.botWorkVisibilityOf(h.sessions.summary(sessionId))).toBe('project')
+
+      h.turns.shift()!('end_turn')
+      await vi.waitFor(
+        async () => {
+          const list = await h.bots.workOf(h.bot.id)
+          expect(list.find((item) => item.id === req.id)?.status).toBe('delivered')
+          expect(h.reports.some((r) => r.includes('Switch to project while running'))).toBe(true)
+          expect(h.removeCompleted.has(sessionId)).toBe(true)
+        },
+        { timeout: 10_000 },
+      )
+      const internal = h.bots as unknown as {
+        deliveryCleaning: Set<string>
+        flushingReports: Map<string, number>
+      }
+      await vi.waitFor(
+        () => {
+          expect(internal.deliveryCleaning.has(req.id)).toBe(false)
+          expect(internal.flushingReports.size).toBe(0)
+        },
+        { timeout: 10_000 },
+      )
+
+      expect(h.sessions.worktreeState(sessionId)).toBe('removed')
+      await h.recheckProject(repo)
+      await h.sweepDeliveries()
+      expect(h.sessions.summary(sessionId).archivedAt).toBeNull()
+      expect(
+        (await h.bots.workOf(h.bot.id)).find((item) => item.id === req.id)?.archivedAt,
+      ).toBeNull()
+
+      // Switching back to bot_private after finish must not archive immediately on the toggle,
+      // and the subsequent sweep archives it once eligible again.
+      h.sessions.setBotWorkVisibility(sessionId, 'bot_private')
+      await Promise.resolve()
+      expect(h.sessions.summary(sessionId).archivedAt).toBeNull()
+      await h.sweepDeliveries()
+      expect(h.sessions.summary(sessionId).archivedAt).not.toBeNull()
+      expect(
+        (await h.bots.workOf(h.bot.id)).find((item) => item.id === req.id)?.archivedAt,
+      ).not.toBeNull()
+    })
+
+    it('keeps legacy workspace sessions without explicit visibility bot_private even when showWorkInProjects is true (#13808)', async () => {
+      const { dir, repo } = await makeTempRepo()
+      const h = await startHost(dir, repo, { autoArchiveFinishedBotWork: true })
+      await h.bots.update(h.bot.id, { showWorkInProjects: true })
+
+      // 1. Legacy workspace session inside <userDataPath>/bots/<botId>/workspace with no bot.visibility.
+      const wsDir = path.join(dir, 'bots', h.bot.id, 'workspace')
+      await mkdir(wsDir, { recursive: true })
+      const wsCreated = await h.sessions.createBotWorkSession({
+        projectPath: wsDir,
+        agentId: 'codex',
+        model: null,
+        prompt: 'Workspace check',
+        title: 'Legacy workspace check',
+        level: 'full',
+        registerProject: false,
+        bot: {
+          botId: h.bot.id,
+          role: 'work',
+          botName: h.bot.name,
+          botHandle: h.bot.handle,
+          sourceKind: 'main',
+        },
+      })
+      await vi.waitFor(() => expect(h.turns.length).toBeGreaterThan(0), { timeout: 10_000 })
+      h.turns.shift()!('end_turn')
+      await vi.waitFor(() => expect(h.sessions.summary(wsCreated.sessionId).status).toBe('ready'), {
+        timeout: 10_000,
+      })
+      const wsSummary = h.sessions.summary(wsCreated.sessionId)
+      expect(wsSummary.bot?.visibility).toBeUndefined()
+      expect(h.sessions.botWorkVisibilityOf(wsSummary)).toBe('bot_private')
+      expect(h.sessions.isBotWorkReadOnly(wsCreated.sessionId)).toBe(true)
+      const wsReq = {
+        id: 'req-legacy-ws',
+        botId: h.bot.id,
+        title: 'Legacy workspace check',
+        prompt: 'Workspace check',
+        summary: 'Done.',
+        error: null,
+        branch: null,
+        targetHostId: null,
+        targetHostName: 'Test',
+        projectPath: wsDir,
+        projectName: '',
+        workspace: undefined,
+        sessionId: wsCreated.sessionId,
+        status: 'delivered',
+        source: { kind: 'main' },
+        archivedAt: null,
+        worktree: false,
+        visibility: undefined,
+      } as unknown as BotRequest
+      const internal = h.bots as unknown as {
+        requests: Map<string, BotRequest>
+        deliveryActions: {
+          maybeAutoArchiveFinishedWork: (request: BotRequest) => Promise<boolean>
+        }
+      }
+      internal.requests.set('req-legacy-ws', wsReq)
+      await expect(internal.deliveryActions.maybeAutoArchiveFinishedWork(wsReq)).resolves.toBe(true)
+      expect(h.sessions.summary(wsCreated.sessionId).archivedAt).not.toBeNull()
+
+      // 2. Legacy project session in registered repo with no bot.visibility inherits 'project' and skips auto-archive.
+      const projCreated = await h.sessions.createBotWorkSession({
+        projectPath: repo,
+        agentId: 'codex',
+        model: null,
+        prompt: 'Project check',
+        title: 'Legacy project check',
+        level: 'full',
+        bot: {
+          botId: h.bot.id,
+          role: 'work',
+          botName: h.bot.name,
+          botHandle: h.bot.handle,
+          sourceKind: 'main',
+        },
+      })
+      await vi.waitFor(() => expect(h.turns.length).toBeGreaterThan(0), { timeout: 10_000 })
+      h.turns.shift()!('end_turn')
+      await vi.waitFor(
+        () => expect(h.sessions.summary(projCreated.sessionId).status).toBe('ready'),
+        { timeout: 10_000 },
+      )
+      const projSummary = h.sessions.summary(projCreated.sessionId)
+      expect(projSummary.bot?.visibility).toBeUndefined()
+      expect(h.sessions.botWorkVisibilityOf(projSummary)).toBe('project')
+      expect(h.sessions.isBotWorkReadOnly(projCreated.sessionId)).toBe(false)
+      const projReq = {
+        id: 'req-legacy-proj',
+        botId: h.bot.id,
+        title: 'Legacy project check',
+        prompt: 'Project check',
+        summary: 'Done.',
+        error: null,
+        branch: null,
+        targetHostId: null,
+        targetHostName: 'Test',
+        projectPath: repo,
+        projectName: 'repo',
+        workspace: undefined,
+        sessionId: projCreated.sessionId,
+        status: 'delivered',
+        source: { kind: 'main' },
+        archivedAt: null,
+        worktree: false,
+        visibility: undefined,
+      } as unknown as BotRequest
+      internal.requests.set('req-legacy-proj', projReq)
+      await expect(internal.deliveryActions.maybeAutoArchiveFinishedWork(projReq)).resolves.toBe(
+        false,
+      )
+      expect(h.sessions.summary(projCreated.sessionId).archivedAt).toBeNull()
+
+      // 3. Unregistered extra folder with no bot.visibility falls back to 'bot_private' and auto-archives.
+      const extraDir = path.join(dir, 'extra-notes')
+      await mkdir(extraDir, { recursive: true })
+      const extraCreated = await h.sessions.createBotWorkSession({
+        projectPath: extraDir,
+        agentId: 'codex',
+        model: null,
+        prompt: 'Extra folder check',
+        title: 'Extra folder check',
+        level: 'full',
+        registerProject: false,
+        bot: {
+          botId: h.bot.id,
+          role: 'work',
+          botName: h.bot.name,
+          botHandle: h.bot.handle,
+          sourceKind: 'main',
+        },
+      })
+      await vi.waitFor(() => expect(h.turns.length).toBeGreaterThan(0), { timeout: 10_000 })
+      h.turns.shift()!('end_turn')
+      await vi.waitFor(
+        () => expect(h.sessions.summary(extraCreated.sessionId).status).toBe('ready'),
+        { timeout: 10_000 },
+      )
+      const extraSummary = h.sessions.summary(extraCreated.sessionId)
+      expect(extraSummary.bot?.visibility).toBeUndefined()
+      expect(h.sessions.botWorkVisibilityOf(extraSummary)).toBe('bot_private')
+      expect(h.sessions.isBotWorkReadOnly(extraCreated.sessionId)).toBe(true)
+      const extraReq = {
+        id: 'req-legacy-extra',
+        botId: h.bot.id,
+        title: 'Extra folder check',
+        prompt: 'Extra folder check',
+        summary: 'Done.',
+        error: null,
+        branch: null,
+        targetHostId: null,
+        targetHostName: 'Test',
+        projectPath: extraDir,
+        projectName: 'extra-notes',
+        workspace: undefined,
+        extraFolder: true,
+        sessionId: extraCreated.sessionId,
+        status: 'delivered',
+        source: { kind: 'main' },
+        archivedAt: null,
+        worktree: false,
+        visibility: undefined,
+      } as unknown as BotRequest
+      internal.requests.set('req-legacy-extra', extraReq)
+      await expect(internal.deliveryActions.maybeAutoArchiveFinishedWork(extraReq)).resolves.toBe(
+        true,
+      )
+      expect(h.sessions.summary(extraCreated.sessionId).archivedAt).not.toBeNull()
     })
   },
 )

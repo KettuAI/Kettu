@@ -23,7 +23,6 @@ import {
 import { useListReads } from '@renderer/app/list-reads'
 import { computerNodeId } from '@shared/remote/topology'
 import { Spinner } from '@renderer/components/ui/spinner'
-import { prefetchRemoteDesktopHostStatus } from '@renderer/features/remote-desktop/remote-desktop-client'
 import { HostIcon, OnlineDot } from '@renderer/features/settings/remote-parts'
 import { connectionText, routeName } from '@renderer/features/settings/host-text'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -41,6 +40,7 @@ import {
   useOtherHost,
   type OtherHost,
 } from '@renderer/stores/hosts'
+import { useLaunchLists } from '@renderer/stores/launch-lists'
 import { hostGroup } from '@renderer/stores/sessions'
 import { openTopology } from '@renderer/stores/topology'
 import { useHostLabel } from './host-label'
@@ -153,7 +153,9 @@ export const HostHeading = memo(function HostHeading({
   )
   const prefetchRemoteDesktop = () => {
     if (hostId !== null && host && !isAway(host.connection)) {
-      prefetchRemoteDesktopHostStatus(hostId)
+      void import('@renderer/features/remote-desktop/remote-desktop-client').then((m) =>
+        m.prefetchRemoteDesktopHostStatus(hostId),
+      )
     }
   }
   const drawn = themed && (
@@ -349,6 +351,13 @@ export function HostStateText({ host, compact = false }: { host: OtherHost; comp
       <span className="truncate">{label}</span>
     </span>
   )
+}
+
+/** For a filter nothing matches, which is not known while a launch still reads what might. */
+export function NoMatches() {
+  const { t } = useTranslation('sidebar')
+  if (useLaunchLists((s) => s.reading)) return null
+  return <span className="ui-as-side__empty">{t('view.noMatches')}</span>
 }
 
 /** In place of a host's projects while it lists no session, unless its lists are not read. */

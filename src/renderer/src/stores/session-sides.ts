@@ -108,7 +108,10 @@ export function isSideActivityActive(summary: SessionSummary): boolean {
   )
 }
 
-/** Whether a side chat summary transition can alter a parent session's Activity bucket or count. */
+/**
+ * Whether a side chat summary transition can alter a parent session's Activity bucket or count, or
+ * where a message from the side chat itself is counted.
+ */
 export function sideActivityBucketAffected(prev: SessionSummary, next: SessionSummary): boolean {
   return (
     Boolean(prev.archivedAt) !== Boolean(next.archivedAt) ||
@@ -117,7 +120,16 @@ export function sideActivityBucketAffected(prev: SessionSummary, next: SessionSu
     prev.attention !== next.attention ||
     prev.manualUnread !== next.manualUnread ||
     prev.permissionCount !== next.permissionCount ||
-    prev.folderAsk !== next.folderAsk
+    prev.directPermissionCount !== next.directPermissionCount ||
+    prev.folderAsk !== next.folderAsk ||
+    prev.parentId !== next.parentId ||
+    prev.origin !== next.origin ||
+    prev.scratch !== next.scratch ||
+    prev.projectPath !== next.projectPath ||
+    prev.projectOwner !== next.projectOwner ||
+    prev.task?.taskId !== next.task?.taskId ||
+    Boolean(prev.prepared) !== Boolean(next.prepared) ||
+    Boolean(prev.empty) !== Boolean(next.empty)
   )
 }
 

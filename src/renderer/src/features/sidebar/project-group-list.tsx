@@ -22,18 +22,14 @@ import {
   useProjectsStore,
 } from '@renderer/stores/projects'
 import { resolveHostLabel } from '@renderer/stores/hosts'
-import {
-  groupSessionTree,
-  projectGroupSummaries,
-  sideChatsForSummaries,
-  useSessionsStore,
-} from '@renderer/stores/sessions'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { listedTasks, useTasksStore } from '@renderer/stores/tasks'
 import { useViewStore } from '@renderer/stores/view'
 import { folderStatusCounts, folderStatusText } from './folder-status'
 import { GroupedRows } from './grouped-rows'
 import { NO_SECTION_DRAG, type GroupSectionDrag } from './group-drag'
 import { GroupSection } from './group-section'
+import { projectLiveTree } from './live-rows'
 import { runPinProjectGroup } from './pin-actions'
 import { dissolveGroupAndCleanup, openProjectIntoGroup } from './project-group-actions'
 import { SessionIndicator } from './session-indicator'
@@ -299,22 +295,20 @@ function CollapsedGroupStatus({
 }) {
   const { t } = useTranslation('sidebar')
   const tasksById = useTasksStore((s) => s.summaries)
+  const trees = useMemo(
+    () => projects.map((project) => projectLiveTree(project, hostId, allProjects, shownBotIds)),
+    [projects, hostId, allProjects, shownBotIds],
+  )
+  const tasks = useMemo(
+    () =>
+      projects.map((project) => listedTasks(tasksById, ownedProjectFolders(project, allProjects))),
+    [projects, allProjects, tasksById],
+  )
   const [waiting, failed, running, background, interrupted, starting, unread] = useSessionsStore(
     useShallow((s): [number, number, number, number, number, number, number] => {
-      const perProject: (ProjectGroupStatusCounts | null)[] = projects.map((project) => {
-        const summaries = projectGroupSummaries(s.byId, project, hostId, allProjects)
-        const sideChats = sideChatsForSummaries(s.byId, summaries)
-        const tree = groupSessionTree(
-          summaries,
-          project,
-          hostId,
-          allProjects,
-          shownBotIds,
-          sideChats,
-        )
-        const tasks = listedTasks(tasksById, ownedProjectFolders(project, allProjects))
-        return folderStatusCounts(tree, { away: false, tasks })
-      })
+      const perProject: (ProjectGroupStatusCounts | null)[] = trees.map((live, i) =>
+        folderStatusCounts(live.tree(s.byId), { away: false, tasks: tasks[i] }),
+      )
       const aggregated = aggregateProjectGroupStatus(perProject)
       if (!aggregated) return [0, 0, 0, 0, 0, 0, 0]
       const { counts } = aggregated

@@ -1,8 +1,19 @@
 import { DRAFT_BROWSER_PREFIX } from '@shared/browser'
-import { allPanes } from '@renderer/features/split/layout'
+import { allPanes, focusedPane } from '@renderer/features/split/layout'
 import { sessionFolder } from '@renderer/lib/session-folder'
+import { ownTab } from '@renderer/lib/window-role'
+import { useProjectsStore } from './projects'
 import { sessionArchived, useSessionsStore } from './sessions'
-import { docKey, keepDoc, useViewStore, type FileDocTab } from './view'
+import {
+  docKey,
+  keepDoc,
+  paneProjectPath,
+  panelOf,
+  shownPanel,
+  taskPanel,
+  useViewStore,
+  type FileDocTab,
+} from './view'
 
 const DRAFT_NO_PROJECT_PREFIX = `${DRAFT_BROWSER_PREFIX}no-project:`
 
@@ -18,6 +29,54 @@ export function notePanel(panel: string, projectPath: string): void {
 /** Removes a deleted session's panel mapping without dropping any shared open file buffers. */
 export function forgetFilePanel(panel: string): void {
   panelProjects.delete(panel)
+}
+
+/** The side panel in view, when the target view works in `projectPath`. */
+export function panelIn(projectPath: string, fromPanel = false): string | null {
+  // The window of a tab shows its session's panel and no other.
+  const own = ownTab()
+  if (own) return own.sessionId
+  const state = useViewStore.getState()
+  const projects = useProjectsStore.getState().projects
+  if (state.main.kind === 'bot') {
+    const panel = shownPanel(state, projects)
+    if (!panel) return null
+    if (panelProjects.get(panel) === projectPath) return panel
+    const summary = useSessionsStore.getState().byId[panel]
+    return summary && sessionFolder(summary) === projectPath ? panel : null
+  }
+  if (state.main.kind === 'task') {
+    const panel = taskPanel(state.main.taskId)
+    return panelProjects.get(panel) === projectPath ? panel : null
+  }
+  if (fromPanel) {
+    // Interactions inside the side panel (such as the file tree or Git pane) target the displayed
+    // side panel, which in split view may belong to an unfocused pane kept open beside the focus.
+    const displayed = shownPanel(state, projects)
+    if (displayed) {
+      if (panelProjects.get(displayed) === projectPath) return displayed
+      const owner = allPanes(state.layout).find(
+        (candidate) => panelOf(candidate.view, state.projectPath, projects) === displayed,
+      )
+      if (owner && paneProjectPath(owner.view, state.projectPath, projects) === projectPath) {
+        return displayed
+      }
+    }
+  }
+  const view = focusedPane(state.layout).view
+  const panel = panelOf(view, state.projectPath, projects)
+  if (!panel) return null
+  if (
+    paneProjectPath(view, state.projectPath, projects) === projectPath ||
+    panelProjects.get(panel) === projectPath
+  ) {
+    return panel
+  }
+  if (view.kind === 'session') {
+    const summary = useSessionsStore.getState().byId[view.sessionId]
+    if (summary && sessionFolder(summary) === projectPath) return panel
+  }
+  return null
 }
 
 /** Resolves the project owning `panel` from explicit notes, live session metadata, or draft keys. */

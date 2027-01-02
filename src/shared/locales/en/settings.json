@@ -363,9 +363,16 @@
       "wide": "Wide screens",
       "last": "Last used"
     },
+    "questionLayout": {
+      "name": "How several questions are shown",
+      "description": "When an agent asks several questions at once, show them one at a time or all in one card.",
+      "keywords": "question card ask layout one at a time stepped all at once tiled list",
+      "steps": "One at a time",
+      "all": "All at once"
+    },
     "guidedQuestions": {
-      "name": "Auto-advance and review questions",
-      "description": "Advance automatically on single-choice answers, with a final review before submitting.",
+      "name": "Go to the next question after a single choice",
+      "description": "Move on as soon as you pick a single choice, and review your answers before submitting.",
       "keywords": "question card ask single select auto advance next review summary"
     },
     "autoTranslateThoughts": {
@@ -426,7 +433,7 @@
     },
     "autoArchiveFinishedBotWork": {
       "name": "Auto-archive finished Bot work sessions",
-      "description": "Archive Bot work sessions when they finish. When off, they stay in the sidebar.",
+      "description": "Archive private Bot work sessions when they finish; work sessions shown in projects stay in the project sidebar.",
       "keywords": "archive auto archive bot work finished sidebar keep manual"
     },
     "autoArchiveFinishedSessions": {
@@ -1316,7 +1323,7 @@
       "disconnect": "Disconnect",
       "recheck": "Re-check",
       "connectedSummary": "Connected to {{browser}} ({{version}}) · port {{port}}",
-      "readySummary": "Found DevToolsActivePort on port {{port}} · click Test connection to authorize",
+      "readySummary": "Found remote debugging on port {{port}} · click Test connection to authorize",
       "notReadySummary": "No active DevToolsActivePort found. Open Chrome 144+ and enable remote debugging above.",
       "errors": {
         "notConnected": "External Chrome is not connected. Open Chrome 144+ and enable remote debugging at chrome://inspect/#remote-debugging.",
@@ -1432,6 +1439,12 @@
       "remove": "Remove",
       "removed": "Removed {{site}}"
     },
+    "imageSites": {
+      "group": "Images and links in replies",
+      "name": "Websites that are never asked about",
+      "description": "You allowed these earlier. Their images are always shown.",
+      "keywords": "image picture external site website always load automatic remove"
+    },
     "allowedSites": {
       "name": "Always allowed sites",
       "description": "Sites the projects let agents open without asking.",
@@ -1443,6 +1456,11 @@
       "removeFailed": "Couldn’t remove {{origin}}: {{reason}}",
       "in": "Allowed in {{projects}}",
       "note": "Added when you choose “Always for this project” on a site card; agents open them without asking."
+    },
+    "riskyLinks": {
+      "name": "Show risky images and link previews too",
+      "description": "When off, Kettu asks first if an address seems to carry a key or a long piece of text. When on, everything is shown without asking.",
+      "keywords": "image picture link preview external address risk key secret leak ask always show"
     }
   },
   "computer": {
@@ -7057,7 +7075,7 @@
       "none": "None",
       "sites": {
         "name": "Sites",
-        "description": "Websites agents can open without asking and remembered link destinations."
+        "description": "Websites agents can open without asking, remembered link destinations, and images and link previews in replies."
       },
       "devices": {
         "name": "Simulators & devices",
@@ -7253,7 +7271,11 @@
     "keywords": "role roles persona prompt instructions template custom",
     "groups": {
       "custom": "Custom roles",
+      "marketplace": "Roles from Marketplace",
       "plugins": "Roles from plugins"
+    },
+    "marketplace": {
+      "description": "Installed from the Kettu Marketplace. Toggle on/off or copy to customize."
     },
     "custom": {
       "description": "Saved in marketplace/roles/*.md and synced with Cloud Sync.",
@@ -7269,13 +7291,18 @@
     "needsMcp": "MCP: {{items}}",
     "actions": {
       "openFolder": "Open folder",
+      "getFromMarketplace": "Get more from Marketplace",
       "new": "New role",
       "edit": "Edit",
       "copyAsCustom": "Copy as custom",
+      "publishToMarketplace": "Publish to Marketplace",
+      "viewInMarketplace": "View in Marketplace",
+      "uninstall": "Uninstall",
       "duplicate": "Duplicate",
       "delete": "Delete",
       "moreAria": "More actions for {{title}}"
     },
+    "publishWarnings": "Review warnings before publishing",
     "editor": {
       "newTitle": "New role",
       "editTitle": "Edit role",
@@ -7330,7 +7357,8 @@
     "toast": {
       "created": "Role created",
       "updated": "Role saved",
-      "deleted": "Role deleted"
+      "deleted": "Role deleted",
+      "uninstalled": "Role uninstalled"
     },
     "templates": {
       "reviewer": {

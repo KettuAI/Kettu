@@ -13,7 +13,7 @@ import type {
   SessionUsageItem,
 } from '@shared/agent-host'
 import { encodeProviderModelChoice } from '@shared/agent-providers'
-import type { BotHostTarget } from '@shared/bots'
+import type { BotHostTarget, BotRequest } from '@shared/bots'
 import type { ModelProvider } from '@shared/providers'
 import type { HostBridgeTarget } from '@shared/host-dispatch'
 import { DEFAULT_STARTED_LIMITS, type StartedSessionLimits } from '@shared/started-sessions'
@@ -22,6 +22,7 @@ import type { CachedAgentUsageSnapshot } from './agent-manager/deps'
 import type { Caller } from './artifacts/tools'
 import { historyPage, threadTurns, type RenderedTurn } from './carried-context'
 import { HostError, invalidParams } from './errors'
+import { syncRequestVisibility } from './bots/work-lifecycle'
 import { agentLimitWindows } from './plugin-runtime/usage-api'
 import { mergeProviderToolOptions } from './providers/tool-options'
 import { SessionDispatcher } from './session-dispatcher'
@@ -101,6 +102,17 @@ describe('send_message now', () => {
     const out = await t.call(caller, 'send_message', { id: 'started', text: 'stop', now: true })
     expect(send).toHaveBeenCalledWith('started', 'stop', expect.anything(), true)
     expect(out.structuredContent).toEqual({ id: 'started', delivered: 'steered' })
+  })
+
+  it('says that it does not answer a workflow step that asks the user (#14109)', async () => {
+    const deps = tools()
+    const asks = vi.fn((id: string) => id === 'started')
+    Object.assign((deps.tools as unknown as { deps: object }).deps, { stepAsksUser: asks })
+    const out = await deps.tools.call(caller, 'send_message', { id: 'started', text: 'Yes' })
+    expect(deps.send).toHaveBeenCalledWith('started', 'Yes', expect.anything(), false)
+    expect(asks).toHaveBeenCalledWith('started', null)
+    expect(out.structuredContent).toMatchObject({ delivered: 'queued', question_open: true })
+    expect(JSON.stringify(out.content)).toContain('does not count as their answer')
   })
 
   it('says why a message asked to go now was queued', async () => {
@@ -4807,9 +4819,9 @@ describe('SESSION_TOOLS outputSchema validation', () => {
         },
       ],
     })
-    const outputText = text(listed)
-    expect(outputText).toContain('gpt-6.2-sol [tiers: standard, fast]')
-    expect(outputText).not.toContain('gpt-6.3-astra [tiers:')
+    expect(text(listed)).toContain(
+      'models gpt-6.3-astra (6.3 Astra), gpt-6.2-sol (6.2 Sol) [tiers: standard, fast]',
+    )
   })
 
   it('validates remaining SESSION_TOOLS structured outputs against their declared outputSchemas', async () => {
@@ -8004,6 +8016,118 @@ describe('Modules 1 & 2: Bot work visibility, unified authorized Project session
     expect(extToggle.structuredContent).toMatchObject({ code: 'not_allowed' })
   })
 
+  it('syncs the Home Host Bot ledger after remote set_session_visibility succeeds (#13808)', async () => {
+    const setRemoteSessionVisibility = vi.fn(async () => {})
+    const onRemoteBotWorkVisibilityChanged = vi.fn()
+    const remoteHost: HostBridgeTarget = {
+      hostId: 'remote-1',
+      name: 'Remote Box',
+      platform: 'linux',
+      online: true,
+      self: false,
+      projects: [{ path: '/srv/app', name: 'app' }],
+      agents: [],
+      load: { cpuPct: 10, memPct: 20, workingSessions: 0 },
+    }
+    const tools = new SessionTools({
+      info: (sid: string) =>
+        sid === 'bot-main'
+          ? { ...session('bot-main', null), origin: 'bot_main', botId: 'bot-a' }
+          : null,
+      agentName: () => 'Claude Code',
+      work: () => [],
+      isOwnerDirectBot: () => true,
+      botIdOfSession: (sid: string) => (sid === 'bot-main' ? 'bot-a' : null),
+      botUserSessionLevel: () => 'commands',
+      onRemoteBotWorkVisibilityChanged,
+      dispatcher: {
+        resolveHost: async (ref: string) => (ref === 'remote-1' ? remoteHost : null),
+        inspectRemoteSession: async () => ({
+          summary: {
+            id: 'remote-work',
+            title: 'Remote task',
+            agentId: 'claude-code',
+            projectPath: '/srv/app',
+            origin: 'bot_work',
+            status: 'ready',
+            permissionCount: 0,
+            archivedAt: null,
+            parentId: null,
+            createdAt: 1,
+            updatedAt: 1,
+            bot: { botId: 'bot-a', role: 'work', visibility: 'bot_private' },
+          },
+        }),
+        isRemoteStartedBy: () => false,
+        setRemoteSessionVisibility,
+      },
+    } as unknown as SessionToolsDeps)
+
+    const res = await tools.call(botCaller, 'set_session_visibility', {
+      host: 'remote-1',
+      id: 'remote-work',
+      visibility: 'project',
+    })
+    expect(res.isError).toBeUndefined()
+    expect(setRemoteSessionVisibility).toHaveBeenCalledWith('remote-1', 'remote-work', 'project')
+    expect(onRemoteBotWorkVisibilityChanged).toHaveBeenCalledWith(
+      'remote-1',
+      'remote-work',
+      'project',
+    )
+
+    // When remote set_session_visibility fails with conflict, the ledger hook must not run.
+    onRemoteBotWorkVisibilityChanged.mockClear()
+    setRemoteSessionVisibility.mockRejectedValueOnce(
+      new HostError('conflict', 'Session is archiving.'),
+    )
+    const conflictRes = await tools.call(botCaller, 'set_session_visibility', {
+      host: 'remote-1',
+      id: 'remote-work',
+      visibility: 'bot_private',
+    })
+    expect(conflictRes.isError).toBe(true)
+    expect(conflictRes.structuredContent).toMatchObject({ code: 'busy' })
+    expect(onRemoteBotWorkVisibilityChanged).not.toHaveBeenCalled()
+
+    // An in-flight pre-change session_update must not suppress the RPC's post-completion sync.
+    const ledgerReq = {
+      id: 'req-remote-toggle',
+      workspace: false,
+      visibility: 'bot_private',
+    } as unknown as BotRequest
+    onRemoteBotWorkVisibilityChanged.mockImplementation(
+      (_hostId: string, _id: string, v: 'bot_private' | 'project') => {
+        syncRequestVisibility(ledgerReq, v)
+      },
+    )
+    const callEntered = Promise.withResolvers<void>()
+    const callRelease = Promise.withResolvers<void>()
+    setRemoteSessionVisibility.mockImplementationOnce(async () => {
+      callEntered.resolve()
+      await callRelease.promise
+    })
+    const toggleCall = tools.call(botCaller, 'set_session_visibility', {
+      host: 'remote-1',
+      id: 'remote-work',
+      visibility: 'project',
+    })
+    await callEntered.promise
+    // Simulate a pre-change session_update arriving after the RPC started and advancing watermark.
+    syncRequestVisibility(ledgerReq, 'bot_private')
+    expect(ledgerReq.visibility).toBe('bot_private')
+    callRelease.resolve()
+    const toggleRes = await toggleCall
+    expect(toggleRes.isError).toBeUndefined()
+    expect(onRemoteBotWorkVisibilityChanged).toHaveBeenCalledTimes(1)
+    expect(onRemoteBotWorkVisibilityChanged).toHaveBeenCalledWith(
+      'remote-1',
+      'remote-work',
+      'project',
+    )
+    expect(ledgerReq.visibility).toBe('project')
+  })
+
   it('preserves cached paired hosts in SessionDispatcher on bridge timeout and falls back to Bot targets on cold miss (#5862)', async () => {
     let bridgeMode: 'ok' | 'timeout' | 'offline_empty_projects' | 'empty' = 'ok'
     const remoteHost: HostBridgeTarget = {
@@ -10014,7 +10138,7 @@ describe('cross-host pre-start option validation and start-failure storm guard (
               offersFullAccess: true,
               effortOptionId: 'effort',
               models: [
-                { id: 'opus', name: 'Opus', efforts: ['low', 'medium', 'high'] },
+                { id: 'opus', name: 'Opus 5.6', efforts: ['low', 'medium', 'high'] },
                 { id: 'haiku', name: 'Haiku', efforts: [] },
               ],
               efforts: null,
@@ -10068,18 +10192,20 @@ describe('cross-host pre-start option validation and start-failure storm guard (
       /offers no choice of effort/i,
     )
 
-    // 3. Unknown model rejects pre-flight.
+    // 3. The listed display name is not a dispatch id.
+    const listed = await tools.call(caller, 'list_agents', { host: 'linux-ssh-1' })
+    expect(text(listed)).toContain('opus (Opus 5.6) [low, medium, high]')
     const badModel = await tools.call(caller, 'start_session', {
       host: 'linux-ssh-1',
       project: 'app',
       agent: 'claude-code',
-      model: 'nonexistent',
-      prompt: 'Test unknown model',
+      model: 'Opus 5.6',
+      prompt: 'Test display name',
     })
     expect(badModel.isError).toBe(true)
     expect(badModel.structuredContent).toMatchObject({ code: 'invalid' })
     expect((badModel.structuredContent as { message: string }).message).toMatch(
-      /has no model nonexistent.*opus, haiku/i,
+      /has no model Opus 5\.6.*opus, haiku/i,
     )
 
     // 4. Effort without model is rejected when no listed model offers it.

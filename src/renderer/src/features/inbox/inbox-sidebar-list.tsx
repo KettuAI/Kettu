@@ -2,6 +2,8 @@
 // and in the full-sheet narrow-window Inbox view. Uses four groups (To do, New, Later, Seen),
 // one shared gliding hover fill, and the bottom-left 6-second Undo bar.
 
+import './inbox.css'
+import '@renderer/features/overview/overview.css'
 import { useCallback, useMemo } from 'react'
 import {
   ArrowDown01Icon,
@@ -22,6 +24,7 @@ import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { markSessionsRead } from '@renderer/stores/sessions'
 import { InboxRowMark } from './inbox-mark'
 import { useInboxUiStore } from './inbox-store'
+import { ignoreRepeatClick } from './repeat-click'
 import { useInboxSenders, type InboxSenderRow } from './senders-model'
 import { formatInboxTime, formatLaterTime } from './time-format'
 
@@ -45,6 +48,7 @@ export function InboxUndoBannerBar({ floating = false }: { floating?: boolean })
       role="status"
       data-kind={undoBanner.kind}
       data-kettu-region="inbox-undo"
+      onClickCapture={ignoreRepeatClick}
     >
       <span className="k-ib-undo__icon" aria-hidden="true">
         <Icon
