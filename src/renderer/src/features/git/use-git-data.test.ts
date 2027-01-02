@@ -2407,7 +2407,7 @@ describe('generateCommitMessage with existing or cleared text (#11317)', () => {
 
     // 3. Text is still present in the box when AI write is triggered.
     editCommitBoxMessage(repo, 'manual wip note')
-    updateCommitBox(repo, { aside: 'old draft', amendHead: 'a' })
+    updateCommitBox(repo, { amendHead: 'a' })
     hostMock.mockImplementationOnce(async () => (leaveAmend(repo), [changedFile('a.ts')]))
     expect(useGitStore.getState().box[repo]?.edited).toBe(true)
 
@@ -2417,7 +2417,6 @@ describe('generateCommitMessage with existing or cleared text (#11317)', () => {
       message: 'fix: replace existing text',
       edited: false,
       amendHead: null,
-      aside: null,
       writing: false,
       problem: null,
     })
