@@ -800,3 +800,20 @@ describe('a copy of a routine that follows its Bot (#12551)', () => {
     expect(sent).not.toHaveProperty('inheritBotAgent')
   })
 })
+
+it('leaves a run alone when "Stop" gets the second click of a double click (#14298)', async () => {
+  const cancelRun = vi.fn().mockResolvedValue(undefined)
+  useRoutinesStore.setState({ cancelRun })
+  render(
+    <TooltipProvider>
+      <RoutinePage routineId="r-000000000002" example={null} />
+    </TooltipProvider>,
+    guard.rootOptions,
+  )
+  await settle()
+  const stop = screen.getByRole('button', { name: 'Stop' })
+  await act(async () => fireEvent.click(stop, { detail: 2 }))
+  expect(cancelRun).not.toHaveBeenCalled()
+  await act(async () => fireEvent.click(stop, { detail: 1 }))
+  expect(cancelRun).toHaveBeenCalledTimes(1)
+})
