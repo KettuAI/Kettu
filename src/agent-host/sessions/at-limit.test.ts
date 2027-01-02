@@ -28,6 +28,7 @@ import type { StoredThread, ThreadWrite } from '../threads/model'
 import type { ThreadStore } from '../threads/store'
 import { routableAccounts } from './at-limit-helpers'
 import type { SessionEvents } from './deps'
+import { WAITING_BACKGROUND_REPORT_MS } from './idle-reports'
 import { CONTINUE_PROMPT } from './resume'
 
 const tempDirs: string[] = []
@@ -823,6 +824,19 @@ describe('per-agent atLimit host behavior', () => {
     await vi.advanceTimersByTimeAsync(HOUR + MIN)
   }
 
+  type Stored = Pick<Parameters<typeof createHarness>[0], 'settings' | 'storedThreads'>
+  const restart = async (h: Harness, stored: Stored) => {
+    h.sessions.shutdown()
+    await h.sessions.flush()
+    return createHarness({ ...stored, dir: h.dir })
+  }
+  const resume = async (h: Harness, child: string) => {
+    const update = { version: 1 as const, createdAt: BASE_NOW, fromVersion: '0.2.4' }
+    const sessions = [{ sessionId: child, waitingForUser: false }]
+    await h.sessions.reconcileInterruptedOnStartup({ ...update, sessions })
+    await h.sessions.resumeInterrupted(child)
+  }
+
   const wait = { mode: 'wait' as const, to: [] }
   const swap = { mode: 'swap' as const, to: [{ agent: AGY_ID, model: 'gemini-4-neon' }] }
   it.each([
@@ -832,7 +846,7 @@ describe('per-agent atLimit host behavior', () => {
     ['the same agent with a restart of Kettu within it', wait, 'Codex', 'within'],
   ] as const)(
     'tells the caller how a turn cut off at a limit ended on %s',
-    async (_, rule, name, restart) => {
+    async (_, rule, name, restarts) => {
       vi.useFakeTimers()
       const stored = {
         settings: { atLimit: { [CODEX_ID]: rule } },
@@ -846,23 +860,15 @@ describe('per-agent atLimit host behavior', () => {
       })
       const child = await askForReport(first)
       const hosts = [first]
-      if (restart === 'within') {
+      if (restarts === 'within') {
         first.failNext(CODEX_ID, NO_ANSWER)
         await passReset(first)
         expect(first.prompts.at(-1)?.text).toBe(CONTINUE_PROMPT)
       }
-      if (restart) {
-        first.sessions.shutdown()
-        await first.sessions.flush()
-        hosts.push(await createHarness({ ...stored, dir: first.dir }))
-      }
+      if (restarts) hosts.push(await restart(first, stored))
       const last = hosts.at(-1)!
-      if (restart === 'within') {
-        const update = { version: 1 as const, createdAt: BASE_NOW, fromVersion: '0.2.4' }
-        const sessions = [{ sessionId: child, waitingForUser: false }]
-        await last.sessions.reconcileInterruptedOnStartup({ ...update, sessions })
-        await last.sessions.resumeInterrupted(child)
-      } else await passReset(last)
+      if (restarts === 'within') await resume(last, child)
+      else await passReset(last)
       await vi.waitFor(() =>
         expect(told(hosts)).toEqual([
           `Codex session ${child} for failed`,
@@ -913,6 +919,33 @@ describe('per-agent atLimit host behavior', () => {
       expect(told([h])).toEqual(before)
     },
   )
+
+  it('does not tell the caller again after a restart of what it heard during a wait', async () => {
+    vi.useFakeTimers()
+    const stored = {
+      settings: { atLimit: { [CODEX_ID]: wait } },
+      storedThreads: new Map<string, StoredThread>(),
+    }
+    const first = await createHarness({
+      ...stored,
+      replyBeforeFailing: true,
+      limits: { [CODEX_ID]: [reachedLimit(BASE_NOW + HOUR)] },
+      failNextPrompt: { [CODEX_ID]: [limitHit(), NO_ANSWER] },
+    })
+    const child = await askForReport(first)
+    await passReset(first)
+    const effects: MapperEffect[] = [{ kind: 'waitingBackground', waiting: true }]
+    first.targets.get(first.prompts.at(-1)!.acpId)!.apply({ patches: [], effects })
+    await vi.advanceTimersByTimeAsync(WAITING_BACKGROUND_REPORT_MS + 500)
+    const heard = [`Codex session ${child} for failed`, `Codex session ${child} for has ended`]
+    expect(told([first])).toEqual(heard)
+
+    const last = await restart(first, stored)
+    await resume(last, child)
+    await vi.waitFor(() => expect(last.prompts).toHaveLength(1))
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(told([first, last])).toEqual(heard)
+  })
 
   it('never continues or swaps on balance / out-of-credit failures', async () => {
     vi.useFakeTimers()
