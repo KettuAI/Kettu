@@ -11,6 +11,7 @@
 // - Shared projection avoids redundant rebuilds across consumers and handles 300 messages smoothly
 // - `agentInboxSenderKey` (1-arg host signature) vs `inboxSenderHostKey` (host-scoped)
 
+import { useLayoutEffect } from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as sharedAgentInbox from '@shared/agent-inbox'
@@ -23,6 +24,8 @@ import * as toastMod from '@renderer/components/ui/toast'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { dismissAllAttentionNotices, noticeOf } from '@renderer/app/attention-notices'
 import InboxPage from '@renderer/features/inbox/inbox-page'
+import OverviewPage from '@renderer/features/overview/overview-page'
+import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
 import { notifyInboxMessageArrived } from '@renderer/features/inbox/inbox-notify'
 import { InboxSenderList } from '@renderer/features/inbox/inbox-sidebar-list'
 import { inboxUndoQueue, useInboxUiStore } from '@renderer/features/inbox/inbox-store'
@@ -36,12 +39,17 @@ import {
 } from '@renderer/features/inbox/senders-model'
 import { useTimeAsk } from '@renderer/features/reminders/model'
 import { applyLanguage } from '@renderer/lib/i18n'
-import { botKey, routineKey } from '@renderer/lib/host'
+import { botKey, routineKey, sessionKey } from '@renderer/lib/host'
+import { setWindowBlurred } from '@renderer/lib/page-visibility'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useRemindersStore } from '@renderer/stores/reminders'
 import { useRoutinesStore } from '@renderer/stores/routines'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import {
+  flushingSessionListHosts,
+  listedRemoteSessionHosts,
+  useSessionsStore,
+} from '@renderer/stores/sessions'
 import { openOverview, shownBotId, useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
@@ -103,6 +111,10 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  setWindowBlurred(false)
+  for (const h of [...listedRemoteSessionHosts()]) {
+    useSessionsStore.getState().setAll([], h, { clearHydrated: true })
+  }
   inboxUndoQueue.clearForTest()
   vi.restoreAllMocks()
   cleanup()
@@ -1979,5 +1991,1983 @@ describe('Inbox review fixes (items 2–13)', () => {
       now: Date.now(),
     }
     expect(computeInboxBadge(parityInput).badge).toEqual(buildInboxSenders(parityInput).badge)
+  })
+
+  it('#14146: mounted Inbox does not auto-read background Bot arrivals until user interacts inside Inbox', async () => {
+    const bot = useBotsStore.getState().byId['release-bot']!
+    const mainId = bot.mainSessionId ?? 'bot-main-14146'
+    useSessionsStore.setState((s) => ({
+      byId: {
+        ...s.byId,
+        [mainId]: {
+          ...s.byId['finished']!,
+          id: mainId,
+          origin: 'bot_main',
+          bot: { botId: bot.id, botName: bot.name, role: 'main' },
+          attention: 'none',
+        },
+      },
+    }))
+    useAgentInboxStore.setState({
+      byId: {},
+      hosts: {},
+      supportsV2ByHost: { local: true, 'remote-1': true },
+      loadedHosts: { local: true, 'remote-1': true },
+      loaded: true,
+    })
+    useViewStore.setState({ main: { kind: 'overview' }, inboxBotId: null })
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const markReadSpy = vi
+      .spyOn(useAgentInboxStore.getState(), 'markRead')
+      .mockImplementation(async (id, unread = false) => {
+        useAgentInboxStore.setState((s) => ({
+          byId: {
+            ...s.byId,
+            [id]: { ...s.byId[id]!, unread, updatedAt: s.byId[id]!.updatedAt + 10 },
+          },
+        }))
+      })
+
+    const { container } = render(
+      <TooltipProvider>
+        <InboxPage embedded />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    // Bot turn finishes in background and emits an asynchronous completion report while Inbox is mounted.
+    const arrived = makeItem({
+      id: 'bot-bg-report-1',
+      sessionId: mainId,
+      botId: bot.id,
+      sender: { kind: 'bot', id: bot.id },
+      kind: 'report',
+      renderKind: 'report',
+      title: 'Deployment verification finished',
+      unread: true,
+    })
+    act(() => {
+      useBotsStore.setState((s) => ({
+        byId: { ...s.byId, [bot.id]: { ...bot, unread: true } },
+      }))
+      useSessionsStore.setState((s) => ({
+        byId: {
+          ...s.byId,
+          [mainId]: { ...s.byId[mainId]!, attention: 'unread' },
+        },
+      }))
+      useAgentInboxStore.setState((s) => ({
+        ...s,
+        byId: { [arrived.id]: arrived },
+        hosts: { [arrived.id]: null },
+      }))
+    })
+    await settle()
+
+    // Must not clear Bot/session unread or expose inboxBotId before user interacts with Inbox.
+    expect(markReadSpy).not.toHaveBeenCalled()
+    expect(useSessionsStore.getState().byId[mainId]?.attention).toBe('unread')
+    expect(useViewStore.getState().inboxBotId).toBeNull()
+
+    // Clicking inside the sidebar Activity panel, pressing Shift/unrelated keys on body,
+    // typing 'r' or ArrowDown in an unrelated input outside Inbox, or disconnecting an unrelated
+    // remote host must NOT trigger Inbox auto-read.
+    const fakeActivity = document.createElement('div')
+    fakeActivity.setAttribute('data-sidebar-activity-view', '')
+    const outsideInput = document.createElement('input')
+    const fakeMenu = document.createElement('div')
+    fakeMenu.setAttribute('role', 'menu')
+    const menuItem = document.createElement('button')
+    fakeMenu.append(menuItem)
+    const fakeDialog = document.createElement('div')
+    fakeDialog.setAttribute('role', 'dialog')
+    const customControl = document.createElement('button')
+    customControl.addEventListener('keydown', (e) => e.preventDefault())
+    document.body.append(fakeActivity, outsideInput, fakeMenu, fakeDialog, customControl)
+    fireEvent.pointerDown(fakeActivity)
+    fireEvent.keyDown(document.body, { key: 'Shift' })
+    fireEvent.keyDown(document.body, { key: 'x' })
+    fireEvent.keyDown(outsideInput, { key: 'r' })
+    fireEvent.keyDown(outsideInput, { key: 'ArrowDown' })
+    fireEvent.keyDown(menuItem, { key: 'ArrowDown' })
+    fireEvent.keyDown(fakeDialog, { key: 'r' })
+    fireEvent.keyDown(customControl, { key: 'ArrowDown' })
+    act(() => useAgentInboxStore.getState().hostClosed('remote-1'))
+    await settle()
+    expect(markReadSpy).not.toHaveBeenCalled()
+    expect(useViewStore.getState().inboxBotId).toBeNull()
+    fakeActivity.remove()
+    outsideInput.remove()
+    fakeMenu.remove()
+    fakeDialog.remove()
+    customControl.remove()
+
+    const sheet = container.querySelector('.k-ib-sheet')!
+    // Clicking a portaled menu/dialog inside the Inbox sheet or sending an IME composition key
+    // (`keyCode: 229`) must NOT acknowledge background arrivals.
+    const innerMenu = document.createElement('div')
+    innerMenu.setAttribute('role', 'menu')
+    const innerMenuBtn = document.createElement('button')
+    innerMenu.append(innerMenuBtn)
+    sheet.append(innerMenu)
+    fireEvent.pointerDown(innerMenuBtn)
+    fireEvent.click(innerMenuBtn)
+    fireEvent.keyDown(document.body, { key: 'r', keyCode: 229 })
+    await settle()
+    expect(markReadSpy).not.toHaveBeenCalled()
+    expect(useViewStore.getState().inboxBotId).toBeNull()
+    innerMenu.remove()
+
+    // First click directly into an unfocused visible Inbox window (`isWindowUnfocused() === true`
+    // and `document.hasFocus() === false` when capture-phase `pointerdown` fires, before focus
+    // settles) acknowledges and marks the item + session read once focus settles, without needing
+    // a second click.
+    setWindowBlurred(true)
+    const focusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    fireEvent.pointerDown(sheet)
+    await settle()
+    expect(markReadSpy).not.toHaveBeenCalled()
+    act(() => {
+      focusSpy.mockReturnValue(true)
+      setWindowBlurred(false)
+      window.dispatchEvent(new Event('focus'))
+    })
+    await settle()
+    expect(useViewStore.getState().inboxBotId).toBe(bot.id)
+    expect(markReadSpy).toHaveBeenCalledWith('bot-bg-report-1', false)
+
+    // Reposting new unread content under the same item ID in the background stays unread
+    // until another explicit Inbox interaction (such as ArrowDown navigation).
+    markReadSpy.mockClear()
+    act(() => {
+      useAgentInboxStore.setState((s) => ({
+        ...s,
+        byId: {
+          ...s.byId,
+          [arrived.id]: {
+            ...arrived,
+            title: 'Deployment verification updated',
+            unread: true,
+            updatedAt: arrived.updatedAt + 5_000,
+          },
+        },
+      }))
+    })
+    await settle()
+    expect(markReadSpy).not.toHaveBeenCalled()
+    expect(useViewStore.getState().inboxBotId).toBeNull()
+
+    // Seed a quiet local twin Bot report before acknowledging via ArrowDown so `local-twin-1` is in
+    // `ack.items` while `twin-bot` itself is NOT in `ack.bots` (since `unread: false`).
+    const twinId = 'twin-bot'
+    const twinMainId = 'twin-main'
+    const localTwinReport = makeItem({
+      id: 'local-twin-1',
+      sessionId: twinMainId,
+      botId: twinId,
+      sender: { kind: 'bot', id: twinId },
+      kind: 'report',
+      renderKind: 'report',
+      title: 'Local twin prior report',
+      unread: false,
+      createdAt: 1_500,
+      updatedAt: 1_500,
+    })
+    act(() => {
+      useBotsStore.setState((s) => ({
+        byId: {
+          ...s.byId,
+          [twinId]: {
+            ...bot,
+            id: twinId,
+            name: 'Twin Bot',
+            mainSessionId: twinMainId,
+            unread: false,
+          },
+        },
+      }))
+      useSessionsStore.setState((s) => ({
+        byId: {
+          ...s.byId,
+          [twinMainId]: {
+            ...s.byId[mainId]!,
+            id: twinMainId,
+            bot: { botId: twinId, botName: 'Twin Bot', role: 'main' },
+            attention: 'none',
+          },
+        },
+      }))
+      useAgentInboxStore.setState((s) => ({
+        ...s,
+        byId: { ...s.byId, [localTwinReport.id]: localTwinReport },
+        hosts: { ...s.hosts, [localTwinReport.id]: null },
+      }))
+    })
+
+    fireEvent.keyDown(document.body, { key: 'r' })
+    await settle()
+    expect(markReadSpy).toHaveBeenCalledWith('bot-bg-report-1', false)
+    expect(useViewStore.getState().inboxBotId).toBe(bot.id)
+
+    // Pre-mount report from a remote host whose Bot/session and Inbox list finish loading after mount
+    // seeds both the report revision and its unread host-scoped sender IDs (without aliasing raw IDs),
+    // while read senders seeded on host load stay unacknowledged for later unread transitions.
+    const kettuTarget = window.kettu as unknown as Record<string, unknown>
+    kettuTarget['hosts'] = { request: vi.fn(async () => ({})) }
+    try {
+      markReadSpy.mockClear()
+      const remoteTwinBotId = botKey(REMOTE_HOST, twinId)
+      const remoteMainId = sessionKey(REMOTE_HOST, 'ops-main')
+      const remoteReadBotId = botKey(REMOTE_HOST, 'quiet-bot')
+      const remoteReadMainId = sessionKey(REMOTE_HOST, 'quiet-main')
+      const preMountRemote = makeItem({
+        id: 'remote-pre-1',
+        sessionId: 'ops-main',
+        botId: undefined,
+        sender: { kind: 'bot', id: twinId },
+        kind: 'report',
+        renderKind: 'report',
+        title: 'Pre-existing remote report',
+        unread: true,
+        createdAt: 1_000,
+        updatedAt: 1_000,
+      })
+      const preMountReadRemote = makeItem({
+        id: 'remote-pre-read-1',
+        sessionId: 'quiet-main',
+        botId: undefined,
+        sender: { kind: 'bot', id: 'quiet-bot' },
+        kind: 'report',
+        renderKind: 'report',
+        title: 'Previously read remote report',
+        unread: false,
+        createdAt: 900,
+        updatedAt: 900,
+      })
+      kettuTarget['hosts'] = {
+        request: vi.fn(async (h: string, method: string) => {
+          if (h === REMOTE_HOST && method === 'agentInbox.list') {
+            return { items: [preMountRemote, preMountReadRemote], muted: [], now: Date.now() }
+          }
+          if (method === 'agentInbox.markRead') {
+            return { item: { ...preMountRemote, sessionId: remoteMainId, unread: false } }
+          }
+          return {}
+        }),
+      }
+      act(() => {
+        // Flip local `twinId` unread in background right before `REMOTE_HOST` loads; remote Bot
+        // sharing raw `twinId` must NOT acknowledge the local `twinId` Bot.
+        useBotsStore.setState((s) => ({
+          byId: {
+            ...s.byId,
+            [twinId]: { ...s.byId[twinId]!, unread: true },
+            [remoteTwinBotId]: {
+              ...bot,
+              id: remoteTwinBotId,
+              mainSessionId: remoteMainId,
+              unread: true,
+            },
+            [remoteReadBotId]: {
+              ...bot,
+              id: remoteReadBotId,
+              mainSessionId: remoteReadMainId,
+              unread: false,
+            },
+          },
+          loadedHosts: { ...s.loadedHosts, [REMOTE_HOST]: true },
+        }))
+        useSessionsStore.getState().setAll(
+          [
+            {
+              ...useSessionsStore.getState().byId[mainId]!,
+              id: remoteMainId,
+              bot: { botId: twinId, botName: 'Remote Twin Bot', role: 'main' },
+              attention: 'unread',
+            },
+            {
+              ...useSessionsStore.getState().byId[mainId]!,
+              id: remoteReadMainId,
+              bot: { botId: 'quiet-bot', botName: 'Quiet Bot', role: 'main' },
+              attention: 'none',
+            },
+          ],
+          REMOTE_HOST,
+        )
+      })
+      await act(async () => {
+        await useAgentInboxStore.getState().load(REMOTE_HOST)
+        useInboxUiStore
+          .getState()
+          .selectSender(inboxSenderHostKey(REMOTE_HOST, { kind: 'bot', id: twinId }))
+      })
+      await settle()
+      expect(markReadSpy).toHaveBeenCalledWith('remote-pre-1', false)
+      expect(useViewStore.getState().inboxBotId).toBe(remoteTwinBotId)
+      expect(useSessionsStore.getState().byId[remoteMainId]?.attention).toBe('none')
+
+      // Selecting the local `twinId` Bot (which turned unread in background) must NOT expose
+      // `inboxBotId`, proving remote host load did not leak raw `twinId` into `ack.bots`.
+      act(() => {
+        useInboxUiStore
+          .getState()
+          .selectSender(inboxSenderHostKey(null, { kind: 'bot', id: twinId }))
+      })
+      await settle()
+      expect(useViewStore.getState().inboxBotId).toBeNull()
+
+      // Select the seeded read remote Bot: test session-only unread transition separately from Bot transition.
+      act(() => {
+        useInboxUiStore
+          .getState()
+          .selectSender(inboxSenderHostKey(REMOTE_HOST, { kind: 'bot', id: 'quiet-bot' }))
+      })
+      await settle()
+      expect(useViewStore.getState().inboxBotId).toBe(remoteReadBotId)
+
+      act(() => {
+        useSessionsStore.setState((s) => ({
+          byId: {
+            ...s.byId,
+            [remoteReadMainId]: { ...s.byId[remoteReadMainId]!, attention: 'unread' },
+          },
+        }))
+      })
+      await settle()
+      expect(useViewStore.getState().inboxBotId).toBeNull()
+      expect(useSessionsStore.getState().byId[remoteReadMainId]?.attention).toBe('unread')
+
+      act(() => {
+        useSessionsStore.setState((s) => ({
+          byId: {
+            ...s.byId,
+            [remoteReadMainId]: { ...s.byId[remoteReadMainId]!, attention: 'none' },
+          },
+        }))
+      })
+      await settle()
+      expect(useViewStore.getState().inboxBotId).toBe(remoteReadBotId)
+
+      act(() => {
+        useBotsStore.setState((s) => ({
+          byId: {
+            ...s.byId,
+            [remoteReadBotId]: { ...s.byId[remoteReadBotId]!, unread: true },
+          },
+        }))
+      })
+      await settle()
+      expect(useViewStore.getState().inboxBotId).toBeNull()
+
+      // Once an acknowledged unread session/Bot clears to read, its acknowledgement expires so a
+      // subsequent unread transition (without a report revision change) stays unacknowledged.
+      act(() => {
+        useBotsStore.setState((s) => ({
+          byId: { ...s.byId, [remoteTwinBotId]: { ...s.byId[remoteTwinBotId]!, unread: false } },
+        }))
+        useInboxUiStore
+          .getState()
+          .selectSender(inboxSenderHostKey(REMOTE_HOST, { kind: 'bot', id: twinId }))
+      })
+      await settle()
+      expect(useViewStore.getState().inboxBotId).toBe(remoteTwinBotId)
+
+      act(() => {
+        useSessionsStore.setState((s) => ({
+          byId: { ...s.byId, [remoteMainId]: { ...s.byId[remoteMainId]!, attention: 'unread' } },
+        }))
+      })
+      await settle()
+      expect(useViewStore.getState().inboxBotId).toBeNull()
+      expect(useSessionsStore.getState().byId[remoteMainId]?.attention).toBe('unread')
+
+      act(() => {
+        useSessionsStore.setState((s) => ({
+          byId: { ...s.byId, [remoteMainId]: { ...s.byId[remoteMainId]!, attention: 'none' } },
+        }))
+      })
+      await settle()
+      expect(useViewStore.getState().inboxBotId).toBe(remoteTwinBotId)
+
+      act(() => {
+        useBotsStore.setState((s) => ({
+          byId: { ...s.byId, [remoteTwinBotId]: { ...s.byId[remoteTwinBotId]!, unread: true } },
+        }))
+      })
+      await settle()
+      expect(useViewStore.getState().inboxBotId).toBeNull()
+
+      // Reverse load order (Inbox list finishes BEFORE Bot list hydrates): initial unread state from
+      // `bots.list` is acknowledged, whereas a live `bot.changed` event arriving before `bots.list`
+      // stays unacknowledged.
+      markReadSpy.mockClear()
+      const REMOTE_HOST_2 = 'c'.repeat(32)
+      const remote2BotId = botKey(REMOTE_HOST_2, 'late-bot')
+      const remote2MainId = sessionKey(REMOTE_HOST_2, 'late-main')
+      const remote2LiveBotId = botKey(REMOTE_HOST_2, 'live-bot')
+      const remote2LiveMainId = sessionKey(REMOTE_HOST_2, 'live-main')
+      const preMountRemote2 = makeItem({
+        id: 'remote2-pre-1',
+        sessionId: 'late-main',
+        botId: undefined,
+        sender: { kind: 'bot', id: 'late-bot' },
+        kind: 'report',
+        renderKind: 'report',
+        title: 'Inbox-first remote report',
+        unread: true,
+        createdAt: 800,
+        updatedAt: 800,
+      })
+      const preMountRemote2Live = makeItem({
+        id: 'remote2-live-1',
+        sessionId: 'live-main',
+        botId: undefined,
+        sender: { kind: 'bot', id: 'live-bot' },
+        kind: 'report',
+        renderKind: 'report',
+        title: 'Prior report before live bot turn',
+        unread: false,
+        createdAt: 700,
+        updatedAt: 700,
+      })
+      const liveSkewedRemote2 = makeItem({
+        id: 'remote2-skew-live-1',
+        sessionId: sessionKey(REMOTE_HOST_2, 'skew-main'),
+        botId: undefined,
+        sender: { kind: 'bot', id: 'skew-bot' },
+        kind: 'report',
+        renderKind: 'report',
+        title: 'Live report from clock-behind remote host',
+        unread: true,
+        createdAt: 100,
+        updatedAt: 100,
+      })
+      kettuTarget['hosts'] = {
+        request: vi.fn(async (h: string, method: string) => {
+          if (h === REMOTE_HOST_2 && method === 'agentInbox.list') {
+            return {
+              items: [
+                preMountRemote2,
+                preMountRemote2Live,
+                { ...liveSkewedRemote2, sessionId: 'skew-main' },
+              ],
+              muted: [],
+              now: Date.now(),
+            }
+          }
+          if (method === 'agentInbox.markRead') {
+            return { item: { ...preMountRemote2, sessionId: remote2MainId, unread: false } }
+          }
+          return {}
+        }),
+      }
+      act(() => {
+        // Live event arriving before `REMOTE_HOST_2` Inbox load completes (even with a remote clock
+        // timestamp behind the renderer) must NOT be treated as pre-mount state.
+        useAgentInboxStore.getState().receive({ item: liveSkewedRemote2 }, REMOTE_HOST_2)
+      })
+      act(() => {
+        useSessionsStore.getState().setAll(
+          [
+            {
+              ...useSessionsStore.getState().byId[mainId]!,
+              id: remote2MainId,
+              bot: { botId: 'late-bot', botName: 'Late Bot', role: 'main' },
+              attention: 'unread',
+            },
+            {
+              ...useSessionsStore.getState().byId[mainId]!,
+              id: remote2LiveMainId,
+              bot: { botId: 'live-bot', botName: 'Live Bot', role: 'main' },
+              attention: 'none',
+            },
+          ],
+          REMOTE_HOST_2,
+        )
+        useInboxUiStore
+          .getState()
+          .selectSender(inboxSenderHostKey(REMOTE_HOST_2, { kind: 'bot', id: 'skew-bot' }))
+      })
+      await act(async () => {
+        await useAgentInboxStore.getState().load(REMOTE_HOST_2)
+      })
+      await settle()
+      expect(markReadSpy).not.toHaveBeenCalledWith('remote2-skew-live-1', false)
+
+      act(() => {
+        useInboxUiStore
+          .getState()
+          .selectSender(inboxSenderHostKey(REMOTE_HOST_2, { kind: 'bot', id: 'live-bot' }))
+      })
+      await settle()
+
+      // Live `bot.changed` (`receiveBot`) arriving BEFORE `bots.list` (`loadedHosts[REMOTE_HOST_2]` unset)
+      // must NOT be acknowledged now or after `bots.list` completes.
+      act(() => {
+        useBotsStore.getState().receiveBot(
+          {
+            ...bot,
+            id: 'live-bot',
+            name: 'Live Bot',
+            mainSessionId: 'live-main',
+            unread: true,
+          },
+          REMOTE_HOST_2,
+        )
+      })
+      await settle()
+      expect(useViewStore.getState().inboxBotId).toBeNull()
+
+      act(() => {
+        useBotsStore.setState((s) => ({
+          byId: {
+            ...s.byId,
+            [remote2BotId]: {
+              ...bot,
+              id: remote2BotId,
+              mainSessionId: remote2MainId,
+              unread: true,
+            },
+            [remote2LiveBotId]: {
+              ...bot,
+              id: remote2LiveBotId,
+              mainSessionId: remote2LiveMainId,
+              unread: true,
+            },
+          },
+          loadedHosts: { ...s.loadedHosts, [REMOTE_HOST_2]: true },
+        }))
+      })
+      await settle()
+      expect(useViewStore.getState().inboxBotId).toBeNull()
+
+      act(() => {
+        useInboxUiStore
+          .getState()
+          .selectSender(inboxSenderHostKey(REMOTE_HOST_2, { kind: 'bot', id: 'late-bot' }))
+      })
+      await settle()
+      expect(markReadSpy).toHaveBeenCalledWith('remote2-pre-1', false)
+      expect(useViewStore.getState().inboxBotId).toBe(remote2BotId)
+      expect(useSessionsStore.getState().byId[remote2MainId]?.attention).toBe('none')
+
+      // Remount before local `sessions.list` completes (`loaded === false`): a live `session.summary`
+      // (`upsert`) arriving before `setAll` stays unacknowledged, whereas `setAll`'s initial unread
+      // session is acknowledged.
+      cleanup()
+      const baseSession = useSessionsStore.getState().byId[mainId]!
+      const preListReport = makeItem({
+        id: 'local-pre-list-1',
+        sessionId: 'sess-from-list',
+        sender: { kind: 'session', id: 'sess-from-list' },
+        unread: false,
+        createdAt: 600,
+        updatedAt: 600,
+      })
+      const preLiveReport = makeItem({
+        id: 'local-pre-live-1',
+        sessionId: 'sess-from-live',
+        sender: { kind: 'session', id: 'sess-from-live' },
+        unread: false,
+        createdAt: 500,
+        updatedAt: 500,
+      })
+      useSessionsStore.setState({ byId: {}, loaded: false, error: null })
+      useAgentInboxStore.setState({
+        byId: { [preListReport.id]: preListReport, [preLiveReport.id]: preLiveReport },
+        hosts: { [preListReport.id]: null, [preLiveReport.id]: null },
+        supportsV2ByHost: { local: true },
+        loadedHosts: { local: true },
+        loaded: true,
+      })
+      useInboxUiStore
+        .getState()
+        .selectSender(inboxSenderHostKey(null, { kind: 'session', id: 'sess-from-live' }))
+
+      render(
+        <TooltipProvider>
+          <InboxPage embedded />
+        </TooltipProvider>,
+      )
+      await settle()
+
+      const liveSess = {
+        ...baseSession,
+        id: 'sess-from-live',
+        origin: 'user' as const,
+        bot: undefined,
+        attention: 'unread' as const,
+      }
+      const listSess = {
+        ...baseSession,
+        id: 'sess-from-list',
+        origin: 'user' as const,
+        bot: undefined,
+        attention: 'unread' as const,
+      }
+      act(() => {
+        useSessionsStore.getState().upsert(liveSess)
+      })
+      await settle()
+      expect(useSessionsStore.getState().byId['sess-from-live']?.attention).toBe('unread')
+
+      act(() => {
+        useSessionsStore.getState().setAll([listSess, liveSess], null)
+      })
+      await settle()
+      expect(useSessionsStore.getState().byId['sess-from-live']?.attention).toBe('unread')
+
+      act(() => {
+        useInboxUiStore
+          .getState()
+          .selectSender(inboxSenderHostKey(null, { kind: 'session', id: 'sess-from-list' }))
+      })
+      await settle()
+      expect(useSessionsStore.getState().byId['sess-from-list']?.attention).toBe('none')
+
+      // Remote live `upsert` arriving right before `setAll(..., hostId)` flushes (same turn, before
+      // any macrotask timer) stays unacknowledged, and later reconnect `setAll` does not re-seed.
+      const REMOTE_HOST_3 = 'd'.repeat(32)
+      const r3LiveId = sessionKey(REMOTE_HOST_3, 'r3-live')
+      const r3ListId = sessionKey(REMOTE_HOST_3, 'r3-list')
+      const r3LiveReport = makeItem({
+        id: 'r3-live-rep',
+        sessionId: r3LiveId,
+        sender: { kind: 'session', id: 'r3-live' },
+        unread: false,
+        createdAt: 450,
+        updatedAt: 450,
+      })
+      const r3ListReport = makeItem({
+        id: 'r3-list-rep',
+        sessionId: r3ListId,
+        sender: { kind: 'session', id: 'r3-list' },
+        unread: false,
+        createdAt: 460,
+        updatedAt: 460,
+      })
+      cleanup()
+      useAgentInboxStore.setState({
+        byId: { [r3LiveReport.id]: r3LiveReport, [r3ListReport.id]: r3ListReport },
+        hosts: { [r3LiveReport.id]: REMOTE_HOST_3, [r3ListReport.id]: REMOTE_HOST_3 },
+        supportsV2ByHost: { [REMOTE_HOST_3]: true },
+        loadedHosts: { [REMOTE_HOST_3]: true },
+        loaded: true,
+      })
+      useInboxUiStore
+        .getState()
+        .selectSender(inboxSenderHostKey(REMOTE_HOST_3, { kind: 'session', id: 'r3-live' }))
+      render(
+        <TooltipProvider>
+          <InboxPage embedded />
+        </TooltipProvider>,
+      )
+      await settle()
+
+      const r3LiveSess = { ...liveSess, id: r3LiveId }
+      const r3ListSess = { ...listSess, id: r3ListId }
+      act(() => {
+        useSessionsStore.getState().upsert(r3LiveSess)
+        useSessionsStore.getState().setAll([r3ListSess, r3LiveSess], REMOTE_HOST_3)
+      })
+      await settle()
+      expect(useSessionsStore.getState().byId[r3LiveId]?.attention).toBe('unread')
+
+      act(() => {
+        useInboxUiStore
+          .getState()
+          .selectSender(inboxSenderHostKey(REMOTE_HOST_3, { kind: 'session', id: 'r3-list' }))
+      })
+      await settle()
+      expect(useSessionsStore.getState().byId[r3ListId]?.attention).toBe('none')
+
+      // Subsequent unread update + reconnect `setAll` on already-loaded `REMOTE_HOST_3` stays unread.
+      act(() => {
+        useSessionsStore.getState().setAll([{ ...r3ListSess, attention: 'unread' }], REMOTE_HOST_3)
+      })
+      await settle()
+      expect(useSessionsStore.getState().byId[r3ListId]?.attention).toBe('unread')
+
+      // Mark-read-only update on an initially acknowledged report before initial `bots.list`
+      // hydration must NOT classify the report as a live arrival, preserving Bot acknowledgement.
+      cleanup()
+      markReadSpy.mockClear()
+      const lateHydrateBotId = 'late-hydrate-bot'
+      const lateHydrateReport = makeItem({
+        id: 'bot-before-hydrate-1',
+        sessionId: 'late-hydrate-main',
+        botId: lateHydrateBotId,
+        sender: { kind: 'bot', id: lateHydrateBotId },
+        kind: 'report',
+        renderKind: 'report',
+        title: 'Pre-mount report read before Bot hydration',
+        unread: true,
+        createdAt: 400,
+        updatedAt: 400,
+      })
+      useBotsStore.setState({ byId: {}, loaded: false, loadedHosts: {} })
+      useSessionsStore.setState({ byId: {}, loaded: true, error: null })
+      useAgentInboxStore.setState({
+        byId: { [lateHydrateReport.id]: lateHydrateReport },
+        hosts: { [lateHydrateReport.id]: null },
+        supportsV2ByHost: { local: true },
+        loadedHosts: { local: true },
+        loaded: true,
+      })
+      useViewStore.setState({ main: { kind: 'overview' }, inboxBotId: null })
+      useInboxUiStore
+        .getState()
+        .selectSender(inboxSenderHostKey(null, { kind: 'bot', id: lateHydrateBotId }))
+      render(
+        <TooltipProvider>
+          <InboxPage embedded />
+        </TooltipProvider>,
+      )
+      await settle()
+      expect(markReadSpy).toHaveBeenCalledWith('bot-before-hydrate-1', false)
+
+      act(() => {
+        useBotsStore.setState({
+          byId: {
+            [lateHydrateBotId]: {
+              ...bot,
+              id: lateHydrateBotId,
+              name: 'Late Hydrate Bot',
+              mainSessionId: 'late-hydrate-main',
+              unread: true,
+            },
+          },
+          loaded: true,
+          loadedHosts: { '': true },
+        })
+      })
+      await settle()
+      expect(useViewStore.getState().inboxBotId).toBe(lateHydrateBotId)
+
+      // Disconnected remote host (with skewed clock) connecting AFTER Inbox mounts: reports created
+      // after Inbox opened stay unread (and revoke sender session/Bot auto-ack even alongside an
+      // older pre-mount report on that sender) until user action, whereas senders with only
+      // pre-mount reports are acknowledged.
+      markReadSpy.mockClear()
+      const REMOTE_HOST_4 = 'e'.repeat(32)
+      const SKEW_MS = 3_600_000
+      const r4PostBotRaw = 'r4-post-bot'
+      const r4PreBotRaw = 'r4-pre-bot'
+      const r4PostBotId = botKey(REMOTE_HOST_4, r4PostBotRaw)
+      const r4PreBotId = botKey(REMOTE_HOST_4, r4PreBotRaw)
+      const r4PostMainId = sessionKey(REMOTE_HOST_4, 'r4-post-main')
+      const r4PreMainId = sessionKey(REMOTE_HOST_4, 'r4-pre-main')
+      const postMountHostAt = Date.now() + SKEW_MS + 50
+      const preMountHostAt = Date.now() + SKEW_MS - 60_000
+      const r4OlderOnPostSender = makeItem({
+        id: 'r4-post-older-1',
+        sessionId: 'r4-post-main',
+        botId: r4PostBotRaw,
+        sender: { kind: 'bot', id: r4PostBotRaw },
+        title: 'Older pre-mount report on post-mount sender',
+        unread: false,
+        createdAt: preMountHostAt,
+        updatedAt: preMountHostAt,
+      })
+      const r4PostMountReport = makeItem({
+        id: 'r4-post-new-1',
+        sessionId: 'r4-post-main',
+        botId: r4PostBotRaw,
+        sender: { kind: 'bot', id: r4PostBotRaw },
+        title: 'Report created while remote host was disconnected after Inbox opened',
+        unread: true,
+        createdAt: postMountHostAt,
+        updatedAt: postMountHostAt,
+      })
+      const r4PreMountReport = makeItem({
+        id: 'r4-pre-only-1',
+        sessionId: 'r4-pre-main',
+        botId: r4PreBotRaw,
+        sender: { kind: 'bot', id: r4PreBotRaw },
+        title: 'Report created before Inbox opened while offline',
+        unread: true,
+        createdAt: preMountHostAt,
+        updatedAt: preMountHostAt,
+      })
+      kettuTarget['hosts'] = {
+        request: vi.fn(async (h: string, method: string) => {
+          if (h === REMOTE_HOST_4 && method === 'agentInbox.list') {
+            return {
+              items: [r4PostMountReport, r4OlderOnPostSender, r4PreMountReport],
+              muted: [],
+              now: Date.now() + SKEW_MS + 100,
+            }
+          }
+          if (method === 'agentInbox.markRead') {
+            return { item: { ...r4PreMountReport, unread: false } }
+          }
+          return {}
+        }),
+      }
+      act(() => {
+        useViewStore.setState({ inboxBotId: null })
+        useInboxUiStore
+          .getState()
+          .selectSender(inboxSenderHostKey(REMOTE_HOST_4, { kind: 'bot', id: r4PostBotRaw }))
+        useSessionsStore.getState().setAll(
+          [
+            {
+              ...baseSession,
+              id: r4PostMainId,
+              bot: { botId: r4PostBotRaw, botName: 'R4 Post Bot', role: 'main' },
+              attention: 'unread',
+            },
+            {
+              ...baseSession,
+              id: r4PreMainId,
+              bot: { botId: r4PreBotRaw, botName: 'R4 Pre Bot', role: 'main' },
+              attention: 'unread',
+            },
+          ],
+          REMOTE_HOST_4,
+        )
+        useBotsStore.setState((s) => ({
+          byId: {
+            ...s.byId,
+            [r4PostBotId]: {
+              ...bot,
+              id: r4PostBotId,
+              name: 'R4 Post Bot',
+              mainSessionId: r4PostMainId,
+              unread: true,
+            },
+            [r4PreBotId]: {
+              ...bot,
+              id: r4PreBotId,
+              name: 'R4 Pre Bot',
+              mainSessionId: r4PreMainId,
+              unread: true,
+            },
+          },
+          loadedHosts: { ...s.loadedHosts, [REMOTE_HOST_4]: true },
+        }))
+      })
+      await act(async () => {
+        await useAgentInboxStore.getState().load(REMOTE_HOST_4)
+      })
+      await settle()
+      expect(markReadSpy).not.toHaveBeenCalledWith('r4-post-new-1', false)
+      expect(useAgentInboxStore.getState().byId['r4-post-new-1']?.unread).toBe(true)
+      expect(useSessionsStore.getState().byId[r4PostMainId]?.attention).toBe('unread')
+      expect(useViewStore.getState().inboxBotId).toBeNull()
+
+      // Pre-mount report from the same newly connected remote host IS acknowledged.
+      act(() => {
+        useInboxUiStore
+          .getState()
+          .selectSender(inboxSenderHostKey(REMOTE_HOST_4, { kind: 'bot', id: r4PreBotRaw }))
+      })
+      await settle()
+      expect(markReadSpy).toHaveBeenCalledWith('r4-pre-only-1', false)
+      expect(useSessionsStore.getState().byId[r4PreMainId]?.attention).toBe('none')
+      expect(useViewStore.getState().inboxBotId).toBe(r4PreBotId)
+
+      // Returning to the post-mount sender via store state still keeps it unread until active input,
+      // and unrelated sidebar resets (usage / routines / artifacts) must NOT acknowledge it.
+      act(() => {
+        useInboxUiStore
+          .getState()
+          .selectSender(inboxSenderHostKey(REMOTE_HOST_4, { kind: 'bot', id: r4PostBotRaw }))
+      })
+      await settle()
+      expect(markReadSpy).not.toHaveBeenCalledWith('r4-post-new-1', false)
+      expect(useViewStore.getState().inboxBotId).toBeNull()
+
+      act(() => {
+        useViewStore.setState((s) => ({
+          sidebarResetSeq: {
+            ...s.sidebarResetSeq,
+            usage: s.sidebarResetSeq.usage + 1,
+            routines: s.sidebarResetSeq.routines + 1,
+            artifacts: s.sidebarResetSeq.artifacts + 1,
+          },
+        }))
+      })
+      await settle()
+      expect(markReadSpy).not.toHaveBeenCalledWith('r4-post-new-1', false)
+      expect(useAgentInboxStore.getState().byId['r4-post-new-1']?.unread).toBe(true)
+      expect(useViewStore.getState().inboxBotId).toBeNull()
+
+      fireEvent.keyDown(document.body, { key: 'r' })
+      await settle()
+      expect(markReadSpy).toHaveBeenCalledWith('r4-post-new-1', false)
+      expect(useSessionsStore.getState().byId[r4PostMainId]?.attention).toBe('none')
+      expect(useViewStore.getState().inboxBotId).toBe(r4PostBotId)
+
+      // Same-ID report reposted after opening render but before passive `useEffect` subscribes,
+      // followed by window focus without Inbox input, stays unread until user acts in Inbox.
+      cleanup()
+      markReadSpy.mockClear()
+      const mountGapBotId = 'mount-gap-bot'
+      const mountGapMainId = 'mount-gap-main'
+      const openingReport = makeItem({
+        id: 'mount-gap-rep-1',
+        sessionId: mountGapMainId,
+        botId: mountGapBotId,
+        sender: { kind: 'bot', id: mountGapBotId },
+        title: 'Initial already-read report at opening render',
+        unread: false,
+        createdAt: 1_000,
+        updatedAt: 1_000,
+      })
+      useBotsStore.setState({
+        byId: {
+          [mountGapBotId]: {
+            ...bot,
+            id: mountGapBotId,
+            name: 'Mount Gap Bot',
+            mainSessionId: mountGapMainId,
+            unread: false,
+          },
+        },
+        loaded: true,
+        loadedHosts: { '': true },
+      })
+      useSessionsStore.setState({
+        byId: {
+          [mountGapMainId]: {
+            ...baseSession,
+            id: mountGapMainId,
+            bot: { botId: mountGapBotId, botName: 'Mount Gap Bot', role: 'main' },
+            attention: 'none',
+          },
+        },
+        loaded: true,
+        error: null,
+      })
+      useAgentInboxStore.setState({
+        byId: { [openingReport.id]: openingReport },
+        hosts: { [openingReport.id]: null },
+        supportsV2ByHost: { local: true },
+        loadedHosts: { local: true },
+        loaded: true,
+      })
+      useViewStore.setState({ main: { kind: 'overview' }, inboxBotId: null })
+      useInboxUiStore
+        .getState()
+        .selectSender(inboxSenderHostKey(null, { kind: 'bot', id: mountGapBotId }))
+      function RepostBeforePassiveEffect() {
+        useLayoutEffect(() => {
+          useAgentInboxStore.getState().receive(
+            {
+              item: {
+                ...openingReport,
+                title: 'Same-ID repost before passive effect subscribed',
+                unread: true,
+                times: 2,
+                updatedAt: 2_000,
+              },
+            },
+            null,
+          )
+        }, [])
+        return null
+      }
+      render(
+        <TooltipProvider>
+          <InboxPage embedded />
+          <RepostBeforePassiveEffect />
+        </TooltipProvider>,
+      )
+      await settle()
+      expect(markReadSpy).not.toHaveBeenCalledWith('mount-gap-rep-1', false)
+      expect(useViewStore.getState().inboxBotId).toBeNull()
+
+      act(() => {
+        window.dispatchEvent(new Event('blur'))
+        window.dispatchEvent(new Event('focus'))
+      })
+      await settle()
+      expect(markReadSpy).not.toHaveBeenCalledWith('mount-gap-rep-1', false)
+      expect(useAgentInboxStore.getState().byId['mount-gap-rep-1']?.unread).toBe(true)
+      expect(useViewStore.getState().inboxBotId).toBeNull()
+
+      fireEvent.keyDown(document.body, { key: 'r' })
+      await settle()
+      expect(markReadSpy).toHaveBeenCalledWith('mount-gap-rep-1', false)
+      expect(useViewStore.getState().inboxBotId).toBe(mountGapBotId)
+
+      // Older remote host omitting `now` in `agentInbox.list` with a clock behind the renderer:
+      // unknown clock offset must NOT fall back to 0, so its unread report stays unacknowledged
+      // (even though `updatedAt < t0`) until the user actively interacts inside Inbox.
+      markReadSpy.mockClear()
+      const REMOTE_HOST_5 = 'f'.repeat(32)
+      const r5BotRaw = 'r5-behind-bot'
+      const r5BotId = botKey(REMOTE_HOST_5, r5BotRaw)
+      const r5MainId = sessionKey(REMOTE_HOST_5, 'r5-behind-main')
+      const clockBehindAt = Date.now() - 3_600_000
+      const r5NoNowReport = makeItem({
+        id: 'r5-no-now-behind-1',
+        sessionId: 'r5-behind-main',
+        botId: r5BotRaw,
+        sender: { kind: 'bot', id: r5BotRaw },
+        title: 'Post-mount report from older clock-behind remote host without now',
+        unread: true,
+        createdAt: clockBehindAt,
+        updatedAt: clockBehindAt,
+      })
+      kettuTarget['hosts'] = {
+        request: vi.fn(async (h: string, method: string) => {
+          if (h === REMOTE_HOST_5 && method === 'agentInbox.list') {
+            return { items: [r5NoNowReport], muted: [] }
+          }
+          if (method === 'agentInbox.markRead') {
+            return { item: { ...r5NoNowReport, sessionId: r5MainId, unread: false } }
+          }
+          return {}
+        }),
+      }
+      act(() => {
+        useViewStore.setState({ inboxBotId: null })
+        useSessionsStore.getState().setAll(
+          [
+            {
+              ...baseSession,
+              id: r5MainId,
+              bot: { botId: r5BotRaw, botName: 'R5 Behind Bot', role: 'main' },
+              attention: 'unread',
+            },
+          ],
+          REMOTE_HOST_5,
+        )
+        useBotsStore.setState((s) => ({
+          byId: {
+            ...s.byId,
+            [r5BotId]: {
+              ...bot,
+              id: r5BotId,
+              name: 'R5 Behind Bot',
+              mainSessionId: r5MainId,
+              unread: true,
+            },
+          },
+          loadedHosts: { ...s.loadedHosts, [REMOTE_HOST_5]: true },
+        }))
+      })
+      await act(async () => {
+        await useAgentInboxStore.getState().load(REMOTE_HOST_5)
+        useInboxUiStore
+          .getState()
+          .selectSender(inboxSenderHostKey(REMOTE_HOST_5, { kind: 'bot', id: r5BotRaw }))
+      })
+      await settle()
+      expect(markReadSpy).not.toHaveBeenCalledWith('r5-no-now-behind-1', false)
+      expect(useAgentInboxStore.getState().byId['r5-no-now-behind-1']?.unread).toBe(true)
+      expect(useSessionsStore.getState().byId[r5MainId]?.attention).toBe('unread')
+      expect(useViewStore.getState().inboxBotId).toBeNull()
+
+      fireEvent.keyDown(document.body, { key: 'r' })
+      await settle()
+      expect(markReadSpy).toHaveBeenCalledWith('r5-no-now-behind-1', false)
+      expect(useSessionsStore.getState().byId[r5MainId]?.attention).toBe('none')
+      expect(useViewStore.getState().inboxBotId).toBe(r5BotId)
+
+      // Conservative causal cutoff:
+      // 1. Pre-mount in-flight `load` keeps a same-millisecond tie (`updatedAt === t0`) unread
+      //    while acknowledging a strictly earlier report (`updatedAt === t0 - 1`).
+      // 2. Multi-page `agentInbox.list` tightens the causal lower bound across pages (`-1000 ms` on
+      //    page 1 -> `-10 ms` on page 2) so `t0 - 100 ms` is proven pre-mount while `t0 - 5 ms`
+      //    (inside the 10 ms response-delay uncertainty window) stays conservatively unread.
+      cleanup()
+      markReadSpy.mockClear()
+      const REMOTE_HOST_6 = '1'.repeat(32)
+      const r6TieBotRaw = 'r6-tie-bot'
+      const r6PreBotRaw = 'r6-pre-bot'
+      const r6AmbBotRaw = 'r6-amb-bot'
+      const r6PreBotId = botKey(REMOTE_HOST_6, r6PreBotRaw)
+      const r6TieMainId = sessionKey(REMOTE_HOST_6, 'r6-tie-main')
+      const r6PreMainId = sessionKey(REMOTE_HOST_6, 'r6-pre-main')
+      const r6AmbMainId = sessionKey(REMOTE_HOST_6, 'r6-amb-main')
+      const T_OPEN = 5_000_000
+      let fakeClock = T_OPEN - 20
+      const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeClock)
+      let resolvePage1!: (v: unknown) => void
+      let resolvePage2!: (v: unknown) => void
+      const r6TieReport = makeItem({
+        id: 'r6-tie-1',
+        sessionId: 'r6-tie-main',
+        botId: r6TieBotRaw,
+        sender: { kind: 'bot', id: r6TieBotRaw },
+        title: 'Created in same millisecond just after mount before port registration',
+        unread: true,
+        createdAt: T_OPEN,
+        updatedAt: T_OPEN,
+      })
+      const r6ProvenPreReport = makeItem({
+        id: 'r6-proven-pre-1',
+        sessionId: 'r6-pre-main',
+        botId: r6PreBotRaw,
+        sender: { kind: 'bot', id: r6PreBotRaw },
+        title: 'Created 100 ms before mount, proven pre-mount once page 2 tightens bound',
+        unread: true,
+        createdAt: T_OPEN - 100,
+        updatedAt: T_OPEN - 100,
+      })
+      const r6AmbiguousReport = makeItem({
+        id: 'r6-ambiguous-1',
+        sessionId: 'r6-amb-main',
+        botId: r6AmbBotRaw,
+        sender: { kind: 'bot', id: r6AmbBotRaw },
+        title: 'Within 10 ms response-delay uncertainty window (not proven pre-mount)',
+        unread: true,
+        createdAt: T_OPEN - 5,
+        updatedAt: T_OPEN - 5,
+      })
+      try {
+        kettuTarget['hosts'] = {
+          request: vi.fn((h: string, method: string, params?: { cursor?: string }) => {
+            if (h === REMOTE_HOST_6 && method === 'agentInbox.list') {
+              if (!params?.cursor) {
+                return new Promise((res) => {
+                  resolvePage1 = res
+                })
+              }
+              return new Promise((res) => {
+                resolvePage2 = res
+              })
+            }
+            if (method === 'agentInbox.markRead') {
+              return Promise.resolve({
+                item: { ...r6ProvenPreReport, sessionId: r6PreMainId, unread: false },
+              })
+            }
+            return Promise.resolve({})
+          }),
+        }
+        // Start `load(REMOTE_HOST_6)` BEFORE Inbox mounts (`T_OPEN - 20`).
+        const pendingLoad = useAgentInboxStore.getState().load(REMOTE_HOST_6)
+        fakeClock = T_OPEN
+        useViewStore.setState({ main: { kind: 'overview' }, inboxBotId: null })
+        useSessionsStore.getState().setAll(
+          [
+            {
+              ...baseSession,
+              id: r6TieMainId,
+              bot: { botId: r6TieBotRaw, botName: 'R6 Tie Bot', role: 'main' },
+              attention: 'unread',
+            },
+            {
+              ...baseSession,
+              id: r6PreMainId,
+              bot: { botId: r6PreBotRaw, botName: 'R6 Pre Bot', role: 'main' },
+              attention: 'unread',
+            },
+            {
+              ...baseSession,
+              id: r6AmbMainId,
+              bot: { botId: r6AmbBotRaw, botName: 'R6 Amb Bot', role: 'main' },
+              attention: 'unread',
+            },
+          ],
+          REMOTE_HOST_6,
+        )
+        useBotsStore.setState((s) => ({
+          byId: {
+            ...s.byId,
+            [botKey(REMOTE_HOST_6, r6TieBotRaw)]: {
+              ...bot,
+              id: botKey(REMOTE_HOST_6, r6TieBotRaw),
+              name: 'R6 Tie Bot',
+              mainSessionId: r6TieMainId,
+              unread: true,
+            },
+            [r6PreBotId]: {
+              ...bot,
+              id: r6PreBotId,
+              name: 'R6 Pre Bot',
+              mainSessionId: r6PreMainId,
+              unread: true,
+            },
+            [botKey(REMOTE_HOST_6, r6AmbBotRaw)]: {
+              ...bot,
+              id: botKey(REMOTE_HOST_6, r6AmbBotRaw),
+              name: 'R6 Amb Bot',
+              mainSessionId: r6AmbMainId,
+              unread: true,
+            },
+          },
+          loadedHosts: { ...s.loadedHosts, [REMOTE_HOST_6]: true },
+        }))
+        render(
+          <TooltipProvider>
+            <InboxPage embedded />
+          </TooltipProvider>,
+        )
+        await settle()
+
+        // Page 1 sampled on host at `T_OPEN + 100`, arrives at `T_OPEN + 1100` (1000 ms lag -> bound -1000).
+        await act(async () => {
+          fakeClock = T_OPEN + 1_100
+          resolvePage1({
+            items: [r6TieReport, r6ProvenPreReport],
+            nextCursor: 'open:2:r6',
+            muted: [],
+            now: T_OPEN + 100,
+          })
+          await Promise.resolve()
+          await Promise.resolve()
+        })
+        // Page 2 sampled on host at `T_OPEN + 1110`, arrives at `T_OPEN + 1120` (10 ms lag -> bound -10).
+        await act(async () => {
+          fakeClock = T_OPEN + 1_120
+          resolvePage2({
+            items: [r6AmbiguousReport],
+            muted: [],
+            now: T_OPEN + 1_110,
+          })
+          await pendingLoad
+          useInboxUiStore
+            .getState()
+            .selectSender(inboxSenderHostKey(REMOTE_HOST_6, { kind: 'bot', id: r6TieBotRaw }))
+        })
+        await settle()
+        // Same-millisecond tie (`T_OPEN`) stays unread even though `load` started before mount.
+        expect(markReadSpy).not.toHaveBeenCalledWith('r6-tie-1', false)
+        expect(useViewStore.getState().inboxBotId).toBeNull()
+
+        // Ambiguous report (`T_OPEN - 5`, inside 10 ms uncertainty window) stays unread.
+        act(() => {
+          useInboxUiStore
+            .getState()
+            .selectSender(inboxSenderHostKey(REMOTE_HOST_6, { kind: 'bot', id: r6AmbBotRaw }))
+        })
+        await settle()
+        expect(markReadSpy).not.toHaveBeenCalledWith('r6-ambiguous-1', false)
+        expect(useViewStore.getState().inboxBotId).toBeNull()
+
+        // Proven pre-mount report (`T_OPEN - 100 < T_OPEN - 10`) IS acknowledged.
+        act(() => {
+          useInboxUiStore
+            .getState()
+            .selectSender(inboxSenderHostKey(REMOTE_HOST_6, { kind: 'bot', id: r6PreBotRaw }))
+        })
+        await settle()
+        expect(markReadSpy).toHaveBeenCalledWith('r6-proven-pre-1', false)
+        expect(useViewStore.getState().inboxBotId).toBe(r6PreBotId)
+      } finally {
+        nowSpy.mockRestore()
+      }
+
+      // Same-ID host removal and re-add while Inbox stays mounted: once a host has hydrated Bots,
+      // clearing `loadedHosts[hostId]` on host removal and re-adding under the same ID must NOT
+      // reseed acknowledgement from an unchanged opening report.
+      cleanup()
+      markReadSpy.mockClear()
+      const REMOTE_HOST_7 = '2'.repeat(32)
+      const r7BotRaw = 'r7-return-bot'
+      const r7BotId = botKey(REMOTE_HOST_7, r7BotRaw)
+      const r7MainId = sessionKey(REMOTE_HOST_7, 'r7-return-main')
+      const r7UnchangedReport = makeItem({
+        id: 'r7-unchanged-1',
+        sessionId: r7MainId,
+        botId: r7BotId,
+        sender: { kind: 'bot', id: r7BotRaw },
+        title: 'Unchanged report from host removed and re-added under same ID',
+        unread: false,
+        createdAt: 1_000,
+        updatedAt: 1_000,
+      })
+      useBotsStore.setState({
+        byId: {
+          [r7BotId]: {
+            ...bot,
+            id: r7BotId,
+            name: 'R7 Return Bot',
+            mainSessionId: r7MainId,
+            unread: false,
+          },
+        },
+        loaded: true,
+        loadedHosts: { '': true, [REMOTE_HOST_7]: true },
+      })
+      useSessionsStore.setState({
+        byId: {
+          [r7MainId]: {
+            ...baseSession,
+            id: r7MainId,
+            bot: { botId: r7BotRaw, botName: 'R7 Return Bot', role: 'main' },
+            attention: 'none',
+          },
+        },
+        loaded: true,
+        error: null,
+      })
+      useAgentInboxStore.setState({
+        byId: { [r7UnchangedReport.id]: r7UnchangedReport },
+        hosts: { [r7UnchangedReport.id]: REMOTE_HOST_7 },
+        supportsV2ByHost: { local: true, [REMOTE_HOST_7]: true },
+        loadedHosts: { local: true, [REMOTE_HOST_7]: true },
+        loaded: true,
+      })
+      useViewStore.setState({ main: { kind: 'overview' }, inboxBotId: null })
+      useInboxUiStore
+        .getState()
+        .selectSender(inboxSenderHostKey(REMOTE_HOST_7, { kind: 'bot', id: r7BotRaw }))
+      render(
+        <TooltipProvider>
+          <InboxPage embedded />
+        </TooltipProvider>,
+      )
+      await settle()
+      expect(useViewStore.getState().inboxBotId).toBe(r7BotId)
+
+      // Host is removed (clearing its Bot readiness) and then returns under the same ID with
+      // `unread: true` alongside the unchanged report: must NOT become eligible for `inboxBotId`.
+      act(() => {
+        useBotsStore.setState((s) => {
+          const nextById = { ...s.byId }
+          delete nextById[r7BotId]
+          const nextLoaded = { ...s.loadedHosts }
+          delete nextLoaded[REMOTE_HOST_7]
+          return { byId: nextById, loadedHosts: nextLoaded }
+        })
+      })
+      await settle()
+      act(() => {
+        useBotsStore.setState((s) => ({
+          byId: {
+            ...s.byId,
+            [r7BotId]: {
+              ...bot,
+              id: r7BotId,
+              name: 'R7 Return Bot',
+              mainSessionId: r7MainId,
+              unread: true,
+            },
+          },
+          loadedHosts: { ...s.loadedHosts, [REMOTE_HOST_7]: true },
+        }))
+      })
+      await settle()
+      expect(useViewStore.getState().inboxBotId).toBeNull()
+
+      fireEvent.keyDown(document.body, { key: 'r' })
+      await settle()
+      expect(useViewStore.getState().inboxBotId).toBe(r7BotId)
+
+      // OverviewInboxView repost sequence: after Overview marks a report and session read,
+      // reposting under the same ID and interacting inside Overview Inbox without switching
+      // senders marks the report and session read again (one attempt per acknowledgement, without
+      // retrying failed requests indefinitely).
+      cleanup()
+      markReadSpy.mockClear()
+      const ovBotId = 'ov-repost-bot'
+      const ovMainId = 'ov-repost-main'
+      const ovReport = makeItem({
+        id: 'ov-repost-1',
+        sessionId: ovMainId,
+        botId: ovBotId,
+        sender: { kind: 'bot', id: ovBotId },
+        title: 'Initial Overview report',
+        unread: true,
+        createdAt: 1_000,
+        updatedAt: 1_000,
+      })
+      useOverviewUiStore.setState({ tab: 'inbox' })
+      useBotsStore.setState({
+        byId: {
+          [ovBotId]: {
+            ...bot,
+            id: ovBotId,
+            name: 'Overview Repost Bot',
+            mainSessionId: ovMainId,
+            unread: true,
+          },
+        },
+        loaded: true,
+        loadedHosts: { '': true },
+      })
+      useSessionsStore.setState({
+        byId: {
+          [ovMainId]: {
+            ...baseSession,
+            id: ovMainId,
+            bot: { botId: ovBotId, botName: 'Overview Repost Bot', role: 'main' },
+            attention: 'unread',
+          },
+        },
+        loaded: true,
+        error: null,
+      })
+      const OTHER_HYDRATE_HOST = '3'.repeat(32)
+      const otherBotRaw = 'other-hydrate-bot'
+      const otherBotId = botKey(OTHER_HYDRATE_HOST, otherBotRaw)
+      const otherMainId = sessionKey(OTHER_HYDRATE_HOST, 'other-hydrate-main')
+      const otherOpeningReport = makeItem({
+        id: 'ov-other-opening-1',
+        sessionId: otherMainId,
+        botId: otherBotId,
+        sender: { kind: 'bot', id: otherBotRaw },
+        title: 'Unrelated sender awaiting initial Bot hydration',
+        unread: false,
+        createdAt: 900,
+        updatedAt: 900,
+      })
+      useAgentInboxStore.setState({
+        byId: { [ovReport.id]: ovReport, [otherOpeningReport.id]: otherOpeningReport },
+        hosts: { [ovReport.id]: null, [otherOpeningReport.id]: OTHER_HYDRATE_HOST },
+        supportsV2ByHost: { local: true, [OTHER_HYDRATE_HOST]: true },
+        loadedHosts: { local: true, [OTHER_HYDRATE_HOST]: true },
+        loaded: true,
+      })
+      useViewStore.setState({ main: { kind: 'overview' }, inboxBotId: null })
+      const ovSenderKey = inboxSenderHostKey(null, { kind: 'bot', id: ovBotId })
+      useInboxUiStore.getState().selectInboxItem(`inbox:${ovSenderKey}`, { senderKey: ovSenderKey })
+      render(
+        <TooltipProvider>
+          <OverviewPage />
+        </TooltipProvider>,
+      )
+      await settle()
+      expect(markReadSpy).toHaveBeenCalledTimes(1)
+      expect(markReadSpy).toHaveBeenCalledWith('ov-repost-1', false)
+      expect(useSessionsStore.getState().byId[ovMainId]?.attention).toBe('none')
+      expect(useViewStore.getState().inboxBotId).toBe(ovBotId)
+
+      // Repost under the same ID + new unread session episode while staying on the same sender.
+      markReadSpy.mockClear()
+      act(() => {
+        useBotsStore.setState((s) => ({
+          byId: { ...s.byId, [ovBotId]: { ...s.byId[ovBotId]!, unread: true } },
+        }))
+        useSessionsStore.setState((s) => ({
+          byId: { ...s.byId, [ovMainId]: { ...s.byId[ovMainId]!, attention: 'unread' } },
+        }))
+        useAgentInboxStore.getState().receive(
+          {
+            item: {
+              ...ovReport,
+              title: 'Reposted Overview report under same ID',
+              unread: true,
+              times: 2,
+              updatedAt: 2_000,
+            },
+          },
+          null,
+        )
+      })
+      await settle()
+      expect(markReadSpy).not.toHaveBeenCalled()
+      expect(useSessionsStore.getState().byId[ovMainId]?.attention).toBe('unread')
+      expect(useViewStore.getState().inboxBotId).toBeNull()
+
+      // Interact with Overview Inbox without switching senders; simulate a failing `markRead`
+      // rollback first to confirm it attempts once and does not loop or retry on blur/focus.
+      markReadSpy.mockImplementationOnce(async () => {
+        // Optimistic markRead rolled back to `unread: true` at the same acknowledged revision.
+      })
+      const ovTwoPane = document.querySelector('.k-oi-two')!
+      fireEvent.pointerDown(ovTwoPane)
+      await settle()
+      expect(markReadSpy).toHaveBeenCalledTimes(1)
+      expect(markReadSpy).toHaveBeenCalledWith('ov-repost-1', false)
+      expect(useSessionsStore.getState().byId[ovMainId]?.attention).toBe('none')
+      expect(useViewStore.getState().inboxBotId).toBe(ovBotId)
+
+      act(() => {
+        window.dispatchEvent(new Event('blur'))
+        window.dispatchEvent(new Event('focus'))
+      })
+      await settle()
+      expect(markReadSpy).toHaveBeenCalledTimes(1)
+
+      // Initial Bot hydration for an unrelated sender B (`OTHER_HYDRATE_HOST`) must NOT advance
+      // sender A's retry token or repeat sender A's failed `markRead`.
+      act(() => {
+        useBotsStore.setState((s) => ({
+          byId: {
+            ...s.byId,
+            [otherBotId]: {
+              ...bot,
+              id: otherBotId,
+              name: 'Other Hydrate Bot',
+              mainSessionId: otherMainId,
+              unread: true,
+            },
+          },
+          loadedHosts: { ...s.loadedHosts, [OTHER_HYDRATE_HOST]: true },
+        }))
+      })
+      await settle()
+      expect(markReadSpy).toHaveBeenCalledTimes(1)
+
+      // Another interaction inside Overview Inbox grants one fresh attempt and marks it read.
+      fireEvent.pointerDown(ovTwoPane)
+      await settle()
+      expect(markReadSpy).toHaveBeenCalledTimes(2)
+      expect(useAgentInboxStore.getState().byId['ov-repost-1']?.unread).toBe(false)
+
+      // First page of each `load(hostId)` resets the host's clock-offset bound instead of retaining
+      // an earlier load's bound across a disconnect + backward host-clock correction.
+      cleanup()
+      markReadSpy.mockClear()
+      const REMOTE_HOST_8 = '4'.repeat(32)
+      const r8BotRaw = 'r8-clock-step-bot'
+      const r8BotId = botKey(REMOTE_HOST_8, r8BotRaw)
+      const r8MainId = sessionKey(REMOTE_HOST_8, 'r8-clock-step-main')
+      let r8Clock = 10_000
+      const nowSpy2 = vi.spyOn(Date, 'now').mockImplementation(() => r8Clock)
+      try {
+        // 1. Earlier load records offset `0` (`now: 10_000` at renderer `10_000`), then disconnects.
+        kettuTarget['hosts'] = {
+          request: vi.fn(async (h: string, method: string) => {
+            if (h === REMOTE_HOST_8 && method === 'agentInbox.list') {
+              return { items: [], muted: [], now: 10_000 }
+            }
+            return {}
+          }),
+        }
+        await useAgentInboxStore.getState().load(REMOTE_HOST_8)
+        useAgentInboxStore.getState().hostClosed(REMOTE_HOST_8)
+
+        // 2. Host clock steps backward by 1,000 ms. Inbox opens at renderer time `10_000`.
+        useBotsStore.setState({
+          byId: {
+            [r8BotId]: {
+              ...bot,
+              id: r8BotId,
+              name: 'R8 Clock Step Bot',
+              mainSessionId: r8MainId,
+              unread: true,
+            },
+          },
+          loaded: true,
+          loadedHosts: { '': true, [REMOTE_HOST_8]: true },
+        })
+        useSessionsStore.setState({
+          byId: {
+            [r8MainId]: {
+              ...baseSession,
+              id: r8MainId,
+              bot: { botId: r8BotRaw, botName: 'R8 Clock Step Bot', role: 'main' },
+              attention: 'unread',
+            },
+          },
+          loaded: true,
+          error: null,
+        })
+        useViewStore.setState({ main: { kind: 'overview' }, inboxBotId: null })
+        render(
+          <TooltipProvider>
+            <InboxPage embedded />
+          </TooltipProvider>,
+        )
+        await settle()
+
+        // 3. Report created AFTER opening (renderer `10_100`, stepped-back host timestamp `9_100`);
+        //    next `agentInbox.list` samples host `10_000` and arrives at renderer `11_000` (fresh bound `-1_000`).
+        const r8PostOpenSteppedReport = makeItem({
+          id: 'r8-stepped-post-1',
+          sessionId: 'r8-clock-step-main',
+          botId: r8BotRaw,
+          sender: { kind: 'bot', id: r8BotRaw },
+          title: 'Post-open report after backward host clock correction',
+          unread: true,
+          createdAt: 9_100,
+          updatedAt: 9_100,
+        })
+        kettuTarget['hosts'] = {
+          request: vi.fn(async (h: string, method: string) => {
+            if (h === REMOTE_HOST_8 && method === 'agentInbox.list') {
+              r8Clock = 11_000
+              return { items: [r8PostOpenSteppedReport], muted: [], now: 10_000 }
+            }
+            return {}
+          }),
+        }
+        await act(async () => {
+          await useAgentInboxStore.getState().load(REMOTE_HOST_8)
+          useInboxUiStore
+            .getState()
+            .selectSender(inboxSenderHostKey(REMOTE_HOST_8, { kind: 'bot', id: r8BotRaw }))
+        })
+        await settle()
+        expect(markReadSpy).not.toHaveBeenCalledWith('r8-stepped-post-1', false)
+        expect(useAgentInboxStore.getState().byId['r8-stepped-post-1']?.unread).toBe(true)
+        expect(useViewStore.getState().inboxBotId).toBeNull()
+      } finally {
+        nowSpy2.mockRestore()
+      }
+    } finally {
+      delete kettuTarget['hosts']
+    }
+  })
+
+  it('#14146: guards multi-item live batches, full disconnect/reconnect, setAll try/finally, and streaming hot-path', async () => {
+    const bot = useBotsStore.getState().byId['release-bot']!
+    const baseSession = useSessionsStore.getState().byId['finished']!
+    const mainA = 'batch-main-a'
+    const mainB = 'batch-main-b'
+    const botAId = 'batch-bot-a'
+    const botBId = 'batch-bot-b'
+    useBotsStore.setState({
+      byId: {
+        [botAId]: { ...bot, id: botAId, name: 'Batch Bot A', mainSessionId: mainA, unread: false },
+        [botBId]: { ...bot, id: botBId, name: 'Batch Bot B', mainSessionId: mainB, unread: false },
+      },
+      loaded: true,
+      loadedHosts: { '': true },
+    })
+    useSessionsStore.setState({
+      byId: {
+        [mainA]: {
+          ...baseSession,
+          id: mainA,
+          origin: 'bot_main',
+          bot: { botId: botAId, botName: 'Batch Bot A', role: 'main' },
+          attention: 'none',
+        },
+        [mainB]: {
+          ...baseSession,
+          id: mainB,
+          origin: 'bot_main',
+          bot: { botId: botBId, botName: 'Batch Bot B', role: 'main' },
+          attention: 'none',
+        },
+      },
+      loaded: true,
+      error: null,
+    })
+    useAgentInboxStore.setState({
+      byId: {},
+      hosts: {},
+      supportsV2ByHost: { local: true },
+      loadedHosts: { local: true },
+      loaded: true,
+    })
+    useViewStore.setState({ main: { kind: 'overview' }, inboxBotId: null })
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const markReadSpy = vi
+      .spyOn(useAgentInboxStore.getState(), 'markRead')
+      .mockImplementation(async (id, unread = false) => {
+        useAgentInboxStore.setState((s) => ({
+          byId: { ...s.byId, [id]: { ...s.byId[id]!, unread } },
+        }))
+      })
+
+    render(
+      <TooltipProvider>
+        <InboxPage embedded />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    // 1. Multi-item live batch update sharing a tick with `supportsV2ByHost` keeps ALL arrived items unread.
+    const batch1 = makeItem({
+      id: 'batch-live-1',
+      sessionId: mainA,
+      botId: botAId,
+      sender: { kind: 'bot', id: botAId },
+      title: 'Batch arrival 1',
+      unread: true,
+    })
+    const batch2 = makeItem({
+      id: 'batch-live-2',
+      sessionId: mainB,
+      botId: botBId,
+      sender: { kind: 'bot', id: botBId },
+      title: 'Batch arrival 2',
+      unread: true,
+    })
+    act(() => {
+      useAgentInboxStore.setState((s) => ({
+        ...s,
+        byId: { [batch1.id]: batch1, [batch2.id]: batch2 },
+        hosts: { [batch1.id]: null, [batch2.id]: null },
+        supportsV2ByHost: { ...s.supportsV2ByHost, 'extra-host': true },
+      }))
+    })
+    await settle()
+    expect(markReadSpy).not.toHaveBeenCalled()
+    act(() => {
+      useInboxUiStore.getState().selectSender(inboxSenderHostKey(null, { kind: 'bot', id: botBId }))
+    })
+    await settle()
+    expect(markReadSpy).not.toHaveBeenCalled()
+
+    // 2. Streaming `upsert` ticks that do not alter `attention === 'unread'` do NOT invoke `useBotsStore.getState`.
+    const botsGetStateSpy = vi.spyOn(useBotsStore, 'getState')
+    botsGetStateSpy.mockClear()
+    act(() => {
+      useSessionsStore.getState().upsert({
+        ...useSessionsStore.getState().byId[mainA]!,
+        updatedAt: Date.now() + 100,
+      })
+    })
+    expect(botsGetStateSpy).not.toHaveBeenCalled()
+    botsGetStateSpy.mockRestore()
+
+    // 3. Exception safety: a throwing subscriber during `setAll` never leaves `flushingSessionListHosts` stuck.
+    const ERR_HOST = '8'.repeat(32)
+    let throwOnce = true
+    const unsubThrow = useSessionsStore.subscribe(() => {
+      if (throwOnce) {
+        throwOnce = false
+        throw new Error('subscriber boom')
+      }
+    })
+    try {
+      useSessionsStore
+        .getState()
+        .setAll([{ ...baseSession, id: sessionKey(ERR_HOST, 'err-s1') }], ERR_HOST)
+      expect(() =>
+        useSessionsStore.getState().upsert(useSessionsStore.getState().byId[mainA]!),
+      ).toThrow('subscriber boom')
+      expect(flushingSessionListHosts().size).toBe(0)
+    } finally {
+      unsubThrow()
+      useSessionsStore.getState().setAll([], ERR_HOST, { clearHydrated: true })
+    }
+
+    // 4. Full remote disconnect (`clearHydrated: true` + `loadedHosts` clear + `hostClosed`) and reconnect
+    //    never re-seeds unread sessions or Bots that completed turns while disconnected.
+    cleanup()
+    markReadSpy.mockClear()
+    const RECONN_HOST = '9'.repeat(32)
+    const rcBotRaw = 'rc-bot'
+    const rcBotId = botKey(RECONN_HOST, rcBotRaw)
+    const rcMainId = sessionKey(RECONN_HOST, 'rc-main')
+    const rcPriorReport = makeItem({
+      id: 'rc-prior-1',
+      sessionId: 'rc-main',
+      botId: rcBotRaw,
+      sender: { kind: 'bot', id: rcBotRaw },
+      title: 'Already-read report before disconnect',
+      unread: false,
+      createdAt: 1_000,
+      updatedAt: 1_000,
+    })
+    const kettuTarget = window.kettu as unknown as Record<string, unknown>
+    kettuTarget['hosts'] = {
+      request: vi.fn(async (h: string, method: string) => {
+        if (h === RECONN_HOST && method === 'agentInbox.list') {
+          return { items: [rcPriorReport], muted: [], now: Date.now() }
+        }
+        return {}
+      }),
+    }
+    try {
+      useSessionsStore.getState().setAll(
+        [
+          {
+            ...baseSession,
+            id: rcMainId,
+            origin: 'bot_main',
+            bot: { botId: rcBotRaw, botName: 'RC Bot', role: 'main' },
+            attention: 'none',
+          },
+        ],
+        RECONN_HOST,
+      )
+      useBotsStore.setState({
+        byId: {
+          [rcBotId]: {
+            ...bot,
+            id: rcBotId,
+            name: 'RC Bot',
+            mainSessionId: rcMainId,
+            unread: false,
+          },
+        },
+        loaded: true,
+        loadedHosts: { '': true, [RECONN_HOST]: true },
+      })
+      await useAgentInboxStore.getState().load(RECONN_HOST)
+      useViewStore.setState({ main: { kind: 'overview' }, inboxBotId: null })
+      useInboxUiStore
+        .getState()
+        .selectSender(inboxSenderHostKey(RECONN_HOST, { kind: 'bot', id: rcBotRaw }))
+
+      render(
+        <TooltipProvider>
+          <InboxPage embedded />
+        </TooltipProvider>,
+      )
+      await settle()
+      expect(useViewStore.getState().inboxBotId).toBe(rcBotId)
+
+      // Remote host disconnects (`clearHydrated: true`, `loadedHosts` cleared, `hostClosed`).
+      act(() => {
+        useSessionsStore.getState().setAll([], RECONN_HOST, { clearHydrated: true })
+        useBotsStore.setState((s) => {
+          const nextById = { ...s.byId }
+          delete nextById[rcBotId]
+          const nextLoaded = { ...s.loadedHosts }
+          delete nextLoaded[RECONN_HOST]
+          return { byId: nextById, loadedHosts: nextLoaded }
+        })
+        useAgentInboxStore.getState().hostClosed(RECONN_HOST)
+      })
+      await settle()
+
+      // Remote host reconnects after Bot finished an offline turn (`unread: true`, `attention: 'unread'`).
+      await act(async () => {
+        useSessionsStore.getState().setAll(
+          [
+            {
+              ...baseSession,
+              id: rcMainId,
+              origin: 'bot_main',
+              bot: { botId: rcBotRaw, botName: 'RC Bot', role: 'main' },
+              attention: 'unread',
+            },
+          ],
+          RECONN_HOST,
+        )
+        useBotsStore.setState((s) => ({
+          byId: {
+            ...s.byId,
+            [rcBotId]: {
+              ...bot,
+              id: rcBotId,
+              name: 'RC Bot',
+              mainSessionId: rcMainId,
+              unread: true,
+            },
+          },
+          loadedHosts: { ...s.loadedHosts, [RECONN_HOST]: true },
+        }))
+        await useAgentInboxStore.getState().load(RECONN_HOST)
+        useInboxUiStore
+          .getState()
+          .selectSender(inboxSenderHostKey(RECONN_HOST, { kind: 'bot', id: rcBotRaw }))
+      })
+      await settle()
+
+      expect(useSessionsStore.getState().byId[rcMainId]?.attention).toBe('unread')
+      expect(useViewStore.getState().inboxBotId).toBeNull()
+
+      fireEvent.keyDown(document.body, { key: 'r' })
+      await settle()
+      expect(useSessionsStore.getState().byId[rcMainId]?.attention).toBe('none')
+      expect(useViewStore.getState().inboxBotId).toBe(rcBotId)
+
+      // 5. Empty first remote `setAll([], host)` records completed first-list hydration even when no
+      //    session rows change, so a later refresh publishing unread attention stays unread.
+      cleanup()
+      markReadSpy.mockClear()
+      const EMPTY_FIRST_HOST = '7'.repeat(32)
+      const efMainId = sessionKey(EMPTY_FIRST_HOST, 'ef-main')
+      const efAckReport = makeItem({
+        id: 'ef-ack-1',
+        sessionId: efMainId,
+        sender: { kind: 'session', id: 'ef-main' },
+        title: 'Pre-mount report on host whose initial session list is empty',
+        unread: false,
+        createdAt: 1_000,
+        updatedAt: 1_000,
+      })
+      useAgentInboxStore.setState({
+        byId: { [efAckReport.id]: efAckReport },
+        hosts: { [efAckReport.id]: EMPTY_FIRST_HOST },
+        supportsV2ByHost: { local: true, [EMPTY_FIRST_HOST]: true },
+        loadedHosts: { local: true, [EMPTY_FIRST_HOST]: true },
+        loaded: true,
+      })
+      useInboxUiStore
+        .getState()
+        .selectSender(inboxSenderHostKey(EMPTY_FIRST_HOST, { kind: 'session', id: 'ef-main' }))
+      render(
+        <TooltipProvider>
+          <InboxPage embedded />
+        </TooltipProvider>,
+      )
+      await settle()
+
+      // First `setAll` for `EMPTY_FIRST_HOST` is empty (`byId` unchanged).
+      act(() => {
+        useSessionsStore.getState().setAll([], EMPTY_FIRST_HOST)
+      })
+      await settle()
+
+      // Later refresh publishes `efMainId` with `attention: 'unread'`: must NOT be treated as initial hydration.
+      act(() => {
+        useSessionsStore.getState().setAll(
+          [
+            {
+              ...baseSession,
+              id: efMainId,
+              origin: 'user',
+              bot: undefined,
+              attention: 'unread',
+            },
+          ],
+          EMPTY_FIRST_HOST,
+        )
+      })
+      await settle()
+      expect(useSessionsStore.getState().byId[efMainId]?.attention).toBe('unread')
+
+      // 6. An unrelated live remote `upsert` before Inbox mounts (before that host's first `setAll`
+      //    completes) does NOT mark the host hydrated early, so another pre-existing unread session
+      //    supplied when the first `setAll` finishes remains eligible for acknowledgement.
+      cleanup()
+      markReadSpy.mockClear()
+      const EARLY_UPSERT_HOST = '6'.repeat(32)
+      const euUnrelatedLiveId = sessionKey(EARLY_UPSERT_HOST, 'eu-unrelated-live')
+      const euInitialUnreadId = sessionKey(EARLY_UPSERT_HOST, 'eu-initial-unread')
+      const euPreReport = makeItem({
+        id: 'eu-pre-1',
+        sessionId: euInitialUnreadId,
+        sender: { kind: 'session', id: 'eu-initial-unread' },
+        title:
+          'Pre-existing report whose session arrives in first list after unrelated live upsert',
+        unread: false,
+        createdAt: 1_000,
+        updatedAt: 1_000,
+      })
+      // Unrelated live session exists in `byId` BEFORE mount, while `setAll(..., EARLY_UPSERT_HOST)` has not run yet.
+      useSessionsStore.getState().upsert({
+        ...baseSession,
+        id: euUnrelatedLiveId,
+        origin: 'user',
+        bot: undefined,
+        attention: 'none',
+      })
+      useAgentInboxStore.setState({
+        byId: { [euPreReport.id]: euPreReport },
+        hosts: { [euPreReport.id]: EARLY_UPSERT_HOST },
+        supportsV2ByHost: { local: true, [EARLY_UPSERT_HOST]: true },
+        loadedHosts: { local: true, [EARLY_UPSERT_HOST]: true },
+        loaded: true,
+      })
+      useInboxUiStore
+        .getState()
+        .selectSender(
+          inboxSenderHostKey(EARLY_UPSERT_HOST, { kind: 'session', id: 'eu-initial-unread' }),
+        )
+      render(
+        <TooltipProvider>
+          <InboxPage embedded />
+        </TooltipProvider>,
+      )
+      await settle()
+
+      // First `sessions.list` (`setAll`) for `EARLY_UPSERT_HOST` completes with `euInitialUnreadId` unread.
+      act(() => {
+        useSessionsStore.getState().setAll(
+          [
+            useSessionsStore.getState().byId[euUnrelatedLiveId]!,
+            {
+              ...baseSession,
+              id: euInitialUnreadId,
+              origin: 'user',
+              bot: undefined,
+              attention: 'unread',
+            },
+          ],
+          EARLY_UPSERT_HOST,
+        )
+      })
+      await settle()
+      expect(useSessionsStore.getState().byId[euInitialUnreadId]?.attention).toBe('none')
+    } finally {
+      delete kettuTarget['hosts']
+    }
   })
 })

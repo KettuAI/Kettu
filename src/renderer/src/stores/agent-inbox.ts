@@ -51,6 +51,15 @@ interface HostLoad {
 
 /** The load each host is in, which a later one of the host takes over from. */
 const loads = new Map<string | null, HostLoad>()
+const hostClockBounds = new Map<string | null, number>()
+const flushingInboxHosts = new Set<string | null>()
+const clockBoundFromNow = (hostNow?: number): number =>
+  hostNow === undefined ? -Infinity : hostNow - Date.now()
+
+export const inboxSync = (hostId: string | null): number => hostClockBounds.get(hostId) ?? -Infinity
+
+export const isFlushingInboxLoad = (hostId: string | null): boolean =>
+  flushingInboxHosts.has(hostId)
 
 /** Goes on with the finished messages of a launch, which wait for the window to be idle. */
 let readOn: (() => void) | null = null
@@ -122,30 +131,37 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
             ...(cursor !== undefined ? { cursor } : {}),
           })
           if (taken()) return other()
+          const previousBound = cursor !== undefined ? inboxSync(hostId) : -Infinity
+          hostClockBounds.set(hostId, Math.max(previousBound, clockBoundFromNow(result.now)))
           cursor = result.nextCursor
           for (const item of result.items) learnAgentInboxHost(item.id, hostId)
           // The first page shows at once, and the rest fills in below it.
-          set((state) => {
-            const next = pages.page(state, result.items, cursor === undefined)
-            const supportsV2 = result.muted !== undefined
-            const supportsV2ByHost =
-              supportsV2 || !(hKey in state.supportsV2ByHost)
-                ? { ...state.supportsV2ByHost, [hKey]: supportsV2 }
-                : state.supportsV2ByHost
-            const mutedByHost =
-              result.muted !== undefined
-                ? { ...(next.mutedByHost ?? {}), [hKey]: result.muted }
-                : next.mutedByHost
-            if (hostId === null) {
-              return { ...next, mutedByHost, supportsV2ByHost, loaded: true, error: null }
-            }
-            if (!(hostId in state.remoteErrors)) {
-              return { ...next, mutedByHost, supportsV2ByHost }
-            }
-            const remoteErrors = { ...state.remoteErrors }
-            delete remoteErrors[hostId]
-            return { ...next, mutedByHost, supportsV2ByHost, remoteErrors }
-          })
+          flushingInboxHosts.add(hostId)
+          try {
+            set((state) => {
+              const next = pages.page(state, result.items, cursor === undefined)
+              const supportsV2 = result.muted !== undefined
+              const supportsV2ByHost =
+                supportsV2 || !(hKey in state.supportsV2ByHost)
+                  ? { ...state.supportsV2ByHost, [hKey]: supportsV2 }
+                  : state.supportsV2ByHost
+              const mutedByHost =
+                result.muted !== undefined
+                  ? { ...(next.mutedByHost ?? {}), [hKey]: result.muted }
+                  : next.mutedByHost
+              if (hostId === null) {
+                return { ...next, mutedByHost, supportsV2ByHost, loaded: true, error: null }
+              }
+              if (!(hostId in state.remoteErrors)) {
+                return { ...next, mutedByHost, supportsV2ByHost }
+              }
+              const remoteErrors = { ...state.remoteErrors }
+              delete remoteErrors[hostId]
+              return { ...next, mutedByHost, supportsV2ByHost, remoteErrors }
+            })
+          } finally {
+            flushingInboxHosts.delete(hostId)
+          }
           // Every page holds the open ones first, so none is left after a finished one.
           if (cursor !== undefined && openRead && result.items.at(-1)?.status === 'done') {
             openRead()
