@@ -1,12 +1,21 @@
 // What Kettu says when a paired computer's version cannot take a message as it is meant.
 
 import { BOT_MOVE_VERIFIED_SINCE, hostSupportsVerifiedBotMove } from '@shared/bot-move'
+import { isPortError } from '@shared/port-rpc'
 import { hostIsSince } from '@shared/project-menu'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import { t } from './i18n'
 
-export const ATTACHMENT_UPDATE_HINT =
+const ATTACHMENT_UPDATE_HINT =
   'The target host rejected the message. It may need a newer version of Kettu for attachments.'
+
+/** Older toolSend and handoff validators require the entire text field to be a string. */
+export function attachmentUpdateHint(text: unknown, error: unknown): string | null {
+  if (!Array.isArray(text) || !isPortError(error) || error.code !== 'invalid_params') return null
+  return /^text must be a string(?: of at most \d+ characters)?\.?$/i.test(error.message)
+    ? `${ATTACHMENT_UPDATE_HINT} ${error.message}`
+    : null
+}
 
 /** The first version that keeps who a message comes from and the level it may go to. */
 const MESSAGE_ORIGIN_VERSION = '0.1.43'

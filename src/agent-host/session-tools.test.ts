@@ -9473,6 +9473,23 @@ describe('session tool attachments', () => {
     else expect(h.start).toHaveBeenCalledOnce()
   })
 
+  it('preserves invalid attachment errors from the store and releases earlier files', async () => {
+    const h = await setup(onTestFinished)
+    const add = h.local.add.bind(h.local)
+    vi.spyOn(h.local, 'add')
+      .mockImplementationOnce(add)
+      .mockRejectedValueOnce(new HostError('invalid_params', 'Invalid file signature'))
+    const release = vi.spyOn(h.local, 'release')
+    const result = await h.tools.call(caller, 'start_session', {
+      prompt: 'Read these',
+      attachments: h.files,
+    })
+    expect(result.structuredContent).toMatchObject({ code: 'invalid' })
+    expect(text(result)).toContain('Invalid file signature')
+    expect(release.mock.calls[0]?.[0]).toHaveLength(1)
+    expect(h.start).not.toHaveBeenCalled()
+  })
+
   it('reports storage errors and malformed upload replies as failures', async () => {
     const h = await setup(onTestFinished)
     const args = { id: 'child', text: 'Go', attachments: ['photo.png'] }

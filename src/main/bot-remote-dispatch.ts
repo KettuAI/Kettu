@@ -61,7 +61,7 @@ import {
 } from '@shared/remote/protocol'
 import type { SessionSnapshot, ThreadEntry } from '@shared/thread'
 import {
-  ATTACHMENT_UPDATE_HINT,
+  attachmentUpdateHint,
   messageNeedsUpdate,
   moveNeedsUpdate,
   resumeUnsure,
@@ -500,8 +500,12 @@ export function isRemoteOfflineError(error: unknown, message: string): boolean {
   }
   // A closed stream or named peer is a transport failure. A missing store alone is not.
   return (
-    /^(?:offline|disconnected|not connected|stream (?:is )?closed)\.?$/i.test(message) ||
-    /\b(?:host(?: "[^"]+"| \S+)?|stream \S+|peer|transport|channel) (?:is |was )?(?:currently )?(?:offline|disconnect(?:ed)?|closed|not open|not connected|not running)\b/i.test(
+    /^(?:offline|disconnected|not connected)\.?$/i.test(message) ||
+    /^stream (?:is )?closed\b/i.test(message) ||
+    /\b(?:disconnected from host|connection reset by peer|host "[^"]+" is unavailable)\b/i.test(
+      message,
+    ) ||
+    /\b(?:host(?: "[^"]+"| \S+)?|stream \S+|peer|transport|channel|relay) (?:is |was )?(?:currently )?(?:offline|disconnect(?:ed)?|closed|not open|not connected|not running)\b/i.test(
       message,
     ) ||
     /\b(?:host(?: service)?|connection|(?:web)?socket|link|port|data lane) (?:is |was )?(?:offline|disconnected|closed|unavailable|not open|not connected|not running)\b/i.test(
@@ -717,9 +721,8 @@ export async function sendRemoteBotSession(params: {
     })
     return { ok: true, data: delivery ?? null }
   } catch (error) {
-    if (Array.isArray(call.text) && isPortError(error) && error.code === 'invalid_params') {
-      return { ok: false, code: 'outdated', message: `${ATTACHMENT_UPDATE_HINT} ${error.message}` }
-    }
+    const hint = attachmentUpdateHint(call.text, error)
+    if (hint) return { ok: false, code: 'outdated', message: hint }
     if (!isUnknownRemoteMethod(error)) throw error
     return { ok: false, code: 'outdated', message: messageNeedsUpdate(hosts, call.hostId) }
   }
@@ -1381,17 +1384,8 @@ export async function handleBotRemoteCall(params: {
             data: await callHost(call.hostId, 'bots.agentHandoffFollowUp', call.payload),
           }
         } catch (error) {
-          if (
-            Array.isArray(call.payload.text) &&
-            isPortError(error) &&
-            error.code === 'invalid_params'
-          ) {
-            return {
-              ok: false,
-              code: 'outdated',
-              message: `${ATTACHMENT_UPDATE_HINT} ${error.message}`,
-            }
-          }
+          const hint = attachmentUpdateHint(call.payload.text, error)
+          if (hint) return { ok: false, code: 'outdated', message: hint }
           if (isUnknownRemoteMethod(error)) {
             return {
               ok: false,

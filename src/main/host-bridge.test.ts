@@ -99,6 +99,28 @@ describe('main host-bridge', () => {
     expect(callHost).toHaveBeenCalledTimes(3)
   })
 
+  it('keeps the remote validation message for an invalid attachment ID', async () => {
+    const error = { code: 'invalid_params', message: 'Invalid attachment ID' } as const
+    const result = await handleHostBridgeCall({
+      call: {
+        kind: 'send_session',
+        hostId: 'box',
+        sessionId: 's',
+        text: [{ type: 'text', text: 'Check' }],
+      },
+      hosts: [makeHost({ id: 'box' })],
+      openHostIds: new Set(['box']),
+      callHost: async () => {
+        throw new PortRequestError(error)
+      },
+    })
+    expect(result).toMatchObject({
+      code: 'invalid',
+      remoteCode: error.code,
+      message: error.message,
+    })
+  })
+
   it('lists paired hosts transparently with projects, agents, load, and offline status while excluding removed/other-account hosts', async () => {
     const hosts: HostStatus[] = [
       makeHost({ id: 'host-online', name: 'Office Linux', platform: 'linux' }),

@@ -9,13 +9,7 @@ import type { ChannelFileKind } from '@shared/bot-reply-files'
 import type { Platform } from '@shared/platform'
 import { cutText } from '@shared/whole-text'
 import { inferStepAttachmentMimeType } from '@shared/workflow-step-attachments'
-import {
-  canonicalizePath,
-  isAbsolutePath,
-  isInside,
-  normalizeLocalPath,
-  samePath,
-} from '../../paths'
+import { canonicalizePath, isInside, normalizeLocalPath, samePath } from '../../paths'
 import { CHANNEL_INBOUND_FILE_MAX_BYTES } from './types'
 
 /** Where a session's files may come from. */
@@ -93,7 +87,7 @@ export async function findLocalFile(
   }
   const api = platform === 'win32' ? path.win32 : path.posix
   const local = normalizeLocalPath(given.trim(), platform)
-  const full = isAbsolutePath(local, platform) ? local : api.resolve(place.folder, local)
+  const full = api.resolve(place.folder, local)
   const outside = () =>
     new Error(`"${shown}" is outside this session's working folder and granted read folders.`)
   const real = await realOf(full, platform)

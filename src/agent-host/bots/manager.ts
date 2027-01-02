@@ -11538,7 +11538,7 @@ export class BotManager {
     if (
       request.archivedAt !== null ||
       request.supersededBy ||
-      BOT_TERMINAL_STATUSES.has(request.status)
+      (!options?.inLaunch && BOT_TERMINAL_STATUSES.has(request.status))
     ) {
       return false
     }
@@ -13455,7 +13455,7 @@ export class BotManager {
     for (const other of this.requests.values()) {
       if (toDelete.has(other.id)) continue
       if (other.parentRequestId && toDelete.has(other.parentRequestId) && !other.supersededBy) {
-        if (!canDeleteBotRequest(other)) {
+        if (this.isStarting(other.id) || !canDeleteBotRequest(other)) {
           throw new HostError('restricted', t('session.botWork.deleteRunning'))
         }
       }

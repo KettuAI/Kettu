@@ -25,7 +25,7 @@ import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
 import { hostDisplayName, isHostOnDemandStandby, type HostStatus } from '@shared/remote/hosts'
 import type { SessionSnapshot } from '@shared/thread'
 import { isRemoteOfflineError, remoteHostSupportsArchivedSessionsLazy } from './bot-remote-dispatch'
-import { ATTACHMENT_UPDATE_HINT, botMessageNeedsUpdate, messageNeedsUpdate } from './outdated-host'
+import { attachmentUpdateHint, botMessageNeedsUpdate, messageNeedsUpdate } from './outdated-host'
 
 /** 将 AgentStatus 映射为统一跨机目标视图里的可用状态。 */
 function bridgeAgentStatus(status: AgentStatus): HostTargetAgent['status'] | null {
@@ -939,15 +939,8 @@ export async function handleHostBridgeCall(params: {
       return { ok: false, code: 'conflict', message, ...remoteMeta }
     }
     if (isPortError(error) && error.code === 'invalid_params') {
-      if (call.kind === 'send_session' && Array.isArray(call.text)) {
-        return {
-          ok: false,
-          code: 'invalid',
-          message: `${ATTACHMENT_UPDATE_HINT} ${message}`,
-          ...remoteMeta,
-        }
-      }
-      return { ok: false, code: 'invalid', message, ...remoteMeta }
+      const hint = call.kind === 'send_session' ? attachmentUpdateHint(call.text, error) : null
+      return { ok: false, code: 'invalid', message: hint ?? message, ...remoteMeta }
     }
     return {
       ok: false,

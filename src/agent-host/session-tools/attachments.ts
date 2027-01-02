@@ -121,6 +121,9 @@ export class SessionToolFiles {
     } catch (error) {
       await this.store.release(ids)
       if (error instanceof SessionToolError) throw error
+      if (error instanceof HostError && error.code === 'invalid_params') {
+        throw invalid(error.message)
+      }
       throw new SessionToolError('failed', `attachments: ${(error as Error).message}`)
     }
   }

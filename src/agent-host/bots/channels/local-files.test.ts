@@ -44,6 +44,14 @@ describe('files a Bot may send to a channel', () => {
     })
   })
 
+  it('resolves absolute paths without probing a cancelled parent segment', async () => {
+    const file = await find('chart.png')
+    for (const folder of ['secret', 'missing']) {
+      const given = [root, folder, '..', 'work', 'chart.png'].join(path.sep)
+      expect(await find(given)).toEqual(file)
+    }
+  })
+
   it('matches aliases in either direction for working and granted folders', async () => {
     const alias = path.join(root, 'alias')
     await symlink(root, alias, platform === 'win32' ? 'junction' : 'dir')

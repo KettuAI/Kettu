@@ -6489,6 +6489,48 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
   })
 
   it.each(['observed', 'probe'] as const)(
+    'adopts the %s session when a terminal retry loses its dispatch reply',
+    async (source) => {
+      const { manager, params, files, bridge } = await setupAttachments()
+      const waiting = await manager.dispatch({ ...params, ...devbox })
+      const cancelled = await manager.cancelRequest(waiting.id)
+      expect(cancelled.status).toBe('cancelled')
+      online = true
+      for (const file of files) bridge.mockResolvedValueOnce({ ok: true, data: file })
+      let finish!: (answer: BotRemoteAnswer) => void
+      dispatchFailure = new Promise((resolve) => {
+        finish = resolve
+      })
+      const retry = manager.retryPending(cancelled.id)
+      await vi.waitFor(() =>
+        expect(remoteCalls.some((call) => call.kind === 'dispatch_session')).toBe(true),
+      )
+      if (source === 'observed') {
+        await manager.onRemoteEvent({
+          kind: 'session_update',
+          hostId: devbox.targetHostId,
+          botRequestId: cancelled.id,
+          botId: params.botId,
+          sessionId: 'accepted',
+          status: 'running',
+          permissionCount: 0,
+        })
+        finish({ ok: false, code: 'offline', message: 'Disconnected' })
+      } else {
+        probeReply = Promise.resolve({ ok: true, data: { sessionId: 'accepted' } })
+        finish({ ok: false, code: 'timeout', message: 'No reply' })
+      }
+      expect(await retry).toMatchObject({ status: 'running', sessionId: 'accepted', error: null })
+      expect(remoteCalls.filter((call) => call.kind === 'find_request_session')).toHaveLength(
+        source === 'probe' ? 1 : 0,
+      )
+      await manager.onRemoteEvent({ kind: 'host_online', hostId: 'devbox', hostName: 'DevBox' })
+      expect(remoteCalls.filter((call) => call.kind === 'dispatch_session')).toHaveLength(1)
+      expect(bridge).toHaveBeenCalledTimes(files.length)
+    },
+  )
+
+  it.each(['observed', 'probe'] as const)(
     'discards the stale %s session without adopting it on a failed remote launch',
     async (source) => {
       online = true
