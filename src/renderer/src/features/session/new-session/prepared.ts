@@ -85,6 +85,10 @@ const nonRememberedOptions = new Map<string, string | boolean>()
 // Option ids explicitly set by the user on the current draft per agentKey, so discarding or
 // recreating a prepared session keeps user choices without turning untouched defaults into picks.
 const touchedDraftOptions = new Map<string, Set<string>>()
+// Monotonic write generation per (host, agent, option) so a completing send only clears
+// draft option flags that it owned and never wipes edits made on a newer draft.
+const optionWriteGen = new Map<string, number>()
+let nextOptionWriteGen = 0
 // The latest set of each option, so an earlier answer that lands late does not stand for it.
 const latestSet = new Map<string, number>()
 // 3s fallback settle callbacks deferred while a replacement prepare is opening on the same session.
@@ -112,6 +116,10 @@ function clearRefused(hostId: string | null, agentId: AgentId): void {
   }
 }
 
+function bumpOptionWriteGen(hostId: string | null, agentId: AgentId, optionId: string): void {
+  optionWriteGen.set(setKey(hostId, agentId, optionId), ++nextOptionWriteGen)
+}
+
 function markTouchedOption(hostId: string | null, agentId: AgentId, optionId: string): void {
   const key = agentKey(hostId, agentId)
   let ids = touchedDraftOptions.get(key)
@@ -120,6 +128,7 @@ function markTouchedOption(hostId: string | null, agentId: AgentId, optionId: st
     touchedDraftOptions.set(key, ids)
   }
   ids.add(optionId)
+  bumpOptionWriteGen(hostId, agentId, optionId)
 }
 
 function unmarkTouchedOption(hostId: string | null, agentId: AgentId, optionId: string): void {
@@ -136,10 +145,58 @@ function clearTouchedOptions(hostId: string | null, agentId: AgentId): void {
 
 function clearDraftOptionFlags(hostId: string | null, agentId: AgentId): void {
   const prefix = `${agentKey(hostId, agentId)}\0`
-  for (const map of [draftOnlyOptions, nonRememberedOptions]) {
+  for (const map of [draftOnlyOptions, nonRememberedOptions, optionWriteGen]) {
     for (const key of map.keys()) {
       if (key.startsWith(prefix)) map.delete(key)
     }
+  }
+}
+
+export type DraftOptionsSnapshot = ReadonlyMap<string, number>
+
+/** Captures current draft-option write generations for `(hostId, agentId)` at send time. */
+export function snapshotDraftOptions(
+  hostId: string | null,
+  agentId: AgentId,
+): DraftOptionsSnapshot {
+  const out = new Map<string, number>()
+  const key = agentKey(hostId, agentId)
+  const prefix = `${key}\0`
+  const touched = touchedDraftOptions.get(key)
+  if (touched) {
+    for (const optionId of touched) {
+      out.set(optionId, optionWriteGen.get(setKey(hostId, agentId, optionId)) ?? 0)
+    }
+  }
+  for (const map of [draftOnlyOptions, nonRememberedOptions]) {
+    for (const fullKey of map.keys()) {
+      if (!fullKey.startsWith(prefix)) continue
+      const optionId = fullKey.slice(prefix.length)
+      if (!out.has(optionId)) {
+        out.set(optionId, optionWriteGen.get(fullKey) ?? 0)
+      }
+    }
+  }
+  return out
+}
+
+function clearOwnedDraftOptions(
+  hostId: string | null,
+  agentId: AgentId,
+  owned?: DraftOptionsSnapshot,
+): void {
+  if (owned === undefined) {
+    clearTouchedOptions(hostId, agentId)
+    clearDraftOptionFlags(hostId, agentId)
+    return
+  }
+  for (const [optionId, gen] of owned) {
+    const optKey = setKey(hostId, agentId, optionId)
+    if ((optionWriteGen.get(optKey) ?? 0) !== gen) continue
+    unmarkTouchedOption(hostId, agentId, optionId)
+    draftOnlyOptions.delete(optKey)
+    nonRememberedOptions.delete(optKey)
+    optionWriteGen.delete(optKey)
   }
 }
 
@@ -554,11 +611,11 @@ export function sessionStarted(
   agentId: AgentId,
   sessionId: string,
   expectedPreparedId?: string | null,
+  ownedDraftOptions?: DraftOptionsSnapshot,
 ): void {
   const current = preparedFor(useAgentOptionsStore.getState(), hostId, agentId)
   if (!current) {
-    clearTouchedOptions(hostId, agentId)
-    clearDraftOptionFlags(hostId, agentId)
+    clearOwnedDraftOptions(hostId, agentId, ownedDraftOptions)
     return
   }
   if (expectedPreparedId !== undefined) {
@@ -567,11 +624,13 @@ export function sessionStarted(
       currentId !== sessionId &&
       (expectedPreparedId === null || currentId !== expectedPreparedId)
     ) {
+      if (expectedPreparedId === null) {
+        clearOwnedDraftOptions(hostId, agentId, ownedDraftOptions)
+      }
       return
     }
   }
-  clearTouchedOptions(hostId, agentId)
-  clearDraftOptionFlags(hostId, agentId)
+  clearOwnedDraftOptions(hostId, agentId, ownedDraftOptions)
   prepareToken += 1
   setPrepared(null)
   if (current.summary && current.summary.id !== sessionId) {

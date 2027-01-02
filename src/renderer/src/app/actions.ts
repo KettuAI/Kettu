@@ -133,6 +133,7 @@ import { readHostDefaultAgent } from '@renderer/features/session/new-session/def
 import {
   claimPreparedForCreate,
   sessionStarted,
+  snapshotDraftOptions,
 } from '@renderer/features/session/new-session/prepared'
 import { roleStarted, useRoleChoice } from '@renderer/features/session/new-session/role-choice'
 import {
@@ -554,6 +555,7 @@ export async function createSession(
   })
   // 记录本次发起时的临时选项与 worktree slug 快照，防止并发新建下一个会话后被误清。
   const submittedPicks = picksOf(useAgentOptionsStore.getState(), hostId, agentId)
+  const submittedDraftOptions = snapshotDraftOptions(hostId, agentId)
   // A retry's are those it was sent with; one the user made since is for the next session.
   const picksSnapshot = submittedPicks
     ? Object.fromEntries(
@@ -633,7 +635,7 @@ export async function createSession(
       ? hostAt(hostId, 'sessions.create', createParams)
       : host('sessions.create', createParams))
     // 仅清理仍属于本次启动请求的预热会话与临时草稿选项，避免误伤并发新建会话的配置。
-    sessionStarted(hostId, agentId, summary.id, effectivePreparedId)
+    sessionStarted(hostId, agentId, summary.id, effectivePreparedId, submittedDraftOptions)
     if (role && useRoleChoice.getState().ref === role) roleStarted()
     if (
       isNewWorktreeRequest &&

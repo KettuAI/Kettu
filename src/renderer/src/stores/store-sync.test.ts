@@ -5322,6 +5322,124 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         mod.claimPreparedForCreate(null, 'codebuddy', 'newer-p2')
       })
 
+      it('clears sent mode touched flag on explicit-provider start (expectedPreparedId = null)', async () => {
+        const { useAgentOptionsStore, picksOf } = await import('./agent-options')
+        const mod = await import('@renderer/features/session/new-session/prepared')
+        const modeOption = {
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode' as const,
+          type: 'select' as const,
+          value: 'ask',
+          choices: [
+            { value: 'ask', name: 'Ask' },
+            { value: 'bypassPermissions', name: 'Full access' },
+          ],
+        }
+        const configWithMode = [...entry.config, modeOption]
+        useAgentOptionsStore.setState({
+          byId: { codebuddy: { ...entry, config: configWithMode } },
+          picks: {},
+          prepared: null,
+        })
+        hostMock.mockResolvedValueOnce(makePreparedSummary('prov-p1', 'codebuddy', configWithMode))
+        await mod.prepare(target)
+
+        // User switches mode to full access and the prepared session confirms it.
+        hostMock.mockResolvedValueOnce(undefined)
+        mod.setOption(null, 'codebuddy', 'mode', 'bypassPermissions')
+        await vi.advanceTimersByTimeAsync(0)
+        mod.receivePrepared(
+          {
+            ...makePreparedSummary('prov-p1', 'codebuddy', [
+              ...entry.config,
+              { ...modeOption, value: 'bypassPermissions' },
+            ]),
+            bot: null,
+          },
+          null,
+        )
+        expect(mod.touchedOptionsOf(null, 'codebuddy')?.has('mode')).toBe(true)
+        expect(picksOf(useAgentOptionsStore.getState(), null, 'codebuddy')?.mode).toBeUndefined()
+
+        // Explicit-provider start passes expectedPreparedId = null and leaves P1 held.
+        mod.sessionStarted(null, 'codebuddy', 'custom-provider-session', null)
+        expect(mod.touchedOptionsOf(null, 'codebuddy')?.has('mode')).toBeFalsy()
+
+        // Later discarding P1 (>1 min away) must not copy full access back into picks.
+        hostMock.mockResolvedValueOnce(undefined)
+        mod.discardPrepared()
+        expect(picksOf(useAgentOptionsStore.getState(), null, 'codebuddy')?.mode).toBeUndefined()
+      })
+
+      it('clears owned draft options on expectedPreparedId = null without wiping newer draft edits', async () => {
+        const { useAgentOptionsStore, picksOf } = await import('./agent-options')
+        const mod = await import('@renderer/features/session/new-session/prepared')
+        const modeOption = {
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode' as const,
+          type: 'select' as const,
+          value: 'ask',
+          choices: [
+            { value: 'ask', name: 'Ask' },
+            { value: 'bypassPermissions', name: 'Full access' },
+          ],
+        }
+        const configWithMode = [...entry.config, modeOption]
+        useAgentOptionsStore.setState({
+          byId: { codebuddy: { ...entry, config: configWithMode } },
+          picks: {},
+          prepared: null,
+        })
+        hostMock.mockResolvedValueOnce(makePreparedSummary('snap-p1', 'codebuddy', configWithMode))
+        await mod.prepare(target)
+
+        // First draft touches mode = bypassPermissions and captures snapshot at send time.
+        hostMock.mockResolvedValueOnce(undefined)
+        mod.setOption(null, 'codebuddy', 'mode', 'bypassPermissions')
+        await vi.advanceTimersByTimeAsync(0)
+        mod.receivePrepared(
+          {
+            ...makePreparedSummary('snap-p1', 'codebuddy', [
+              ...entry.config,
+              { ...modeOption, value: 'bypassPermissions' },
+            ]),
+            bot: null,
+          },
+          null,
+        )
+        const snap = mod.snapshotDraftOptions(null, 'codebuddy')
+
+        // Before the explicit-provider create returns, a newer draft touches thought_level.
+        mod.setOption(null, 'codebuddy', 'thought_level', 'high', { sendToPrepared: false })
+
+        // First send completes with expectedPreparedId = null and its snapshot.
+        mod.sessionStarted(null, 'codebuddy', 'custom-provider-session', null, snap)
+        expect(mod.touchedOptionsOf(null, 'codebuddy')?.has('mode')).toBeFalsy()
+        expect(mod.touchedOptionsOf(null, 'codebuddy')?.has('thought_level')).toBe(true)
+
+        // Draft-only thought_level remains intact when P1 later reports the same value.
+        mod.receivePrepared(
+          {
+            ...makePreparedSummary('snap-p1', 'codebuddy', [
+              model,
+              { ...effort, value: 'high' },
+              { ...modeOption, value: 'bypassPermissions' },
+            ]),
+            bot: null,
+          },
+          null,
+        )
+        expect(picksOf(useAgentOptionsStore.getState(), null, 'codebuddy')?.thought_level).toBe(
+          'high',
+        )
+
+        hostMock.mockResolvedValueOnce(undefined)
+        mod.discardPrepared()
+        expect(picksOf(useAgentOptionsStore.getState(), null, 'codebuddy')?.mode).toBeUndefined()
+      })
+
       it('resumes pending 3s settlement when a replacement prepare fails before or after 3s', async () => {
         const { useAgentOptionsStore, picksOf } = await import('./agent-options')
         const mod = await import('@renderer/features/session/new-session/prepared')
