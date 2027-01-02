@@ -269,4 +269,36 @@ describe('forked rollouts with compressed parents', () => {
       expect(rows.find((row) => row.sessionId === FORKS[0])?.input).toBe(15)
     },
   )
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'still settles a plain parent by mtime while a sibling session folder cannot be listed',
+    async () => {
+      const beforeFork = new Date(Date.UTC(2026, 11, 20, 10, 0, 30))
+      const parentFile = rollout(PARENT, start(PARENT) + count(1, 10), false)
+      utimesSync(parentFile, beforeFork, beforeFork)
+      rollout(
+        FORKS[0],
+        forkedStart(FORKS[0], 60, { forked_from_id: PARENT }) + count(1, 10) + count(65, 25, 15),
+        true,
+      )
+      const unreadableDir = path.join(home, '.codex', 'sessions', '2026', '12', '19')
+      mkdirSync(unreadableDir, { recursive: true })
+      const { rows, logs, scan } = scanner(createCodexReader())
+
+      chmodSync(unreadableDir, 0o000)
+      try {
+        await scan()
+        expect(
+          logs.filter((m) =>
+            m.includes('cannot be confirmed while a session folder could not be listed'),
+          ),
+        ).toEqual([])
+        expect(rows).toHaveLength(2)
+        expect(rows.find((row) => row.sessionId === PARENT)?.input).toBe(10)
+        expect(rows.find((row) => row.sessionId === FORKS[0])?.input).toBe(15)
+      } finally {
+        chmodSync(unreadableDir, 0o755)
+      }
+    },
+  )
 })

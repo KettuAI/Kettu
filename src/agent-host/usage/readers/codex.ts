@@ -963,14 +963,17 @@ async function parentSignatures(parentId: string, cutoff: bigint, scan: Scan): P
   // finished thread is forked; cc-switch waits on such a fork forever.
   // A compressed `.jsonl.zst` parent is already archived, and compression updates its mtime
   // past the fork cutoff even though its last recorded event predates the fork.
-  const settled =
-    !scan.incomplete && ordered.every((file) => file.compressed || file.mtimeNs < cutoff)
+  const settled = ordered.every(
+    (file) => (!scan.incomplete && file.compressed) || file.mtimeNs < cutoff,
+  )
   if (!settled && (reached === null || reached < cutoff)) {
+    const blockedByIncomplete =
+      scan.incomplete && ordered.every((file) => file.compressed || file.mtimeNs < cutoff)
     throw new Deferral(
-      scan.incomplete
+      blockedByIncomplete
         ? `its parent ${parentId} cannot be confirmed while a session folder could not be listed`
         : `its parent ${parentId} has not been written up to the fork yet`,
-      scan.incomplete ? null : deps,
+      blockedByIncomplete ? null : deps,
     )
   }
   return segments.flatMap((segment) => before(segment.timeline, cutoff))
