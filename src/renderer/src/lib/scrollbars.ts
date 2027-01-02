@@ -65,7 +65,8 @@ let pointed: Element | null = null
 let dragged: Element | null = null
 let pointerX = 0
 let pointerY = 0
-let framePending = false
+let pointerTarget: Element | null = null
+let frameId: number | null = null
 
 function barOf(el: Element): Bar {
   let bar = bars.get(el)
@@ -138,6 +139,9 @@ function onKey(event: KeyboardEvent): void {
 function onScroll(event: Event): void {
   const el = event.target === document ? document.scrollingElement : event.target
   if (!(el instanceof Element)) return
+  if (pointerTarget && (el === document.scrollingElement || el.contains(pointerTarget))) {
+    pointerTarget = null
+  }
   const since = performance.now() - lastInput
   const bar = bars.get(el)
   // A wheel or touch scrolls what is under it, or an ancestor once that reaches its end; a scroll
@@ -197,17 +201,42 @@ function point(el: Element | null): void {
 
 /** The scroller whose bar is at a point: its own element is under the pointer on the gutter, and
  * the slop reaches into the content, so a few ancestors are looked at. */
-function barAt(x: number, y: number): Element | null {
-  let el = document.elementFromPoint(x, y)
+function barAt(x: number, y: number, start?: Element | null): Element | null {
+  let el = start ?? document.elementFromPoint(x, y)
   for (let depth = 0; el && depth < 6; depth++, el = el.parentElement) {
     if (onBar(el, x, y)) return el
   }
   return null
 }
 
+function pointerMoveTarget(event: PointerEvent): Element | null {
+  // Held buttons or capture can retarget pointermove away from the element under the pointer.
+  if (event.buttons !== 0) return null
+  const { target } = event
+  if (!(target instanceof Element) || target.getRootNode() !== document) return null
+  if (target.hasPointerCapture?.(event.pointerId)) return null
+  return target
+}
+
+function cancelFindBar(): void {
+  if (frameId !== null) {
+    cancelAnimationFrame(frameId)
+    frameId = null
+  }
+  pointerTarget = null
+}
+
 function findBar(): void {
-  framePending = false
-  if (!dragged) point(barAt(pointerX, pointerY))
+  frameId = null
+  const target = pointerTarget
+  pointerTarget = null
+  if (dragged) return
+  const cached =
+    !pointed && target?.isConnected && target.getRootNode() === document ? target : null
+  const hit = barAt(pointerX, pointerY, cached)
+  // Reconfirm any cached scrollbar hit at frame time so an overlay opened or node reparented
+  // before rAF cannot highlight an occluded scrollbar.
+  point(hit && cached ? barAt(pointerX, pointerY) : hit)
 }
 
 function onPointerMove(event: PointerEvent): void {
@@ -215,9 +244,10 @@ function onPointerMove(event: PointerEvent): void {
   pointerY = event.clientY
   // A drag of the bar ends without a pointerup reaching the page on some platforms.
   if (dragged && event.buttons === 0) endDrag()
-  if (!framePending) {
-    framePending = true
-    requestAnimationFrame(findBar)
+  if (dragged) return
+  pointerTarget = pointerMoveTarget(event)
+  if (frameId === null) {
+    frameId = requestAnimationFrame(findBar)
   }
 }
 
@@ -226,6 +256,7 @@ function onPointerDown(event: PointerEvent): void {
   if (event.button !== 0) return
   const el = barAt(event.clientX, event.clientY)
   if (!el) return
+  cancelFindBar()
   point(el)
   dragged = el
   const bar = barOf(el)
@@ -242,6 +273,19 @@ function endDrag(): void {
   linger(el, bar)
 }
 
+function onPointerUp(event: PointerEvent): void {
+  if (!dragged) return
+  cancelFindBar()
+  endDrag()
+  point(barAt(event.clientX, event.clientY))
+}
+
+function onPointerCancel(): void {
+  cancelFindBar()
+  endDrag()
+  point(null)
+}
+
 let installed = false
 
 /** Starts showing scrollbars while they are used. Safe to call more than once. */
@@ -255,12 +299,16 @@ export function installScrollbars(): void {
   window.addEventListener('keydown', onKey, passive)
   window.addEventListener('pointerdown', onPointerDown, passive)
   window.addEventListener('pointermove', onPointerMove, passive)
-  window.addEventListener('pointerup', endDrag, passive)
-  window.addEventListener('pointercancel', endDrag, passive)
+  window.addEventListener('pointerup', onPointerUp, passive)
+  window.addEventListener('pointercancel', onPointerCancel, passive)
   window.addEventListener('blur', () => {
+    cancelFindBar()
     endDrag()
     point(null)
   })
-  document.documentElement.addEventListener('pointerleave', () => point(null))
+  document.documentElement.addEventListener('pointerleave', () => {
+    cancelFindBar()
+    point(null)
+  })
   document.addEventListener('scroll', onScroll, passive)
 }
