@@ -50,6 +50,7 @@ import {
 } from './code-editor-line-breaks'
 import { noteRange } from './code-note-mark'
 import { splitEditorText, type LineBreak } from './editor-text'
+import { passageSelection } from './file-quote'
 
 type TextContent = Extract<FileContent, { kind: 'text' }>
 
@@ -779,14 +780,12 @@ export default function CodeEditor({
     const buffer = getBuffer(projectPath, file.path)
     if (!editor || !buffer || file.line === null || buffer.jumped === file.jump) return
     buffer.jumped = file.jump
-    const rawLine = Number.isFinite(file.line) ? Math.trunc(file.line) : 1
-    const line = Math.min(Math.max(rawLine, 1), editor.state.doc.lines)
-    const at = editor.state.doc.line(line).from
+    const { line, selection } = passageSelection(editor.state.doc, file.line, file.excerpt)
     editor.dispatch({
-      selection: { anchor: at },
-      effects: [markLine.of(line), EditorView.scrollIntoView(at, { y: 'center' })],
+      selection,
+      effects: [markLine.of(line), EditorView.scrollIntoView(selection.anchor, { y: 'center' })],
     })
-  }, [projectPath, file.line, file.jump, file.path, file.resets])
+  }, [projectPath, file.line, file.jump, file.path, file.resets, file.excerpt])
 
   return <div ref={box} className="absolute inset-0" data-selectable="" data-code-editor="" />
 }

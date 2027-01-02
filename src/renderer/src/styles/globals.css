@@ -1075,7 +1075,9 @@ html[data-window-translucent] .ui-as-side {
     letter-spacing: calc(var(--letter-spacing-code) * 1em);
     overflow-wrap: anywhere;
   }
+}
 
+:is(.markdown, .rc, .rc-large, .ks-user-text) {
   /* A file reference is drawn like a link: its icon and name over the link's line, the path in
      its tooltip. It opens the file in the Files pane. Short names stay on one line as an inline
      button; names wider than the container wrap inside it instead of overflowing. */

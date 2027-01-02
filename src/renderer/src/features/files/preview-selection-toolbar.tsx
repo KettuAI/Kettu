@@ -1,8 +1,8 @@
-// Lightweight floating selection toolbar shown near selected code or Git diff lines during
-// fullscreen preview, offering "Ask Agent" and "Quote to chat (Mod+L)" actions.
+// The selection bar for source files and fullscreen previews.
+import './preview-floating-chat.css'
 
 import { useLayoutEffect, useRef, type RefObject } from 'react'
-import { QuoteDownIcon, SparklesIcon } from '@hugeicons/core-free-icons'
+import { Comment01Icon, QuoteDownIcon, SparklesIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { formatShortcut } from '@renderer/lib/platform'
@@ -19,7 +19,8 @@ export interface PreviewSelectionToolbarProps {
   /** Positioned ancestor container (typically `.kp-doc__body`). */
   containerRef: RefObject<HTMLElement | null>
   /** Attaches selection as context chip, expands the floating chat, and focuses input. */
-  onAskAgent: () => void
+  onAskAgent?: () => void
+  onComment?: () => void
   /** Attaches selection as context chip and focuses the floating chat input. */
   onQuoteToChat: () => void
 }
@@ -32,9 +33,10 @@ export function PreviewSelectionToolbar({
   rect,
   containerRef,
   onAskAgent,
+  onComment,
   onQuoteToChat,
 }: PreviewSelectionToolbarProps) {
-  const { t } = useTranslation('files')
+  const { t } = useTranslation(['files', 'artifacts'])
   const toolbarRef = useRef<HTMLDivElement>(null)
 
   useLayoutEffect(() => {
@@ -76,15 +78,17 @@ export function PreviewSelectionToolbar({
       style={{ left: EDGE_MARGIN, top: EDGE_MARGIN, visibility: 'hidden' }}
       onMouseDown={(event) => event.preventDefault()}
     >
-      <button
-        type="button"
-        className="kfc-sel-btn kfc-sel-btn--primary"
-        data-preview-ask-agent=""
-        onClick={onAskAgent}
-      >
-        <PaneIcon icon={SparklesIcon} size={13} />
-        <span>{t('floatingChat.askAgent')}</span>
-      </button>
+      {onAskAgent && (
+        <button
+          type="button"
+          className="kfc-sel-btn kfc-sel-btn--primary"
+          data-preview-ask-agent=""
+          onClick={onAskAgent}
+        >
+          <PaneIcon icon={SparklesIcon} size={13} />
+          <span>{t('floatingChat.askAgent')}</span>
+        </button>
+      )}
       <button
         type="button"
         className="kfc-sel-btn"
@@ -92,9 +96,15 @@ export function PreviewSelectionToolbar({
         onClick={onQuoteToChat}
       >
         <PaneIcon icon={QuoteDownIcon} size={13} />
-        <span>{t('floatingChat.quoteToChat')}</span>
-        <kbd className="kfc-sel-kbd">{formatShortcut('Mod+L')}</kbd>
+        <span>{onComment ? t('preview.quoteShort') : t('floatingChat.quoteToChat')}</span>
+        {!onComment && <kbd className="kfc-sel-kbd">{formatShortcut('Mod+L')}</kbd>}
       </button>
+      {onComment && (
+        <button type="button" className="kfc-sel-btn" onClick={onComment}>
+          <PaneIcon icon={Comment01Icon} size={13} />
+          <span>{t('artifacts:doc.comment')}</span>
+        </button>
+      )}
     </div>
   )
 }

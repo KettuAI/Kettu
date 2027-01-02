@@ -1,5 +1,16 @@
+import { QUOTE_LIMIT } from './quote-block'
+
 export type UserMessageSegment =
   | { kind: 'text'; text: string; offset: number }
+  | {
+      kind: 'file'
+      raw: string
+      path: string
+      line: number
+      endLine: number
+      excerpt: string | null
+      offset: number
+    }
   | {
       kind: 'code'
       language: string
@@ -45,6 +56,40 @@ const QUOTE_LINE = /^>(?: |$)/
 // Matches a standalone inline-code file reference emitted by `fileQuote` immediately above a prose
 // blockquote (such as `` `docs/guide.md#L12-15` ``).
 const INLINE_CODE_LINE = /^(`+)[^`\r\n]+\1$/
+
+// Only pair a location with the adjacent fence written by fileQuote. An ordinary path in a
+// prompt, or a pasted fence without the matching startLine, must remain verbatim.
+function fileSource(lines: LineSpan[], block: CodeBlockSpan, first: number) {
+  if (!block.meta.startsWith('startLine=') || block.startLine <= first) return null
+  let index = block.startLine - 1
+  const summary = /^Summary \(\d+ lines · \d+ chars \(over \d+-char inline limit\)/.test(
+    lines[index]!.content,
+  )
+  if (summary) index--
+  if (index < first) return null
+  const raw = lines[index]!.content
+  const ticks = /^`+/.exec(raw)?.[0]
+  if (!ticks || !raw.endsWith(ticks)) return null
+  // inlineCode adds exactly one padding space on each side only for paths containing backticks.
+  const body = raw.slice(ticks.length, -ticks.length)
+  const target =
+    body.includes('`') && body.startsWith(' ') && body.endsWith(' ') ? body.slice(1, -1) : body
+  const match = /#L([1-9]\d*)(?:-L?([1-9]\d*))?$/.exec(target)
+  if (!match?.index || block.meta !== `startLine=${match[1]}`) return null
+  const start = Number(match[1])
+  const end = Number(match[2] ?? match[1])
+  if (!Number.isSafeInteger(end) || end < start) return null
+  if (!summary && end - start + 1 !== block.endLine - block.startLine - 1) return null
+  const path = target.slice(0, match.index)
+  if (
+    path.includes('\0') ||
+    path.includes('\\') ||
+    /^[a-z]:\//i.test(path) ||
+    path.split('/').some((part) => !part || part === '.' || part === '..')
+  )
+    return null
+  return { index, path, line: start, endLine: end, raw, summary }
+}
 
 function splitLineSpans(text: string): LineSpan[] {
   const lines: LineSpan[] = []
@@ -222,7 +267,6 @@ export function splitUserMessageSegments(text: string): UserMessageSegment[] {
   let textStartLine = 0
   for (let b = 0; b < blocks.length; b++) {
     const block = blocks[b]!
-    flushText(textStartLine, block.startLine, b > 0, true)
     if (block.kind === 'code') {
       const bodyStart =
         block.startLine + 1 < block.endLine
@@ -230,15 +274,32 @@ export function splitUserMessageSegments(text: string): UserMessageSegment[] {
           : lines[block.endLine]!.start
       const bodyEnd =
         block.startLine + 1 < block.endLine ? lines[block.endLine - 1]!.contentEnd : bodyStart
+      const code = text.slice(bodyStart, bodyEnd)
+      const source = fileSource(lines, block, textStartLine)
+      flushText(textStartLine, source?.index ?? block.startLine, b > 0, true)
+      if (source) {
+        segments.push({
+          kind: 'file',
+          raw: source.raw,
+          path: source.path,
+          line: source.line,
+          endLine: source.endLine,
+          offset: lines[source.index]!.start,
+          excerpt:
+            source.summary || code.length > QUOTE_LIMIT ? null : code.replace(/\r\n?/g, '\n'),
+        })
+        if (source.summary) flushText(source.index + 1, block.startLine, false, true)
+      }
       segments.push({
         kind: 'code',
         language: block.language,
         meta: block.meta,
-        code: text.slice(bodyStart, bodyEnd),
+        code,
         raw: text.slice(lines[block.startLine]!.start, lines[block.endLine]!.contentEnd),
         offset: lines[block.startLine]!.start,
       })
     } else {
+      flushText(textStartLine, block.startLine, b > 0, true)
       segments.push({
         kind: 'quote',
         text: block.text,

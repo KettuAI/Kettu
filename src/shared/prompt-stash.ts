@@ -16,6 +16,8 @@ import {
   MAX_BROWSER_ANNOTATIONS,
   type BrowserElementAnnotation,
 } from './browser'
+import { mentionBasename } from './composer-mentions'
+import { formatDiffLineRef } from './diff-ask'
 import {
   findHostMentionTokens,
   isHostMentionRef,
@@ -103,6 +105,14 @@ export interface DraftQuote {
   sessionId?: string
   /** Set on what was brought over from a side chat. */
   side?: SideQuote
+  file?: FileQuoteSource
+}
+
+/** The text itself lives in DraftQuote.text so a draft keeps the exact selection. */
+export interface FileQuoteSource extends Omit<DraftFileComment, 'text'> {
+  /** Zero-based offset within the first line, in editor code units. */
+  column: number
+  comment: string
 }
 
 /** What a quote brought over from a side chat is. */
@@ -243,13 +253,14 @@ function isSideQuote(value: unknown): value is SideQuote {
 export function quoteSource(
   quote: Omit<DraftQuote, 'id' | 'text'>,
 ): Omit<DraftQuote, 'id' | 'text'> {
-  const { entryId, start, end, turnNumber, sessionId, side } = quote
+  const { entryId, start, end, turnNumber, sessionId, side, file } = quote
   return {
     ...(entryId !== undefined ? { entryId } : {}),
     ...(start !== undefined ? { start } : {}),
     ...(end !== undefined ? { end } : {}),
     ...(turnNumber !== undefined ? { turnNumber } : {}),
     ...(sessionId !== undefined ? { sessionId } : {}),
+    ...(file !== undefined ? { file: { ...file } } : {}),
     ...(side !== undefined ? { side: { ...side } } : {}),
   }
 }
@@ -258,6 +269,13 @@ export function quoteSource(
 export function sameQuote(a: DraftQuote, b: DraftQuote): boolean {
   return (
     a.text === b.text &&
+    a.file?.projectPath === b.file?.projectPath &&
+    a.file?.root === b.file?.root &&
+    a.file?.path === b.file?.path &&
+    a.file?.startLine === b.file?.startLine &&
+    a.file?.endLine === b.file?.endLine &&
+    a.file?.column === b.file?.column &&
+    a.file?.comment === b.file?.comment &&
     a.entryId === b.entryId &&
     a.start === b.start &&
     a.end === b.end &&
@@ -285,7 +303,29 @@ export function isDraftQuote(value: unknown): value is DraftQuote {
         Number.isInteger(value.turnNumber) &&
         value.turnNumber >= 1)) &&
     (value.sessionId === undefined || typeof value.sessionId === 'string') &&
-    (value.side === undefined || isSideQuote(value.side))
+    (value.side === undefined || isSideQuote(value.side)) &&
+    (value.file === undefined ||
+      (value.side === undefined && value.entryId === undefined && isFileQuoteSource(value.file)))
+  )
+}
+
+function isFileQuoteSource(value: unknown): value is FileQuoteSource {
+  return (
+    isRecord(value) &&
+    typeof value.projectPath === 'string' &&
+    (value.root === undefined || typeof value.root === 'string') &&
+    typeof value.path === 'string' &&
+    value.path.length > 0 &&
+    typeof value.startLine === 'number' &&
+    Number.isSafeInteger(value.startLine) &&
+    value.startLine > 0 &&
+    typeof value.endLine === 'number' &&
+    Number.isSafeInteger(value.endLine) &&
+    value.endLine >= value.startLine &&
+    typeof value.column === 'number' &&
+    Number.isSafeInteger(value.column) &&
+    value.column >= 0 &&
+    typeof value.comment === 'string'
   )
 }
 
@@ -712,10 +752,18 @@ export function formatStashedPromptFullText(
       const quote = quotesById.get(match[1]!)
       if (!quote) continue
       const label = quote.text.replace(/\s+/g, ' ').trim()
+      const { file } = quote
+      let replacement = `\u201C${label}\u201D`
+      if (file) {
+        const folder = file.root && file.root !== file.projectPath ? mentionBasename(file.root) : ''
+        const path = folder ? `${folder}/${file.path}` : file.path
+        const location = formatDiffLineRef(path, [file.startLine, file.endLine])
+        replacement = [location, file.comment.trim(), replacement].filter(Boolean).join('\n')
+      }
       replacements.push({
         from: match.index,
         to: match.index + match[0].length,
-        replacement: `\u201C${label}\u201D`,
+        replacement,
       })
     }
   }

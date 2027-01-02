@@ -10,6 +10,7 @@ export interface FilePassage {
   /** The first and last line it covers, from 1; null for a passage of rendered Markdown. */
   lines: [number, number] | null
   text: string
+  column?: number
   /** Rendered Markdown's words, quoted as prose under the lines of the blocks they lie in. */
   prose?: boolean
 }
@@ -57,6 +58,37 @@ export function selectedPassage(doc: Text, from: number, to: number): FilePassag
   const text = raw.slice(head, raw.length - tail).replace(/\r+$/gm, '')
   if (!text.trim()) return null
   return { lines: [doc.lineAt(from).number + head, doc.lineAt(to).number - tail], text }
+}
+
+// Sent quotes have no column. Multiline selections end the first row at the newline.
+function excerptColumn(row: string, text: string): number {
+  const newline = text.indexOf('\n')
+  if (newline >= 0) return row.length - newline
+  const column = row.indexOf(text)
+  return column === row.lastIndexOf(text) ? column : -1
+}
+
+/** A stale or ambiguous passage can reveal its line without selecting unrelated code. */
+export function passageSelection(
+  doc: Text,
+  target: number,
+  excerpt?: { column?: number; text: string },
+) {
+  const line = Math.min(Math.max(Number.isFinite(target) ? Math.trunc(target) : 1, 1), doc.lines)
+  const row = doc.line(line)
+  if (line === target && excerpt?.text) {
+    const column = excerpt.column ?? excerptColumn(row.text, excerpt.text)
+    const anchor = row.from + column
+    const head = anchor + excerpt.text.length
+    if (
+      anchor >= row.from &&
+      anchor <= row.to &&
+      head <= doc.length &&
+      doc.sliceString(anchor, head, '\n') === excerpt.text
+    )
+      return { line, selection: { anchor, head } }
+  }
+  return { line, selection: { anchor: row.from } }
 }
 
 /** Extracts whole lines `startLine..endLine` (1-based, inclusive) from `doc`. */
@@ -143,9 +175,14 @@ export function fileQuote(
   const where = lineRef(path, lines)
   // Code keeps its lines and indentation only in a fence; a quote reads it as prose. The thread
   // numbers the fence's lines from `startLine`, as the file does, which needs a language before it.
+  return `${inlineCode(where)}\n${fencedPassage(path, text, start)}`
+}
+
+/** A paste outside the source workspace keeps the code but has no local line target. */
+export function fencedPassage(path: string, text: string, start?: number): string {
   const fence = ticks(text, 3)
-  const info = `${fenceLanguage(path) || 'text'} startLine=${start}`
-  return `${inlineCode(where)}\n${fence}${info}\n${text}\n${fence}`
+  const info = (fenceLanguage(path) || 'text') + (start ? ` startLine=${start}` : '')
+  return `${fence}${info}\n${text}\n${fence}`
 }
 
 /**

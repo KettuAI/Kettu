@@ -167,6 +167,8 @@ export interface OpenFile {
   line: number | null
   /** Counts requests to show `line`, so the editor jumps once per request, not on every visit. */
   jump: number
+  /** Drafts retain the column. Sent quotes only carry their starting line and text. */
+  excerpt?: { column?: number; text: string } | undefined
   content: FileContent | null
   error: string | null
   /** The last read failed because the file is no longer on disk; read only with `error`. */
@@ -1551,6 +1553,7 @@ export function openFile(
   line: number | null = null,
   options: OpenDocOptions & {
     agent?: OpenFile['agent']
+    excerpt?: OpenFile['excerpt']
     root?: string
     granted?: boolean
     sessionId?: string
@@ -1610,6 +1613,7 @@ export function openFile(
     update(projectPath, id, (file) => ({
       line,
       jump: line === null ? file.jump : file.jump + 1,
+      excerpt: options.excerpt,
       ...(externalRoot && !file.root && { root: externalRoot, relativePath: resolvedPath }),
       ...(sessionId && { sessionId }),
     }))
@@ -1618,6 +1622,7 @@ export function openFile(
       ...filesOf(projectPath),
       {
         ...fresh(id, line, null),
+        excerpt: options.excerpt,
         ...(externalRoot && { root: externalRoot, relativePath: resolvedPath }),
         ...(sessionId && { sessionId }),
         ...(agent && { agent }),

@@ -4,9 +4,19 @@
 import { create } from 'zustand'
 import { isDraftQuote, quoteSource, sameQuote, type SideQuote } from '@shared/prompt-stash'
 import { randomId } from '@shared/random-id'
+import { fencedPassage, fileNoteMessage, lineRef } from '@renderer/features/files/file-quote'
+import { rootFileDisplayPath } from '@renderer/features/files/multi-root'
+import { nameOf } from '@renderer/features/files/paths'
 import { i18n } from '@renderer/lib/i18n'
+import { sameRepoPath } from '@renderer/stores/project-repos'
 import { formatSelectionQuoteBlock, normalizeQuoteText } from '../selection-quote'
-import { readDraftQuotes, writeDraftQuotes, type DraftQuote } from './drafts'
+import {
+  fitsDraftQuotes,
+  readDraft,
+  readDraftQuotes,
+  writeDraftQuotes,
+  type DraftQuote,
+} from './drafts'
 import { addStoredRefs } from './stored-refs'
 
 /** Custom clipboard MIME type preserving inline quote chips across copy/cut/paste in composers. */
@@ -56,6 +66,17 @@ export function switchSideQuote(draft: string, id: string): void {
   )
 }
 
+export function editFileQuote(draft: string, id: string, comment: string): boolean {
+  const next = draftQuotes(draft).map((quote) =>
+    quote.id === id && quote.file
+      ? { ...quote, file: { ...quote.file, comment: comment.trim() } }
+      : quote,
+  )
+  if (!fitsDraftQuotes(draft, readDraft(draft), next)) return false
+  setDraftQuotes(draft, next)
+  return true
+}
+
 /** Single-line collapsed summary shown inside the compact inline quote chip. */
 export function quoteSummary(text: string): string {
   return text.replace(/\s+/g, ' ').trim()
@@ -88,11 +109,16 @@ export function findQuoteTokens(
     const id = match[1]!
     const quote = resolve(id)
     if (!quote) continue
+    const { file } = quote
     matches.push({
       from: match.index,
       to: match.index + match[0].length,
       quote,
-      label: quote.side ? sideQuoteTitle(quote.side) : quoteSummary(quote.text),
+      label: file
+        ? lineRef(nameOf(file.path), [file.startLine, file.endLine])
+        : quote.side
+          ? sideQuoteTitle(quote.side)
+          : quoteSummary(quote.text),
     })
   }
   return matches
@@ -140,10 +166,16 @@ export function serializeComposerQuotes(text: string, quotes: readonly DraftQuot
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i]!
     pushText(text.slice(cursor, token.from), i > 0, true)
-    const { side } = token.quote
-    const block = formatSelectionQuoteBlock(
-      side ? `${sideQuoteTitle(side)}\n\n${token.quote.text}` : token.quote.text,
-    )
+    const { side, file, text: passage } = token.quote
+    const block = file
+      ? fileNoteMessage(
+          rootFileDisplayPath(file.root, file.path, file.projectPath),
+          { lines: [file.startLine, file.endLine], text: passage },
+          file.comment,
+        )
+      : formatSelectionQuoteBlock(
+          side ? `${sideQuoteTitle(side)}\n\n${token.quote.text}` : token.quote.text,
+        )
     if (block) parts.push(block)
     cursor = token.to
   }
@@ -199,6 +231,20 @@ function nextQuoteId(used: ReadonlySet<string>): string {
   return `q${n}`
 }
 
+/** Use the same spacing and selection for the size check and the actual editor insertion. */
+export function inlineInsertion(
+  current: string,
+  added: string,
+  selection = { from: current.length, to: current.length },
+) {
+  const before = current.slice(0, selection.from)
+  const after = current.slice(selection.to)
+  const leading = before.length > 0 && !/\s$/.test(before)
+  const trailing = after.length === 0 || !/^\s/.test(after)
+  const snippet = `${leading ? ' ' : ''}${added}${trailing ? ' ' : ''}`
+  return { before, snippet, after }
+}
+
 /**
  * Records a new inline quote for `draft` and returns it with a unique token id. Unreferenced older
  * quotes stay in memory up to a small cap so CodeMirror undo restores deleted quote chips cleanly.
@@ -207,9 +253,10 @@ export function addDraftQuote(
   draft: string,
   currentText: string,
   input: DraftQuoteInput,
+  selection?: { from: number; to: number },
 ): DraftQuote | null {
-  const text = normalizeQuoteText(input.text)
-  if (!text) return null
+  const text = input.file ? input.text : normalizeQuoteText(input.text)
+  if (!text.trim()) return null
   const current = draftQuotes(draft)
   const used = new Set(current.map((item) => item.id))
   QUOTE_TOKEN_RE.lastIndex = 0
@@ -220,6 +267,10 @@ export function addDraftQuote(
     ...quoteSource(input),
   }
   const next = addStoredRefs(current, [quote], currentText, QUOTE_TOKEN_RE, MAX_STORED_QUOTES)
+  if (quote.file) {
+    const { before, snippet, after } = inlineInsertion(currentText, quoteToken(quote.id), selection)
+    if (!fitsDraftQuotes(draft, before + snippet + after, next)) return null
+  }
   setDraftQuotes(draft, next)
   return quote
 }
@@ -247,7 +298,11 @@ export function decodeClipboardQuotes(payload: string): ClipboardQuotesPayload |
     const quotes: DraftQuote[] = []
     for (const item of record.quotes) {
       if (!isDraftQuote(item)) continue
-      quotes.push({ id: item.id, text: normalizeQuoteText(item.text), ...quoteSource(item) })
+      quotes.push({
+        id: item.id,
+        text: item.file ? item.text : normalizeQuoteText(item.text),
+        ...quoteSource(item),
+      })
     }
     if (quotes.length === 0) return null
     return { raw: record.raw, quotes }
@@ -265,6 +320,8 @@ export function importDraftQuotes(
   currentText: string,
   raw: string,
   incoming: readonly DraftQuote[],
+  projectPath: string | null = null,
+  selection = { from: currentText.length, to: currentText.length },
 ): string {
   const current = draftQuotes(draft)
   const byId = new Map(current.map((item) => [item.id, item]))
@@ -272,31 +329,34 @@ export function importDraftQuotes(
   QUOTE_TOKEN_RE.lastIndex = 0
   for (const match of currentText.matchAll(QUOTE_TOKEN_RE)) used.add(match[1]!)
 
-  const idMap = new Map<string, string>()
+  const replacements = new Map<string, string>()
   const added: DraftQuote[] = []
 
-  for (const item of incoming) {
+  for (const item of referencedDraftQuotes(raw, incoming)) {
+    // A relative path in a different project or worktree could point the agent at the wrong file.
+    if (item.file && !sameRepoPath(item.file.projectPath, projectPath)) {
+      const code = fencedPassage(item.file.path, item.text)
+      const note = item.file.comment.trim()
+      replacements.set(item.id, `\n\n${code}${note ? `\n\n${note}` : ''}\n\n`)
+      continue
+    }
     const existing = byId.get(item.id)
-    if (existing && sameQuote(existing, item)) {
-      idMap.set(item.id, item.id)
+    if (existing && !item.file && sameQuote(existing, item)) {
       continue
     }
     const targetId = used.has(item.id) ? nextQuoteId(used) : item.id
     used.add(targetId)
-    idMap.set(item.id, targetId)
+    replacements.set(item.id, quoteToken(targetId))
     added.push({ ...item, id: targetId })
   }
 
-  if (added.length > 0) {
-    setDraftQuotes(
-      draft,
-      addStoredRefs(current, added, currentText, QUOTE_TOKEN_RE, MAX_STORED_QUOTES),
-    )
-  }
-
   QUOTE_TOKEN_RE.lastIndex = 0
-  return raw.replace(QUOTE_TOKEN_RE, (full, id: string) => {
-    const mapped = idMap.get(id)
-    return mapped ? quoteToken(mapped) : full
-  })
+  const inserted = raw.replace(QUOTE_TOKEN_RE, (full, id: string) => replacements.get(id) ?? full)
+  const next = addStoredRefs(current, added, currentText, QUOTE_TOKEN_RE, MAX_STORED_QUOTES)
+  if (incoming.some((item) => item.file)) {
+    const text = currentText.slice(0, selection.from) + inserted + currentText.slice(selection.to)
+    if (!fitsDraftQuotes(draft, text, next)) return ''
+  }
+  if (added.length > 0) setDraftQuotes(draft, next)
+  return inserted
 }

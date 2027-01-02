@@ -358,6 +358,11 @@ export function readDraftQuotes(sessionId: string): DraftQuote[] {
   return read(sessionId).quotes
 }
 
+/** Check the entire saved draft, including attachments, but excluding deleted chips kept for undo. */
+export function fitsDraftQuotes(sessionId: string, text: string, quotes: DraftQuote[]): boolean {
+  return store.fitsSizeLimit({ ...read(sessionId), text: normalizeLineBreaks(text), quotes })
+}
+
 export function readDraftSessionMentions(sessionId: string): SessionMentionRef[] {
   return read(sessionId).sessionMentions
 }

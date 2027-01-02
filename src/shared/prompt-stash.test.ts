@@ -13,6 +13,7 @@ import {
   hasStashableContent,
   isDraftComment,
   isDraftFileComment,
+  isDraftQuote,
   isPromptStashShortcutEvent,
   matchesBotEmptyPromptStashScope,
   matchesPromptStashScope,
@@ -43,6 +44,38 @@ interface SampleStash extends ScopedStashedPrompt {
 }
 
 describe('prompt-stash shared logic', () => {
+  it('keeps a file quote distinguishable by location and note after restoring a stash', () => {
+    const file = {
+      projectPath: '/app',
+      root: '/lib',
+      path: 'src/a.ts',
+      startLine: 3,
+      endLine: 4,
+      column: 1,
+      comment: 'Check rounding',
+    }
+    const quote = { id: 'q', text: 'one\ntwo', file }
+    expect(isDraftQuote(quote)).toBe(true)
+    for (const invalid of [{ column: -1 }, { endLine: 2 }, { startLine: 1.5 }, { comment: 3 }]) {
+      expect(isDraftQuote({ ...quote, file: { ...file, ...invalid } })).toBe(false)
+    }
+    expect(isDraftQuote({ ...quote, entryId: 'reply' })).toBe(false)
+    const [entry] = parseStashedPrompts({
+      version: 1,
+      items: [
+        { id: 'stash', createdAt: 1, scopeKey: 'app', text: 'Review [[quote:q]]', quotes: [quote] },
+      ],
+    })
+    expect(entry?.quotes).toEqual([quote])
+    if (!entry) throw new Error('Missing stash')
+    expect(formatStashedPromptPreview(entry)).toBe(
+      'Review lib/src/a.ts#L3-4 Check rounding “one two”',
+    )
+    expect(formatStashedPromptFullText(entry)).toContain(
+      'lib/src/a.ts#L3-4\nCheck rounding\n“one two”',
+    )
+  })
+
   describe('backward-compatible constants and shortcut registration', () => {
     it('keeps the v1 storage key, reserves only Alt+Shift+S, and frees Mod+Shift+S', () => {
       expect(PROMPT_STASH_STORAGE_KEY).toBe('kettu.prompt-stash.v1')

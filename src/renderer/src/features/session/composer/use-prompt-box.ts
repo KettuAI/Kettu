@@ -92,6 +92,7 @@ import {
   draftQuotes,
   hydrateDraftQuotes,
   importDraftQuotes,
+  inlineInsertion,
   quoteToken,
   restoreDraftQuotes,
   setDraftQuotes,
@@ -653,12 +654,11 @@ export function usePromptBox({
   const insertAtCaret = useCallback(
     (added: string) => {
       const current = editor.current?.text() ?? source.text
-      const sel = editor.current?.selection() ?? { from: current.length, to: current.length }
-      const before = current.slice(0, sel.from)
-      const after = current.slice(sel.to)
-      const needLeadingSpace = before.length > 0 && !/\s$/.test(before)
-      const needTrailingSpace = after.length === 0 || !/^\s/.test(after)
-      const snippet = `${needLeadingSpace ? ' ' : ''}${added}${needTrailingSpace ? ' ' : ''}`
+      const { before, snippet, after } = inlineInsertion(
+        current,
+        added,
+        editor.current?.selection(),
+      )
       if (editor.current) {
         editor.current.insert(snippet)
         const next = editor.current.text()
@@ -680,9 +680,10 @@ export function usePromptBox({
   const insertQuote = useCallback(
     (input: DraftQuoteInput) => {
       const current = editor.current?.text() ?? source.text
-      const quote = addDraftQuote(draft, current, input)
-      if (!quote) return
+      const quote = addDraftQuote(draft, current, input, editor.current?.selection())
+      if (!quote) return false
       insertAtCaret(quoteToken(quote.id))
+      return true
     },
     [draft, insertAtCaret, source],
   )
@@ -835,11 +836,13 @@ export function usePromptBox({
         }
         if (
           event.kind === 'quote-into-composer' &&
-          event.sessionId === sessionId &&
+          !disabled &&
+          event.draft === draft &&
           (event.paneId == null || event.paneId === paneId)
         ) {
           closeHistory()
-          insertQuote(event.quote)
+          const inserted = insertQuote(event.quote)
+          event.onResult?.(inserted)
         }
         if (
           event.kind === 'insert-at-caret' &&
@@ -874,6 +877,7 @@ export function usePromptBox({
       addText,
       insertAtCaret,
       insertQuote,
+      disabled,
       insertSessionMentions,
       addCommand,
       addMention,
@@ -1027,7 +1031,13 @@ export function usePromptBox({
           current,
           clipboardQuotes!.raw,
           clipboardQuotes!.quotes,
+          projectPath,
+          editor.current?.selection(),
         )
+        if (!inserted) {
+          toast(t('chips.quoteTooLarge'), undefined, { tone: 'warning' })
+          return true
+        }
         if (editor.current) {
           editor.current.insert(inserted)
           const next = editor.current.text()

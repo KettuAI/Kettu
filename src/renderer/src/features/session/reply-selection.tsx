@@ -340,7 +340,7 @@ export function ReplyToSelection({
 
   const quoteToComposer = () => {
     const quote = takeQuote()
-    if (quote) emitAppEvent({ kind: 'quote-into-composer', sessionId, paneId, quote })
+    if (quote) emitAppEvent({ kind: 'quote-into-composer', draft: sessionId, paneId, quote })
   }
 
   const startWriting = () => {
