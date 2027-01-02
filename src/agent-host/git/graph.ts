@@ -210,16 +210,14 @@ function mapEntriesToCommits(
 
 function mergeClauseEntries(
   lists: readonly (readonly FilteredGraphLogEntry[])[],
-): FilteredGraphLogEntry[] {
+): Map<string, FilteredGraphLogEntry> {
   const byOid = new Map<string, FilteredGraphLogEntry>()
   for (const list of lists) {
     for (const entry of list) {
       if (!byOid.has(entry.oid)) byOid.set(entry.oid, entry)
     }
   }
-  return [...byOid.values()].sort(
-    (a, b) => b.commitTime - a.commitTime || b.time - a.time || a.oid.localeCompare(b.oid),
-  )
+  return byOid
 }
 
 async function runLogClause(
@@ -408,6 +406,8 @@ export async function readBranchGraph(
   }
 
   // Author (including co-author trailer) and/or multi-path AND filtered history.
+  // A parent can be a branch tip. Only the first-parent walk from HEAD is already linear.
+  if (!head) revArgs.push('--date-order')
   const clauses = buildAuthorQueryClauses(filter.authors)
   const need = skip + limit + 1
   const clauseLists: FilteredGraphLogEntry[][] = []
@@ -439,7 +439,38 @@ export async function readBranchGraph(
     for (const list of settled) clauseLists.push(list!)
   }
 
-  const merged = mergeClauseEntries(clauseLists)
+  const byOid = mergeClauseEntries(clauseLists)
+  let merged: FilteredGraphLogEntry[]
+  if (clauseLists.filter((list) => list.length > 0).length < 2) {
+    merged = [...byOid.values()]
+  } else {
+    // A child can be hidden behind an unrelated clause head. Replay the common walk in
+    // bounded OID batches. The first N matches can only come from the first N of each clause.
+    merged = []
+    let offset = 0
+    while (byOid.size > 0 && merged.length < need) {
+      const count = Math.min(65_536, Math.max(512, need, offset))
+      const args = buildBranchGraphLogArgs({
+        revArgs,
+        skip: offset,
+        maxCount: count,
+        filter: { ...filter, messages: [], text: null },
+        stats,
+        includeChangedPaths: filter.paths.length > 1,
+        oidOnly: true,
+      })
+      const order = await git(exec, root, args, timeoutMs, signal)
+      if (signal?.aborted) return cancelled(snapshot)
+      const ids = parseOidLines(expectOk('git log', order).stdout)
+      for (const oid of ids) {
+        const entry = byOid.get(oid)
+        if (entry) merged.push(entry)
+        byOid.delete(oid)
+      }
+      if (ids.length < count && byOid.size > 0) throw new Error('Incomplete git log order')
+      offset += count
+    }
+  }
   const hasMore = merged.length > skip + limit
   const pageEntries = merged.slice(skip, skip + limit)
   const commits = mapEntriesToCommits(pageEntries, refsByOid, localOnlyOids)
