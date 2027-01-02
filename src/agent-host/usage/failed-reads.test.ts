@@ -1,4 +1,12 @@
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { zstdCompressSync } from 'node:zlib'
@@ -47,13 +55,13 @@ const at = (second: number): string => new Date(Date.UTC(2026, 11, 20, 10, 0, se
 const line = (type: string, second: number, payload: object): string =>
   `${JSON.stringify({ type, timestamp: at(second), payload })}\n`
 
-const count = (second: number, total: number): string => {
+const count = (second: number, total: number, last = 10): string => {
   const usage = (input: number) => ({
     input_tokens: input,
     cached_input_tokens: 0,
     output_tokens: 0,
   })
-  const info = { total_token_usage: usage(total), last_token_usage: usage(10) }
+  const info = { total_token_usage: usage(total), last_token_usage: usage(last) }
   return line('event_msg', second, { type: 'token_count', info })
 }
 
@@ -156,4 +164,201 @@ describe('logs that cannot be read', () => {
     expect(failed.waits('a', stamp)).toBe(true)
     expect(failed.waits('a', { ...stamp, size: 2 })).toBe(false)
   })
+})
+
+describe('forked rollouts with compressed parents', () => {
+  const afterFork = new Date(Date.UTC(2026, 11, 20, 10, 5, 0))
+  const forkedStart = (id: string, second: number, extra: object = {}): string =>
+    line('session_meta', second, { id, cwd: '/repo/demo', ...extra }) +
+    line('turn_context', second, { model: 'gpt-5.4' })
+
+  it('counts a forked rollout once its compressed parent mtime is bumped past the fork cutoff', async () => {
+    const parentFile = rollout(PARENT, start(PARENT) + count(1, 10), true)
+    utimesSync(parentFile, afterFork, afterFork)
+    rollout(
+      FORKS[0],
+      forkedStart(FORKS[0], 60, { forked_from_id: PARENT }) + count(1, 10) + count(65, 25, 15),
+      true,
+    )
+    const { rows, logs, scan } = scanner(createCodexReader())
+
+    await scan()
+
+    expect(logs.filter((m) => m.includes('has not been written up to the fork yet'))).toEqual([])
+    expect(rows).toHaveLength(2)
+    expect(rows.find((row) => row.sessionId === PARENT)?.input).toBe(10)
+    expect(rows.find((row) => row.sessionId === FORKS[0])?.input).toBe(15)
+  })
+
+  it('counts a thread_spawn child rollout whose compressed parent predates the spawn cutoff', async () => {
+    const parentFile = rollout(PARENT, start(PARENT) + count(1, 10), true)
+    utimesSync(parentFile, afterFork, afterFork)
+    rollout(
+      FORKS[1],
+      forkedStart(FORKS[1], 60, {
+        source: { subagent: { thread_spawn: { parent_thread_id: PARENT } } },
+      }) + count(65, 25, 15),
+      true,
+    )
+    const { rows, logs, scan } = scanner(createCodexReader())
+
+    await scan()
+
+    expect(logs.filter((m) => m.includes('has not been written up to the fork yet'))).toEqual([])
+    expect(rows.map((row) => row.sessionId).sort()).toEqual([PARENT, FORKS[1]].sort())
+  })
+
+  it('still defers when an uncompressed parent copy has mtime past the fork cutoff', async () => {
+    const parentText = start(PARENT) + count(1, 10)
+    const plainParent = rollout(PARENT, parentText, false)
+    utimesSync(plainParent, afterFork, afterFork)
+    rollout(
+      FORKS[0],
+      forkedStart(FORKS[0], 60, { forked_from_id: PARENT }) + count(65, 25, 15),
+      true,
+    )
+    const first = scanner(createCodexReader())
+    await first.scan()
+    expect(first.logs.some((m) => m.includes('has not been written up to the fork yet'))).toBe(true)
+    expect(first.rows.map((row) => row.sessionId)).toEqual([PARENT])
+
+    // Adding a compressed archived copy must not bypass the active uncompressed copy.
+    const archivedDir = path.join(home, '.codex', 'archived_sessions')
+    mkdirSync(archivedDir, { recursive: true })
+    const archivedParent = path.join(archivedDir, `rollout-2026-12-20T10-00-00-${PARENT}.jsonl.zst`)
+    writeFileSync(archivedParent, zstdCompressSync(parentText))
+    utimesSync(archivedParent, afterFork, afterFork)
+    const second = scanner(createCodexReader())
+    await second.scan()
+    expect(second.logs.some((m) => m.includes('has not been written up to the fork yet'))).toBe(
+      true,
+    )
+    expect(second.rows.map((row) => row.sessionId)).toEqual([PARENT])
+  })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'defers settling a compressed parent while a sibling session folder cannot be listed',
+    async () => {
+      const parentFile = rollout(PARENT, start(PARENT) + count(1, 10), true)
+      utimesSync(parentFile, afterFork, afterFork)
+      rollout(
+        FORKS[0],
+        forkedStart(FORKS[0], 60, { forked_from_id: PARENT }) + count(1, 10) + count(65, 25, 15),
+        true,
+      )
+      const unreadableDir = path.join(home, '.codex', 'sessions', '2026', '12', '19')
+      mkdirSync(unreadableDir, { recursive: true })
+      const { rows, logs, scan } = scanner(createCodexReader())
+
+      chmodSync(unreadableDir, 0o000)
+      try {
+        await scan()
+        expect(
+          logs.some((m) =>
+            m.includes('cannot be confirmed while a session folder could not be listed'),
+          ),
+        ).toBe(true)
+        expect(rows.map((row) => row.sessionId)).toEqual([PARENT])
+      } finally {
+        chmodSync(unreadableDir, 0o755)
+      }
+
+      await scan()
+      expect(rows).toHaveLength(2)
+      expect(rows.find((row) => row.sessionId === PARENT)?.input).toBe(10)
+      expect(rows.find((row) => row.sessionId === FORKS[0])?.input).toBe(15)
+    },
+  )
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'still settles a plain parent by mtime while a sibling session folder cannot be listed',
+    async () => {
+      const beforeFork = new Date(Date.UTC(2026, 11, 20, 10, 0, 30))
+      const parentFile = rollout(PARENT, start(PARENT) + count(1, 10), false)
+      utimesSync(parentFile, beforeFork, beforeFork)
+      rollout(
+        FORKS[0],
+        forkedStart(FORKS[0], 60, { forked_from_id: PARENT }) + count(1, 10) + count(65, 25, 15),
+        true,
+      )
+      const unreadableDir = path.join(home, '.codex', 'sessions', '2026', '12', '19')
+      mkdirSync(unreadableDir, { recursive: true })
+      const { rows, logs, scan } = scanner(createCodexReader())
+
+      chmodSync(unreadableDir, 0o000)
+      try {
+        await scan()
+        expect(
+          logs.filter((m) =>
+            m.includes('cannot be confirmed while a session folder could not be listed'),
+          ),
+        ).toEqual([])
+        expect(rows).toHaveLength(2)
+        expect(rows.find((row) => row.sessionId === PARENT)?.input).toBe(10)
+        expect(rows.find((row) => row.sessionId === FORKS[0])?.input).toBe(15)
+      } finally {
+        chmodSync(unreadableDir, 0o755)
+      }
+    },
+  )
+
+  it('prefers the plain copy when .jsonl and .jsonl.zst coexist in the same folder', async () => {
+    const parentText = start(PARENT) + count(1, 10)
+    const plain = rollout(PARENT, parentText, false)
+    utimesSync(plain, afterFork, afterFork)
+    const compressed = rollout(PARENT, parentText, true)
+    utimesSync(compressed, afterFork, afterFork)
+    rollout(
+      FORKS[0],
+      forkedStart(FORKS[0], 60, { forked_from_id: PARENT }) + count(1, 10) + count(65, 25, 15),
+      true,
+    )
+    const { rows, logs, scan } = scanner(createCodexReader())
+
+    await scan()
+
+    expect(logs.some((m) => m.includes('has not been written up to the fork yet'))).toBe(true)
+    expect(rows.map((row) => row.sessionId)).toEqual([PARENT])
+  })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'defers settling a compressed parent when a sibling rollout cannot be stat-ed',
+    async () => {
+      const parentFile = rollout(PARENT, start(PARENT) + count(1, 10), true)
+      utimesSync(parentFile, afterFork, afterFork)
+      rollout(
+        FORKS[0],
+        forkedStart(FORKS[0], 60, { forked_from_id: PARENT }) + count(1, 10) + count(65, 25, 15),
+        true,
+      )
+      const siblingDir = path.join(home, '.codex', 'sessions', '2026', '12', '19')
+      mkdirSync(siblingDir, { recursive: true })
+      const siblingId = '01950000-0000-7000-8000-000000000099'
+      writeFileSync(
+        path.join(siblingDir, `rollout-2026-12-19T10-00-00-${siblingId}.jsonl`),
+        start(siblingId) + count(1, 10),
+      )
+      const { rows, logs, scan } = scanner(createCodexReader())
+
+      chmodSync(siblingDir, 0o444)
+      try {
+        await scan()
+        expect(logs.some((m) => m.includes('Cannot stat'))).toBe(true)
+        expect(
+          logs.some((m) =>
+            m.includes('cannot be confirmed while a session folder could not be listed'),
+          ),
+        ).toBe(true)
+        expect(rows.map((row) => row.sessionId)).toEqual([PARENT])
+      } finally {
+        chmodSync(siblingDir, 0o755)
+      }
+
+      await scan()
+      expect(rows).toHaveLength(3)
+      expect(rows.find((row) => row.sessionId === PARENT)?.input).toBe(10)
+      expect(rows.find((row) => row.sessionId === FORKS[0])?.input).toBe(15)
+      expect(rows.find((row) => row.sessionId === siblingId)?.input).toBe(10)
+    },
+  )
 })

@@ -78,9 +78,10 @@ func (d *deferral) Error() string { return d.reason }
 // scan is one pass over the rollouts.
 type scan struct {
 	*logs.Scan
-	reader    *reader
-	byThread  map[string][]*rollout
-	timelines map[string]*timeline
+	reader     *reader
+	byThread   map[string][]*rollout
+	timelines  map[string]*timeline
+	incomplete bool
 }
 
 func (r *reader) Scan(context *logs.Scan) (found bool, err error) {
@@ -108,17 +109,18 @@ func (r *reader) Scan(context *logs.Scan) (found bool, err error) {
 	for _, home := range homes {
 		folders = append(folders, []string{filepath.Join(home, "sessions"), filepath.Join(home, "archived_sessions")})
 	}
+	incomplete := false
 	for _, folders := range append(folders, alone...) {
-		listed, there, err := list(context, folders)
+		listed, there, partial, err := list(context, folders)
 		if err != nil {
 			return false, err
 		}
-		files, found = append(files, listed...), found || there
+		files, found, incomplete = append(files, listed...), found || there, incomplete || partial
 	}
 	if !found {
 		return false, nil
 	}
-	s := &scan{Scan: context, reader: r, byThread: map[string][]*rollout{}, timelines: map[string]*timeline{}}
+	s := &scan{Scan: context, reader: r, byThread: map[string][]*rollout{}, timelines: map[string]*timeline{}, incomplete: incomplete}
 	there := map[string]bool{}
 	for _, file := range files {
 		there[file.path] = true
@@ -184,19 +186,41 @@ func (r *reader) Scan(context *logs.Scan) (found bool, err error) {
 
 // list finds the rollouts in a home's folders: `sessions/YYYY/MM/DD` and `archived_sessions`. A
 // folder named `sessions` alone is listed as deep.
-func list(scan *logs.Scan, folders []string) (files []*rollout, there bool, err error) {
+func list(scan *logs.Scan, folders []string) (files []*rollout, there bool, incomplete bool, err error) {
 	var paths []string
 	var walk func(folder string, entries []os.DirEntry, levels int)
 	walk = func(folder string, entries []os.DirEntry, levels int) {
 		for _, entry := range entries {
 			path := filepath.Join(folder, entry.Name())
-			isFolder := entry.IsDir() || (logs.IsLink(entry) && logs.IsFolder(path))
+			isFolder := entry.IsDir()
+			if !isFolder && logs.IsLink(entry) {
+				if levels <= 0 && rolloutName(entry.Name()) == "" {
+					continue
+				}
+				linkInfo, linkErr := os.Stat(path)
+				if linkErr != nil {
+					if !logs.IsMissing(linkErr) {
+						incomplete = true
+						scan.Log(logs.Warn, "Could not stat "+path+": "+linkErr.Error())
+					}
+					continue
+				}
+				isFolder = linkInfo.IsDir()
+			}
 			if !isFolder {
 				if rolloutName(entry.Name()) != "" {
 					paths = append(paths, path)
 				}
 			} else if levels > 0 {
-				walk(path, scan.List(path), levels-1)
+				children, readErr := os.ReadDir(path)
+				if readErr != nil {
+					if !logs.IsMissing(readErr) {
+						incomplete = true
+						scan.Log(logs.Warn, "Could not list "+path+": "+readErr.Error())
+					}
+					continue
+				}
+				walk(path, children, levels-1)
 			}
 		}
 	}
@@ -206,7 +230,7 @@ func list(scan *logs.Scan, folders []string) (files []*rollout, there bool, err 
 			if logs.IsMissing(err) {
 				continue
 			}
-			return nil, false, err
+			return nil, false, false, err
 		}
 		there = true
 		levels := 3
@@ -223,7 +247,27 @@ func list(scan *logs.Scan, folders []string) (files []*rollout, there bool, err 
 			continue
 		}
 		info, err := os.Stat(path)
-		if err != nil || !info.Mode().IsRegular() {
+		if err != nil {
+			race := false
+			if logs.IsMissing(err) {
+				counterpart := plain + ".zst"
+				if compressed {
+					counterpart = plain
+				}
+				_, race = slices.BinarySearch(paths, counterpart)
+				if !race {
+					if _, cErr := os.Stat(counterpart); cErr == nil || !logs.IsMissing(cErr) {
+						race = true
+					}
+				}
+			}
+			if !logs.IsMissing(err) || race {
+				incomplete = true
+				scan.Log(logs.Warn, "Could not stat "+path+": "+err.Error())
+			}
+			continue
+		}
+		if !info.Mode().IsRegular() {
 			continue
 		}
 		name := rolloutName(filepath.Base(path))
@@ -232,7 +276,7 @@ func list(scan *logs.Scan, folders []string) (files []*rollout, there bool, err 
 			compressed: compressed, stamp: logs.StampOf(info),
 		})
 	}
-	return files, there, nil
+	return files, there, incomplete, nil
 }
 
 // pick takes one file per name: copies left in both folders would otherwise share one cursor.
