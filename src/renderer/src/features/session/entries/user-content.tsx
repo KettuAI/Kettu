@@ -1,5 +1,10 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { BubbleChatIcon, File01Icon, Link01Icon } from '@hugeicons/core-free-icons'
+import {
+  BubbleChatIcon,
+  File01Icon,
+  Link01Icon,
+  SlidersHorizontalIcon,
+} from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { lazyPart } from '@renderer/components/lazy-part'
@@ -18,6 +23,7 @@ import {
   type HostMentionRef,
 } from '@shared/host-mentions'
 import { platformName } from '@shared/platform'
+import { splitCardValuesPrompt, summarizeCarriedCardValues } from '@shared/reply-cards'
 import { sessionKey } from '@shared/session-keys'
 import {
   formatModelMentionInlineMarker,
@@ -175,8 +181,10 @@ export function UserContentView({
   const composerHostId =
     contentPath !== null ? hostOfPath(contentPath) : sessionId ? sessionHost(sessionId) : null
   const rawText = textOf(content)
-  const parsedArtifacts = splitAttachedArtifactsPrompt(rawText)
-  const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : rawText
+  const parsedCardValues = splitCardValuesPrompt(rawText)
+  const afterCardValues = parsedCardValues ? parsedCardValues.text : rawText
+  const parsedArtifacts = splitAttachedArtifactsPrompt(afterCardValues)
+  const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : afterCardValues
   const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
   const afterBrowser = parsedBrowser ? parsedBrowser.text : afterArtifacts
   const perspective = { composerHostId, selfHostId }
@@ -190,6 +198,7 @@ export function UserContentView({
     ? restoreSessionMentionTokens(rawBody, parsedSessions.sessions, perspective)
     : null
   const text = restoredSessions ? restoredSessions.text : rawBody
+  const carriedCards = parsedCardValues?.cards ?? []
   const attachedArtifacts = parsedArtifacts?.artifacts ?? []
   const browserAnnotations = parsedBrowser?.annotations ?? []
   const inlineSessionRefs: SessionMentionRef[] = restoredSessions?.refs ?? []
@@ -232,6 +241,21 @@ export function UserContentView({
               sessions={inlineSessionRefs}
             />
           </Clamp>
+        </div>
+      )}
+      {carriedCards.length > 0 && (
+        <div
+          role="list"
+          aria-label={t('cardValues.sentLabel')}
+          className="flex flex-wrap items-center gap-1.5"
+        >
+          {carriedCards.map((item, i) => (
+            <CarriedCardValueChip
+              key={i}
+              title={item.title || t('cardValues.fallbackTitle')}
+              values={item.values}
+            />
+          ))}
         </div>
       )}
       {visibleArtifacts.length > 0 && (
@@ -331,6 +355,55 @@ export function UserContentView({
         </div>
       )}
     </div>
+  )
+}
+
+function CarriedCardValueChip({ title, values }: { title: string; values: string }) {
+  const [expanded, setExpanded] = useState(false)
+  const summary = summarizeCarriedCardValues(values)
+  const expandable = summary !== values
+  const fullTooltip = `${title}: ${values}`
+  if (!expandable) {
+    return (
+      <span
+        role="listitem"
+        title={fullTooltip}
+        className="inline-flex max-w-full items-center gap-1.5 overflow-hidden rounded-md bg-background/60 px-2 py-0.5 text-xs text-secondary shadow-card"
+      >
+        <HugeiconsIcon
+          icon={SlidersHorizontalIcon}
+          strokeWidth={1.9}
+          aria-hidden
+          className="size-3 shrink-0 text-control-on"
+        />
+        <span className="shrink-0 font-medium text-primary">{title}</span>
+        <span className="min-w-0 truncate">{values}</span>
+      </span>
+    )
+  }
+  return (
+    <button
+      type="button"
+      role="listitem"
+      aria-expanded={expanded}
+      title={fullTooltip}
+      onClick={() => setExpanded((prev) => !prev)}
+      className={cn(
+        'inline-flex max-w-full cursor-pointer gap-1.5 overflow-hidden rounded-md bg-background/60 px-2 py-0.5 text-left text-xs text-secondary shadow-card outline-none transition-colors duration-(--duration-fast) hover:text-primary focus-ring',
+        expanded ? 'items-start' : 'items-center',
+      )}
+    >
+      <HugeiconsIcon
+        icon={SlidersHorizontalIcon}
+        strokeWidth={1.9}
+        aria-hidden
+        className={cn('size-3 shrink-0 text-control-on', expanded && 'mt-0.5')}
+      />
+      <span className="shrink-0 font-medium text-primary">{title}</span>
+      <span className={cn('min-w-0', expanded ? 'whitespace-normal break-words' : 'truncate')}>
+        {expanded ? values : summary}
+      </span>
+    </button>
   )
 }
 

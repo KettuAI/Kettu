@@ -426,6 +426,11 @@
       "ask": "On request",
       "off": "Off"
     },
+    "tableCards": {
+      "name": "Draw Markdown tables as cards",
+      "description": "Show ordinary Markdown tables in replies as sortable table cards with right-aligned numbers and a sticky header.",
+      "keywords": "tables markdown sort sticky header numbers cards replies"
+    },
     "autoSwitchAccountOnLimit": {
       "name": "Auto-switch to a same-model backup account on limit",
       "description": "Automatically switch to another ready account on the same harness and model ID when the current one hits a limit or fails.",

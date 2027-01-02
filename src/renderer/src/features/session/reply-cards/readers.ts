@@ -253,19 +253,18 @@ export function readFiles(card: ReplyCard): ChangedFile[] {
   })
 }
 
-/** Whether a chart can be drawn from the table: some cell after the first column is a number. */
-export function hasNumbers(card: ReplyCard): boolean {
-  return card.rows.some((row) => row.slice(1).some((cell) => /\d/.test(cell)))
-}
-
 /** What each column holds, which decides how it is set and sorted. */
-export function columnKinds(card: ReplyCard, bars: readonly string[] = []): ColumnKind[] {
+export function columnKinds(
+  card: ReplyCard,
+  bars: readonly string[] = [],
+  states = true,
+): ColumnKind[] {
   return (card.head ?? []).map((name, i) => {
     const cells = card.rows.map((row) => row[i] ?? '')
     const filled = cells.filter((cell) => cell !== '')
-    if (i > 0 && (card.set.status === name || isStateColumn(cells))) return 'state'
-    if (i > 0 && filled.length >= 2 && filled.every(isNumeric)) {
-      return bars.includes(name) ? 'bar' : 'number'
+    if (states && i > 0 && (card.set.status === name || isStateColumn(cells))) return 'state'
+    if (filled.length >= (i > 0 ? 1 : 2) && filled.every(isNumeric)) {
+      return i > 0 && bars.includes(name) ? 'bar' : 'number'
     }
     return 'text'
   })

@@ -6,6 +6,7 @@ import {
 import type { BrowserElementAnnotation } from '@shared/browser'
 import type { HostMentionRef } from '@shared/host-mentions'
 import type { ModelMentionRef } from '@shared/model-mentions'
+import { splitCardValuesPrompt } from '@shared/reply-cards'
 import { stripLegacyBotContext } from '@shared/thread'
 import {
   hydrateDraftArtifactAttachments,
@@ -58,8 +59,10 @@ export interface RestorablePrompt {
  */
 export function splitRestorablePrompt(raw: string, hostId: string | null = null): RestorablePrompt {
   const cleaned = stripLegacyBotContext(raw)
-  const parsedArtifacts = splitAttachedArtifactsPrompt(cleaned)
-  const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : cleaned
+  const parsedCardValues = splitCardValuesPrompt(cleaned)
+  const afterCardValues = parsedCardValues ? parsedCardValues.text : cleaned
+  const parsedArtifacts = splitAttachedArtifactsPrompt(afterCardValues)
+  const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : afterCardValues
   const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
   const afterBrowser = parsedBrowser ? parsedBrowser.text : afterArtifacts
   const parsedSessions = splitSessionMentionsPrompt(afterBrowser)

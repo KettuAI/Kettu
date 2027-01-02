@@ -904,6 +904,10 @@
     "dropToReference": "Drop to reference",
     "otherHost": "Only artifacts on the computer this message goes to can be attached"
   },
+  "cardValues": {
+    "sentLabel": "Card values sent with this message",
+    "fallbackTitle": "Card"
+  },
   "browserAnnotations": {
     "label": "Referenced page elements",
     "sentLabel": "Referenced page elements",

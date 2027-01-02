@@ -24,6 +24,7 @@ import {
   ReplyCardsChoice,
   RestoreAttachmentsOnCancel,
   RestorePromptOnCancel,
+  TableCards,
 } from './conversation-controls'
 import { GeneralSwitch } from './general-controls'
 import { ModelLineChoice, ModelLineSourceChoice } from './model-line-rows'
@@ -174,6 +175,12 @@ export function useConversationSection(): SectionDef {
         setting: 'conversation.reply-cards',
         group: display,
         render: () => <ReplyCardsChoice label={t('conversation.replyCards.name')} />,
+      },
+      {
+        id: 'table-cards',
+        setting: 'conversation.table-cards',
+        group: display,
+        render: () => <TableCards label={t('conversation.tableCards.name')} />,
       },
       {
         id: 'session-titles',

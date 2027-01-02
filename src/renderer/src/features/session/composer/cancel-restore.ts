@@ -34,6 +34,7 @@ import {
 } from '@shared/model-mentions'
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import { referencedDraftSessionMentions } from '@shared/prompt-stash'
+import { splitCardValuesPrompt } from '@shared/reply-cards'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { stripLegacyBotContext, type UserContent } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
@@ -227,8 +228,10 @@ function readCurrentDraftPresence(sessionId: string, liveText?: string): Compose
 
 function payloadFromThreadEntry(entry: UserThreadEntry, hostId: string | null): RestorePayload {
   const raw = stripLegacyBotContext(userContentText(entry.content))
-  const parsedArtifacts = splitAttachedArtifactsPrompt(raw)
-  const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : raw
+  const parsedCardValues = splitCardValuesPrompt(raw)
+  const afterCardValues = parsedCardValues ? parsedCardValues.text : raw
+  const parsedArtifacts = splitAttachedArtifactsPrompt(afterCardValues)
+  const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : afterCardValues
   const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
   const afterBrowser = parsedBrowser ? parsedBrowser.text : afterArtifacts
   const perspective = currentHostPerspective(hostId)
@@ -308,7 +311,8 @@ export function trackComposerSend(
   const id = `cr-${nextSnapshotSeq++}`
   const wireText = userContentText(input.content)
   // Fall back to formatted wire text when the user sent only reply comments with an empty box.
-  const text = input.taken.prompt.trim().length > 0 ? input.taken.prompt : wireText
+  const fallbackText = splitCardValuesPrompt(wireText)?.text ?? wireText
+  const text = input.taken.prompt.trim().length > 0 ? input.taken.prompt : fallbackText
   const quotes = referencedDraftQuotes(text, input.taken.quotes)
   const afterTurnEndId = latestTurnEndId(useThreadsStore.getState().replicas[sessionId]?.state)
 
@@ -395,8 +399,10 @@ export function trackNewSessionSend(
     }
   } else {
     const raw = stripLegacyBotContext(wireText)
-    const parsedArtifacts = splitAttachedArtifactsPrompt(raw)
-    const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : raw
+    const parsedCardValues = splitCardValuesPrompt(raw)
+    const afterCardValues = parsedCardValues ? parsedCardValues.text : raw
+    const parsedArtifacts = splitAttachedArtifactsPrompt(afterCardValues)
+    const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : afterCardValues
     const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
     const afterBrowser = parsedBrowser ? parsedBrowser.text : afterArtifacts
     const perspective = currentHostPerspective(input.hostId)

@@ -1031,6 +1031,7 @@ const SECTION_FIELDS = {
     webLinkPreviews: isBoolean,
     loadRiskyLinks: isBoolean,
     autoLoadImagesFrom: imageSitesProblem,
+    tableCards: isBoolean,
   },
   browser: {
     defaultEngine: oneOf(...BROWSER_ENGINE_MODES),

@@ -775,6 +775,7 @@ export const HOST_METHODS_CLOSED = {
     'genui.submit',
     'genui.dismiss',
     'genui.promote',
+    'cards.saveArtifact',
     'agentInbox.markRead',
     'agentInbox.markAllRead',
     'agentInbox.later',

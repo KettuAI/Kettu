@@ -424,6 +424,7 @@ export interface SettingsFile {
     loadRiskyLinks: boolean
     // Whole hosts whose pictures load even then. Nothing adds one since `loadRiskyLinks` came.
     autoLoadImagesFrom: string[]
+    tableCards: boolean // draw ordinary Markdown tables in replies as sortable table cards
   }
   browser: {
     defaultEngine: BrowserEngineMode // built-in by default; sessions may switch on demand
@@ -1528,6 +1529,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     webLinkPreviews: true,
     loadRiskyLinks: false,
     autoLoadImagesFrom: [],
+    tableCards: true,
   },
   browser: {
     defaultEngine: 'builtin',

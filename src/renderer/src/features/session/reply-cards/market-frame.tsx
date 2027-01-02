@@ -83,7 +83,7 @@ export interface CardFrameProps {
   /** It cannot draw this table, for a reason its author reads; its place is for the table itself. */
   onFail: (reason: string) => void
   onSend?: (text: string) => void
-  onKeep?: (value: unknown) => void
+  onKeep?: (value: unknown, userInitiated: boolean) => void
 }
 
 /**
@@ -132,8 +132,12 @@ export const CardFrame = memo(function CardFrame({
           return on.current.onHeight?.(said.height)
         case 'failed':
           return on.current.onFail(said.message)
-        case 'keep':
-          return on.current.onKeep?.(said.value)
+        case 'keep': {
+          const active = Boolean(
+            navigator.userActivation?.isActive && box.current?.contains(document.activeElement),
+          )
+          return on.current.onKeep?.(said.value, active)
+        }
         case 'send': {
           // Only a press inside the card speaks for the user, as with an agent's own page.
           const pressed =

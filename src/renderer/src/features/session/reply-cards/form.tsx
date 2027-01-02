@@ -26,8 +26,29 @@ export function Form({ card }: { card: ReplyCard }) {
   const fields = readFields(card)
   const outputs = card.done ? outputsOf(card, fields, memory) : []
   const changed = fields.some((field) => valueOf(field, memory) !== field.start)
-  const set = (key: string, value: CardValue) =>
-    remember({ values: { ...memory.values, [key]: value } })
+  const unsentFor = (nextValues: Readonly<Record<string, CardValue>> | undefined) => {
+    if (!card.done || sessionId === null) return undefined
+    const nextMemory = { ...memory, values: nextValues }
+    const changedFields = fields.filter(
+      (field) =>
+        valueOf(field, nextMemory) !== (memory.deliveredValues?.[field.key] ?? field.start),
+    )
+    if (changedFields.length === 0) return undefined
+    return {
+      sessionId,
+      title: card.set.title?.trim() || t('cards.form.title'),
+      values: formLines(changedFields, nextMemory, {
+        on: t('cards.form.on'),
+        off: t('cards.form.off'),
+      })
+        .map(({ name, value: formatted }) => `${name} ${formatted}`)
+        .join(' · '),
+    }
+  }
+  const set = (key: string, value: CardValue) => {
+    const nextValues = { ...memory.values, [key]: value }
+    remember({ values: nextValues, unsent: unsentFor(nextValues) })
+  }
   const fieldsWidth = outputs.length > 0 && !narrow ? Math.max(180, width - 224) : width
   const nameCap = Math.max(60, Math.min(180, Math.floor(fieldsWidth * 0.42)))
   const names = Math.min(
@@ -50,11 +71,15 @@ export function Form({ card }: { card: ReplyCard }) {
     ) + 6
   const submit = () => {
     const lines = formLines(fields, memory, { on: t('cards.form.on'), off: t('cards.form.off') })
+    const submittedValues = Object.fromEntries(
+      fields.map((field) => [field.key, valueOf(field, memory)]),
+    )
     send(
-      `${card.set.submit ?? t('cards.form.said')}\n${lines
+      `${card.set.submit?.trim() || t('cards.form.said')}\n${lines
         .map(({ name, value }) => `- ${name}: ${value}`)
         .join('\n')}`,
       lines.map(({ name, value }) => `${name} ${value}`).join(' · '),
+      submittedValues,
     )
   }
   return (
@@ -81,12 +106,15 @@ export function Form({ card }: { card: ReplyCard }) {
       {sessionId !== null && (
         <CardFooter hint={card.set.note}>
           {changed && (
-            <CardButton quiet onClick={() => remember({ values: undefined })}>
+            <CardButton
+              quiet
+              onClick={() => remember({ values: undefined, unsent: unsentFor(undefined) })}
+            >
               {t('cards.form.reset')}
             </CardButton>
           )}
           <CardButton disabled={!card.done} onClick={submit}>
-            {card.set.submit ?? t('cards.form.submit')}
+            {card.set.submit?.trim() || t('cards.form.submit')}
           </CardButton>
         </CardFooter>
       )}

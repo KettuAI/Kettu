@@ -155,6 +155,21 @@ export function ReplyCardsChoice({ label }: { label: string }) {
   )
 }
 
+export function TableCards({ label }: { label: string }) {
+  const checked = useSettings().thread.tableCards ?? DEFAULT_SETTINGS.thread.tableCards
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(v) => apply({ thread: { tableCards: v } })}
+      />
+    </>
+  )
+}
+
 export function ThoughtExpandChoice({ label }: { label: string }) {
   const { t } = useTranslation('settings')
   const value = useSettings().thread.thoughtExpand

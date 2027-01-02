@@ -3885,6 +3885,10 @@
     "copied": "已复制",
     "enlarge": "放大",
     "enlarged": "放大查看",
+    "saveArtifact": "存为产物",
+    "savingArtifact": "正在保存…",
+    "openArtifact": "打开产物",
+    "sortColumn": "按第 {{number}} 列排序",
     "showTable": "看数据",
     "showChart": "看图",
     "suggested": "建议",
@@ -3969,6 +3973,7 @@
       "used": "用这份"
     },
     "form": {
+      "title": "表单",
       "on": "开",
       "off": "关",
       "submit": "按这些数重新算",

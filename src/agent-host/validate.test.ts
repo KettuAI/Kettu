@@ -9472,3 +9472,86 @@ describe('static model provider requests', () => {
     )
   })
 })
+
+describe('cards.saveArtifact validation (#11955)', () => {
+  it('accepts valid card artifact payloads and rejects missing or invalid fields', () => {
+    expect(
+      posix['cards.saveArtifact']({
+        sessionId: 's1',
+        name: 'table',
+        source: '| A | B |\n|---|---|\n| 1 | 2 |',
+      }),
+    ).toEqual({
+      sessionId: 's1',
+      name: 'table',
+      source: '| A | B |\n|---|---|\n| 1 | 2 |',
+    })
+    expect(
+      posix['cards.saveArtifact']({
+        sessionId: 's1',
+        name: 'stats',
+        source: '| K | V |\n|---|---|\n| Users | 10 |',
+        title: 'Users',
+      }),
+    ).toEqual({
+      sessionId: 's1',
+      name: 'stats',
+      source: '| K | V |\n|---|---|\n| Users | 10 |',
+      title: 'Users',
+    })
+    expect(
+      posix['cards.saveArtifact']({
+        sessionId: 's1',
+        name: 'table',
+        table: { head: ['', 'B'], rows: [['-', 'a\\|b']] },
+      }),
+    ).toEqual({
+      sessionId: 's1',
+      name: 'table',
+      table: { head: ['', 'B'], rows: [['-', 'a\\|b']] },
+    })
+    rejects(() => posix['cards.saveArtifact']({ name: 'table', source: 'x' }))
+    rejects(() => posix['cards.saveArtifact']({ sessionId: '', name: 'table', source: 'x' }))
+    rejects(() => posix['cards.saveArtifact']({ sessionId: 's1', source: 'x' }))
+    rejects(() => posix['cards.saveArtifact']({ sessionId: 's1', name: 'table' }))
+    rejects(() => posix['cards.saveArtifact']({ sessionId: 's1', name: 'table', source: '' }))
+    rejects(() =>
+      posix['cards.saveArtifact']({
+        sessionId: 's1',
+        name: 'table',
+        table: { head: [], rows: [] },
+      }),
+    )
+    rejects(() =>
+      posix['cards.saveArtifact']({
+        sessionId: 's1',
+        name: 'table',
+        table: {
+          head: Array.from({ length: 1_000 }, () => ''),
+          rows: Array.from({ length: 300 }, () => []),
+        },
+      }),
+    )
+    rejects(() =>
+      posix['cards.saveArtifact']({
+        sessionId: 's1',
+        name: 'table',
+        table: {
+          head: ['A'],
+          rows: [
+            Array.from({ length: 2_048 }, () => 'x'),
+            ...Array.from({ length: 49_999 }, () => []),
+          ],
+        },
+      }),
+    )
+    rejects(() =>
+      posix['cards.saveArtifact']({
+        sessionId: 's1',
+        name: 'table',
+        source: 'x',
+        title: 't'.repeat(201),
+      }),
+    )
+  })
+})

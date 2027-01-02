@@ -142,6 +142,7 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'genui.submit',
   'genui.dismiss',
   'genui.promote',
+  'cards.saveArtifact',
   'decisions.answer',
   'decisions.undo',
   'agentInbox.answer',

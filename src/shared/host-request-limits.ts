@@ -454,6 +454,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'cards.installMarketplace': AGENT_MS,
   'cards.setEnabled': HOST_MS,
   'cards.remove': HOST_MS,
+  'cards.saveArtifact': HOST_MS,
   'botTemplates.list': HOST_MS,
   'botTemplates.preview': AGENT_MS,
   'botTemplates.installMarketplace': AGENT_MS,

@@ -425,6 +425,11 @@
       "ask": "要求时",
       "off": "关闭"
     },
+    "tableCards": {
+      "name": "将普通表格显示为卡片",
+      "description": "将回复里的普通 Markdown 表格画成表格卡片：数字右对齐、点击表头排序、滚动时表头固定。",
+      "keywords": "表格 卡片 排序 表头 吸顶 数字 右对齐 markdown tables cards"
+    },
     "autoSwitchAccountOnLimit": {
       "name": "遇限额自动切换同模型备用账号",
       "description": "当前账号额度耗尽或失效时，自动切到同 Harness、同模型的可用备用账号。",

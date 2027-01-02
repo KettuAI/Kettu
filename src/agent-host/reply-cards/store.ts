@@ -145,6 +145,7 @@ export class ReplyCardStore {
   onChange: () => void = () => {}
   private cards: InstalledCard[] = []
   private state: CardsState = { off: [], used: {} }
+  private loaded = false
   private loading: Promise<void> | null = null
   private writing: Promise<unknown> = Promise.resolve()
 
@@ -166,6 +167,16 @@ export class ReplyCardStore {
     return path.join(this.root, ref.replace('/', '@'))
   }
 
+  /** Whether the initial disk scan has settled at least once. */
+  isLoaded(): boolean {
+    return this.loaded
+  }
+
+  /** The installed cards currently loaded in memory. */
+  installed(): readonly InstalledCard[] {
+    return this.cards
+  }
+
   /** The installed cards, read from disk once and again after each change. */
   async list(): Promise<InstalledCard[]> {
     await (this.loading ??= this.load())
@@ -173,20 +184,24 @@ export class ReplyCardStore {
   }
 
   private async load(): Promise<void> {
-    await recoverFolders(this.root)
-    this.state = await this.readState()
-    const names = await readdir(this.root).catch((error: unknown) => {
-      if (missing(error)) return []
-      throw error
-    })
-    const cards: InstalledCard[] = []
-    for (const name of names) {
-      const ref = name.replace('@', '/')
-      if (!isCardRef(ref)) continue
-      const card = await this.read(ref).catch(() => null)
-      if (card) cards.push(card)
+    try {
+      await recoverFolders(this.root)
+      this.state = await this.readState()
+      const names = await readdir(this.root).catch((error: unknown) => {
+        if (missing(error)) return []
+        throw error
+      })
+      const cards: InstalledCard[] = []
+      for (const name of names) {
+        const ref = name.replace('@', '/')
+        if (!isCardRef(ref)) continue
+        const card = await this.read(ref).catch(() => null)
+        if (card) cards.push(card)
+      }
+      this.cards = cards.sort((a, b) => b.installedAt - a.installedAt || a.ref.localeCompare(b.ref))
+    } finally {
+      this.loaded = true
     }
-    this.cards = cards.sort((a, b) => b.installedAt - a.installedAt || a.ref.localeCompare(b.ref))
   }
 
   private read(ref: string): Promise<InstalledCard | null> {

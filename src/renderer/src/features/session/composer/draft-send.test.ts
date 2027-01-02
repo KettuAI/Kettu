@@ -345,4 +345,59 @@ describe('session card drafts (#11326)', () => {
     expect(app.readCardDraft('s1', 'req-2')).toBeNull()
     expect(stored.has('draft:s1')).toBe(false)
   })
+
+  it('allocates a fresh requestId when carried reply-card values change after a timed-out send', async () => {
+    const app = await openApp()
+    const [{ rememberCard }, { finalizeComposerMessage }] = await Promise.all([
+      import('@renderer/stores/reply-cards'),
+      import('./expand-prompt'),
+    ])
+
+    rememberCard('form-1', {
+      values: { count: 2 },
+      unsent: { sessionId: 's1', title: 'Sizing', values: 'Count 2' },
+    })
+
+    const firstMsg = finalizeComposerMessage('s1', 'Ship it', 'Ship it', [])
+    expect(firstMsg.carriedCards).toEqual([{ title: 'Sizing', values: 'Count 2' }])
+    const firstSend = app.draftSend('s1', 's1', app.taken('Ship it'), [
+      'opus',
+      null,
+      'en',
+      firstMsg.carriedCards,
+    ])
+    firstMsg.restoreCards()
+    app.writeDraft('s1', 'Ship it')
+    app.keepDraftSend('s1', 'other', firstSend, TIMEOUT)
+
+    // Retrying unchanged reuses the same requestId.
+    const unchangedRetryMsg = finalizeComposerMessage('s1', 'Ship it', 'Ship it', [])
+    const unchangedRetry = app.draftSend('s1', 's1', app.taken('Ship it'), [
+      'opus',
+      null,
+      'en',
+      unchangedRetryMsg.carriedCards,
+    ])
+    expect(unchangedRetry.again).toBe(true)
+    expect(unchangedRetry.pending.requestId).toBe(firstSend.pending.requestId)
+    unchangedRetryMsg.restoreCards()
+    app.writeDraft('s1', 'Ship it')
+    app.keepDraftSend('s1', 'other', unchangedRetry, TIMEOUT)
+
+    // Editing the card value before retrying the same draft text produces a new requestId.
+    rememberCard('form-1', {
+      values: { count: 4 },
+      unsent: { sessionId: 's1', title: 'Sizing', values: 'Count 4' },
+    })
+    const editedRetryMsg = finalizeComposerMessage('s1', 'Ship it', 'Ship it', [])
+    expect(editedRetryMsg.carriedCards).toEqual([{ title: 'Sizing', values: 'Count 4' }])
+    const editedRetry = app.draftSend('s1', 's1', app.taken('Ship it'), [
+      'opus',
+      null,
+      'en',
+      editedRetryMsg.carriedCards,
+    ])
+    expect(editedRetry.again).toBe(false)
+    expect(editedRetry.pending.requestId).not.toBe(firstSend.pending.requestId)
+  })
 })

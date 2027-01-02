@@ -1,6 +1,7 @@
 import {
   useCallback,
   useContext,
+  useEffect,
   useId,
   useMemo,
   useRef,
@@ -13,11 +14,15 @@ import {
   ArrowExpand01Icon,
   BarChartIcon,
   LayoutTable01Icon,
+  LinkSquare02Icon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { ARTIFACT_TITLE_CHARS } from '@shared/artifacts'
+import type { SavedCardTable } from '@shared/market-card-calls'
 import { findCard } from '@shared/market-cards'
 import {
+  fallsBackToTable,
   isBuiltInReplyCardKind,
   listOf,
   parseReplyCard,
@@ -26,15 +31,29 @@ import {
   unitOf,
   type ReplyCard,
 } from '@shared/reply-cards'
+import { Button } from '@renderer/components/ui/button'
 import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@renderer/components/ui/dialog'
 import { ErrorBoundary } from '@renderer/components/ui/error-boundary'
-import { rememberCard, useReplyCardsStore, type CardMemory } from '@renderer/stores/reply-cards'
+import { toast } from '@renderer/components/ui/toast'
+import { resolveSessionSidePanel } from '@renderer/features/shell/session-side-panel'
+import { errorMessage, host } from '@renderer/lib/host'
+import { artifactListShown, artifactStanding, useArtifactsStore } from '@renderer/stores/artifacts'
+import {
+  rememberCard,
+  rememberKeptCard,
+  useReplyCardsStore,
+  type CardMemory,
+  type CardValue,
+} from '@renderer/stores/reply-cards'
+import { useSessionsStore } from '@renderer/stores/sessions'
+import { openArtifact, openArtifactTab } from '@renderer/stores/view'
 import { BlockAction, BlockCopy } from '../markdown/block-frame'
 import { EntryIdContext } from '../media/grants'
 import { answerOf, useSaidAfter, WAITS } from './answers'
@@ -59,12 +78,12 @@ import { useCardSize, useMeasure } from './measure'
 import { CardText, Icon, StateIcon, Wait } from './parts'
 import { CardOrigin, SaveAsCard } from './own-card'
 import { Points } from './points'
-import { columnKinds, draftBody, hasNumbers, readFiles, stepStates } from './readers'
+import { columnKinds, draftBody, readFiles, stepStates } from './readers'
 import { sendFromCard } from './send'
 import { showNumber } from './series'
 import { Stats } from './stats'
 import { Steps } from './steps'
-import { DataTable } from './table'
+import { DataTable, type RichTableCells } from './table'
 import { Timeline, TimelineTotal } from './timeline'
 import { Todo } from './todo'
 import { Usage } from './usage'
@@ -126,6 +145,7 @@ export default function ReplyCardView({
       {card.type === 'draft' && !plain ? (
         <DraftCardSection
           card={card}
+          name={name}
           source={source}
           memoryKey={key}
           sessionId={sessionId}
@@ -137,6 +157,13 @@ export default function ReplyCardView({
       ) : (
         <CardSection
           card={card}
+          artifactSource={{
+            name,
+            source,
+            ...(card.type === 'table' && card.head
+              ? { table: { head: card.head, rows: card.rows } }
+              : {}),
+          }}
           memoryKey={key}
           sessionId={sessionId}
           entryId={entryId}
@@ -145,6 +172,54 @@ export default function ReplyCardView({
           page={page}
         />
       )}
+    </ErrorBoundary>
+  )
+}
+
+export interface ReplyTableCardProps {
+  head: string[]
+  rows: string[][]
+  rich: RichTableCells
+  done: boolean
+  sessionId: string
+}
+
+/** An ordinary Markdown table of a reply drawn in the look of a `table` card. */
+export function ReplyTableCard({ head, rows, rich, done, sessionId }: ReplyTableCardProps) {
+  const card = useMemo<ReplyCard>(
+    () => ({ type: 'table', set: {}, outs: [], head, rows, text: null, raw: null, done }),
+    [head, rows, done],
+  )
+  const entryId = useContext(EntryIdContext)
+  const ownId = useId()
+  const [live] = useState(!done)
+  const source = useMemo(
+    () => `${head.join('\t')}\n${rows.map((row) => row.join('\t')).join('\n')}`,
+    [head, rows],
+  )
+  const key = done
+    ? `${sessionId}\0${entryId ?? ''}\0md-table\0${textKey(source)}`
+    : `${ownId}\0writing`
+  const artifactSource = useMemo<CardArtifactSource>(
+    () => ({ name: 'table', table: { head, rows } }),
+    [head, rows],
+  )
+  return (
+    <ErrorBoundary
+      label="reply-card"
+      resetKey={source}
+      fallback={() => <PlainText lines={rows.map((row) => row.join(' · '))} />}
+    >
+      <CardSection
+        card={card}
+        rich={rich}
+        artifactSource={artifactSource}
+        memoryKey={key}
+        sessionId={sessionId}
+        entryId={entryId}
+        live={live}
+        plain={false}
+      />
     </ErrorBoundary>
   )
 }
@@ -172,9 +247,14 @@ function usePlace(
     (change: Partial<CardMemory>) => rememberCard(memoryKey, change),
     [memoryKey],
   )
+  const keep = useCallback(
+    (options: { value: unknown; title: string; done: boolean; userInitiated: boolean }) =>
+      rememberKeptCard(memoryKey, { sessionId, ...options }),
+    [memoryKey, sessionId],
+  )
   const send = useCallback(
-    (text: string, shown: string | null) => {
-      if (sessionId !== null) sendFromCard(sessionId, memoryKey, text, shown)
+    (text: string, shown: string | null, deliveredValues?: Readonly<Record<string, CardValue>>) => {
+      if (sessionId !== null) sendFromCard(sessionId, memoryKey, text, shown, deliveredValues)
     },
     [sessionId, memoryKey],
   )
@@ -189,15 +269,17 @@ function usePlace(
       measure,
       memory,
       remember,
+      keep,
       send,
       page,
     }),
-    [sessionId, entryId, width, narrow, large, scale, measure, memory, remember, send, page],
+    [sessionId, entryId, width, narrow, large, scale, measure, memory, remember, keep, send, page],
   )
 }
 
 function DraftCardSection({
   card,
+  name,
   source,
   memoryKey,
   sessionId,
@@ -207,6 +289,7 @@ function DraftCardSection({
   page,
 }: {
   card: ReplyCard
+  name: string
   source: string
   memoryKey: string
   sessionId: string | null
@@ -220,6 +303,7 @@ function DraftCardSection({
   return (
     <CardSection
       card={card}
+      artifactSource={{ name, source }}
       memoryKey={memoryKey}
       sessionId={sessionId}
       entryId={entryId}
@@ -231,8 +315,16 @@ function DraftCardSection({
   )
 }
 
+interface CardArtifactSource {
+  name: string
+  source?: string
+  table?: SavedCardTable
+}
+
 function CardSection({
   card,
+  rich,
+  artifactSource,
   memoryKey,
   sessionId,
   entryId,
@@ -243,6 +335,8 @@ function CardSection({
   draftName = null,
 }: {
   card: ReplyCard
+  rich?: RichTableCells
+  artifactSource?: CardArtifactSource
   memoryKey: string
   sessionId: string | null
   entryId: string | null
@@ -319,6 +413,7 @@ function CardSection({
             )}
             <Body
               card={card}
+              rich={rich}
               plain={plain}
               draftName={draftName}
               onFold={answer !== null ? () => remember({ open: false }) : undefined}
@@ -345,6 +440,7 @@ function CardSection({
             </DialogHeader>
             <CardSection
               card={card}
+              rich={rich}
               memoryKey={memoryKey}
               sessionId={sessionId}
               entryId={entryId}
@@ -354,10 +450,116 @@ function CardSection({
               draftName={draftName}
               large
             />
+            {sessionId !== null && card.done && artifactSource && (
+              <SaveCardArtifactFooter
+                sessionId={sessionId}
+                source={artifactSource}
+                title={titleOf(card, t)}
+                artifactId={memory.artifactId}
+                onSaved={(id) => remember({ artifactId: id })}
+                onDone={() => setEnlarged(false)}
+              />
+            )}
           </DialogContent>
         </Dialog>
       )}
     </section>
+  )
+}
+
+function clampTitleUtf16(raw: string | undefined): string {
+  if (!raw) return ''
+  const clean = raw.replace(/[\r\n\t]+/g, ' ').trim()
+  if (clean.length <= ARTIFACT_TITLE_CHARS) return clean
+  let cut = clean.slice(0, ARTIFACT_TITLE_CHARS)
+  const last = cut.charCodeAt(cut.length - 1)
+  if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1)
+  return cut.trim()
+}
+
+function SaveCardArtifactFooter({
+  sessionId,
+  source,
+  title,
+  artifactId,
+  onSaved,
+  onDone,
+}: {
+  sessionId: string
+  source: CardArtifactSource
+  title: string | undefined
+  artifactId: string | undefined
+  onSaved: (id: string) => void
+  onDone: () => void
+}) {
+  const { t } = useTranslation('session')
+  const [saving, setSaving] = useState(false)
+  const savingRef = useRef(false)
+  const hasProject = useSessionsStore((s) => {
+    const summary = s.byId[sessionId]
+    return summary ? !summary.scratch && Boolean(summary.projectPath) : true
+  })
+  const liveArtifactId = useArtifactsStore((s) => {
+    if (!artifactId) return undefined
+    const standing = artifactStanding(s, artifactId)
+    return standing === 'deleted' || standing === 'erased' || standing === 'hidden'
+      ? undefined
+      : artifactId
+  })
+
+  useEffect(() => {
+    if (!artifactId) return
+    artifactListShown(true)
+    return () => artifactListShown(false)
+  }, [artifactId])
+
+  if (!hasProject) return null
+
+  const openSaved = (id: string) => {
+    const panel = resolveSessionSidePanel(sessionId)
+    if (panel) openArtifactTab(panel, id)
+    else openArtifact(id)
+    onDone()
+  }
+
+  const handleClick = async () => {
+    if (liveArtifactId) {
+      openSaved(liveArtifactId)
+      return
+    }
+    if (savingRef.current) return
+    savingRef.current = true
+    setSaving(true)
+    try {
+      const cleanTitle = clampTitleUtf16(title)
+      const result = await host('cards.saveArtifact', {
+        sessionId,
+        name: source.name,
+        ...(source.source !== undefined ? { source: source.source } : {}),
+        ...(source.table !== undefined ? { table: source.table } : {}),
+        ...(cleanTitle ? { title: cleanTitle } : {}),
+      })
+      onSaved(result.id)
+      openSaved(result.id)
+    } catch (error) {
+      toast(errorMessage(error), undefined, { tone: 'warning' })
+    } finally {
+      savingRef.current = false
+      setSaving(false)
+    }
+  }
+
+  return (
+    <DialogFooter>
+      <Button variant="outline" size="md" disabled={saving} onClick={() => void handleClick()}>
+        <HugeiconsIcon icon={LinkSquare02Icon} strokeWidth={1.9} data-icon="inline-start" />
+        {liveArtifactId
+          ? t('cards.openArtifact')
+          : saving
+            ? t('cards.savingArtifact')
+            : t('cards.saveArtifact')}
+      </Button>
+    </DialogFooter>
   )
 }
 
@@ -430,7 +632,9 @@ function TodoCount({ card }: { card: ReplyCard }) {
 /** The table of a chart as a chart, or null when it holds no column of numbers. */
 function chartOf(card: ReplyCard): ReplyCard | null {
   if (!card.head || card.rows.length < 2) return null
-  const column = columnKinds(card).findIndex((kind) => kind === 'number' || kind === 'bar')
+  const column = columnKinds(card).findIndex(
+    (kind, i) => i > 0 && (kind === 'number' || kind === 'bar'),
+  )
   if (column < 0) return null
   return {
     ...card,
@@ -472,10 +676,14 @@ function Head({
   const from = useInstalledCard(sessionId, entryId, plain ? '' : card.type)
   const drawn = from?.enabled === true || page !== null
   const title = titleOf(card, t)
+  const awaitsTitle = !title && !card.done && !(card.type === 'table' && card.head !== null)
   const tools = card.done && (plain || !NO_TOOLS.has(card.type))
   const asChart = !plain && card.type === 'table' ? chartOf(card) : null
   const views =
-    drawn || (!plain && ((['chart', 'stats'].includes(card.type) && card.head !== null) || asChart))
+    drawn ||
+    (!plain &&
+      !fallsBackToTable(card) &&
+      ((['chart', 'stats'].includes(card.type) && card.head !== null) || Boolean(asChart)))
   const shows = memory.view ?? (card.type === 'table' ? 'table' : 'chart')
   const other = drawn ? t('cards.market.show') : t('cards.showChart')
   const aside = plain ? (
@@ -486,8 +694,8 @@ function Head({
     <Aside card={card} />
   )
   return (
-    <header className="rc-head" data-bare={(!title && card.done) || undefined}>
-      <h4>{title ? <CardText>{title}</CardText> : card.done ? null : <Wait width="180px" />}</h4>
+    <header className="rc-head" data-bare={(!title && !awaitsTitle) || undefined}>
+      <h4>{title ? <CardText>{title}</CardText> : awaitsTitle ? <Wait width="180px" /> : null}</h4>
       <span className="rc-head-aside">{aside}</span>
       {onFold && (
         <button type="button" className="rc-more" aria-expanded onClick={onFold}>
@@ -553,11 +761,13 @@ function PlainBody({ card }: { card: ReplyCard }) {
 
 function Body({
   card,
+  rich,
   plain,
   draftName,
   onFold,
 }: {
   card: ReplyCard
+  rich?: RichTableCells
   plain: boolean
   draftName: string | null
   onFold?: () => void
@@ -567,9 +777,9 @@ function Body({
   if (card.type.includes('/')) {
     return memory.view === 'table' ? <DataTable card={card} plain /> : <MarketCard card={card} />
   }
+  if (fallsBackToTable(card)) return <DataTable card={card} plain />
   switch (card.type) {
     case 'chart':
-      if (card.rows.length > 0 && !hasNumbers(card)) return <DataTable card={card} plain />
       return memory.view === 'table' ? (
         <DataTable card={withUnits(card)} plain />
       ) : (
@@ -579,7 +789,7 @@ function Body({
       return memory.view === 'table' ? <DataTable card={card} plain /> : <Stats card={card} />
     case 'table': {
       const chart = memory.view === 'chart' ? chartOf(card) : null
-      return chart ? <Chart card={chart} /> : <DataTable card={card} />
+      return chart ? <Chart card={chart} /> : <DataTable card={card} rich={rich} />
     }
     case 'checks':
       return <Checks card={card} />

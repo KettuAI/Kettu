@@ -4497,6 +4497,25 @@ describe('the sites whose pictures load by themselves', () => {
   })
 })
 
+describe('table cards setting (#11955)', () => {
+  it('defaults to true, loads stored booleans, and stays on the client', async () => {
+    expect((await SettingsStore.load(dir)).get().thread.tableCards).toBe(true)
+    await save({ version: 1, thread: { tableCards: false } })
+    expect((await SettingsStore.load(dir)).get().thread.tableCards).toBe(false)
+    for (const bad of ['no', 0, null, {}]) {
+      await save({ version: 1, thread: { tableCards: bad } })
+      expect((await SettingsStore.load(dir)).get().thread.tableCards).toBe(true)
+    }
+
+    const patch = validateSettingsPatch({ thread: { tableCards: false } })
+    expect(patch).toEqual({ thread: { tableCards: false } })
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.thread.tableCards).toBe(false)
+    expect(() => validateSettingsPatch({ thread: { tableCards: 'false' } })).toThrow()
+  })
+})
+
 describe('auto-collapse after turn setting (#3811)', () => {
   it('defaults to false, loads stored booleans, and falls back to false on invalid values', async () => {
     expect((await SettingsStore.load(dir)).get().thread.autoCollapseAfterTurn).toBe(false)

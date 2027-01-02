@@ -2,6 +2,11 @@
 
 import type { CardPreview, CardProblem, InstalledCard } from './market-cards'
 
+export interface SavedCardTable {
+  head: readonly string[]
+  rows: readonly (readonly string[])[]
+}
+
 export interface CardContract {
   /** `waiting` are the ones an agent wrote that the user has not kept; absent on older hosts. */
   'cards.list': { params: void; result: { cards: InstalledCard[]; waiting?: InstalledCard[] } }
@@ -29,6 +34,17 @@ export interface CardContract {
   'cards.installMarketplace': { params: { id: string }; result: { card: InstalledCard } }
   'cards.setEnabled': { params: { ref: string; enabled: boolean }; result: void }
   'cards.remove': { params: { ref: string }; result: void }
+  /** Saves a finished reply card as a project Artifact in `sessionId`'s project. */
+  'cards.saveArtifact': {
+    params: {
+      sessionId: string
+      name: string
+      source?: string
+      table?: SavedCardTable
+      title?: string
+    }
+    result: { id: string; version: number }
+  }
 }
 
 export const CARD_METHODS = [
@@ -41,4 +57,5 @@ export const CARD_METHODS = [
   'cards.installMarketplace',
   'cards.setEnabled',
   'cards.remove',
+  'cards.saveArtifact',
 ] as const satisfies readonly (keyof CardContract)[]

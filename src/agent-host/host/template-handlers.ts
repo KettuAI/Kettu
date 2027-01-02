@@ -5,6 +5,7 @@ import { validateBotTemplateFiles, type BotTemplateFileEntry } from '@shared/bot
 import { listingIdOf } from '@shared/market-community'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import type { PluginResource } from '@shared/plugins'
+import type { ReplyCardMode } from '@shared/reply-cards'
 import { validateRoleTemplateFiles, type RoleTemplateFileEntry } from '@shared/role-templates'
 import type { BotManager } from '../bots/manager'
 import { botTemplateStaticAvatarDataUrl, BotTemplateStore } from '../bots/templates'
@@ -17,11 +18,12 @@ import { CardDrafts } from '../reply-cards/drafts'
 import { ReplyCardStore } from '../reply-cards/store'
 import { RolesService } from '../roles/service'
 import type { Handlers } from '../rpc'
+import type { SessionReplyCards } from '../sessions/card-mistakes'
 import type { LogFn } from '../storage'
 import type { WorkflowLibrary } from '../workflow/library'
 import { avatarHandlers } from './avatar-handlers'
 import { botGroupHandlers } from './bot-group-handlers'
-import { cardHandlers } from './card-handlers'
+import { cardHandlers, sessionReplyCards, type CardArtifactHost } from './card-handlers'
 
 const botEntryOf = (file: { path: string; data: Buffer }): BotTemplateFileEntry => ({
   path: file.path,
@@ -229,6 +231,7 @@ export interface MarketArtifactStores {
   replyCards: ReplyCardStore
   cardDrafts: CardDrafts
   botTemplates: BotTemplateStore
+  sessionReplyCards(mode: ReplyCardMode | undefined, sessionId: string): SessionReplyCards
 }
 
 /** Opens reply-card and Bot-template stores with change broadcasts wired. */
@@ -243,7 +246,13 @@ export function openMarketArtifactStores(
   const cardDrafts = new CardDrafts(replyCards, cardsChanged)
   const botTemplates = BotTemplateStore.open(userDataPath, log)
   botTemplates.onChange = () => broadcast({ type: 'botTemplates.changed' })
-  return { replyCards, cardDrafts, botTemplates }
+  return {
+    replyCards,
+    cardDrafts,
+    botTemplates,
+    sessionReplyCards: (mode, sessionId) =>
+      sessionReplyCards(replyCards, cardDrafts, mode, sessionId),
+  }
 }
 
 /** Opens RolesService and CommandsService with Marketplace role change broadcasts wired. */
@@ -295,12 +304,13 @@ export function marketArtifactHandlers(
   market: MarketCommunityService,
   icons: MarketIcons,
   staging: PublishStaging,
+  cardHost: CardArtifactHost,
 ) {
   return {
     'commands.list': async () => ({ commands: await commands.list() }),
     ...botGroupHandlers(bots.groups),
     ...avatarHandlers(bots, market, icons),
-    ...cardHandlers(stores.replyCards, stores.cardDrafts, market),
+    ...cardHandlers(stores.replyCards, stores.cardDrafts, market, cardHost),
     ...templateHandlers(stores.botTemplates, bots, roles, market, staging),
   }
 }

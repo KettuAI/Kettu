@@ -4076,6 +4076,10 @@
     "copied": "Copied",
     "enlarge": "Enlarge",
     "enlarged": "Enlarged",
+    "saveArtifact": "Save as artifact",
+    "savingArtifact": "Saving…",
+    "openArtifact": "Open artifact",
+    "sortColumn": "Sort column {{number}}",
     "showTable": "Show the numbers",
     "showChart": "Show the chart",
     "suggested": "Suggested",
@@ -4174,6 +4178,7 @@
       "used": "Used"
     },
     "form": {
+      "title": "Form",
       "on": "On",
       "off": "Off",
       "submit": "Work it out with these",

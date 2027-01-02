@@ -212,6 +212,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'thread.openLinksIn',
   'thread.alwaysOpenIn',
   'thread.webLinkPreviews',
+  'thread.tableCards',
   'notifications.permission',
   'notifications.turnEnded',
   'notifications.error',

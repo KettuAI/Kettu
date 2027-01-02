@@ -411,7 +411,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
             'auto-collapse-after-turn',
             'outline-summaries',
           ]),
-          ...take(conversation, ['reply-cards']),
+          ...take(conversation, ['reply-cards', 'table-cards']),
           ...take(general, ['web-link-previews']),
           ...take(appearance, ['conversation-width', 'code-block-wrap', 'code-block-expand']),
         ]),

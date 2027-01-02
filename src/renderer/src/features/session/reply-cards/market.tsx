@@ -72,10 +72,11 @@ function Drawn({
   onFail?: (reason: string) => void
 }) {
   const { t, i18n } = useTranslation('session')
-  const { narrow, scale, memory, remember, send } = useCard()
+  const { narrow, scale, memory, remember, keep, send } = useCard()
   const [failed, setFailed] = useState(false)
   // What it kept is for when it is drawn again; it knows of a change it makes now.
   const [kept] = useState(memory.kept ?? null)
+  const cardTitle = card.set.title?.trim() || name
   const data = useMemo<CardData>(
     () => ({
       title: card.set.title ?? '',
@@ -93,7 +94,7 @@ function Drawn({
   return (
     <CardFrame
       page={page}
-      title={card.set.title ?? name}
+      title={cardTitle}
       data={data}
       scale={scale}
       height={memory.height}
@@ -103,7 +104,9 @@ function Drawn({
         onFail?.(reason)
       }}
       onSend={(text) => send(t('cards.market.said', { card: card.type, text }), null)}
-      onKeep={(value) => remember({ kept: value })}
+      onKeep={(value, userInitiated) =>
+        keep({ value, title: cardTitle, done: card.done, userInitiated })
+      }
     />
   )
 }
