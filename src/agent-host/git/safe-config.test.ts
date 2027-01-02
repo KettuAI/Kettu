@@ -4,7 +4,7 @@ import { devNull, tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { commitAndPushAutoFix, type PreparedAutoFixWorkspace } from '../autofix/git-ops'
-import { blobSide } from './details'
+import { checkoutSide } from './details'
 import { createExec } from './exec'
 import { commitFiles, discardFiles } from './operations'
 import {
@@ -307,7 +307,7 @@ describe('createExec neutralizes repository-local git config execution (#12159)'
     })
     expect(blameRes.code).toBe(0)
 
-    const side = await blobSide(runner.exec, repo, 'HEAD', 'a.txt', true)
+    const side = await checkoutSide(runner.exec, repo, 'HEAD', 'a.txt')
     expect(side.bytes?.toString('utf8')).toBe('hello\n')
 
     const dashCRes = await runner.exec('git', ['-C', repo, 'status', '--porcelain=v2', '-z'], {
@@ -666,7 +666,7 @@ describe('repo-local filters preserved on explicit write commands (#13172)', () 
     await runner.exec('git', ['show', 'HEAD', '--'], { cwd: repo, timeoutMs: 10_000 })
     await runner.exec('git', ['worktree', 'list', '--porcelain'], { cwd: repo, timeoutMs: 10_000 })
     await runner.exec('git', ['stash', 'list'], { cwd: repo, timeoutMs: 10_000 })
-    await blobSide(runner.exec, repo, 'HEAD', 'secret.env', true)
+    await checkoutSide(runner.exec, repo, 'HEAD', 'secret.env')
     expect(await readMarker(marker)).toBe('')
 
     // 1. Explicit commit via commitFiles runs filter.git-crypt.clean (never commits plaintext).

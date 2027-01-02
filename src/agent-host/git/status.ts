@@ -21,6 +21,7 @@ import {
   parseGitlabRemote,
   parseLeftRightCount,
   parseLog,
+  parseNumstat,
   parseOidLines,
   parsePorcelainEntries,
   parsePorcelainStatus,
@@ -47,6 +48,8 @@ export interface RepoInfo {
 /** 同一仓库在 refs 未变时可复用的基线分支与提交列表缓存。 */
 export interface CachedRefsState {
   baseKey: string
+  /** The refs epoch this was read in. A caller that starts a new one for what it read moves it on. */
+  refsEpoch: number | undefined
   /** 无活跃 watcher 时采集的关键 ref 文件签名；watcher 存活时可直接按 baseKey 命中。 */
   filesSig: string | null
   baseRef: string | null
@@ -173,7 +176,22 @@ export interface StatusRead {
   statusDurationMs: number
   /** Unique changed/untracked entry count matching `RepositorySummary.changed`. */
   changedCount: number
+  /** What the change list needs, or null when this read does not hold all of it. */
+  changed: ChangedRead | null
 }
+
+/** The output the change list is made from, kept so that listing the changes runs no git again. */
+export interface ChangedRead {
+  /** As `git status --porcelain=v2 -z --untracked-files=all` prints it. */
+  porcelain: string
+  /** As `git diff -z -M --numstat HEAD` prints it. */
+  numstat: string
+}
+
+/** Above this many changed files only their sum is read, since the list would be too long to keep. */
+const NUMSTAT_FILES = 2_000
+/** The most characters one repository's list may keep. */
+const CHANGED_READ_MAX = 128 * 1024
 
 /**
  * Checks whether `refs/remotes/<remote>/<branch>` exists as a commit ref and computes its
@@ -242,6 +260,7 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
       fingerprint: '',
       statusDurationMs: 0,
       changedCount: 0,
+      changed: null,
     }
   }
 
@@ -307,7 +326,7 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
   }
 
   const hasTrackedChanges = parsed.staged + parsed.unstaged + parsed.conflicted > 0
-  let diffStat: { insertions: number; deletions: number }
+  let diffStat: DiffStat
   let fingerprintRead: FingerprintRead
   let baseRef: string | null
   let base: GitStatus['base']
@@ -321,13 +340,12 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
     commits = []
     headMeta = {}
     ;[diffStat, fingerprintRead] = await Promise.all([
-      parsed.staged > 0 ? readStagedShortstat(ctx) : { insertions: 0, deletions: 0 },
+      parsed.staged > 0 ? readStagedShortstat(ctx) : { ...NO_DIFF, numstat: null },
       readFingerprint(ctx, info, entries),
     ])
   } else {
     const baseKey = refsCacheBaseKey(
       info,
-      ctx.refsEpoch,
       parsed.oid,
       branch,
       upstream,
@@ -339,19 +357,18 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
     const priorBaseRef = prior?.baseRef ?? null
     let cachedRefs: CachedRefsState | null = null
     let filesSig: string | null = null
+    const known = prior?.baseKey === baseKey && prior.refsEpoch === ctx.refsEpoch
     if (ctx.watcherAlive) {
-      if (prior && prior.baseKey === baseKey) cachedRefs = prior
+      if (known) cachedRefs = prior
     } else {
       filesSig = await readBaseRefsSignature(info, remote?.name ?? null, priorBaseRef)
-      if (prior && prior.baseKey === baseKey && prior.filesSig === filesSig) {
-        cachedRefs = prior
-      }
+      if (known && prior.filesSig === filesSig) cachedRefs = prior
     }
 
     if (cachedRefs) {
       // 引用纪元与 HEAD/分支/上游计数均未变化，跳过 resolveBaseRef/readBase/readCommits 子进程。
       ;[diffStat, fingerprintRead] = await Promise.all([
-        hasTrackedChanges ? readShortstat(ctx) : { insertions: 0, deletions: 0 },
+        hasTrackedChanges ? readDiffStat(ctx, entries.paths.length) : NO_DIFF,
         readFingerprint(ctx, info, entries),
       ])
       baseRef = cachedRefs.baseRef
@@ -363,7 +380,7 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
       }
     } else {
       ;[diffStat, baseRef, fingerprintRead] = await Promise.all([
-        hasTrackedChanges ? readShortstat(ctx) : { insertions: 0, deletions: 0 },
+        hasTrackedChanges ? readDiffStat(ctx, entries.paths.length) : NO_DIFF,
         resolveBaseRef(ctx, remote?.name ?? null),
         readFingerprint(ctx, info, entries),
       ])
@@ -382,6 +399,7 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
           : await readBaseRefsSignature(info, remote?.name ?? null, baseRef)
       ctx.cache.refs = {
         baseKey,
+        refsEpoch: ctx.refsEpoch,
         filesSig: finalFilesSig,
         baseRef,
         base,
@@ -404,9 +422,7 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
     for (const count of untrackedCounts.values()) {
       if (count !== null) added += count
     }
-    if (added > 0) {
-      diffStat = { insertions: diffStat.insertions + added, deletions: diffStat.deletions }
-    }
+    if (added > 0) diffStat = { ...diffStat, insertions: diffStat.insertions + added }
   } else {
     ctx.cache.untrackedLines.clear()
   }
@@ -446,12 +462,30 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
     fingerprint: fingerprintRead.fingerprint,
     statusDurationMs,
     changedCount,
+    changed: changedRead(porcelain, entries, fingerprintRead.listed, diffStat.numstat),
   }
+}
+
+/** What the change list needs, as far as this read holds it and it is not too long to keep. */
+function changedRead(
+  porcelain: string,
+  entries: PorcelainEntries,
+  listed: readonly string[] | null,
+  numstat: string | null,
+): ChangedRead | null {
+  if (numstat === null || listed === null) return null
+  const all =
+    entries.folders.length === 0
+      ? porcelain
+      : [...entries.records, ...listed.map((path) => `? ${path}`), ''].join('\0')
+  return all.length + numstat.length > CHANGED_READ_MAX ? null : { porcelain: all, numstat }
 }
 
 interface FingerprintRead {
   fingerprint: string
   changedCount: number
+  /** Every untracked file by its name, or null when some are only known by their folder. */
+  listed: readonly string[] | null
   untracked: string[]
   untrackedCount: number
   untrackedExact: boolean
@@ -503,15 +537,18 @@ async function readFingerprint(
   entries: PorcelainEntries,
 ): Promise<FingerprintRead> {
   let untracked = entries.untrackedPaths
+  let listed: readonly string[] | null = untracked
   let untrackedExact = true
   if (entries.folders.length > 0) {
     // Status lists an untracked folder as one entry, so its files come from their own listing.
     const expanded = await listUntrackedFiles(ctx, info, entries)
     if (expanded !== null && expanded.length > 0) {
       untracked = expanded
+      listed = expanded
       untrackedExact = !expanded.some((entry) => entry.endsWith('/'))
     } else {
       untracked = [...untracked, ...entries.folders]
+      listed = null
       untrackedExact = false
     }
   }
@@ -538,6 +575,7 @@ async function readFingerprint(
   return {
     fingerprint: hash.digest('hex'),
     changedCount: new Set(paths).size,
+    listed,
     untracked: untrackedExact ? untracked : [],
     untrackedCount: untracked.length,
     untrackedExact,
@@ -657,7 +695,6 @@ async function resolveRepo(ctx: StatusContext): Promise<RepoInfo | null> {
 
 function refsCacheBaseKey(
   info: RepoInfo,
-  refsEpoch: number | undefined,
   headOid: string | null,
   branch: string | null,
   upstream: GitStatus['upstream'],
@@ -671,7 +708,6 @@ function refsCacheBaseKey(
   return [
     info.gitDir,
     info.commonDir,
-    refsEpoch ?? '',
     headOid ?? '',
     branch ?? '',
     upstreamKey,
@@ -753,18 +789,35 @@ export async function fileSignature(path: string): Promise<string> {
   }
 }
 
-async function readShortstat(
-  ctx: StatusContext,
-): Promise<{ insertions: number; deletions: number }> {
-  const result = await git(ctx, ['diff', '--shortstat', '--no-ext-diff', 'HEAD', '--'])
-  return parseShortstat(expectOk('git diff', result).stdout)
+interface DiffStat {
+  insertions: number
+  deletions: number
+  /** The counts of each file as git printed them, or null when only their sum was read. */
+  numstat: string | null
 }
 
-async function readStagedShortstat(
-  ctx: StatusContext,
-): Promise<{ insertions: number; deletions: number }> {
+const NO_DIFF: DiffStat = { insertions: 0, deletions: 0, numstat: '' }
+
+// The counts of each file cost git no more than their sum, and the change list wants them next.
+async function readDiffStat(ctx: StatusContext, files: number): Promise<DiffStat> {
+  if (files > NUMSTAT_FILES) {
+    const sum = await git(ctx, ['diff', '--shortstat', '--no-ext-diff', 'HEAD', '--'])
+    return { ...parseShortstat(expectOk('git diff', sum).stdout), numstat: null }
+  }
+  const args = ['diff', '--no-ext-diff', '-z', '-M', '--numstat', 'HEAD', '--']
+  const numstat = expectOk('git diff', await git(ctx, args)).stdout
+  let insertions = 0
+  let deletions = 0
+  for (const file of parseNumstat(numstat)) {
+    insertions += file.insertions ?? 0
+    deletions += file.deletions ?? 0
+  }
+  return { insertions, deletions, numstat }
+}
+
+async function readStagedShortstat(ctx: StatusContext): Promise<DiffStat> {
   const result = await git(ctx, ['diff', '--shortstat', '--no-ext-diff', '--cached', '--'])
-  return parseShortstat(expectOk('git diff', result).stdout)
+  return { ...parseShortstat(expectOk('git diff', result).stdout), numstat: null }
 }
 
 /**

@@ -1219,7 +1219,11 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     })
   }
 
-  async function createSingle(request: WorktreeRequest): Promise<WorktreeRecord> {
+  /** `current` is where the repository's checkout stands, when the caller has just looked. */
+  async function createSingle(
+    request: WorktreeRequest,
+    current?: { base: string; baseOid: string },
+  ): Promise<WorktreeRecord> {
     const project = request.projectPath
     const {
       canonicalPath: canonicalProject,
@@ -1231,7 +1235,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     let base: string
     let baseOid: string
     if (request.base === undefined) {
-      const resolved = await resolveCurrentOrDefaultBase(repoRoot)
+      const resolved = current ?? (await resolveCurrentOrDefaultBase(repoRoot))
       if (resolved === null) throw invalidParams(t('worktree.repoUnborn', { path: project }))
       base = resolved.base
       baseOid = resolved.baseOid
@@ -1687,13 +1691,11 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     // 显式指定了 repositories 时仅探测目标子仓库，避免多仓库目录下白跑几十个无关 git 进程。
     const probeTargets = requestedCanonical ?? canonicalProjectRepos
     const probed = await mapLimit(probeTargets, TASK_FOLDER_CONCURRENCY, async (repo) => {
-      try {
-        return (await resolveCurrentOrDefaultBase(repo)) !== null ? repo : null
-      } catch {
-        return null
-      }
+      const current = await resolveCurrentOrDefaultBase(repo).catch(() => null)
+      return current && { repo, current }
     })
-    const validRepos = probed.filter((repo): repo is string => repo !== null)
+    const valid = probed.filter((it) => it !== null)
+    const validRepos = valid.map(({ repo }) => repo)
 
     // Preserve the exact single-repository flow when the project has a single root repository.
     if (
@@ -1706,7 +1708,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         (requestedCanonical.length === 1 &&
           samePath(requestedCanonical[0]!, validRepos[0]!, platform)))
     ) {
-      return createSingle(request)
+      return createSingle(request, valid[0]!.current)
     }
 
     return createTaskFolder(

@@ -34,7 +34,7 @@ import {
   type ChangeByteErrors,
   type CheckedRegularFile,
 } from './change-bytes'
-import { blobSide, DIFF_SIDE_LIMIT, sha256Hex } from './details'
+import { checkoutSide, DIFF_SIDE_LIMIT, sha256Hex } from './details'
 import type { Exec } from './exec'
 
 export type FileWriteLock = Pick<FilesService, 'exclusive' | 'replaceAllowed'>
@@ -357,7 +357,7 @@ export async function revertDiffChange(
     if (unborn) throw staleError(req.path, false)
 
     const [oldSide, current] = await Promise.all([
-      blobSide(exec, root, 'HEAD', req.oldPath ?? req.path, true),
+      checkoutSide(exec, root, 'HEAD', req.oldPath ?? req.path),
       readCheckedRegularFile(realFile, req.path, errors),
     ])
     if (!oldSide.present || !oldSide.bytes) throw staleError(req.path, false)
@@ -433,7 +433,7 @@ export async function undoRevertDiffChange(
     if (unborn) throw staleError(req.path, true)
 
     const [oldSide, current] = await Promise.all([
-      blobSide(exec, root, 'HEAD', req.oldPath ?? req.path, true),
+      checkoutSide(exec, root, 'HEAD', req.oldPath ?? req.path),
       readCheckedRegularFile(realFile, req.path, errors),
     ])
     if (!oldSide.present || !oldSide.bytes) throw staleError(req.path, true)

@@ -96,7 +96,7 @@ import {
   type PullRequestListing,
 } from './pull-request-target'
 import { isProjectOf, type GlabFailureReason } from './gitlab'
-import type { GithubRepo } from './parse'
+import { headFileOf, type GithubRepo, type HeadFile } from './parse'
 import { MERGE_RECHECK_MS } from './merge'
 import {
   assertRenameOldPathsSafe,
@@ -142,6 +142,7 @@ import {
   emptyStatus,
   readCachedConfig,
   readStatus,
+  type ChangedRead,
   type InferredUpstream,
   type RepoCache,
 } from './status'
@@ -305,6 +306,8 @@ interface ProjectState {
     at: number
     files: ChangedFile[]
   } | null
+  /** What the status of `seq` read of the changed files, and when that began. */
+  changedRead: (ChangedRead & { seq: number; at: number }) | null
   branchesLoads: Map<string, Promise<BranchList>>
   branchesCache: { refsEpoch: number; configSignature: string; value: BranchList } | null
   stashesLoads: Map<string, Promise<StashEntry[]>>
@@ -648,6 +651,7 @@ export function createGitService(
       fileDiffCache: new Map(),
       changesLoads: new Map(),
       changesCache: null,
+      changedRead: null,
       branchesLoads: new Map(),
       branchesCache: null,
       stashesLoads: new Map(),
@@ -1008,6 +1012,8 @@ export function createGitService(
     let statusDurationMs = 0
     let changedCount = 0
     let failed = false
+    let changed: ChangedRead | null = null
+    const startedAt = now()
     try {
       const read = await readStatus({
         projectPath: current.projectPath,
@@ -1023,6 +1029,7 @@ export function createGitService(
       fingerprint = read.fingerprint
       statusDurationMs = read.statusDurationMs
       changedCount = read.changedCount
+      changed = read.changed
       logChange(current, 'status', 'warn', null)
     } catch (error) {
       if (disposed)
@@ -1041,7 +1048,7 @@ export function createGitService(
       }
       next = failedStatus(current, error)
     }
-    return commitStatus(
+    const snapshot = commitStatus(
       current,
       next,
       inferredUpstream,
@@ -1052,6 +1059,9 @@ export function createGitService(
       statusDurationMs,
       changedCount,
     )
+    const target = resolveState(current)
+    target.changedRead = changed && { ...changed, seq: target.seq, at: startedAt }
+    return snapshot
   }
 
   function userErrorText(error: unknown): string {
@@ -1115,6 +1125,9 @@ export function createGitService(
       if (target.refsEpoch === effectiveStartRefs) {
         bumpRefsEpoch(target)
         target.statusRefsEpoch = target.refsEpoch
+        // This very read saw the change, so the refs it read are the ones of the new epoch.
+        const { refs } = target.cache
+        if (refs?.refsEpoch === effectiveStartRefs) refs.refsEpoch = target.refsEpoch
       } else {
         target.statusRefsEpoch = effectiveStartRefs
       }
@@ -1310,6 +1323,7 @@ export function createGitService(
     state.commitCache.clear()
     state.fileDiffCache.clear()
     state.changesCache = null
+    state.changedRead = null
     state.branchesCache = null
     state.graphCache.pages.clear()
     state.graphCache.refs = null
@@ -2002,6 +2016,16 @@ export function createGitService(
     return active.status ?? (await joinRefresh(active)).status
   }
 
+  /** The file in `HEAD` as the last status read it, while nothing says that `HEAD` moved since. */
+  function knownHeadFile(state: ProjectState, path: string): HeadFile | null | undefined {
+    const read = state.changedRead
+    const current =
+      read?.seq === state.seq &&
+      state.watcher?.alive === true &&
+      state.statusRefsEpoch === state.refsEpoch
+    return current ? headFileOf(read.porcelain, path) : undefined
+  }
+
   async function runBackgroundFetch(): Promise<void> {
     if (backgroundFetching) return
     backgroundFetching = true
@@ -2625,11 +2649,17 @@ export function createGitService(
       }
       const loadKey = `${seq}\0${fingerprint}\0${refsEpoch}\0${worktreeEpoch}`
       return dedupeInFlight(active.changesLoads, loadKey, async () => {
-        const files = (
-          await readChanges(exec, active.projectPath, status.head.oid === null, {
-            repoRoot: status.repo?.root,
-          })
-        ).files
+        const known = active.changedRead
+        const read =
+          known?.seq === seq &&
+          isStatusFresh(active) &&
+          now() - known.at < statusFreshMs(active.lastStatusDurationMs)
+            ? known
+            : null
+        const { files } = await readChanges(exec, active.projectPath, status.head.oid === null, {
+          repoRoot: status.repo?.root,
+          ...(read ? { read, untrackedLines: active.cache.untrackedLines } : {}),
+        })
         if (
           active.seq === seq &&
           active.fingerprint === fingerprint &&
@@ -2641,7 +2671,7 @@ export function createGitService(
             fingerprint,
             refsEpoch,
             worktreeEpoch,
-            at: now(),
+            at: read?.at ?? now(),
             files,
           }
         }
@@ -2782,6 +2812,7 @@ export function createGitService(
           choice,
           null,
           toWorkingTree,
+          oldPath === null || oldPath === path ? knownHeadFile(active, path) : undefined,
         ),
       )
     },

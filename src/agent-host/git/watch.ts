@@ -1,7 +1,7 @@
 // 监听仓库的 git 目录，在引用或暂存区发生变化时按防抖窗口通知调用方。
 
 import type { FSWatcher } from 'node:fs'
-import { basename, join } from 'node:path'
+import { join } from 'node:path'
 import { watchUntilGone } from '../watch-until-gone'
 import { isGone, REF_FOLDERS_MAX, RefFolders, tooMany } from './ref-folders'
 import { RefPoll } from './ref-poll'
@@ -89,6 +89,24 @@ const IGNORED_TOP_LEVEL: ReadonlySet<string> = new Set([
   'gc.log',
 ])
 
+/** What the main checkout keeps in the shared folder for itself; a linked worktree has its own. */
+const MAIN_CHECKOUT_ENTRIES: ReadonlySet<string> = new Set([
+  'index',
+  'MERGE_HEAD',
+  'MERGE_MSG',
+  'MERGE_MODE',
+  'AUTO_MERGE',
+  'SQUASH_MSG',
+  'COMMIT_EDITMSG',
+  'REBASE_HEAD',
+  'CHERRY_PICK_HEAD',
+  'REVERT_HEAD',
+  'ORIG_HEAD',
+  'sequencer',
+  'rebase-merge',
+  'rebase-apply',
+])
+
 /** Ignores internal git/fsmonitor/OS noise that must not re-trigger repository refreshes. */
 export function shouldIgnore(filename: string | null): boolean {
   if (filename === null || filename === '') return false
@@ -114,6 +132,17 @@ export function classifyGitDirChange(filename: string | null, isRefsDir: boolean
     }
   }
   return { refs: false, worktree: true }
+}
+
+/**
+ * What a change in the shared folder means for a linked worktree, or null for nothing: staging in
+ * the main checkout leaves it as it is. The main checkout's branch is one it cannot switch to.
+ */
+export function classifySharedChange(filename: string | null): GitDirChange | null {
+  const first = filename?.split(/[\\/]/).find(Boolean) ?? ''
+  if (MAIN_CHECKOUT_ENTRIES.has(first)) return null
+  if (first === 'HEAD') return { refs: true, worktree: false }
+  return classifyGitDirChange(filename, false)
 }
 
 export async function watchGitDir(options: GitDirWatchOptions): Promise<GitDirWatch> {
@@ -178,19 +207,27 @@ export async function watchGitDir(options: GitDirWatchOptions): Promise<GitDirWa
     }
   }
 
+  const polled = new Map(
+    dirs.flatMap((dir) => POLLED_FILES.map((name) => [join(dir, name), [dir, name]] as const)),
+  )
+  const changeIn = (dir: string, name: string | null): GitDirChange | null =>
+    dir === commonDir && commonDir !== gitDir
+      ? classifySharedChange(name)
+      : classifyGitDirChange(name, false)
+
   const startPoll = async (): Promise<void> => {
     const next = new RefPoll({
       roots: refRoots,
-      files: dirs.flatMap((dir) => POLLED_FILES.map((name) => join(dir, name))),
+      files: [...polled.keys()],
       everyMs: options.pollMs,
       onChange: ({ refs, files }) => {
         const change: GitDirChange = { refs, worktree: false }
         for (const file of files) {
-          const of = classifyGitDirChange(basename(file), false)
-          change.refs ||= of.refs
-          change.worktree ||= of.worktree
+          const of = changeIn(...polled.get(file)!)
+          change.refs ||= of?.refs ?? false
+          change.worktree ||= of?.worktree ?? false
         }
-        trigger(change)
+        if (change.refs || change.worktree) trigger(change)
       },
     })
     poll?.close()
@@ -223,7 +260,9 @@ export async function watchGitDir(options: GitDirWatchOptions): Promise<GitDirWa
           if (!name || name === root) folders.look(join(path, root))
         }
       }
-      if (!shouldIgnore(name)) trigger(classifyGitDirChange(name, isRefsDir))
+      if (shouldIgnore(name)) return
+      const change = isRefsDir ? classifyGitDirChange(name, true) : changeIn(path, name)
+      if (change) trigger(change)
     })
     watchers.push(watcher)
     watcher.on('error', (error) => {

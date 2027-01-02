@@ -466,31 +466,13 @@ describe('readFileDiff non-blob object handling (#7532)', () => {
       readFileDiff(failingExec, fixture.repo, 'keep.txt', null, secondCommit, false),
     ).rejects.toBeInstanceOf(CommandError)
 
-    // Non-blob objects must short-circuit at `-t` without invoking `-s` or marking `tooLarge`,
-    // while blobs exceeding `DIFF_SIDE_LIMIT` still report `tooLarge: true` without reading content.
-    const mockCalls: string[][] = []
-    const mockExec: Exec = async (_file, args) => {
-      mockCalls.push([...args])
-      if (args[0] === 'cat-file' && args[1] === '-t') {
-        const isParent = args[2]?.startsWith(`${secondCommit}^:`)
-        return {
-          code: 0,
-          stdout: isParent ? 'tree\n' : 'blob\n',
-          stderr: '',
-          failure: null,
-          message: '',
-        }
-      }
-      if (args[0] === 'cat-file' && args[1] === '-s') {
-        return {
-          code: 0,
-          stdout: `${DIFF_SIDE_LIMIT + 1}\n`,
-          stderr: '',
-          failure: null,
-          message: '',
-        }
-      }
-      throw new Error(`Unexpected git args: ${args.join(' ')}`)
+    // One git says what both sides are; neither a tree nor a blob over `DIFF_SIDE_LIMIT` is read.
+    const mockCalls: Array<{ args: readonly string[]; stdin: unknown }> = []
+    const mockExec: Exec = async (_file, args, options) => {
+      mockCalls.push({ args, stdin: options.stdin })
+      if (args[1] !== '--batch-check') throw new Error(`Unexpected git args: ${args.join(' ')}`)
+      const stdout = `${'1'.repeat(40)} tree 33\n${'2'.repeat(40)} blob ${DIFF_SIDE_LIMIT + 1}\n`
+      return { code: 0, stdout, stderr: '', failure: null, message: '' }
     }
     expect(await readFileDiff(mockExec, fixture.repo, 'big', null, secondCommit, false)).toEqual({
       path: 'big',
@@ -500,9 +482,10 @@ describe('readFileDiff non-blob object handling (#7532)', () => {
       tooLarge: true,
     })
     expect(mockCalls).toEqual([
-      ['cat-file', '-t', `${secondCommit}^:big`],
-      ['cat-file', '-t', `${secondCommit}:big`],
-      ['cat-file', '-s', `${secondCommit}:big`],
+      {
+        args: ['cat-file', '--batch-check'],
+        stdin: `${secondCommit}^:big\n${secondCommit}:big\n`,
+      },
     ])
   })
 })
