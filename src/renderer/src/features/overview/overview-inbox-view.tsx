@@ -59,6 +59,7 @@ import {
 } from '@renderer/features/inbox/time-format'
 import {
   clearOptimisticRequest,
+  openInboxSession,
   openRequestSession,
   refreshSessionRequests,
 } from '@renderer/features/inbox/use-requests'
@@ -1544,7 +1545,7 @@ function WaitingSessionFallbackReader({
                 <button
                   type="button"
                   className="k-ib-att"
-                  onClick={() => openSession(item.session!.id, item.session!.projectPath)}
+                  onClick={() => openInboxSession(item.session!.id, item.session!.projectPath)}
                 >
                   <span className="k-ib-att__icon" aria-hidden="true">
                     <Icon icon={BubbleChatIcon} size={17} stroke={1.6} />

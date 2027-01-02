@@ -472,7 +472,7 @@ function useShownFrom(
   order: readonly string[],
   first: number,
   defaultStart: number,
-): { shownFrom: number; showFrom: (index: number) => void } {
+): { shownFrom: number; showFrom: (index: number) => void; setFrom: (id: string | null) => void } {
   const [from, setFrom] = useState(() => entryFrom(items, Math.min(first, defaultStart)))
   const shownFrom = useMemo(() => {
     if (from === null) return defaultStart
@@ -493,8 +493,12 @@ function useShownFrom(
     }
     return items.length
   }, [from, order, items, defaultStart])
-  const showFrom = useCallback((index: number) => setFrom(entryFrom(items, index)), [items])
-  return { shownFrom, showFrom }
+  // A near-start frame from before a jump must not hide the new target.
+  const showFrom = useCallback(
+    (index: number) => setFrom((prev) => (prev === from ? entryFrom(items, index) : prev)),
+    [items, from],
+  )
+  return { shownFrom, showFrom, setFrom }
 }
 
 /** The index past the items from `from` that fill a window by their estimates, at most `to`. */
@@ -879,7 +883,7 @@ export const Thread = memo(function Thread({
       MAX_INITIAL_ITEMS,
     )
   }, [items, sessionId])
-  const { shownFrom, showFrom } = useShownFrom(
+  const { shownFrom, showFrom, setFrom } = useShownFrom(
     items,
     order,
     returnTo && returnAt >= 0 ? returnStart(items, returnTo, returnAt) : items.length,
@@ -909,9 +913,9 @@ export const Thread = memo(function Thread({
       const byId = useThreadsStore.getState().replicas[sessionId]?.state?.byId
       const start = windowEnd(items, index, shownFrom, byId)
       setGap(start < shownFrom ? { start: items[start]!.key, end: items[shownFrom]!.key } : null)
-      showFrom(index)
+      setFrom(entryFrom(items, index))
     },
-    [sessionId, items, shownFrom, showFrom],
+    [sessionId, items, shownFrom, setFrom],
   )
   const [pinnedKey, setPinnedKey] = useState<string | null>(null)
   const gapStart = gap ? items.findIndex((item) => item.key === gap.start) : -1
@@ -1269,6 +1273,7 @@ export const Thread = memo(function Thread({
       setWindowState(null)
       return
     }
+    entrance.current?.cancel() // Let scroll anchoring hold the target as older rows mount.
     revealing.current = null
     waiting.resolve(itemKey)
   }, [

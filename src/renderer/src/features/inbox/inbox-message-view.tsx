@@ -102,6 +102,7 @@ import {
   formatInboxTime,
   formatLaterTime,
 } from './time-format'
+import { openInboxSession } from './use-requests'
 
 const ATTACHMENTS_GLIDE = rowGlide('.k-ib-att')
 const EMPTY_PICKS: Readonly<Record<string, InboxSubItemPick>> = {}
@@ -206,7 +207,11 @@ function openSenderTarget(sender: InboxSenderRow): void {
     return
   }
   if (sender.sessionId) {
-    openSession(sender.sessionId, sender.session?.projectPath ?? latest?.projectPath ?? '')
+    const open =
+      sender.sender.kind === 'session' && !latest?.autoArchiveSummary
+        ? openInboxSession
+        : openSession
+    open(sender.sessionId, sender.session?.projectPath ?? latest?.projectPath ?? '')
   }
 }
 

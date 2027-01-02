@@ -12,7 +12,8 @@ import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { errorMessage, host, resolveRecordTargetHost, sessionKeyForHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isAway, useHostsStore } from '@renderer/stores/hosts'
-import { revealMessage } from '@renderer/stores/reveal'
+import { revealMessage, revealPendingFolder } from '@renderer/stores/reveal'
+import { showOwnWindow } from '@renderer/stores/session-windows'
 import { useSessionsStore, waitingSessionSummaries } from '@renderer/stores/sessions'
 import { openTaskOn } from '@renderer/stores/task-absence'
 import { useTasksStore } from '@renderer/stores/tasks'
@@ -450,6 +451,14 @@ export function resetInboxRequestsStore(): void {
   lastObserved.clear()
   mountSeq = 0
   useInboxRequestsStore.setState({ bySession: {}, versions: {}, answeredOptimistic: {} })
+}
+
+/** Folder questions show up in Waiting without counting as blocking requests. */
+export function openInboxSession(sessionId: string, projectPath: string): void {
+  const pending = useSessionsStore.getState().byId[sessionId]?.folderAsk === 'here'
+  if (pending && showOwnWindow(sessionId, { pendingFolder: true })) return
+  openSession(sessionId, projectPath)
+  if (pending) revealPendingFolder(sessionId)
 }
 
 /** Opens the session or task behind a blocking request and scrolls to its entry. */

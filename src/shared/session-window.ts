@@ -19,6 +19,7 @@ export interface SessionWindowState {
 /** What to bring into view in a session's window. */
 export interface SessionWindowPlace {
   entryId?: string
+  pendingFolder?: true
   sideSessionId?: string
   /** An artifact to open beside the thread. */
   artifactId?: string
@@ -109,12 +110,13 @@ export function parseSessionWindowTarget(value: unknown): SessionWindowTarget | 
 
 export function parseSessionWindowPlace(value: unknown): SessionWindowPlace {
   if (typeof value !== 'object' || value === null) return {}
-  const { entryId, sideSessionId, artifactId } = value as Record<string, unknown>
+  const { entryId, sideSessionId, artifactId, pendingFolder } = value as Record<string, unknown>
   const entry = text(entryId, KEY_LIMIT)
   const side = text(sideSessionId, KEY_LIMIT)
   const artifact = text(artifactId, KEY_LIMIT)
   return {
     ...(entry ? { entryId: entry } : {}),
+    ...(pendingFolder === true && !entry && !side && !artifact ? { pendingFolder: true } : {}),
     ...(side ? { sideSessionId: side } : {}),
     ...(artifact ? { artifactId: artifact } : {}),
   }

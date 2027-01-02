@@ -210,7 +210,7 @@ async function launch() {
   const asks = (...ids: string[]): boolean[] =>
     ids.map((id) => sessions.summary(id).folderAsk !== undefined)
   const exit = () => agents.hooks?.agentExited('codex', { code: 1, signal: null })
-  return { sessions, told, projectHooks, trusted, stop, start, cards, asks, exit }
+  return { sessions, threads, told, projectHooks, trusted, stop, start, cards, asks, exit }
 }
 
 async function withStarter() {
@@ -275,6 +275,16 @@ describe('a card about a folder that waits for an answer', () => {
     expect((await sessions.requests(child)).entries).toMatchObject([{ kind: 'project_mcp' }])
     expect(await cards(child)).toMatchObject([{ decision: null }])
     expect(projectHooks.snapshot()).toEqual({})
+  })
+
+  it('reads only the unanswered folder card after its session left memory', async () => {
+    const { sessions, threads, starter, start, cards } = await withStarter()
+    const child = await start(starter)
+    const [card] = await cards(child)
+    await sessions.close(child)
+    const load = vi.spyOn(threads, 'load')
+    expect((await sessions.requests(child)).entries).toEqual([card])
+    expect(load).not.toHaveBeenCalledWith(child)
   })
 
   it('is answered after its session left memory, for the next session of the folder', async () => {

@@ -42,7 +42,7 @@ import { useProjectsStore } from '@renderer/stores/projects'
 import { queuePendingProviderImport } from '@renderer/stores/providers'
 import { showQuitHint } from '@renderer/stores/quit-hint'
 import { openReport } from '@renderer/stores/report'
-import { revealMessage } from '@renderer/stores/reveal'
+import { revealMessage, revealPendingFolder } from '@renderer/stores/reveal'
 import { queueScreenHandover } from '@renderer/stores/screen-windows-init'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
@@ -357,6 +357,11 @@ export function useAppCommands(): void {
           runGitMenuAction(command.action)
           break
         case 'open-session':
+          if (command.pendingFolder) {
+            coordinator.cancel()
+            revealPendingFolder(commandSessionId(command.sessionId, command.hostId))
+            break
+          }
           coordinator.submit(command)
           if (command.artifactId) {
             openArtifactTab(commandSessionId(command.sessionId, command.hostId), command.artifactId)

@@ -734,6 +734,19 @@ export class ThreadPages {
       if (record.archivedAt !== undefined || (!record.waitingDecisions?.length && !asks)) {
         return { entries: [] }
       }
+      if (asks && !record.waitingDecisions?.length) {
+        // The folder question has a known id and can be many pages back.
+        const entry = await this.readStoredEntry(record, asks, images)
+        if (
+          entry?.kind !== 'project_mcp' ||
+          entry.decision !== null ||
+          record.archivedAt !== undefined ||
+          this.host.folderQuestions.entryOf(sessionId) !== asks
+        ) {
+          return { entries: [] }
+        }
+        return { entries: [entry], askedAt: {} }
+      }
       await this.host.dropSettledDecisions(sessionId)
       const stored = await this.host.readThread(record).catch(() => null)
       if (!stored) return { entries: [] }
