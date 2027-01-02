@@ -523,6 +523,30 @@ describe('readBranchGraph', () => {
     expect(sepIndex).toBeGreaterThan(0)
     expect(primaryArgs.slice(sepIndex + 1)).toEqual([':(icase)*--not-a-flag/\\*.ts*'])
 
+    const batchArgs = buildBranchGraphLogArgs({
+      revArgs: ['--branches', 'HEAD'],
+      skip: 100,
+      maxCount: 200,
+      stats: true,
+      filter: { ...filter, paths: ['--all', ':(exclude)*.ts'] },
+      includeChangedPaths: true,
+      fromStdin: true,
+    })
+    expect(batchArgs).toContain('--no-walk=unsorted')
+    expect(batchArgs).toContain('--stdin')
+    expect(batchArgs).toContain('--pickaxe-all')
+    expect(batchArgs).not.toContain('--full-diff')
+    expect(batchArgs).toContain('-S--pretty=evil')
+    expect(batchArgs).not.toContain('--pretty=evil')
+    expect(batchArgs).not.toContain('--all')
+    expect(batchArgs).not.toContain('--branches')
+    expect(batchArgs).not.toContain('HEAD')
+    expect(batchArgs.some((arg) => /^--(skip|max-count|since|until)=/.test(arg))).toBe(false)
+    expect(batchArgs.slice(batchArgs.indexOf('--') + 1)).toEqual([
+      ':(icase)*--all*',
+      ':(icase)*:(exclude)\\*.ts*',
+    ])
+
     const coAuthorArgs = buildBranchGraphLogArgs({
       revArgs: ['HEAD'],
       skip: 0,

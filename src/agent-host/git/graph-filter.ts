@@ -163,6 +163,8 @@ export function pickPrimaryPath(paths: readonly string[]): string | null {
 
 export interface BuildBranchGraphLogArgsOptions {
   revArgs: readonly string[]
+  /** Read an explicit batch of OIDs without walking their ancestors or paginating again. */
+  fromStdin?: boolean
   skip: number
   maxCount: number
   stats: boolean
@@ -186,24 +188,26 @@ export function buildBranchGraphLogArgs(options: BuildBranchGraphLogArgsOptions)
     skip,
     maxCount,
     stats,
-    filter,
+    filter: input,
     authorClause = { primaryAuthor: null, coAuthors: [] },
     includeChangedPaths = false,
     includeCommitTime = false,
   } = options
 
+  const filter = options.fromStdin && input ? { ...input, since: null, until: null } : input
   const args: string[] = []
   if (includeChangedPaths) {
     args.push('-c', 'core.quotepath=false')
   }
 
-  args.push('log', ...revArgs)
+  args.push('log', ...(options.fromStdin ? ['--no-walk=unsorted', '--stdin'] : revArgs))
 
   if (filter === null) {
     args.push('--date-order')
   }
 
-  args.push('--no-show-signature', '--encoding=UTF-8', `--skip=${skip}`, `--max-count=${maxCount}`)
+  args.push('--no-show-signature', '--encoding=UTF-8')
+  if (!options.fromStdin) args.push(`--skip=${skip}`, `--max-count=${maxCount}`)
 
   if (filter !== null) {
     const usesEre = authorClause.coAuthors.length > 0
@@ -235,7 +239,7 @@ export function buildBranchGraphLogArgs(options: BuildBranchGraphLogArgsOptions)
       }
     }
 
-    if (filter.text !== null) {
+    if (filter.text !== null && (!includeChangedPaths || options.fromStdin)) {
       // Single combined `-S<value>` argument prevents values starting with `-` from acting as flags.
       args.push(`-S${filter.text}`)
     }
@@ -251,7 +255,12 @@ export function buildBranchGraphLogArgs(options: BuildBranchGraphLogArgsOptions)
   const timeFields = includeCommitTime ? '%at%x00%ct' : '%at'
   const recordFields = `%H%x00%P%x00%an%x00%ae%x00${timeFields}%x00%s%x00%b`
 
-  if (includeChangedPaths) {
+  if (includeChangedPaths && filter?.text) {
+    args.push('--diff-merges=first-parent', '--no-patch', '--format=%H')
+    if (options.fromStdin) {
+      return [...args, '--pickaxe-all', '--', ...filter.paths.map(buildPathspecArg)]
+    }
+  } else if (includeChangedPaths) {
     args.push(
       '--diff-merges=first-parent',
       '--full-diff',
