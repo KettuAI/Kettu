@@ -45,6 +45,7 @@ import { triggerWebLock, useWebLockStore } from '@renderer/stores/web-lock'
 import { resolveSwarmCoordinatorSessionId } from '@renderer/features/swarm/swarm-model'
 import { markSwarmAutoOpenDismissed } from '@renderer/features/swarm/swarm-store'
 import { toggleActiveSidePanel } from '@renderer/features/shell/open-surfaces'
+import { markAllRead } from '@renderer/features/sidebar/use-activity-sessions'
 import {
   focusPaneAt,
   openSession,
@@ -536,6 +537,10 @@ export function useKeyboardShortcuts(): void {
       }
       if (matchCustom('nextSession')) {
         return run(event, () => stepSession(1))
+      }
+      if (!view.settings.open && matchCustom('markAllRead') && !layerOpen()) {
+        if (event.repeat) return event.preventDefault()
+        return run(event, markAllRead)
       }
 
       // 11. 可自定义：聚焦输入框（终端内保持由下方固定 Mod+L 处理选中询问）。

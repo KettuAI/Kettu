@@ -1,4 +1,6 @@
 import { useMemo, useState, useSyncExternalStore } from 'react'
+import { ONLINE_HOSTS_FILTER } from '@shared/host-workspaces'
+import { updateTask } from '@renderer/features/tasks/actions'
 import { useBotsStore } from '@renderer/stores/bots'
 import {
   isAway,
@@ -9,13 +11,18 @@ import {
 } from '@renderer/stores/hosts'
 import { useLaunchLists } from '@renderer/stores/launch-lists'
 import { useProjectsStore } from '@renderer/stores/projects'
-import { activityBucketVersion, useSessionsStore } from '@renderer/stores/sessions'
+import {
+  activityBucketVersion,
+  markSessionsRead,
+  useSessionsStore,
+} from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { isSideNarrow, shownSides, topFloatId, useSidesStore } from '@renderer/stores/sides'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { shownDoc, shownLayoutSessions, shownPanel, useViewStore } from '@renderer/stores/view'
 import {
   activityItems,
+  collectAllUnread,
   countActivityItems,
   countActivitySessions,
   keepSameActivityItems,
@@ -215,6 +222,22 @@ export function useActivitySessions(visitedIds?: ReadonlySet<string>): {
     activeIds: options.activeIds,
     activeTaskIds: options.activeTaskIds,
   }
+}
+
+export function markCompletedRead({ sessionIds, taskIds }: ReturnType<typeof collectAllUnread>) {
+  if (sessionIds.length > 0) void markSessionsRead(sessionIds)
+  for (const id of taskIds) void updateTask(id, { unread: false }).catch(() => {})
+}
+
+export function markAllRead(): void {
+  const inputs = activityInputs()
+  const { tasks, taskHosts, projects, bots, requestsById, others } = inputs
+  const hosts = shownHosts(others, ONLINE_HOSTS_FILTER, inputs.hostOrder, inputs.hostWorkspaces)
+  const activeIds = activeIdSet(inputs.activeKey, inputs.activeSideKey, inputs.activeBotSessionId)
+  const activeTaskIds = taskIdSet(inputs.activeTaskKey)
+  const { byId } = useSessionsStore.getState()
+  const scope = { hosts, bots, requestsById, activeIds, activeTaskIds, taskHosts }
+  markCompletedRead(collectAllUnread(byId, tasks, projects, scope))
 }
 
 /** All that decides what Activity lists, as the stores hold it now. */

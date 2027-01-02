@@ -72,7 +72,7 @@ import { RenameScope } from './rename-scope'
 import { SessionRow } from './session-row'
 import { setSidebarTabStopKey } from './tab-stop-store'
 import { TaskRow } from './task-row'
-import { useActivitySessions } from './use-activity-sessions'
+import { markCompletedRead, useActivitySessions } from './use-activity-sessions'
 
 const ACTIVITY_WAITING_GROUP = 'activity:waiting'
 const ACTIVITY_INTERRUPTED_GROUP = 'activity:interrupted'
@@ -265,11 +265,8 @@ export function ActivityView() {
 
   const handleMarkAllRead = useCallback(() => {
     const sessionIds = collectUnreadSessionIds(completed, activeIdsRef.current)
-    if (sessionIds.length > 0) void markSessionsRead(sessionIds)
     const taskIds = collectUnreadTaskIds(completed, activeTaskIdsRef.current)
-    for (const taskId of taskIds) {
-      void updateTask(taskId, { unread: false }).catch(() => {})
-    }
+    markCompletedRead({ sessionIds, taskIds })
   }, [completed])
 
   const handleArchiveAllCompleted = useCallback(() => {

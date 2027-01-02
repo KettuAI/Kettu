@@ -106,6 +106,7 @@
     "answerPermission": "回答请求",
     "cancelTurn": "停止",
     "findInSession": "在会话中查找",
+    "markAllRead": "全部标为已读",
     "jumpToMessage": "跳转到消息",
     "toggleSwarm": "打开或关闭 Swarm 面板",
     "send": "发送",

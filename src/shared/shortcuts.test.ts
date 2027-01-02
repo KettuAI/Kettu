@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest'
 import enMain from './locales/en/main.json'
 import enSettings from './locales/en/settings.json'
 import enShell from './locales/en/shell.json'
+import enSidebar from './locales/en/sidebar.json'
 import zhMain from './locales/zh-CN/main.json'
 import zhSettings from './locales/zh-CN/settings.json'
 import zhShell from './locales/zh-CN/shell.json'
+import zhSidebar from './locales/zh-CN/sidebar.json'
 import { resolveShownBotChatSession, type Bot } from './bots'
 import { defaultStopShortcut } from './computer-use'
 import { CATALOG } from './settings-catalog'
@@ -1036,6 +1038,71 @@ describe('shortcut list desktopOnly filtering (#8073)', () => {
       }
     }
   })
+})
+
+describe('markAllRead shortcut', () => {
+  it('has shortcut and palette labels in both locales', () => {
+    for (const [settings, shell, sidebar] of [
+      [enSettings, enShell, enSidebar],
+      [zhSettings, zhShell, zhSidebar],
+    ] as const) {
+      const { name, description } = settings.shortcuts.items.markAllRead
+      expect(name.trim()).not.toBe('')
+      expect(description.trim()).not.toBe('')
+      expect(shell.shortcuts.markAllRead).toBe(name)
+      expect(sidebar.search.action.markAllRead).toBe(name)
+    }
+  })
+
+  it.each(['darwin', 'win32', 'linux'])('has a free default on %s', (platform) => {
+    const binding = resolveShortcut('markAllRead', {})
+    expect(binding).toBe('Mod+Shift+M')
+    expect(findShortcutConflict('markAllRead', binding, {}, platform)).toBeNull()
+    const modifier = platform === 'darwin' ? { metaKey: true } : { ctrlKey: true }
+    const key = { ...modifier, key: 'M', code: 'KeyM', shiftKey: true }
+    expect(matchesShortcutEvent(key, binding, platform)).toBe(true)
+    expect(matchesShortcutEvent({ ...key, shiftKey: false }, binding, platform)).toBe(false)
+    expect(findShortcutConflict('searchSessions', binding, {}, platform)).toMatchObject({
+      kind: 'custom',
+      actionId: 'markAllRead',
+    })
+  })
+
+  it.each([true, false])('lists the configured sessions binding (desktop: %s)', (desktop) => {
+    const overrides = { markAllRead: 'Mod+Alt+M' }
+    const list = buildShortcutList({ sendKey: 'enter', overrides, desktop })
+    expect(list).toContainEqual({ group: 'sessions', action: 'markAllRead', keys: 'Mod+Alt+M' })
+    expect(CATALOG['shortcuts.markAllRead'].row).toBe('shortcut-markAllRead')
+  })
+
+  it.each(['darwin', 'win32', 'linux'])(
+    'respects recording and terminal focus on %s',
+    (platform) => {
+      const base: ShortcutFocusContext = {
+        recording: false,
+        inTerminal: false,
+        inCodeEditor: false,
+        inTextInput: false,
+        inComposer: false,
+      }
+      const binding = resolveShortcut('markAllRead', {})
+      const allowed = (focus: Partial<ShortcutFocusContext>) =>
+        shouldAllowShortcutInFocus('markAllRead', binding, { ...base, ...focus }, platform, false)
+      expect(allowed({ inComposer: true })).toBe(true)
+      expect(allowed({ inCodeEditor: true })).toBe(false)
+      expect(allowed({ recording: true })).toBe(false)
+      expect(allowed({ inTerminal: true })).toBe(platform === 'darwin')
+      expect(
+        shouldAllowShortcutInFocus(
+          'markAllRead',
+          'Mod+Alt+M',
+          { ...base, inTerminal: true },
+          platform,
+          true,
+        ),
+      ).toBe(false)
+    },
+  )
 })
 
 describe('toggleSidePanel shortcut (#6440)', () => {

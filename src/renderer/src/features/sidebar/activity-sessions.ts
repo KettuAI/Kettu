@@ -1,6 +1,7 @@
 import type { TFunction } from 'i18next'
 import { collectWorkflowStepSessions, hasWorkflowSessionWaiting } from '@shared/activity-workflow'
 import {
+  hasActiveBackgroundWork,
   isActivelyRunning,
   isWaitingBackground,
   showsFailure,
@@ -974,6 +975,34 @@ export function activityItems(
       b.updatedAt - a.updatedAt ||
       (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
   )
+}
+
+export function collectAllUnread(...args: Parameters<typeof activityItems>) {
+  const [byId, , projects, scope = {}] = args
+  const active = new Set(scope.activeIds)
+  const items = activityItems(...args)
+  const rows = items.filter((item) => item.kind === 'session' || item.bucket === 'completed')
+  const ids = new Set(collectUnreadSessionIds(rows, active))
+  for (const s of Object.values(byId)) {
+    if (s.origin !== 'routine' || !isUnreadCompletedSummary(s, undefined, active)) continue
+    const host = hostOfSession(s)
+    if (!(scope.hosts ?? [null]).includes(host) || (host && scope.away?.includes(host))) continue
+    if (!isSessionInArchivedProjectIndexed(s, projectPathIndexOf(projects))) ids.add(s.id)
+  }
+  for (const item of items) {
+    if (item.kind !== 'task' || item.bucket === 'completed') continue
+    for (const step of item.stepSessions) ids.delete(step.id)
+  }
+  const waiting = (s: SessionSummary) =>
+    hasWaitingSummary(s) || isWaitingBackground(s) || hasActiveBackgroundWork(s)
+  const sessionIds = [...ids].filter((id) => {
+    const s = byId[id]
+    if (!s || s.prepared || s.interrupted || waiting(s)) return false
+    if (s.status !== 'ready' && s.status !== 'closed') return false
+    const agents = sessionSubagents((parent) => childSummaries(byId, parent), id)
+    return !agents.some((a) => waiting(a) || isActivelyRunning(a) || a.status === 'starting')
+  })
+  return { sessionIds, taskIds: collectUnreadTaskIds(rows, new Set(scope.activeTaskIds)) }
 }
 
 function sameBackground(a: Background | null, b: Background | null): boolean {

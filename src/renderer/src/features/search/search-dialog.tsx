@@ -38,6 +38,7 @@ import {
   StackStarIcon,
   StarIcon,
   Store01Icon,
+  TickDouble02Icon,
   TimeScheduleIcon,
   Upload04Icon,
   UserStar01Icon,
@@ -47,6 +48,7 @@ import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { newSession, openProjectDialog } from '@renderer/app/actions'
 import { restoreAndOpenProject } from '@renderer/features/sidebar/archive-project-actions'
+import { markAllRead } from '@renderer/features/sidebar/use-activity-sessions'
 import { starFromPalette } from '@renderer/features/github-star/palette'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
@@ -164,6 +166,9 @@ function runAction(action: SearchAction): void {
   switch (action) {
     case 'newSession':
       newSession()
+      break
+    case 'markAllRead':
+      markAllRead()
       break
     case 'newBot':
       openBotEditor(null)
@@ -846,6 +851,7 @@ function SearchPalette() {
 
 const ACTION_ICON: Record<SearchAction, IconSvgElement> = {
   newSession: PencilEdit02Icon,
+  markAllRead: TickDouble02Icon,
   restartSession: RefreshIcon,
   newBot: Add01Icon,
   newWorkflow: WORKFLOW_ICON,

@@ -6977,6 +6977,10 @@
         "name": "Next session",
         "description": "Switch to the next item in sidebar order."
       },
+      "markAllRead": {
+        "name": "Mark all as read",
+        "description": "Mark completed sessions and tasks as read on all connected hosts."
+      },
       "jumpToMessage": {
         "name": "Jump to message",
         "description": "Open the message outline for the active session."

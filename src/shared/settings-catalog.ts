@@ -4283,6 +4283,7 @@ const ENTRIES = {
   'shortcuts.showShortcuts': customShortcut('showShortcuts'),
   'shortcuts.previousSession': customShortcut('previousSession'),
   'shortcuts.nextSession': customShortcut('nextSession'),
+  'shortcuts.markAllRead': customShortcut('markAllRead'),
   'shortcuts.jumpToMessage': customShortcut('jumpToMessage'),
   'shortcuts.toggleSwarm': customShortcut('toggleSwarm'),
   'shortcuts.focusComposer': customShortcut('focusComposer'),

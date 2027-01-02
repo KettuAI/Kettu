@@ -202,6 +202,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/features/terminal/xterm-replay.test.ts',
   'src/renderer/src/features/usage/plan-limits.test.ts',
   'src/renderer/src/lib/markdown-reader-safe-html.test.ts',
+  'src/renderer/src/smoke/activity-mark-read.test.ts',
   'src/renderer/src/stores/artifacts-isolation.test.ts',
   'src/renderer/src/stores/bots-targets-isolation.test.ts',
   'src/renderer/src/stores/media-grants.test.ts',
