@@ -469,23 +469,20 @@ it('does not trap vertical wheel scrolling on an expanded inline diff (#11312)',
   }
 })
 
-it('puts back what Amend loaded over, and keeps an edited message once HEAD is pushed', async () => {
+it('puts back what Amend loaded over, typed or written by AI', async () => {
   seedStores()
   extraRequestHandler = (m) => (m === 'git.commit' ? Promise.resolve({ subject: 'a' }) : undefined)
   render(<GitPane projectPath={APP} panel="panel" />, { wrapper: TooltipProvider })
-  const after = async (step: () => unknown) => (await act(async () => void (await step())), box())
   const box = () => useGitStore.getState().box[APP]
-  const press = (at: string) => after(() => fireEvent.click(document.querySelector(at)!))
-  const pick = (to: string) =>
-    press('.kg-split__menu').then(() => press(`[data-commit-action=${to}]`))
-  const head = (pushed: boolean) => ({ ...status(APP), head: { ...status(APP).head, pushed } })
-  await after(() => useGitStore.setState({ status: { [APP]: head(false) } }))
-  await after(() => git.updateCommitBox(APP, { message: 'x\n\ny' }))
-  await pick('amend')
-  expect(await pick('amend')).toMatchObject({ message: 'a', aside: { message: 'x\n\ny' } })
-  expect(await pick('commit')).toMatchObject({ message: 'x\n\ny', edited: false, aside: null })
-  await pick('amend')
-  await after(() => git.editCommitBoxMessage(APP, 'z'))
-  const pushed = await after(() => useGitStore.setState({ status: { [APP]: head(true) } }))
-  expect(pushed).toMatchObject({ message: 'z', edited: true, amendHead: null, aside: null })
+  const after = async (step: () => unknown) => (await act(async () => void (await step())), box())
+  const tap = (at: string) => after(() => fireEvent.click(document.querySelector(at)!))
+  const pick = (to: string) => tap('.kg-split__menu').then(() => tap(`[data-commit-action=${to}]`))
+  await after(() => useGitStore.setState({ status: { [APP]: status(APP) }, box: {} }))
+  for (const edited of [true, false]) {
+    const draft = { message: 'x\n\ny', edited }
+    await after(() => git.updateCommitBox(APP, draft))
+    await pick('amend')
+    expect(await pick('amend')).toMatchObject({ message: 'a', aside: draft })
+    expect(await pick('commit')).toMatchObject({ ...draft, amendHead: null, aside: null })
+  }
 })

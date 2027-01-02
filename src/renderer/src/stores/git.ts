@@ -187,8 +187,8 @@ export interface CommitBox {
   drafted: boolean
   /** HEAD OID whose message was auto-loaded for Amend, so switching away clears an unedited fill. */
   amendHead: string | null
-  /** The box Amend loaded over, back once it is left unedited. Read only while `amendHead` is set. */
-  aside: CommitBox | null
+  /** What Amend loaded over, back in the box once Amend is left unedited. */
+  aside: Pick<CommitBox, 'message' | 'edited'> | null
   /** A message is being written, which the box shows whichever page the pane is on. */
   writing: boolean
   /** Why the last draft or commit failed. */

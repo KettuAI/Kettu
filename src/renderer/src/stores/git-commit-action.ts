@@ -46,8 +46,7 @@ export function editCommitBoxMessage(projectPath: string, message: string): void
 export function leaveAmend(projectPath: string, change: Partial<CommitBox> = {}): void {
   const box = useGitStore.getState().box[projectPath]
   if (!box || box.amendHead === null) return
-  const { message, edited } = box.aside ?? EMPTY_BOX
-  const back = box.edited ? {} : { message, edited }
+  const back = box.edited ? {} : (box.aside ?? { message: '', edited: false })
   updateCommitBox(projectPath, { ...back, amendHead: null, aside: null, ...change })
 }
 
@@ -192,6 +191,7 @@ export async function generateCommitMessage(
       message: written,
       edited: false,
       amendHead: null,
+      aside: null,
       writing: false,
       problem: null,
     })
@@ -233,6 +233,7 @@ export async function loadAmendMessage(
     const details = await host('git.commit', { projectPath, oid: headOid })
     const state = useGitStore.getState()
     const latestBox = state.box[projectPath] ?? EMPTY_BOX
+    const { message, edited } = latestBox
     const latestHead = state.status[projectPath]?.head.oid
     const stillAmend = getCommitAction(projectPath) === 'amend'
     const changedDuringRequest =
@@ -252,7 +253,7 @@ export async function loadAmendMessage(
       message: fullMessage,
       edited: false,
       amendHead: headOid,
-      aside: latestBox.amendHead === null ? latestBox : latestBox.aside,
+      aside: latestBox.amendHead === null ? { message, edited } : latestBox.aside,
       writing: false,
       problem: null,
     })
