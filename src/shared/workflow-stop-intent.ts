@@ -61,7 +61,12 @@ const EN_REASON_CLAUSE = new RegExp(
 )
 
 const MAX_STOP_CHARS = 48
-const PRECEDING_OBJECTION = /^(?:no|oh|(?:this|that) is wrong|这个方案不对|太复杂了吧|看不懂)$/iu
+const PRECEDING_OBJECTION = new RegExp(
+  '^(?:等等|等一下|等一等|等一会|等会儿|稍等|错了|(?:这(?:个|样)?(?:方案)?)?不对|不对不对|' +
+    '太复杂了吧|看不懂|算了算了|no|nope|oh|oops|wrong|' +
+    "(?:this|that|it)(?:'s|\\s+is)\\s+wrong)$",
+  'iu',
+)
 
 function isStopPrecedingClause(clause: string): boolean {
   return (
