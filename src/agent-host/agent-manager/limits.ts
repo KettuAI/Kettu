@@ -457,7 +457,7 @@ export class UsageLimits {
     slot.limitsFailedAt = 0
     slot.limitsUnsupported = false
     slot.agyLimitsReason = null
-    slot.agyChildReadyRetry = false
+    slot.agyChildReadyRetryGen = null
     slot.agyChildReadyRetryUntil = 0
   }
 
@@ -1920,7 +1920,7 @@ export class UsageLimits {
    * switch so the next plan probe spawns a fresh process with the new credentials.
    */
   async releaseAfterAntigravitySwitch(slot: Slot): Promise<void> {
-    slot.agyChildReadyRetry = false
+    slot.agyChildReadyRetryGen = null
     slot.agyChildReadyRetryUntil = 0
     void this.cancelAntigravityUsage(slot)
     await this.host.hooks().accountChanged(slot.id)

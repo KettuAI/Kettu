@@ -13,6 +13,9 @@ import {
   type ConfigOption,
   type ThreadState,
 } from '@shared/thread'
+import { retryAntigravityChildReady } from '../agent-manager/antigravity-live'
+import type { UsageLimits } from '../agent-manager/limits'
+import type { Slot } from '../agent-manager/slot'
 import { agentOptionsFile, AgentOptionsStore } from '../agent-options'
 import { AgentManager } from '../agents'
 import { ANTIGRAVITY } from '../agents/antigravity'
@@ -1697,6 +1700,11 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
       hooks3!.liveLimitsReady!()
       await vi.waitFor(() => expect(read3).toHaveBeenCalledTimes(2))
 
+      // Immediate signal after the second null read (before idle) is suppressed.
+      hooks3!.liveLimitsReady!()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(read3).toHaveBeenCalledTimes(2)
+
       // Idle flush runs and fails, clearing limitsDeferredAfterAcpUntil without resetting retry expiry.
       busyRef.count = 0
       activeTurnRef.count = 0
@@ -1705,13 +1713,14 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
       busyRef.count = 1
       activeTurnRef.count = 1
 
-      clock += 10_000
+      // Past the 60s failure backoff, still inside the 5-minute retry window.
+      clock += 2 * 60_000
       hooks3!.liveLimitsReady!()
       await new Promise((resolve) => setTimeout(resolve, 20))
       expect(read3).toHaveBeenCalledTimes(2)
 
       // After retry window + failure backoff expire, a new busy deferral permits one fresh retry.
-      clock += 5 * 60_000
+      clock += 3 * 60_000
       await m3.refreshLimits('antigravity')
       expect(read3).toHaveBeenCalledTimes(3)
       hooks3!.liveLimitsReady!()
@@ -1732,6 +1741,56 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
     } finally {
       nowSpy.mockRestore()
     }
+  })
+
+  it('swallows rejected agyLiveRun without unhandledRejection and skips stale gen/stop', async () => {
+    let rejectLive!: (err: Error) => void
+    const liveRun = new Promise<'read'>((_, reject) => {
+      rejectLive = reject
+    })
+    const refreshLimits = vi.fn(async () => {})
+    const clearAntigravityLimitsDeferred = vi.fn()
+    const canRetryAntigravityChildReady = vi.fn(() => true)
+    const limits = {
+      refreshLimits,
+      clearAntigravityLimitsDeferred,
+      canRetryAntigravityChildReady,
+    } as unknown as UsageLimits
+    const slot = {
+      id: 'antigravity',
+      def: { id: 'antigravity' },
+      removing: false,
+      intentionalStop: false,
+      signIn: 'signed-in',
+      limitsUnsupported: false,
+      accountEpoch: 1,
+      runGeneration: 1,
+      limitsRun: null,
+      agyLiveRun: liveRun,
+      limitsDeferred: true,
+      limitsDeferredAfterAcpUntil: 0,
+      agyLiveHeldUntil: 0,
+      agyChildReadyRetryGen: null,
+      agyChildReadyRetryUntil: 0,
+    } as unknown as Slot
+
+    retryAntigravityChildReady(limits, slot)
+    slot.agyLiveRun = null
+    slot.runGeneration = 2
+    rejectLive(new Error('live read failed'))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(refreshLimits).not.toHaveBeenCalled()
+
+    // Same generation rejects: retry still fires without an unhandled rejection.
+    let rejectLive2!: (err: Error) => void
+    slot.agyLiveRun = new Promise<'read'>((_, reject) => {
+      rejectLive2 = reject
+    })
+    retryAntigravityChildReady(limits, slot)
+    slot.agyLiveRun = null
+    rejectLive2(new Error('live read failed again'))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(refreshLimits).toHaveBeenCalledTimes(1)
   })
 })
 

@@ -5624,12 +5624,8 @@ export class AgentManager {
             },
             liveLimitsReady: () => {
               if (slot.runGeneration !== generation || this.stopped || slot.intentionalStop) return
-              if (
-                throughGateway(slot) ||
-                runsOnOldAccount(slot) ||
-                this.isOfficialDisabled(agentId)
-              )
-                return
+              if (throughGateway(slot) || runsOnOldAccount(slot)) return
+              if (this.isOfficialDisabled(agentId)) return
               retryAntigravityChildReady(this.usageLimits, slot)
             },
           }
