@@ -273,12 +273,15 @@ export function modelsText(models: readonly ListAgentModel[]): string {
     )
   return models
     .map((model) => {
+      const name = model.name.replace(/\s+/g, ' ').trim()
+      const label =
+        name && name.toLowerCase() !== model.id.toLowerCase() ? `${model.id} (${name})` : model.id
       const details: string[] = []
       if (model.efforts) details.push(model.efforts.join(', '))
       if (hasVaryingTiers && model.service_tiers && model.service_tiers.length > 0) {
         details.push(`tiers: ${model.service_tiers.map((tier) => tier.id).join(', ')}`)
       }
-      return details.length > 0 ? `${model.id} [${details.join('; ')}]` : model.id
+      return details.length > 0 ? `${label} [${details.join('; ')}]` : label
     })
     .join(', ')
 }
