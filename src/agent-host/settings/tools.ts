@@ -914,6 +914,12 @@ export class SettingsTools {
         line !== null,
       )
     }
+    const fileItems = items.filter(({ row }) => !row.entry.store)
+    try {
+      filePatches(fileItems, snapshot.file, ctx)
+    } catch (error) {
+      throw new Refusal(`Nothing was changed: ${(error as Error).message}`)
+    }
     const card = this.deps.ask(caller.sessionId, { items: items.map(({ item }) => item) })
     if (!card) throw new Refusal('This session is not open, so it shows no card.')
     const job: CardJob = { key, count: items.length, confirmed: false, result: null! }
