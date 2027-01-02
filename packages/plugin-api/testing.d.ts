@@ -32,6 +32,7 @@ import type {
   RemoteStreamSendInput,
   SessionInfo,
   SessionLimits,
+  SessionPlanStep,
   SessionQueueItem,
   SessionsListOptions,
   SessionsReadOptions,
@@ -256,6 +257,8 @@ export interface PluginHarnessOptions {
     | TestSession[]
     | { sessions: TestSession[] }
     | Promise<TestSession[] | { sessions: TestSession[] }>
+  /** The steps `sessions.plan` gives of a session in `sessions`, by its id. */
+  sessionPlans?: Record<string, SessionPlanStep[]>
   /** The conversations `sessions.read` and `sessions.search` read, by session id. */
   turns?: Record<string, SessionTurn[]>
   /** Dynamic handler for `sessions.read`. */

@@ -1,5 +1,5 @@
 // What a plugin may read of sessions beyond `sessions.list` and `sessions.read`: one session by its
-// id, and where words occur in its conversation.
+// id, its plan, and where words occur in its conversation.
 
 import { longEnough, queryWords } from '@shared/search-fold'
 import type { PluginHostParts } from '../../host/plugin-domains'
@@ -16,6 +16,15 @@ export function sessionDataDomain(parts: () => PluginHostParts): PluginDomain {
           const summary = parts().sessions.pluginSessions.get(id)
           if (!summary) throw new Error(`No session ${id}`)
           return parts().sessionInfos.one(summary, permissions)
+        },
+      },
+      'sessions.plan': {
+        permission: 'sessions.content',
+        run: (_, [given]) => {
+          const { id } = checks['sessions.plan'](given)
+          const { pluginSessions } = parts().sessions
+          if (!pluginSessions.knows(id)) throw new Error(`No session ${id}`)
+          return pluginSessions.plan(id)
         },
       },
       'sessions.search': {

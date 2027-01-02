@@ -1310,6 +1310,13 @@ export function loadPluginFromSource(input, options = {}) {
       if (!session) throw new Error(`No session ${id}`)
       return json(sessionFor(session, permissions))
     },
+    'sessions.plan': (id) => {
+      need('sessions.content')
+      sessionChecks['sessions.plan'](id)
+      if (!knownSessions().some((item) => item.id === id)) throw new Error(`No session ${id}`)
+      const steps = options.sessionPlans?.[id] ?? []
+      return steps.length > 0 ? json({ steps }) : null
+    },
     'sessions.read': async (opts) => {
       need('sessions.content')
       const { limit } = sessionChecks['sessions.read'](opts)

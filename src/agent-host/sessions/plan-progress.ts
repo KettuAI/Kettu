@@ -1,6 +1,10 @@
 import type { PlanProgress } from '@shared/agent-host'
 import { firstLine } from '@shared/outline'
-import type { ThreadState } from '@shared/thread'
+import type { PlanItem, ThreadEntry, ThreadState } from '@shared/thread'
+
+/** The most text of a step and of a whole plan a plugin gets, which crosses even if all is escaped. */
+const STEP_CHARS = 1_000
+const PLAN_CHARS = 150_000
 
 /** The latest plan's progress in the current turn; null without one, or for an empty plan. */
 export function planProgress({ order, byId }: ThreadState): PlanProgress | null {
@@ -32,4 +36,19 @@ export function planProgress({ order, byId }: ThreadState): PlanProgress | null 
     }
   }
   return null
+}
+
+export interface PluginPlan {
+  steps: { text: string; status: PlanItem['status'] }[]
+}
+
+/** Every step of the plan `planProgress` counts, from entries in order; null when that is null. */
+export function pluginPlan(entries: readonly ThreadEntry[]): PluginPlan | null {
+  const last = entries.findLast(
+    (entry) => entry.kind === 'plan' || (entry.kind === 'user' && !entry.steered),
+  )
+  if (last?.kind !== 'plan' || last.items.length === 0) return null
+  const most = Math.min(STEP_CHARS, Math.floor(PLAN_CHARS / last.items.length))
+  const step = ({ content, status }: PlanItem) => ({ text: content.slice(0, most), status })
+  return { steps: last.items.map(step) }
 }

@@ -1242,6 +1242,8 @@ export interface KettuCalls {
    * session that does not exist or that plugins do not see.
    */
   'sessions.get': { args: [id: string]; result: SessionInfo }
+  /** Needs `sessions.content`: every step of the plan of a session's latest turn; null without one. */
+  'sessions.plan': { args: [id: string]; result: { steps: SessionPlanStep[] } | null }
   /**
    * Needs `sessions.content`: the messages of one session that hold every word of `text`, whatever
    * their case, the latest first. It searches what the user and the agent wrote, not the output of
@@ -3762,6 +3764,12 @@ export interface SessionPlan {
   current: number | null
   /** The first line of that step; only with `sessions.content`. */
   step?: string
+}
+
+/** One step of a plan, its text at most 1,000 characters long. */
+export interface SessionPlanStep {
+  text: string
+  status: 'pending' | 'in_progress' | 'completed'
 }
 
 export interface SessionBackground {

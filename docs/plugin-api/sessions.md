@@ -14,7 +14,7 @@ What the user's agents are doing, and what was said and done in a session: a lis
 
 Ask for `sessions.content` only when the plugin has to read. Most of what a dashboard, a notifier or a time tracker needs is in `sessions.summary`: which tool runs is there by its kind, and how far the plan is by its count. The title of a tool call, its command, its output and the text of a plan's step are content, and are left out without `sessions.content`; nothing says that they were, so look for the field itself (`activity.title === undefined`).
 
-**Which sessions a plugin sees.** Every session of the user's, whoever started it, by its `origin`. Never one a Bot does in private, nor anything under such a session, nor what Kettu runs for itself, such as the request that writes a title. `sessions.get`, `sessions.read` and `sessions.search` fail for those with `No session <id>`, as they do for an id that does not exist.
+**Which sessions a plugin sees.** Every session of the user's, whoever started it, by its `origin`. Never one a Bot does in private, nor anything under such a session, nor what Kettu runs for itself, such as the request that writes a title. `sessions.get`, `sessions.plan`, `sessions.read` and `sessions.search` fail for those with `No session <id>`, as they do for an id that does not exist.
 
 ## Projects are named by a key
 
@@ -44,7 +44,7 @@ Both are `null` for a session started without a project. A plugin that needs the
 | `state`                     | `SessionState`                                                                        | `ready` waits for a message, `running` works, `failed`, `closed`, and the states on the way. `index.d.ts` lists them all.                                                          |
 | `doing`                     | `SessionPhase \| null`                                                                | What a running turn does now: `thinking`, `writing`, `executing` and others. Null between turns.                                                                                   |
 | `activity`                  | `{ entry, kind, startedAt, title?, detail? } \| null`                                 | The tool call that runs now. `kind` is one of `read`, `edit`, `delete`, `move`, `search`, `execute`, `think`, `fetch`, `other`. `title` and `detail` only with `sessions.content`. |
-| `plan`                      | `{ done, total, current, step? } \| null`                                             | How far its plan got. `current` counts from 1. `step`, its text, only with `sessions.content`.                                                                                     |
+| `plan`                      | `{ done, total, current, step? } \| null`                                             | How far its plan got. `current` counts from 1. `step`, its text, only with `sessions.content`; [`sessions.plan`](#sessionsplanid) gives every step.                                |
 | `background`                | `{ commands, subagents, monitors, workflows, scheduled, other, reportsBack } \| null` | What it left running, in numbers. Null when nothing is.                                                                                                                            |
 | `attention`                 | `'none' \| 'permission' \| 'unread' \| 'error'`                                       | What it asks of the user.                                                                                                                                                          |
 | `waiting`                   | `number`                                                                              | How many requests and questions wait for an answer.                                                                                                                                |
@@ -95,6 +95,17 @@ async function describe(id) {
   const session = await kettu.call('sessions.get', id)
   const plan = session.plan ? `${session.plan.done} of ${session.plan.total} steps` : 'no plan'
   console.log(`${session.title ?? 'Untitled'}: ${session.doing ?? session.state}, ${plan}`)
+}
+```
+
+### `sessions.plan(id)`
+
+Needs `sessions.content`. Gives every step of the plan of the session's latest turn, in order, as `{ steps: { text, status }[] }`, or `null` when that turn has no plan. `status` is `pending`, `in_progress` or `completed`, and `text` holds at most 1,000 characters. It can be read until the next turn starts: while the turn runs, after it ended or was stopped, which leaves the steps as they were, and when the session is closed, for which `SessionInfo` has no `plan`. A closed session answers from what Kettu stored, without what was done in it outside Kettu since.
+
+```js
+async function checklist(id) {
+  const plan = await kettu.call('sessions.plan', id)
+  return (plan?.steps ?? []).map(({ text, status }) => `${status}: ${text}`).join('\n')
 }
 ```
 
@@ -241,6 +252,7 @@ A plugin that holds `usage.read` as well gets what the turn took: `{ model, acco
 
 - Asking for `sessions.content` to show that a command runs. `activity.kind === 'execute'` says it.
 - Calling `sessions.list` on a timer. Name `session.activityChanged` and the script sleeps until there is something to do.
+- Collecting a plan's steps from `session.activityChanged`: one that passes within 400 ms never shows. While the plan shows, ask `sessions.plan` at each of these events; a step that is only reworded sends none of its own and comes with the next.
 - Keeping data by `project` or `projectPath`. The same project has another folder on another computer; use `projectKey`.
 - Taking a session's `updatedAt` for its last turn: other changes move it. Use `lastTurn.endedAt`.
 - Adding up `session.output` chunks without looking at `replace`: a tool's output is sometimes sent again whole, put in order.
