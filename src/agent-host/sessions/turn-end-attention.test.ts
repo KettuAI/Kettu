@@ -1009,6 +1009,7 @@ describe('turn-end attention suppression while waiting on delegated work (#13519
     await settling
     expect(deliveredReports).toEqual([started.summary.id])
     expect(d2.hasOpenDispatchFrom('origin-1', { reportingOnly: true })).toBe(false)
+    await d2.flush()
   })
 
   it('evaluates Bot work, report: false, pending reports, delivery cards, stops, and handoffs accurately', () => {
