@@ -1,12 +1,11 @@
 // affectUI Pro - licensed under https://www.affectui.com/license, not under this project's open-source license. Don't copy it out of this project.
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { createImeCompositionGuard, resolveCollaborationStreamFieldKey } from "@shared/ime-guard";
 import { swarmBoardMessageInvolvesMember } from "@shared/swarm";
 import { flushSync } from "react-dom";
-import { BoardWindow } from "@renderer/features/swarm/board-window";
-import { letSmoothScroll } from "@renderer/features/session/scroll-steady";
+import { BoardWindow } from "@renderer/components/board-window";
 
 /*
  * Collaboration Stream – what agents actually say to each other, in a single self-contained file.
@@ -156,7 +155,6 @@ export type CollaborationStreamProps = {
 /* ---------- Helpers ---------- */
 
 const YOU = "you";
-const reduced = () => typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 const toList = (to: string | string[]) => (Array.isArray(to) ? to : [to]);
 /** Twinkle order of a pixel mark – a diagonal wave, as in Thinking State */
 const WAVE = [0, 120, 240, 120, 240, 360, 240, 360, 480];
@@ -421,37 +419,6 @@ export function CollaborationStream({
   const keeps = (m: StreamMessage) => (picked ? m.id === picked : activeFocus ? involves(m, activeFocus) : true);
   const picking = !!picked || !!activeFocus;
 
-  /* ---------- Following the newest message ---------- */
-
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const [atEnd, setAtEnd] = useState(true);
-  const [missed, setMissed] = useState(0);
-  const lastCount = useRef(messages.length);
-  useLayoutEffect(() => {
-    const el = scrollRef.current;
-    const added = messages.length - lastCount.current;
-    lastCount.current = messages.length;
-    if (!el) return;
-    // A message picked to read keeps its place, also at the end of the stream
-    if (atEnd && !picked) el.scrollTo({ top: el.scrollHeight, behavior: reduced() || added <= 0 ? "auto" : "smooth" });
-    else if (added > 0) setMissed((n) => n + added);
-  }, [messages.length, messages.at(-1)?.typing, maxHeight]); // eslint-disable-line react-hooks/exhaustive-deps
-  const readEnd = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const end = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
-    setAtEnd(end);
-    if (end) setMissed(0);
-  };
-  // Opening a message grows the stream without a scroll, so whether it is at its end is read again
-  useLayoutEffect(readEnd, [opened]);
-  const toEnd = () => {
-    const el = scrollRef.current;
-    if (el) letSmoothScroll(el);
-    el?.scrollTo({ top: el.scrollHeight, behavior: reduced() ? "auto" : "smooth" });
-    setMissed(0);
-  };
-
   /* ---------- Keyboard: the stream is one tab stop, arrows move between messages ---------- */
 
   const rowEls = useRef(new Map<string, HTMLDivElement>());
@@ -485,11 +452,11 @@ export function CollaborationStream({
 
   // A quoted message: scroll to it and let it light up for a moment
   const [flash, setFlash] = useState<string | null>(null);
+  const revealRow = useRef<((row: HTMLElement) => void) | null>(null);
   const jumpTo = (id: string) => {
     const el = activate(id);
     if (!el) return;
-    if (scrollRef.current) letSmoothScroll(scrollRef.current);
-    el.scrollIntoView({ block: "nearest", behavior: reduced() ? "auto" : "smooth" });
+    revealRow.current?.(el);
     setFlash(id);
     window.setTimeout(() => setFlash((f) => (f === id ? null : f)), 1400);
   };
@@ -710,11 +677,18 @@ export function CollaborationStream({
 
       {/* The stream and its "new" pill – the pill sits at the stream's foot, never on the composer */}
       <div className="ui-crsc__panel">
-        <div ref={scrollRef} className="ui-crsc__scroll" style={onSend ? { height: maxHeight } : { maxHeight }} onScroll={readEnd}>
-          {messages.length === 0 ? (
-            <p className="ui-crsc__empty">{live ? labels.emptyLive : labels.emptyIdle}</p>
-          ) : (
-            <BoardWindow messages={messages} activeId={activeId} maxHeight={maxHeight} title={title} live={live}>
+        <BoardWindow
+          ref={revealRow}
+          messages={messages}
+          activeId={activeId}
+          picked={picked}
+          opened={opened}
+          maxHeight={maxHeight}
+          fixed={!!onSend}
+          title={title}
+          empty={<p className="ui-crsc__empty">{live ? labels.emptyLive : labels.emptyIdle}</p>}
+          newCount={labels.newCount}
+        >
               {(m, i) => {
                 const to = toList(m.to);
                 const toText = to.includes("all") ? labels.everyoneLower : to.map(nameOf).join(", ");
@@ -729,7 +703,7 @@ export function CollaborationStream({
                   tabIndex: activeId === m.id ? 0 : -1,
                   "data-fresh": fresh.has(m.id) ? "" : undefined,
                   "data-kept": picking ? (keeps(m) ? "" : undefined) : undefined,
-                  onFocus: (e: FocusEvent<HTMLDivElement>) => e.target === e.currentTarget && setActive(m.id),
+                  onFocus: () => setActive(m.id),
                   onKeyDown: (e: KeyboardEvent<HTMLDivElement>) => onRowKey(e, i),
                   onClick: (e: MouseEvent<HTMLDivElement>) => {
                     // What a menu of the text opened outside the message is no press on it
@@ -922,14 +896,13 @@ export function CollaborationStream({
                   </div>
                 );
               }}
-            </BoardWindow>
-          )}
+        </BoardWindow>
+        <div className="sr-only" role="status" aria-live="polite" aria-relevant="additions">
+          {live && Array.from(fresh, id => {
+            const post = byMsg.get(id)!;
+            return <div key={id}>{nameOf(post.from)}: {post.plain ?? post.text}</div>;
+          })}
         </div>
-        {missed > 0 && (
-          <button type="button" className="ui-crsc__new" onClick={toEnd}>
-            {labels.newCount(missed)}
-          </button>
-        )}
       </div>
 
       {onSend && (
