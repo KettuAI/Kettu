@@ -114,7 +114,7 @@ export function escapePosixEre(value: string): string {
 
 /** Escapes Git fnmatch pathspec wildcards so path substring filters never expand globs. */
 export function escapePathspecWildcards(value: string): string {
-  return value.replace(/[\\*?[\]]/g, '\\$&')
+  return value.replace(/[\\*?]/g, '\\$&').replace(/[[\]]/g, '[$&]')
 }
 
 /**
