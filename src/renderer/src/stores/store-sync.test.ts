@@ -7915,7 +7915,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
 
     it('caches estimateOf across identical and shareSignatureSlot-linked byId snapshots', async () => {
-      const { estimateOf, shareSignatureSlot } =
+      const { estimateOf, shareSignatureSlot, signatureSlotOf } =
         await import('@renderer/features/session/thread-items')
       let reads = 0
       const tool1: ToolEntry = {
@@ -7969,6 +7969,20 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       shareSignatureSlot(state1, state2)
       expect(estimateOf(turnItem, state2.byId)).toBe(32)
       expect(reads).toBe(initialReads)
+      expect(signatureSlotOf(state1)).toBe(signatureSlotOf(state2))
+      // Distinct unshared states (such as entry.update or same-ID entry.add) get distinct tokens.
+      const state3: ThreadState = {
+        session: baseSession,
+        order: state1.order,
+        byId: { ...state1.byId },
+      }
+      const state4: ThreadState = {
+        session: baseSession,
+        order: state1.order,
+        byId: { ...state1.byId },
+      }
+      expect(signatureSlotOf(state3)).not.toBe(signatureSlotOf(state1))
+      expect(signatureSlotOf(state3)).not.toBe(signatureSlotOf(state4))
     })
   })
 
