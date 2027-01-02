@@ -154,13 +154,19 @@ it('keeps an unmatched closing parenthesis in an inline filename', () => {
   ])
 })
 
-it('keeps a balanced alias target when prose precedes the outer close', () => {
-  const uri = 'file:///repo/guide%20(2)'
-  const text = `See ([@alias](${uri}) and notes) now`
+it.each([
+  ['See (', 'guide%20(2)', ' and notes) now'],
+  ['See (', 'guide%20(2)', ' [note]) now'],
+  ['See (', 'guide%20(2)', ' and [docs](https://example.org)) now'],
+  ['See (', 'draft%20(final.txt', ') (optional) now'],
+  ['(see ', 'draft%20(final.txt', ')'],
+])('keeps prose around an alias in %s%s%s', (before, path, after) => {
+  const uri = `file:///repo/${path}`
+  const text = `${before}[@alias](${uri})${after}`
   expect(parseReplayedText(text, 'u', [], { patches: [], effects: [] })).toMatchObject([
-    { text: 'See (' },
+    { text: before },
     { ref: { attachment: { uri } } },
-    { text: ' and notes) now' },
+    { text: after },
   ])
 })
 

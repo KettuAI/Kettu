@@ -43,6 +43,21 @@ function safeDecode(value: string): string {
   }
 }
 
+// Parentheses in later prose or Markdown links close their own pairs first.
+function hasOuterClose(rest: string, start: number): boolean {
+  let depth = 0
+  for (let i = start; i < rest.length; i++) {
+    const char = rest[i]
+    if (char === '\r' || char === '\n' || rest.startsWith('[@', i)) break
+    if (char === '(') depth++
+    if (char === ')') {
+      if (depth === 0) return true
+      depth--
+    }
+  }
+  return false
+}
+
 // A matching context identifies the exact URI. Otherwise check each possible end
 // against the label, decoding only the new segment so long runs of ')' stay linear.
 function fileUri(rest: string, wrapped: boolean, label: string, first: string): string {
@@ -73,7 +88,7 @@ function fileUri(rest: string, wrapped: boolean, label: string, first: string): 
     if (!fallback && depth === 0) {
       // For aliases, keep a surrounding pair outside the link. Raw spaces or
       // brackets after the first possible end can also introduce prose.
-      const outer = wrapped && rest[i - 1] === ')' && !/^[^\r\n[)]*\)/.test(rest.slice(i + 1))
+      const outer = wrapped && rest[i - 1] === ')' && !hasOuterClose(rest, i + 1)
       const end = outer ? i - 1 : i
       fallback = /\s|\[/.test(rest.slice(first.length, end)) ? first : rest.slice(0, end)
     }
@@ -164,7 +179,8 @@ export function parseReplayedText(
     const start = match.index
     if (target.startsWith('file:')) {
       const uriStart = FILE_LINK.lastIndex - target.length - 1
-      const uri = fileUri(text.slice(uriStart), text[start - 1] === '(', label, target)
+      const wrapped = /\([^()\r\n]*$/.test(text.slice(cursor, start))
+      const uri = fileUri(text.slice(uriStart), wrapped, label, target)
       const linkEnd = uriStart + uri.length + 1
       const context = CONTEXT_AFTER.exec(text.slice(linkEnd))
       const embedded = context?.[1] === uri
