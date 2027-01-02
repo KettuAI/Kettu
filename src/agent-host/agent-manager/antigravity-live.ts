@@ -65,3 +65,42 @@ async function ask(limits: UsageLimits, slot: Slot): Promise<LiveAnswer> {
   slot.agyLiveHeldUntil = Date.now() + AGY_ACP_DEFER_COOLDOWN_MS
   return 'unsure'
 }
+
+function tryChildReadyRetry(limits: UsageLimits, slot: Slot, epoch: number): boolean {
+  if (
+    slot.def.id !== 'antigravity' ||
+    slot.removing ||
+    slot.signIn === 'required' ||
+    slot.limitsUnsupported ||
+    slot.accountEpoch !== epoch ||
+    slot.agyChildReadyRetried ||
+    !limits.canRetryAntigravityChildReady(slot)
+  ) {
+    return false
+  }
+  slot.agyChildReadyRetried = true
+  limits.clearAntigravityLimitsDeferred(slot)
+  slot.agyLiveHeldUntil = 0
+  queueMicrotask(() => {
+    if (slot.accountEpoch !== epoch || !limits.canRetryAntigravityChildReady(slot)) return
+    void limits.refreshLimits(slot.id, { background: true, skipCooldown: true }).catch(() => {})
+  })
+  return true
+}
+
+/** Allows one ACP `/usage` retry once a reusable child registers after the startup race. */
+export function retryAntigravityChildReady(limits: UsageLimits, slot: Slot): void {
+  if (slot.limitsRun && !slot.agyChildReadyRetried) {
+    slot.agyChildReadyRetry = true
+    return
+  }
+  if (!slot.limitsDeferred && !slot.limitsDeferredAfterAcpUntil && !slot.agyLiveHeldUntil) return
+  tryChildReadyRetry(limits, slot, slot.accountEpoch)
+}
+
+/** Consumes any pending child-ready flag when a limits run finishes; true if a retry was queued. */
+export function finishChildReadyRetry(limits: UsageLimits, slot: Slot, epoch: number): boolean {
+  const retry = slot.agyChildReadyRetry
+  slot.agyChildReadyRetry = false
+  return retry && slot.limitsDeferred && tryChildReadyRetry(limits, slot, epoch)
+}

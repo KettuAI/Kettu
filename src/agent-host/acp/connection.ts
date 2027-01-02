@@ -1063,6 +1063,7 @@ export class AcpConnection implements AgentConnection {
   private agyAcpUsageSupported = false
   /** Reusable hidden guest session for in-process `agy acp` `/usage` quota reads. */
   private agyUsageGuest: { sessionId: string; pid: number | null } | null = null
+  private agyUsageAwaitingChild = false
   /** In-flight deduplication promise for `readAgyLiveLimits`. */
   private agyUsageRead: Promise<PlanLimit[] | null> | null = null
   /** Captures agent reply text when the user sends `/usage` in an active agy session. */
@@ -5444,7 +5445,11 @@ export class AcpConnection implements AgentConnection {
   /** 记录 `session-router` 回传的当前会话专属子进程身份。 */
   private recordSessionProcess(sessionId: string, meta: unknown): void {
     const proc = readSessionProcessMeta(meta)
-    if (proc) this.sessionProcesses.set(sessionId, proc)
+    if (!proc) return
+    this.sessionProcesses.set(sessionId, proc)
+    if (!this.agy || !this.agyUsageAwaitingChild || this.isClosed) return
+    this.agyUsageAwaitingChild = false
+    this.hooks.liveLimitsReady?.()
   }
 
   /** 返回当前会话对应的进程树根：优先采用 session-router 专属子进程，缺失时回退整条连接进程。 */
@@ -5842,18 +5847,17 @@ export class AcpConnection implements AgentConnection {
               _meta: { [REUSE_CHILD_META]: true },
             }),
           )
-          if (this.isClosed || typeof created.sessionId !== 'string' || !created.sessionId) {
+          if (this.isClosed || typeof created.sessionId !== 'string' || !created.sessionId)
             return null
-          }
           const proc = readSessionProcessMeta(created._meta)
           this.agyUsageGuest = { sessionId: created.sessionId, pid: proc?.pid ?? null }
+          this.agyUsageAwaitingChild = false
           this.pending.delete(created.sessionId)
           return created.sessionId
         } catch (error) {
-          this.hooks.log(
-            'warn',
-            `Could not open agy acp /usage guest session: ${(error as Error).message}`,
-          )
+          const message = (error as Error).message
+          this.agyUsageAwaitingChild = /no active session process to reuse/i.test(message)
+          this.hooks.log('warn', `Could not open agy acp /usage guest session: ${message}`)
           return null
         }
       }

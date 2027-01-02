@@ -352,6 +352,7 @@ describe('Antigravity limits after an account switch', () => {
     old.limitsObserved?.([limit(USED['a@example.com']!)], Date.now())
     old.balances?.([{ label: 'credits', amount: 5, currency: 'credits' }])
     old.limitsAdminManaged?.(Date.now())
+    old.liveLimitsReady?.()
     expect(readLiveLimits).not.toHaveBeenCalled()
     expect(pc.used()).toBe(60)
     expect(pc.agents.status(AGY).balances ?? []).toEqual([])

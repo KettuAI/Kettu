@@ -344,6 +344,10 @@ export class Slot {
   agyLiveRun: Promise<LiveAnswer> | null = null
   /** The connection could not tell the limits, so it is not asked again before this (epoch ms). */
   agyLiveHeldUntil = 0
+  /** True when a session child registered while an Antigravity limits read was still unwinding. */
+  agyChildReadyRetry = false
+  /** Limits automatic child-ready ACP `/usage` recovery to a single retry per deferral window. */
+  agyChildReadyRetried = false
   claudeAuthStatusRun: Promise<void> | null = null
   claudeAuthStatusReadAt = 0
   /** Upgrades an in-flight `claude auth status` probe to report signed-out state when refreshAccount joins it. */

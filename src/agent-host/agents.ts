@@ -49,6 +49,7 @@ import {
 import { carryOf, type McpCarry } from '@shared/mcp-insight'
 import { limitsForModel } from '@shared/plan-limits'
 import { agySupportsLazyMcp, type ToolListing } from './tool-gateway'
+import { retryAntigravityChildReady } from './agent-manager/antigravity-live'
 import {
   ANTIGRAVITY_PLAN_SIGN_INS,
   antigravityLimitsExpectMultipleModels,
@@ -5620,6 +5621,16 @@ export class AgentManager {
                 skipOptionsRefresh: true,
                 dropLimits: true,
               })
+            },
+            liveLimitsReady: () => {
+              if (slot.runGeneration !== generation || this.stopped || slot.intentionalStop) return
+              if (
+                throughGateway(slot) ||
+                runsOnOldAccount(slot) ||
+                this.isOfficialDisabled(agentId)
+              )
+                return
+              retryAntigravityChildReady(this.usageLimits, slot)
             },
           }
         : {}),
