@@ -756,6 +756,8 @@ export interface SessionRecord {
   pendingInterSession?: QueuedPrompt[]
   /** Callers that got a "not idle" report and await one final idle or terminal notification. */
   pendingIdleReports?: PendingIdleReport[]
+  /** The message of the last turn, which failed, and those whose senders were told that it did. */
+  failedReports?: string[]
   ultracode?: boolean // legacy override, read only when migrating an old thread
   customTitle?: string // the user's own title, which wins over the agent's
   cache?: PromptCache // the main thread's prompt cache as its last turn left it, for the sidebar
@@ -2234,6 +2236,9 @@ export function parseSessionsFile(
       ...queueOf(item.queue),
       ...pendingInterSessionOf(item.pendingInterSession),
       ...parsePendingIdleReports(item.pendingIdleReports),
+      ...(Array.isArray(item.failedReports)
+        ? { failedReports: item.failedReports.filter(isString) }
+        : {}),
       ...(typeof item.ultracode === 'boolean' ? { ultracode: item.ultracode } : {}),
       ...(isString(item.customTitle) ? { customTitle: item.customTitle } : {}),
       ...cacheOf(item.cache),

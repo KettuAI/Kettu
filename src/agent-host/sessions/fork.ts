@@ -42,6 +42,7 @@ const NOT_FORKED = [
   'turnRole',
   'botTurnRestore',
   'queue',
+  'failedReports',
   'rewound',
   'noForkRewind',
   'carried',

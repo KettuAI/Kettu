@@ -782,7 +782,7 @@ import {
   entryHolds,
 } from './sessions/thread-activity'
 import { limitWindowOf, lastTurnLimit, sameTurnLimitWindow } from './sessions/limit-windows'
-import { resentOnResume, workedOn } from './sessions/resume'
+import { carriesOn, resentOnResume } from './sessions/resume'
 import {
   knownUsed,
   storedContext,
@@ -19968,6 +19968,14 @@ export class SessionManager {
     }
     live.turn = turn
     this.ownerTurns.refresh(live)
+    if (entryId !== null) {
+      // Those told that the last turn failed hear how this one ends, when it goes on with that one.
+      const failed = live.record.failedReports ?? []
+      if (carriesOn(live.thread.byId[entryId]) || failed.includes(entryId)) {
+        for (const id of failed) this.recordTurnReportEntry(live, turn, id)
+      }
+      delete live.record.failedReports
+    }
     this.recordTurnReportEntry(live, turn, entryId)
     live.agyAutoCompact.eligibleTurn = null
     this.idleCompacts.disarm(live.id)
@@ -26092,6 +26100,7 @@ export class SessionManager {
       this.reportStopEpoch.set(id, (this.reportStopEpoch.get(id) ?? 0) + 1)
       this.idleReports.interruptWork(id, 'stop', undefined, stoppedSessionIds)
       this.idleReports.clearForStop(id)
+      delete (this.live.get(id)?.record ?? this.records.get(id))?.failedReports
     }
     const starterIds = new Set<string>()
     for (const item of [...childSessionRecords, record]) {
@@ -26479,11 +26488,9 @@ export class SessionManager {
    */
   private recordTurnReportEntry(live: Live, turn: Turn, entryId: string | null): void {
     if (entryId === null || turn.ended) return
-    for (const id of workedOn(live.thread, entryId)) {
-      if (!this.workReports.reportableCallerOf(live, id)) continue
-      const list = (turn.reportEntryIds ??= [])
-      if (!list.includes(id)) list.push(id)
-    }
+    if (!this.workReports.reportableCallerOf(live, entryId)) return
+    const list = (turn.reportEntryIds ??= [])
+    if (!list.includes(entryId)) list.push(entryId)
   }
 
   deliverCrossHostReport(params: {
