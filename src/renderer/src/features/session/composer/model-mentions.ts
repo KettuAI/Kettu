@@ -8,6 +8,7 @@ import type { AgentOptions, AgentStatus, DelegateTargetAgent } from '@shared/age
 import {
   decodeProviderModelChoice,
   encodeProviderModelChoice,
+  resolveProviderEffortOption,
   supportsModelProviders,
   type AgentProvidersConfig,
 } from '@shared/agent-providers'
@@ -291,13 +292,24 @@ export function resolveModelMentionMetadata(input: {
     }
   }
 
-  let effort: string | null = rawEffort ?? null
+  // The fallback above can also select a provider. Its model owns the available levels.
+  const providerChoice = decoded ?? decodeProviderModelChoice(modelId)
+  const effortOpt = providerChoice
+    ? resolveProviderEffortOption({
+        harnessId,
+        providerView: { providerId: providerChoice.providerId, model: providerChoice.modelId },
+        providerRecord: providers.find((p) => p.id === providerChoice.providerId),
+        knownLevels: agentOptions?.levels,
+        fallbackOption: undefined,
+        pickedValue: rawEffort ?? undefined,
+      })
+    : botPickerLevelsOn(agentOptions, modelId)
+  let effort = providerChoice ? null : rawEffort
   let effortLabel: string | null = null
-  const effortOpt = botPickerLevelsOn(agentOptions, decoded ? undefined : modelId)
   if (effortOpt) {
     const dial = dialStops(effortOpt, effort ?? (effortOpt.value as string | undefined))
     const activeStop = dial.stops.find((s) => s.value === (effort ?? dial.shown))
-    if (activeStop) {
+    if (activeStop && !(providerChoice && activeStop.isDefault)) {
       effort = activeStop.value
       effortLabel = activeStop.isDefault ? null : activeStop.name
     } else if (effort) {
