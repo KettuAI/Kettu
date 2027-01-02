@@ -53,7 +53,7 @@ export const VIEWER_LOOK: Readonly<Record<ArtifactTypeName, number | string>> = 
   document: 1,
   slides: '0.2.4',
   sheet: '0.2.4',
-  diagram: '0.2.4',
+  diagram: 1,
 }
 
 /** How a content file of this computer is named: its hash. */

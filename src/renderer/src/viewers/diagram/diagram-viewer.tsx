@@ -51,7 +51,7 @@ export function DiagramViewer({ config, view }: { config: ViewerConfig; view: Vi
 
 /** One page filling a thumbnail, or every page under the other for a print. */
 function Still({ diagram, thumbnail }: { diagram: Diagram; thumbnail: boolean }) {
-  const asked = new URLSearchParams(location.search).get('page')
+  const asked = new URLSearchParams(location.search).get('diagramPage')
   const pages = thumbnail
     ? [diagram.pages.find((page) => page.id === asked) ?? diagram.pages[0]!]
     : diagram.pages
