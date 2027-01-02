@@ -679,6 +679,7 @@ export async function handleHostBridgeCall(params: {
           await callHost(call.hostId, 'sessions.toolArchive', {
             sessionId: call.sessionId,
             subSessions: true,
+            ...(call.botId ? { botId: call.botId } : {}),
           })
         } catch (error) {
           if (!isUnsupportedMethodError(error)) throw error

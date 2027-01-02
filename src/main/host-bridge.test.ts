@@ -1598,4 +1598,40 @@ describe('main host-bridge', () => {
       data: { id: 'sess-woken', agentId: 'codex', projectPath: '/srv/app' },
     })
   })
+
+  it('forwards optional botId from archive_session bridge calls to sessions.toolArchive', async () => {
+    const hosts: HostStatus[] = [makeHost({ id: 'remote-1', name: 'Remote', platform: 'linux' })]
+    const openHostIds = new Set(['remote-1'])
+    const received: Array<{ method: string; payload: unknown }> = []
+    const callHost = vi.fn(async (_hostId: string, method: string, payload: unknown) => {
+      received.push({ method, payload })
+      return undefined
+    })
+
+    const withBot = await handleHostBridgeCall({
+      hosts,
+      openHostIds,
+      callHost,
+      call: { kind: 'archive_session', hostId: 'remote-1', sessionId: 'work-1', botId: 'bot-1' },
+    })
+    const withoutBot = await handleHostBridgeCall({
+      hosts,
+      openHostIds,
+      callHost,
+      call: { kind: 'archive_session', hostId: 'remote-1', sessionId: 'user-1' },
+    })
+
+    expect(withBot).toEqual({ ok: true, data: null })
+    expect(withoutBot).toEqual({ ok: true, data: null })
+    expect(received).toEqual([
+      {
+        method: 'sessions.toolArchive',
+        payload: { sessionId: 'work-1', subSessions: true, botId: 'bot-1' },
+      },
+      {
+        method: 'sessions.toolArchive',
+        payload: { sessionId: 'user-1', subSessions: true },
+      },
+    ])
+  })
 })

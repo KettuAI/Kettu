@@ -3278,6 +3278,9 @@ export class BotManager {
     }
     return false
   }
+  isWorkArchiveBlocked(hostId: string | null, sessionId: string): boolean {
+    return this.deliveryActions.isWorkArchiveBlocked(hostId, sessionId)
+  }
 
   /**
    * Whether a local `bot_work` session is linked only to superseded `BotRequest` attempts, so

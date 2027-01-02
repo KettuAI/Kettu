@@ -856,7 +856,7 @@ export type HostBridgeCall =
       requestId?: string
     }
   | { kind: 'stop_session'; hostId: string; sessionId: string; cascade: boolean }
-  | { kind: 'archive_session'; hostId: string; sessionId: string; byAgent?: string }
+  | { kind: 'archive_session'; hostId: string; sessionId: string; byAgent?: string; botId?: string }
   | { kind: 'unarchive_session'; hostId: string; sessionId: string }
   | { kind: 'rename_session'; hostId: string; sessionId: string; title: string }
   | {

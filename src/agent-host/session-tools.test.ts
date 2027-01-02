@@ -978,6 +978,378 @@ describe('archive_session', () => {
     expect(archiveNow).not.toHaveBeenCalled()
     expect(archiveRemoteSession).not.toHaveBeenCalled()
   })
+
+  it('allows owning Bot explicit tool archiving of finished bot_private work when finishedBotWork is off while keeping project-visible, self, and busy sessions protected', async () => {
+    const archivedLocal: string[] = []
+    const archivedRemote: string[] = []
+    const sessions: ToolSession[] = [
+      { ...session('bot-a-main', null), status: 'running', origin: 'bot_main', botId: 'bot-a' },
+      { ...session('user-root', null), status: 'running', origin: 'user', botId: null },
+      {
+        ...session('work-priv', 'bot-a-main'),
+        parentId: null,
+        status: 'ready',
+        origin: 'bot_work',
+        botId: 'bot-a',
+        botVisibility: 'bot_private',
+      },
+      {
+        ...session('work-scratch', 'bot-a-main'),
+        parentId: null,
+        projectPath: '',
+        scratch: true,
+        status: 'closed',
+        origin: 'bot_work',
+        botId: 'bot-a',
+      },
+      {
+        ...session('work-proj', 'bot-a-main'),
+        parentId: null,
+        status: 'ready',
+        origin: 'bot_work',
+        botId: 'bot-a',
+        botVisibility: 'project',
+      },
+      {
+        ...session('work-legacy-proj', 'bot-a-main'),
+        parentId: null,
+        status: 'ready',
+        origin: 'bot_work',
+        botId: 'bot-a',
+      },
+      {
+        ...session('work-batch-priv', 'bot-a-main'),
+        parentId: null,
+        status: 'ready',
+        origin: 'bot_work',
+        botId: 'bot-a',
+        botVisibility: 'bot_private',
+      },
+      {
+        ...session('work-rep-priv', 'bot-a-main'),
+        parentId: null,
+        status: 'ready',
+        origin: 'bot_work',
+        botId: 'bot-a',
+        botVisibility: 'bot_private',
+      },
+      {
+        ...session('work-other-bot', null),
+        parentId: null,
+        status: 'ready',
+        origin: 'bot_work',
+        botId: 'bot-b',
+        botVisibility: 'bot_private',
+      },
+      {
+        ...session('work-self-priv', 'bot-a-main'),
+        parentId: null,
+        status: 'running',
+        origin: 'bot_work',
+        botId: 'bot-a',
+        botVisibility: 'bot_private',
+      },
+    ]
+    const remoteHost: HostBridgeTarget = {
+      hostId: 'remote-1',
+      name: 'Remote Linux',
+      platform: 'linux',
+      online: true,
+      self: false,
+      projects: [{ path: '/srv/app', name: 'app' }],
+      agents: [
+        {
+          id: 'codex',
+          name: 'Codex',
+          harnessId: 'codex',
+          harnessName: 'Codex',
+          ready: true,
+          mcp: true,
+          status: 'ready',
+        },
+      ],
+      load: null,
+    }
+    const mkRemote = (
+      id: string,
+      opts: {
+        status?: SessionSummary['status']
+        botId?: string
+        visibility?: 'bot_private' | 'project'
+        scratch?: boolean
+        projectPath?: string
+      } = {},
+    ): SessionSummary => ({
+      id,
+      agentId: 'codex',
+      projectPath: opts.projectPath ?? '/srv/app',
+      scratch: opts.scratch ?? false,
+      title: id,
+      status: opts.status ?? 'ready',
+      attention: 'none',
+      permissionCount: 0,
+      createdAt: 1,
+      updatedAt: 2,
+      parentId: null,
+      origin: 'bot_work',
+      routine: null,
+      task: null,
+      bot: {
+        botId: opts.botId ?? 'bot-a',
+        role: 'work',
+        ...(opts.visibility ? { visibility: opts.visibility } : {}),
+      },
+      description: null,
+      missing: false,
+      branch: null,
+      pr: null,
+      cache: null,
+      model: null,
+      effort: null,
+      pinnedAt: null,
+      archivedAt: null,
+      acpSessionId: `acp-${id}`,
+      plan: null,
+      turnStartedAt: null,
+      activity: null,
+      phase: null,
+    })
+    const remoteSessions = [
+      mkRemote('rem-priv', { visibility: 'bot_private' }),
+      mkRemote('rem-scratch', { scratch: true, projectPath: '' }),
+      mkRemote('rem-proj', { visibility: 'project' }),
+      mkRemote('rem-busy', { visibility: 'bot_private', status: 'running' }),
+      mkRemote('rem-rep-priv', { visibility: 'bot_private' }),
+      mkRemote('rem-batch-priv', { visibility: 'bot_private' }),
+      mkRemote('rem-other-bot', { botId: 'bot-b', visibility: 'bot_private' }),
+    ]
+    const remoteOwned = new Set([
+      'rem-priv',
+      'rem-scratch',
+      'rem-proj',
+      'rem-busy',
+      'rem-rep-priv',
+      'rem-batch-priv',
+    ])
+    const t = new SessionTools({
+      info: (sid: string) => {
+        const found = sessions.find((item) => item.id === sid)
+        return found ? { ...found, archived: archivedLocal.includes(sid) } : null
+      },
+      list: () => sessions.map((item) => ({ ...item, archived: archivedLocal.includes(item.id) })),
+      started: (ownerId: string) =>
+        sessions
+          .filter((item) => item.startedBy === ownerId)
+          .map((item) => ({ ...item, archived: archivedLocal.includes(item.id) })),
+      limits: () => DEFAULT_STARTED_LIMITS,
+      name: (sid: string) => sid,
+      agentName: () => 'Codex',
+      agentLabel: () => 'Codex',
+      agents: () => [
+        { id: 'codex', name: 'Codex', state: 'ready', capabilities: {} } as AgentStatus,
+      ],
+      roles: async () => [],
+      role: async () => null,
+      mode: async () => null,
+      choices: async () => ({ model: null, effort: null }),
+      carried: () => ({}),
+      agentOptions: () => null,
+      readOptions: async () => {},
+      held: () => false,
+      startMode: () => undefined,
+      starterRank: () => 4,
+      work: () => [],
+      archiveAfterTurn: vi.fn(),
+      archiveNow: vi.fn(async (sid: string) => {
+        archivedLocal.push(sid)
+      }),
+      autoArchiveSettings: () => ({ finishedSessions: true, finishedBotWork: false }),
+      botIdOfSession: (sid: string) => sessions.find((item) => item.id === sid)?.botId ?? null,
+      botDefaultWorkVisibility: (_botId: string, sid?: string) =>
+        sid === 'work-legacy-proj' ? 'project' : 'bot_private',
+      isOwnerDirectBot: () => true,
+      botUserSessionLevel: () => 'commands',
+      botTargets: async () => [
+        {
+          hostId: null,
+          name: 'Local',
+          platform: 'darwin',
+          online: true,
+          self: true,
+          projects: [{ path: '/repo', name: 'repo', level: 'commands' }],
+          agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+        },
+        {
+          hostId: 'remote-1',
+          name: 'Remote Linux',
+          platform: 'linux',
+          online: true,
+          self: false,
+          projects: [{ path: '/srv/app', name: 'app', level: 'commands' }],
+          agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+        },
+      ],
+      botDispatch: vi.fn(async ({ hostId }) => ({
+        requestId: 'req-new',
+        sessionId: hostId ? 'rem-new' : 'local-new',
+        status: 'running',
+        targetHostName: hostId ? 'Remote Linux' : 'Local',
+        projectName: hostId ? 'app' : 'repo',
+        branch: null,
+        error: null,
+      })),
+      dispatcher: {
+        listTargets: async () => [
+          {
+            hostId: null,
+            name: 'Local',
+            platform: 'darwin',
+            online: true,
+            self: true,
+            projects: [{ path: '/repo', name: 'repo' }],
+            agents: [
+              {
+                id: 'codex',
+                name: 'Codex',
+                harnessId: 'codex',
+                harnessName: 'Codex',
+                ready: true,
+                mcp: true,
+                status: 'ready',
+              },
+            ],
+            load: null,
+          },
+          remoteHost,
+        ],
+        resolveHost: async (ref: string) => (ref === 'remote-1' ? remoteHost : null),
+        resolveProject: (_host: HostBridgeTarget, project: string) => ({
+          path: project,
+          name: 'app',
+        }),
+        listRemoteSessions: async () =>
+          remoteSessions.map((item) => ({
+            ...item,
+            archivedAt: archivedRemote.includes(item.id) ? 99 : null,
+          })),
+        inspectRemoteSession: async (_hostId: string, sid: string) => {
+          const found = remoteSessions.find((item) => item.id === sid)!
+          return {
+            summary: { ...found, archivedAt: archivedRemote.includes(sid) ? 99 : null },
+            lastReply: null,
+            mode: null,
+            choices: { model: null, effort: null },
+            held: false,
+          }
+        },
+        isRemoteStartedBy: (_owner: string, _hostId: string, sid: string) => remoteOwned.has(sid),
+        archiveRemoteSession: vi.fn(async (_owner: string, _hostId: string, sid: string) => {
+          archivedRemote.push(sid)
+        }),
+      } as unknown as SessionDispatcher,
+    } as unknown as SessionToolsDeps)
+
+    const botACaller: Caller = { sessionId: 'bot-a-main', project: '/bot' }
+    const userCaller: Caller = { sessionId: 'user-root', project: '/repo' }
+    const botWorkCaller: Caller = { sessionId: 'work-self-priv', project: '/repo' }
+
+    // 1. Local archive_session: bot_private & scratch succeed; project-visible, legacy-project,
+    //    other Bot, self-archive, and non-Bot caller are refused.
+    expect(
+      (await t.call(botACaller, 'archive_session', { id: 'work-priv' })).isError,
+    ).toBeUndefined()
+    expect(
+      (await t.call(botACaller, 'archive_session', { id: 'work-scratch' })).isError,
+    ).toBeUndefined()
+    expect((await t.call(botACaller, 'archive_session', { id: 'work-proj' })).isError).toBe(true)
+    expect((await t.call(botACaller, 'archive_session', { id: 'work-legacy-proj' })).isError).toBe(
+      true,
+    )
+    expect((await t.call(botACaller, 'archive_session', { id: 'work-other-bot' })).isError).toBe(
+      true,
+    )
+    expect((await t.call(botWorkCaller, 'archive_session', {})).isError).toBe(true)
+    expect((await t.call(userCaller, 'archive_session', { id: 'work-batch-priv' })).isError).toBe(
+      true,
+    )
+
+    // 2. Local start_session(replaces=...) archives idle bot_private and skips project-visible.
+    const localRep = await t.call(botACaller, 'start_session', {
+      project: '/repo',
+      prompt: 'Round 2',
+      replaces: ['work-rep-priv', 'work-proj'],
+    })
+    expect(localRep.isError).toBeUndefined()
+    expect(localRep.structuredContent).toMatchObject({
+      archived_replaced: [{ id: 'work-rep-priv', title: 'work-rep-priv' }],
+      skipped_replaced: [
+        expect.objectContaining({
+          id: 'work-proj',
+          reason: expect.stringContaining('conversation.auto-archive-finished-bot-work'),
+        }),
+      ],
+    })
+
+    // 3. Local archive_completed_subsessions archives remaining idle bot_private and skips project-visible.
+    const localBatch = await t.call(botACaller, 'archive_completed_subsessions', {})
+    expect(localBatch.isError).toBeUndefined()
+    expect(localBatch.structuredContent).toMatchObject({
+      archived: [{ id: 'work-batch-priv', title: 'work-batch-priv' }],
+      skipped: expect.arrayContaining([
+        expect.objectContaining({ id: 'work-proj' }),
+        expect.objectContaining({ id: 'work-legacy-proj' }),
+      ]),
+    })
+    expect(archivedLocal).toEqual(['work-priv', 'work-scratch', 'work-rep-priv', 'work-batch-priv'])
+
+    // 4. Remote archive_session: bot_private & scratch succeed; project-visible, busy, and other Bot refused.
+    expect(
+      (await t.call(botACaller, 'archive_session', { host: 'remote-1', id: 'rem-priv' })).isError,
+    ).toBeUndefined()
+    expect(
+      (await t.call(botACaller, 'archive_session', { host: 'remote-1', id: 'rem-scratch' }))
+        .isError,
+    ).toBeUndefined()
+    expect(
+      (await t.call(botACaller, 'archive_session', { host: 'remote-1', id: 'rem-proj' })).isError,
+    ).toBe(true)
+    expect(
+      (await t.call(botACaller, 'archive_session', { host: 'remote-1', id: 'rem-busy' })).isError,
+    ).toBe(true)
+    expect(
+      (await t.call(botACaller, 'archive_session', { host: 'remote-1', id: 'rem-other-bot' }))
+        .isError,
+    ).toBe(true)
+
+    // 5. Remote start_session(replaces=...) and archive_completed_subsessions.
+    const remRep = await t.call(botACaller, 'start_session', {
+      host: 'remote-1',
+      project: '/srv/app',
+      prompt: 'Remote Round 2',
+      replaces: ['rem-rep-priv', 'rem-proj', 'rem-busy'],
+    })
+    expect(remRep.isError).toBeUndefined()
+    expect(remRep.structuredContent).toMatchObject({
+      archived_replaced: [{ id: 'rem-rep-priv', title: 'rem-rep-priv' }],
+      skipped_replaced: expect.arrayContaining([
+        expect.objectContaining({ id: 'rem-proj' }),
+        expect.objectContaining({ id: 'rem-busy' }),
+      ]),
+    })
+
+    const remBatch = await t.call(botACaller, 'archive_completed_subsessions', {
+      host: 'remote-1',
+    })
+    expect(remBatch.isError).toBeUndefined()
+    expect(remBatch.structuredContent).toMatchObject({
+      archived: [{ id: 'rem-batch-priv', title: 'rem-batch-priv' }],
+      skipped: expect.arrayContaining([
+        expect.objectContaining({ id: 'rem-proj' }),
+        expect.objectContaining({ id: 'rem-busy' }),
+      ]),
+    })
+    expect(archivedRemote).toEqual(['rem-priv', 'rem-scratch', 'rem-rep-priv', 'rem-batch-priv'])
+  })
 })
 
 function select(

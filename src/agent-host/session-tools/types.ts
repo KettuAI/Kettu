@@ -339,6 +339,7 @@ export interface SessionToolsDeps {
   dispatcher?: SessionDispatcher
   /** The Bot a main chat or work session belongs to; null for any other session. */
   botIdOfSession?(sessionId: string): string | null
+  botDefaultWorkVisibility?(botId: string, sessionId?: string): BotWorkVisibility
   /**
    * Whether a Bot work session works in the Bot's own folder rather than a project; such a session
    * is the first hop of its work and may start work in a granted project like the main chat.

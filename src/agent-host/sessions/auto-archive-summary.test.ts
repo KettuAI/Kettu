@@ -1543,4 +1543,143 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
       await remoteBots.dispose()
     }
   })
+
+  it('allows explicit owning-Bot archiveFromTool of idle bot_private work when autoArchiveFinishedBotWork is off while enforcing visibility, autoArchive, continuesAt, delivery, and active guards', async () => {
+    const fx = await createAutoArchiveHarness({ autoArchiveFinishedBotWork: false })
+    const privateWork = await fx.sessions.create(
+      {
+        agentId: 'claude-code',
+        projectPath: fx.repoDir,
+        title: 'Private idle work',
+        bot: { botId: 'bot-ju', botName: 'Dev', role: 'work', visibility: 'bot_private' },
+      },
+      'win-1',
+    )
+    const scratchWork = await fx.sessions.create(
+      {
+        agentId: 'claude-code',
+        projectPath: null,
+        title: 'Scratch hidden work',
+        bot: { botId: 'bot-ju', botName: 'Dev', role: 'work' },
+      },
+      'win-1',
+    )
+    const projectWork = await fx.sessions.create(
+      {
+        agentId: 'claude-code',
+        projectPath: fx.repoDir,
+        title: 'Project visible work',
+        bot: { botId: 'bot-ju', botName: 'Dev', role: 'work', visibility: 'project' },
+      },
+      'win-1',
+    )
+
+    // 1. Non-owning caller, missing callerBotId, autoArchive bypass, and project-visible all refuse.
+    await expect(fx.sessions.archiveFromTool(privateWork.id, true)).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    await expect(
+      fx.sessions.archiveFromTool(privateWork.id, true, { callerBotId: 'other-bot' }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    await expect(
+      fx.sessions.archiveFromTool(privateWork.id, true, {
+        callerBotId: 'bot-ju',
+        autoArchive: { inboxItemId: 'bypass' },
+      }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    await expect(
+      fx.sessions.archiveFromTool(projectWork.id, true, { callerBotId: 'bot-ju' }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    await expect(
+      fx.inboxController.archiveWithBotWorkSummary(
+        privateWork.id,
+        { title: 'Auto', context: 'Must stay off.' },
+        vi.fn(),
+      ),
+    ).rejects.toMatchObject({ code: 'conflict' })
+
+    // 2. Lifecycle & delivery guards refuse continuesAt, pending botDelivery, and nested parentId.
+    const internal = fx.sessions as unknown as {
+      records: Map<
+        string,
+        {
+          parentId: string | null
+          lastTurn?: { reason: string; endedAt: number; continuesAt?: number }
+          botDelivery?: {
+            summary: string
+            checks: []
+            checksMs: null
+            rule: null
+            steps: []
+            base: null
+            added: number
+            removed: number
+            files: number
+            reportedAt: number
+            cleanedAt?: number
+          }
+          waitingDecisions?: Array<{ id: string }>
+          worktree?: { path: string; branch: string; base: string; removed?: number }
+        }
+      >
+    }
+    const rec = internal.records.get(privateWork.id)!
+
+    rec.worktree = { path: '/tmp/wt-unmerged', branch: 'kettu/unmerged', base: 'dev' }
+    await expect(
+      fx.sessions.archiveFromTool(privateWork.id, true, { callerBotId: 'bot-ju' }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    await expect(fx.sessions.archiveStarted(privateWork.id, 'Codex')).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    rec.worktree.removed = 2500
+
+    rec.lastTurn = { reason: 'limit', endedAt: 1000, continuesAt: 9999 }
+    await expect(
+      fx.sessions.archiveFromTool(privateWork.id, true, { callerBotId: 'bot-ju' }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    await expect(fx.sessions.archiveStarted(privateWork.id, 'Codex')).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    delete rec.lastTurn
+
+    rec.botDelivery = {
+      summary: 'Ready for review',
+      checks: [],
+      checksMs: null,
+      rule: null,
+      steps: [],
+      base: null,
+      added: 5,
+      removed: 1,
+      files: 1,
+      reportedAt: 1000,
+    }
+    await expect(
+      fx.sessions.archiveFromTool(privateWork.id, true, { callerBotId: 'bot-ju' }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    await expect(fx.sessions.archiveStarted(privateWork.id, 'Codex')).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    rec.botDelivery.cleanedAt = 2000
+
+    rec.parentId = 'some-parent'
+    await expect(
+      fx.sessions.archiveFromTool(privateWork.id, true, { callerBotId: 'bot-ju' }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    rec.parentId = null
+
+    rec.waitingDecisions = [{ id: 'dec-1' }]
+    await expect(
+      fx.sessions.archiveFromTool(privateWork.id, true, { callerBotId: 'bot-ju' }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    delete rec.waitingDecisions
+
+    // 3. Once idle and settled, owning Bot explicit archive succeeds for both bot_private and scratch.
+    await fx.sessions.archiveFromTool(privateWork.id, true, { callerBotId: 'bot-ju' })
+    await fx.sessions.archiveFromTool(scratchWork.id, true, { callerBotId: 'bot-ju' })
+    expect(fx.sessions.summary(privateWork.id).archivedAt).not.toBeNull()
+    expect(fx.sessions.summary(scratchWork.id).archivedAt).not.toBeNull()
+    expect(fx.sessions.summary(projectWork.id).archivedAt).toBeNull()
+  })
 })

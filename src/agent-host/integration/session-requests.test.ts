@@ -1088,6 +1088,37 @@ it('routes sessions.toolArchive with summary through archiveWithBotWorkSummary +
       autoArchive: { inboxItemId: 'bypass' },
     }),
   ).rejects.toMatchObject({ code: 'conflict' })
+  await expect(
+    window.request('sessions.toolArchive', {
+      sessionId: projectId,
+      subSessions: true,
+      botId: bot.id,
+    }),
+  ).rejects.toMatchObject({ code: 'conflict' })
+  await expect(
+    window.request('sessions.toolArchive', {
+      sessionId: privateId,
+      subSessions: true,
+      botId: 'other-bot',
+    }),
+  ).rejects.toMatchObject({ code: 'conflict' })
+  const privateManualWork = await window.request('bots.dispatch', {
+    botId: bot.id,
+    targetHostId: null,
+    projectPath: host.project,
+    title: 'Private manual archive work',
+    prompt: 'Check status',
+    agentId: 'fake-agent',
+  })
+  const privateManualId = privateManualWork.sessionId!
+  await window.open(privateManualId)
+  await window.untilStatus(privateManualId, 'ready')
+  await window.request('sessions.toolArchive', {
+    sessionId: privateManualId,
+    subSessions: true,
+    botId: bot.id,
+  })
+  expect(host.host.sessions.summary(privateManualId).archivedAt).not.toBeNull()
   expect((await window.request('agentInbox.list', { status: 'all' })).items).toEqual([])
   expect(host.host.sessions.summary(privateId).archivedAt).toBeNull()
 

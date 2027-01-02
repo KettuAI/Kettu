@@ -1187,6 +1187,7 @@ export function sessionsValidators(
     'sessions.toolArchive': (params) => {
       const o = fields(params)
       const subSessions = optionalFlag(o, 'subSessions')
+      const botId = optionalString(o, 'botId', ID_CHARS)
       let summary: AutoArchiveSummaryPayload | undefined
       if (o.summary !== undefined) {
         const s = fields(o.summary)
@@ -1245,6 +1246,7 @@ export function sessionsValidators(
         sessionId: sessionId(o),
         ...(subSessions === undefined ? {} : { subSessions }),
         ...(summary !== undefined ? { summary } : {}),
+        ...(botId !== undefined ? { botId } : {}),
       }
     },
     'sessions.toolRename': (params) => {
