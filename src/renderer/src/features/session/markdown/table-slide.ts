@@ -47,33 +47,32 @@ function peekGap(names: readonly HTMLElement[], room: number): number {
   return apart <= MOST_APART_PX ? COLUMN_GAP_PX + apart : COLUMN_GAP_PX
 }
 
-/** Lays out what only the drawn table tells; `start` is where the pinned column begins. */
-function settle(
-  scroller: HTMLElement,
-  table: HTMLTableElement,
-  wanted: number | null,
-): TableSlide & { start: number } {
-  const names = Array.from(table.tHead?.rows[0]?.cells ?? [])
-  const room = scroller.clientWidth
-  const at = scroller.scrollLeft
-  const set = (name: string, px: number) => table.style.setProperty(name, `${px}px`)
-  for (const name of ['--table-gap', '--table-last', '--table-end', '--table-room']) {
-    table.style.removeProperty(name)
-  }
-  if (names.length < 2 || room === 0 || scroller.scrollWidth <= room + 1) {
-    return { ...STILL, start: 0 }
-  }
-  set('--table-room', room)
-  // A pinned column stands where it belongs only at the start.
-  scroller.scrollLeft = 0
-  set('--table-gap', peekGap(names, room))
+type SlideJob = {
+  frame: HTMLElement
+  el: HTMLTableElement
+  wanted: number | null
+  apply: (next: TableSlide & { start: number }) => void
+}
+const pending = new Set<SlideJob>()
+let slideRaf = 0
 
+function setPx(s: CSSStyleDeclaration, k: string, px: number | null): void {
+  const v = px === null ? '' : `${px}px`
+  if (s.getPropertyValue(k) !== v) s.setProperty(k, v)
+}
+
+function readPin(names: HTMLElement[], room: number, wanted: number | null) {
   const last = names.length - 1
   const pinnable = names.map((name, index) => index < last && name.offsetWidth <= room / 2)
   const pinned = wanted !== null && pinnable[wanted] ? wanted : null
   const beside = pinned === null ? 0 : names[pinned]!.offsetWidth
-  if (beside > 0) set('--table-room', room - beside)
+  return { last, beside, slide: { slides: true, pinnable, pinned } }
+}
+type SlidePin = ReturnType<typeof readPin>
 
+function readTail(scroller: HTMLElement, names: HTMLElement[], room: number, p: SlidePin) {
+  const { last, beside, slide } = p
+  const { pinned } = slide
   // The last column takes what is missing for the far end to stop at the start of a column. Numbers
   // take it after them, or it would push them out of sight at the near end.
   const end = scroller.scrollWidth - room
@@ -81,11 +80,44 @@ function settle(
     pinned !== null && index > pinned ? name.offsetLeft - beside : name.offsetLeft,
   )
   const missing = Math.max(0, (stops.find((stop) => stop >= end - 1) ?? end) - end)
-  if (names[last]!.hasAttribute('data-numeric')) set('--table-end', missing)
-  else set('--table-last', names[last]!.offsetWidth + missing)
-  const start = pinned === null ? 0 : names[pinned]!.offsetLeft
-  scroller.scrollLeft = at
-  return { slides: true, pinnable, pinned, start }
+  const num = names[last]!.hasAttribute('data-numeric')
+  const px = num ? missing : names[last]!.offsetWidth + missing
+  return { prop: num ? '--table-end' : '--table-last', px }
+}
+
+/** Batches slide layout reads and writes across all pending tables per frame. */
+function flushSlides(): void {
+  slideRaf = 0
+  const jobs = [...pending].filter((j) => j.frame.isConnected && j.el.isConnected)
+  pending.clear()
+  const rows = jobs.map((j) => ({
+    ...j,
+    s: j.el.style,
+    names: Array.from(j.el.tHead?.rows[0]?.cells ?? []),
+    room: j.frame.clientWidth,
+    at: j.frame.scrollLeft,
+  }))
+  for (const r of rows) {
+    for (const k of ['--table-gap', '--table-last', '--table-end', '--table-room'])
+      setPx(r.s, k, null)
+  }
+  const fits = rows.map((r) => r.names.length < 2 || !r.room || r.frame.scrollWidth <= r.room + 1)
+  const wide = rows.filter((_, i) => !fits[i])
+  for (const r of wide) setPx(r.s, '--table-room', r.room)
+  for (const r of wide) if (r.at !== 0) r.frame.scrollLeft = 0
+  const gaps = wide.map((r) => peekGap(r.names, r.room))
+  wide.forEach((r, i) => setPx(r.s, '--table-gap', gaps[i]!))
+  const pins = wide.map((r) => readPin(r.names, r.room, r.wanted))
+  pins.forEach(({ beside: b }, i) => b > 0 && setPx(wide[i]!.s, '--table-room', wide[i]!.room - b))
+  const tails = wide.map((r, i) => readTail(r.frame, r.names, r.room, pins[i]!))
+  wide.forEach((r, i) => setPx(r.s, tails[i]!.prop, tails[i]!.px))
+  const starts = wide.map((r, i) => {
+    const { pinned } = pins[i]!.slide
+    return pinned === null ? 0 : r.names[pinned]!.offsetLeft
+  })
+  for (const r of wide) if (r.at !== 0) r.frame.scrollLeft = r.at
+  rows.forEach((r, i) => fits[i] && r.apply({ ...STILL, start: 0 }))
+  wide.forEach((r, i) => r.apply({ ...pins[i]!.slide, start: starts[i]! }))
 }
 
 const isSame = (a: TableSlide, b: TableSlide): boolean =>
@@ -106,20 +138,19 @@ export function useTableSlide(
     const frame = scroller.current
     const el = table.current
     if (!frame || !el) return
-    let pending = 0
     let start: number | null = null
     const markStuck = () =>
       frame.toggleAttribute('data-stuck', start !== null && frame.scrollLeft > start + 1)
-    const apply = () => {
-      pending = 0
-      const next = settle(frame, el, wanted)
+    const apply = (next: TableSlide & { start: number }) => {
       start = next.pinned === null ? null : next.start
       markStuck()
       setSlide((prev) => (isSame(prev, next) ? prev : next))
     }
+    const job: SlideJob = { frame, el, wanted, apply }
     const isSettled = () => el.style.getPropertyValue('--table-room') !== ''
     const later = () => {
-      if (pending === 0) pending = requestAnimationFrame(apply)
+      pending.add(job)
+      if (slideRaf === 0) slideRaf = requestAnimationFrame(flushSlides)
     }
     const onResize = () => {
       const room = tableInlineSizes.get(frame)?.content ?? 0
@@ -130,7 +161,10 @@ export function useTableSlide(
     const stop = observeTable([frame, el], onResize)
     frame.addEventListener('scroll', markStuck, { passive: true })
     return () => {
-      if (pending !== 0) cancelAnimationFrame(pending)
+      if (pending.delete(job) && pending.size === 0 && slideRaf !== 0) {
+        cancelAnimationFrame(slideRaf)
+        slideRaf = 0
+      }
       stop()
       frame.removeEventListener('scroll', markStuck)
     }
