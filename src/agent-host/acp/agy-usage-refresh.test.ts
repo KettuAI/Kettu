@@ -1662,12 +1662,25 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
       })
       await m2.stopAll()
 
-      // Case 3: single-retry cap holds when the retry also returns null, until 5m cooldown expires.
+      // Case 3: single-retry cap holds even if a failed idle flush clears limitsDeferredAfterAcpUntil,
+      // and the next deferral window after the 5m retry expiry gets a fresh readiness retry.
       let hooks3: ConnectionHooks | undefined
       let attempt3 = 0
       const read3 = vi.fn(async (): Promise<PlanLimit[] | null> => {
         attempt3++
-        return attempt3 <= 2 ? null : [makeLimit(44)]
+        return attempt3 <= 3 ? null : [makeLimit(44)]
+      })
+      const runProgram3 = vi.fn(async (): Promise<ProgramRun> => {
+        const output = new TextRing(4096)
+        output.push('failed')
+        return {
+          code: 1,
+          signal: null,
+          timedOut: false,
+          aborted: false,
+          output,
+          stdout: '',
+        }
       })
       const m3 = await createAgyManager({
         version: '1.6.7',
@@ -1678,26 +1691,40 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
         onHooks: (h) => {
           hooks3 = h
         },
-        runProgram,
+        runProgram: runProgram3,
       })
       await m3.refreshLimits('antigravity')
       hooks3!.liveLimitsReady!()
       await vi.waitFor(() => expect(read3).toHaveBeenCalledTimes(2))
+
+      // Idle flush runs and fails, clearing limitsDeferredAfterAcpUntil without resetting retry expiry.
+      busyRef.count = 0
+      activeTurnRef.count = 0
+      m3.sessionActivityChanged('antigravity')
+      await vi.waitFor(() => expect(runProgram3).toHaveBeenCalledTimes(1))
+      busyRef.count = 1
+      activeTurnRef.count = 1
+
       clock += 10_000
       hooks3!.liveLimitsReady!()
       await new Promise((resolve) => setTimeout(resolve, 20))
       expect(read3).toHaveBeenCalledTimes(2)
 
+      // After retry window + failure backoff expire, a new busy deferral permits one fresh retry.
       clock += 5 * 60_000
       await m3.refreshLimits('antigravity')
       expect(read3).toHaveBeenCalledTimes(3)
-      expect(m3.status('antigravity').limits[0]?.usedPercent).toBe(44)
+      hooks3!.liveLimitsReady!()
+      await vi.waitFor(() => {
+        expect(read3).toHaveBeenCalledTimes(4)
+        expect(m3.status('antigravity').limits[0]?.usedPercent).toBe(44)
+      })
 
       // Case 4: shutdown suppresses any late liveLimitsReady signal.
       await m3.stopAll()
       hooks3!.liveLimitsReady!()
       await new Promise((resolve) => setTimeout(resolve, 20))
-      expect(read3).toHaveBeenCalledTimes(3)
+      expect(read3).toHaveBeenCalledTimes(4)
       expect(runProgram).not.toHaveBeenCalled()
     } finally {
       nowSpy.mockRestore()

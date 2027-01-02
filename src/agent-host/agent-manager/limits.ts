@@ -375,8 +375,6 @@ export class UsageLimits {
         return
       }
     }
-    if (slot.limitsDeferredAfterAcpUntil > 0 && now >= slot.limitsDeferredAfterAcpUntil)
-      slot.agyChildReadyRetried = false
     this.clearAntigravityLimitsDeferred(slot)
     const runEpoch = slot.accountEpoch
     const probesPlan = (slot.def.id === 'antigravity' || slot.def.id === 'codex') && probePlan
@@ -459,7 +457,8 @@ export class UsageLimits {
     slot.limitsFailedAt = 0
     slot.limitsUnsupported = false
     slot.agyLimitsReason = null
-    slot.agyChildReadyRetry = slot.agyChildReadyRetried = false
+    slot.agyChildReadyRetry = false
+    slot.agyChildReadyRetryUntil = 0
   }
 
   private noteLimitsFailure(slot: Slot, error: unknown): void {
@@ -1921,7 +1920,8 @@ export class UsageLimits {
    * switch so the next plan probe spawns a fresh process with the new credentials.
    */
   async releaseAfterAntigravitySwitch(slot: Slot): Promise<void> {
-    slot.agyChildReadyRetry = slot.agyChildReadyRetried = false
+    slot.agyChildReadyRetry = false
+    slot.agyChildReadyRetryUntil = 0
     void this.cancelAntigravityUsage(slot)
     await this.host.hooks().accountChanged(slot.id)
     // Only count user sessions: hidden sessions run on the old account.

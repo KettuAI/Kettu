@@ -346,8 +346,8 @@ export class Slot {
   agyLiveHeldUntil = 0
   /** True when a session child registered while an Antigravity limits read was still unwinding. */
   agyChildReadyRetry = false
-  /** Limits automatic child-ready ACP `/usage` recovery to a single retry per deferral window. */
-  agyChildReadyRetried = false
+  /** Deadline (epoch ms) until which another child-ready ACP `/usage` retry is suppressed. */
+  agyChildReadyRetryUntil = 0
   claudeAuthStatusRun: Promise<void> | null = null
   claudeAuthStatusReadAt = 0
   /** Upgrades an in-flight `claude auth status` probe to report signed-out state when refreshAccount joins it. */
