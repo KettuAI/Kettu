@@ -1,12 +1,19 @@
-import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs'
+import {
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+  existsSync,
+  readdirSync,
+  symlinkSync,
+} from 'node:fs'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
-import { botChats, type BotChat, type BotRequest } from '@shared/bots'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { botChats, parseBotChat, type BotChat, type BotRequest } from '@shared/bots'
 import type { BotToolItem } from '@shared/bot-tools'
 import { tempFolder } from '../testing/temp'
 import { localBotRecords } from './bot-records'
 import type { BotRecordStore } from './records/calls'
-import { BotStorage } from './storage'
+import { BotDirCleanupError, BotStorage } from './storage'
 
 const BOT = 'bot-aabbcc112233'
 const stores: BotStorage[] = []
@@ -469,5 +476,108 @@ describe('BotStorage.saveAvatar MIME sniffing', () => {
       `data:image/webp;base64,${PNG_BYTES.toString('base64')}`,
     )
     expect(readFileSync(path.join(botDir, legacyFile))).toEqual(PNG_BYTES)
+  })
+})
+
+describe('BotStorage.deleteBotDir busy-folder handling on Windows (#13689)', () => {
+  const busyError = (): NodeJS.ErrnoException =>
+    Object.assign(new Error('EBUSY: resource busy or locked, rmdir'), { code: 'EBUSY' })
+
+  it('retries a transient EBUSY with backoff and still removes the folder', async () => {
+    const dir = await tempFolder('kettu-bot-delete-busy-')
+    const store = openStorage(dir)
+    writeOlderBot(dir, [])
+    mkdirSync(path.join(store.botDir(BOT), 'workspace'), { recursive: true })
+    const real = store.removeBotDirTree.bind(store)
+    let calls = 0
+    const spy = vi.spyOn(store, 'removeBotDirTree').mockImplementation(async (target) => {
+      calls += 1
+      if (calls <= 2) throw busyError()
+      return real(target)
+    })
+    try {
+      await store.deleteBotDir(BOT, { retryDelaysMs: [1, 1, 1] })
+    } finally {
+      spy.mockRestore()
+    }
+    expect(calls).toBe(3)
+    expect(existsSync(store.botDir(BOT))).toBe(false)
+  })
+
+  it('retires the on-disk identity so a persistently locked folder cannot reload as a ghost', async () => {
+    const dir = await tempFolder('kettu-bot-delete-locked-')
+    const store = openStorage(dir)
+    writeOlderBot(dir, [])
+    mkdirSync(path.join(store.botDir(BOT), 'workspace'), { recursive: true })
+    const saved = chat(1)
+    await store.records.saveList('chat', BOT, [{ id: saved.id, at: saved.updatedAt, value: saved }])
+    const spy = vi.spyOn(store, 'removeBotDirTree').mockRejectedValue(busyError())
+    try {
+      await expect(store.deleteBotDir(BOT, { retryDelaysMs: [1, 1] })).rejects.toThrow(
+        BotDirCleanupError,
+      )
+    } finally {
+      spy.mockRestore()
+    }
+    // The folder may stay behind, but it must no longer load as a Bot.
+    expect(existsSync(path.join(store.botDir(BOT), 'bot.json'))).toBe(false)
+    expect(await store.loadAllBots()).toEqual([])
+    expect((await store.records.readLists('chat', parseBotChat)).has(BOT)).toBe(false)
+  })
+
+  it('propagates retirement-phase failures instead of masking them as cleanup errors', async () => {
+    const dir = await tempFolder('kettu-bot-delete-rename-fail-')
+    const store = openStorage(dir)
+    writeOlderBot(dir, [])
+    const eperm = Object.assign(new Error('EPERM: operation not permitted, rename'), {
+      code: 'EPERM',
+    })
+    const spy = vi.spyOn(store, 'renamePath').mockRejectedValue(eperm)
+    const error = await store.deleteBotDir(BOT).then(
+      () => null,
+      (e: unknown) => e,
+    )
+    spy.mockRestore()
+    expect(String(error)).toMatch(/EPERM/)
+    expect(error).not.toBeInstanceOf(BotDirCleanupError)
+    // Retirement never happened: the identity is still on disk and reloadable.
+    expect(existsSync(path.join(store.botDir(BOT), 'bot.json'))).toBe(true)
+  })
+
+  it('never deletes a same-ID Bot synced back during the cleanup backoff (#13689)', async () => {
+    const dir = await tempFolder('kettu-bot-delete-resync-')
+    const store = openStorage(dir)
+    writeOlderBot(dir, [])
+    const real = store.removeBotDirTree.bind(store)
+    let calls = 0
+    const spy = vi.spyOn(store, 'removeBotDirTree').mockImplementation(async (target) => {
+      calls += 1
+      if (calls === 1) {
+        // A sync upsert recreates the Bot at its original path while cleanup backs off.
+        writeOlderBot(dir, [])
+        throw busyError()
+      }
+      return real(target)
+    })
+    try {
+      await store.deleteBotDir(BOT, { retryDelaysMs: [1, 1, 1] })
+    } finally {
+      spy.mockRestore()
+    }
+    expect(existsSync(path.join(store.botDir(BOT), 'bot.json'))).toBe(true)
+    expect((await store.loadAllBots()).map((b) => b.bot.id)).toEqual([BOT])
+  })
+
+  it('drops a linked Bot root without touching its external target (#13689)', async () => {
+    const dir = await tempFolder('kettu-bot-delete-linked-')
+    const store = openStorage(dir)
+    const outside = await tempFolder('kettu-bot-delete-linked-target-')
+    writeFileSync(path.join(outside, 'secret.txt'), 'must-keep')
+    mkdirSync(path.dirname(store.botDir(BOT)), { recursive: true })
+    symlinkSync(outside, store.botDir(BOT), 'junction')
+    await store.deleteBotDir(BOT)
+    expect(existsSync(store.botDir(BOT))).toBe(false)
+    expect(readFileSync(path.join(outside, 'secret.txt'), 'utf8')).toBe('must-keep')
+    expect(await store.loadAllBots()).toEqual([])
   })
 })

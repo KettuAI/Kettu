@@ -15,6 +15,7 @@ import {
   rm,
   stat,
   symlink,
+  unlink,
   writeFile,
 } from 'node:fs/promises'
 import path from 'node:path'
@@ -122,6 +123,7 @@ import { invalidParams, notFound } from '../errors'
 import { isAbsolutePath, isInside, samePath } from '../paths'
 import { writeFileAtomic, type LogFn } from '../storage'
 import { UnreadableEntries } from '../unreadable'
+import { removeContainerSafely } from '../worktrees/task-folder'
 import { BotRecords, localBotRecords, type BotListEntry } from './bot-records'
 import type { BotRecordStore } from './records/calls'
 import { readHandoffLedger, type HandoffLedger } from './handoff-ledger'
@@ -219,6 +221,8 @@ export class BotRoleConflictError extends Error {
   }
 }
 
+export class BotDirCleanupError extends Error {}
+export type BotDirRetryOptions = { retryDelaysMs?: readonly number[] }
 /** Single Bot record persisted on disk. */
 export interface StoredBot {
   bot: Bot
@@ -2492,10 +2496,41 @@ export class BotStorage {
   }
 
   /** Removes a Bot's directory on disk (session retention is handled by BotManager). */
-  async deleteBotDir(botId: string): Promise<void> {
+  async deleteBotDir(botId: string, options?: BotDirRetryOptions): Promise<void> {
+    await this.retireBot(botId)
+    await this.cleanupBotDir(botId, options)
+  }
+
+  async retireBot(botId: string): Promise<void> {
     this.invalidateWorkspaceBytesCache(botId)
-    await rm(this.botDir(botId), { recursive: true, force: true })
+    const dir = this.botDir(botId),
+      file = path.join(dir, 'bot.json')
+    if ((await lstat(dir).catch(() => null))?.isSymbolicLink()) {
+      await unlink(dir)
+      return this.records.removeBot(botId)
+    }
+    await this.renamePath(file, path.join(dir, 'bot.moved.json')).catch((error) => {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    })
     await this.records.removeBot(botId)
+  }
+
+  async cleanupBotDir(botId: string, options?: BotDirRetryOptions): Promise<void> {
+    const tomb = `${this.botDir(botId)}.removed-${this.now()}`
+    try {
+      await this.renamePath(this.botDir(botId), tomb)
+      await removeContainerSafely(tomb, process.platform as Platform, {
+        retryDelaysMs: options?.retryDelaysMs,
+        removeDir: (target) => this.removeBotDirTree(target),
+      })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+      throw new BotDirCleanupError(`Bot ${botId} folder cleanup failed: ${String(error)}`)
+    }
+  }
+
+  removeBotDirTree(target: string): Promise<void> {
+    return rm(target, { recursive: true, force: true })
   }
 
   /**
