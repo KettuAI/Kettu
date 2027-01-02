@@ -80,6 +80,8 @@ tester.run('no-unstable-store-selector', rules['no-unstable-store-selector'], {
     }))`,
     // Without useShallow, the existing checks still apply and pass stable values.
     'useSessionsStore((s) => s.byId[id] ?? NO_SUMMARY)',
+    'const pick = (s) => ({ id: s.id }); useSessionsStore(useShallow((s) => pick(s)))',
+    'function make(x) { return { id: x } } make = (x) => x; useSessionsStore(useShallow((s) => ({ row: make(s.row) })))',
   ],
   invalid: [
     // #8425: useShallow does not compare the objects .map() creates.
@@ -188,6 +190,16 @@ tester.run('no-unstable-store-selector', rules['no-unstable-store-selector'], {
       code: 'useSessionsStore((s) => s.items ?? [])',
       errors: [{ messageId: 'unstable', data: { label: 'an inline array literal' } }],
     },
+    ...[
+      [
+        'const pick = (s) => ({ id: s.id, origin: { src: s.src } }); useSessionsStore(useShallow((s) => pick(s)))',
+        'an object literal',
+      ],
+      [
+        'function make(x: string): { id: string }; function make(x: string) { return { id: x } } useSessionsStore(useShallow((s) => ({ row: make(s.id) })))',
+        'make()',
+      ],
+    ].map(([code, noun]) => shallow(code, noun, 'as a property value')),
   ],
 })
 

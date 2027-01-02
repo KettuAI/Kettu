@@ -341,8 +341,13 @@ function selectorFunction(sourceCode, raw) {
   const arg = unwrapExpression(raw)
   if (isFunction(arg)) return arg
   if (arg?.type !== 'Identifier') return null
-  const def = findVariable(sourceCode.getScope(arg), arg.name)?.defs[0]
-  if (def?.type === 'FunctionName') return def.node
+  const variable = findVariable(sourceCode.getScope(arg), arg.name)
+  const def = variable?.defs[0]
+  if (def?.type === 'FunctionName') {
+    return variable.references.some((/** @type {any} */ r) => r.isWrite())
+      ? null
+      : (variable.defs.find((/** @type {any} */ d) => d.node.body)?.node ?? null)
+  }
   if (def?.type === 'Variable' && def.parent?.kind === 'const' && isFunction(def.node.init)) {
     return def.node.init
   }
@@ -359,12 +364,27 @@ function selectorFunction(sourceCode, raw) {
  * @param {import('eslint').SourceCode} sourceCode
  * @param {any} selector the selector function
  */
-function shallowChecker(sourceCode, selector) {
+function shallowChecker(sourceCode, selector, seenFns = new Set([selector])) {
   const visitorKeys = sourceCode.visitorKeys
   /** @type {Set<any>} */
   const seenAsResult = new Set()
   /** @type {Set<any>} */
   const seenAsValue = new Set()
+
+  /** @param {any} raw @param {Set<any>} seen @param {boolean} deep @returns {any} */
+  function helperHit(raw, seen, deep) {
+    const e = unwrapExpression(raw)
+    if (e?.type !== 'CallExpression' || e.callee?.type !== 'Identifier') return null
+    const fn = selectorFunction(sourceCode, e.callee)
+    if (!fn || seen.has(fn) || seen.size >= 4) return null
+    const next = new Set([...seen, fn])
+    const nested = deep ? shallowChecker(sourceCode, fn, next) : null
+    for (const r of returnedExpressions(fn, visitorKeys)) {
+      const h = nested ? nested.resultHit(r) : (findUnstableReturn(r) ?? helperHit(r, next, false))
+      if (h) return h
+    }
+    return null
+  }
 
   /**
    * A variable declared inside the selector, with each value assigned to it as a whole.
@@ -470,7 +490,8 @@ function shallowChecker(sourceCode, selector) {
       case 'SequenceExpression':
         return newReference(expr.expressions.at(-1), where)
       case 'CallExpression': {
-        const label = allocatingCall(expr)
+        const label =
+          allocatingCall(expr) ?? (helperHit(expr, seenFns, false) ? `${expr.callee.name}()` : null)
         return label ? { node: expr, noun: label, where } : null
       }
       case 'Identifier': {
@@ -659,7 +680,7 @@ function shallowChecker(sourceCode, selector) {
       case 'ArrayExpression':
         return elementsHit(expr.elements)
       case 'CallExpression':
-        return callResultHit(expr)
+        return callResultHit(expr) ?? helperHit(expr, seenFns, true)
       case 'Identifier':
         return localResultHit(expr)
       default:
