@@ -1011,6 +1011,11 @@ export class McpRouter {
     }
   }
 
+  /** Whether a live `tools/list` response from a running instance is currently being recorded. */
+  get isListing(): boolean {
+    return this.listingLink !== null
+  }
+
   /** What a server may hand agents changed, as the user accepted tools: every agent lists again. */
   heldChanged(serverId: string): void {
     this.toolsChanged(serverId, (_caller, link) => link !== this.listingLink)
