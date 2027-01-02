@@ -899,7 +899,7 @@ export function computeInboxBadge(input: ComputeInboxBadgeInput): ComputedInboxB
     }
     if (isArchivedInboxItem(item)) continue
     const session = watchSession(item.sessionId)
-    if (session?.archivedAt != null) continue
+    if (session?.archivedAt != null && item.autoArchiveSummary !== true) continue
     const taskId = item.taskId ?? session?.task?.taskId
     if (taskId && watchTask(taskId)) continue
 
