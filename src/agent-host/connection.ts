@@ -311,6 +311,12 @@ export interface AgentInit {
    * `_meta.modelState`), usable when hidden-session probing is unavailable.
    */
   initialConfig?: ConfigOption[]
+  /**
+   * Per-model `thought_level` options advertised directly in `initialize._meta` (such as Grok's
+   * `_meta.modelState.availableModels[*]._meta.reasoningEfforts`); `null` marks a model known to
+   * offer no effort levels.
+   */
+  initialModelLevels?: Record<string, ConfigOption | null>
   /** The capabilities as the agent sent them, for diagnostics. */
   raw: unknown
 }

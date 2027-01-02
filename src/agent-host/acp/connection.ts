@@ -389,7 +389,7 @@ import {
   sessionModelStateConfigOption,
   withModelChoiceValue,
 } from './hermes-config'
-import { applySessionModelsMeta, initModelConfig } from './init-models'
+import { applySessionModelsMeta, initModelOptions } from './init-models'
 import { forkPointMeta, forksAtMessage } from './fork-point'
 import {
   describeHiddenDeniedTool,
@@ -3258,7 +3258,7 @@ export class AcpConnection implements AgentConnection {
     const canForkAtMessage =
       session.fork != null &&
       (forksAtMessage(init.agentInfo) || acpDeclaresForkAtMessage(session.fork, caps._meta))
-    const initialConfig = initModelConfig(init._meta, this.hooks.agentId)
+    const initialOptions = initModelOptions(init._meta, this.hooks.agentId)
     const result: AgentInit = {
       protocolVersion: init.protocolVersion,
       name: init.agentInfo?.title ?? init.agentInfo?.name ?? null,
@@ -3299,7 +3299,7 @@ export class AcpConnection implements AgentConnection {
         },
       },
       authMethods: (init.authMethods ?? []).map(authMethod),
-      ...(initialConfig ? { initialConfig } : {}),
+      ...(initialOptions ?? {}),
       raw: init.agentCapabilities ?? null,
     }
     this.version = result.version

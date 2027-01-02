@@ -238,6 +238,11 @@ export class ConfigWatch {
       meta.observedAt > 0 &&
       now - meta.observedAt >= this.host.timings.optionsStaleMs
     const missingModel = !coldUncached && meta.hasModelOption === false
+    const missingGrokLevels =
+      !coldUncached &&
+      slot.def.id === 'grok' &&
+      slot.init === null &&
+      this.hasIncompleteGrokLevels(meta)
     const agyCatalogContradictsLimits =
       !coldUncached &&
       slot.def.id === 'antigravity' &&
@@ -249,6 +254,7 @@ export class ConfigWatch {
       !versionChanged &&
       !ageStale &&
       !missingModel &&
+      !missingGrokLevels &&
       !agyCatalogContradictsLimits
     ) {
       if (
@@ -405,9 +411,12 @@ export class ConfigWatch {
     const initial = runtime.init.initialConfig
     if (!initial || initial.length === 0) return null
     const existing = this.host.hooks().optionsMeta?.(slot.id)?.config
-    const config = mergeInitConfig(existing, initial)
+    const modelLevels = runtime.init.initialModelLevels
+    const config = mergeInitConfig(existing, initial, modelLevels)
     const dir = folder ?? this.host.deps.reportsDir
-    this.host.hooks().optionsSeen(slot.id, config, dir, undefined, undefined, { keepChoices: true })
+    this.host.hooks().optionsSeen(slot.id, config, dir, modelLevels, undefined, {
+      keepChoices: true,
+    })
     await optionsFreshnessOf(slot.def).record?.(
       this.freshnessContext(),
       slot,
@@ -418,12 +427,84 @@ export class ConfigWatch {
     return config
   }
 
+  private hasIncompleteGrokLevels(meta: {
+    config?: readonly ConfigOption[]
+    levels?: Readonly<Record<string, ConfigOption>>
+    noLevels?: readonly string[]
+  }): boolean {
+    if (!meta.config) return false
+    const hasThoughtLevel = meta.config.some((option) => option.category === 'thought_level')
+    const modelOption = meta.config.find(
+      (option) => option.category === 'model' && option.type === 'select',
+    )
+    const activeModel = typeof modelOption?.value === 'string' ? modelOption.value : null
+    const choices = modelOption?.choices ?? []
+    const knownNoLevels = new Set(meta.noLevels ?? [])
+    const activeKnownNoLevels = activeModel !== null && knownNoLevels.has(activeModel)
+
+    if (activeKnownNoLevels) {
+      if (hasThoughtLevel) return true
+    } else if (!hasThoughtLevel) {
+      return true
+    }
+
+    if (!meta.levels) return false
+    if (choices.length > 0) {
+      return choices.some(
+        (choice) => !meta.levels![choice.value] && !knownNoLevels.has(choice.value),
+      )
+    }
+    return !activeKnownNoLevels && Object.keys(meta.levels).length === 0
+  }
+
+  private sameEffortOption(a: ConfigOption | undefined, b: ConfigOption): boolean {
+    if (!a || a.id !== b.id || a.value !== b.value) return false
+    const aChoices = a.choices ?? []
+    const bChoices = b.choices ?? []
+    if (aChoices.length !== bChoices.length) return false
+    return aChoices.every(
+      (choice, index) =>
+        choice.value === bChoices[index]!.value &&
+        choice.name === bChoices[index]!.name &&
+        (choice.description ?? undefined) === (bChoices[index]!.description ?? undefined),
+    )
+  }
+
+  private needsInitOptionsBackfill(slot: Slot, runtime: AgentRuntime): boolean {
+    const initial = runtime.init.initialConfig
+    if (!initial || initial.length === 0) return false
+    if (!this.host.hooks().optionsKnown(slot.id)) return true
+    const meta = this.host.hooks().optionsMeta?.(slot.id)
+    if (!meta) return false
+    const initialEffort = initial.find((option) => option.category === 'thought_level')
+    const cachedEffort = meta.config?.find((option) => option.category === 'thought_level')
+    if (initialEffort && !this.sameEffortOption(cachedEffort, initialEffort)) return true
+    const initialLevels = runtime.init.initialModelLevels
+    if (initialLevels) {
+      const activeModel = initial.find((option) => option.category === 'model')?.value
+      if (typeof activeModel === 'string' && initialLevels[activeModel] === null && cachedEffort) {
+        return true
+      }
+      if (meta.levels) {
+        const knownNoLevels = new Set(meta.noLevels ?? [])
+        for (const [modelId, level] of Object.entries(initialLevels)) {
+          if (level) {
+            if (!this.sameEffortOption(meta.levels[modelId], level)) return true
+          } else if (meta.levels[modelId] || !knownNoLevels.has(modelId)) {
+            return true
+          }
+        }
+      }
+    }
+    return false
+  }
+
   /** Populates options from `initialize` right after a signed-in start when hidden probes are off. */
   async recordStartupInitOptions(slot: Slot, runtime: AgentRuntime): Promise<void> {
     if (
       slot.signIn === 'required' ||
       runtime.connection.unpromptedSessions ||
-      this.host.hooks().optionsKnown(slot.id)
+      !this.needsInitOptionsBackfill(slot, runtime)
     ) {
       return
     }
@@ -464,7 +545,7 @@ export class ConfigWatch {
     ) {
       return true
     }
-    return Boolean(runtime.init.initialConfig?.length) && !this.host.hooks().optionsKnown(slot.id)
+    return this.needsInitOptionsBackfill(slot, runtime)
   }
 
   /**
