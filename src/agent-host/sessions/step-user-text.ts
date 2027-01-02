@@ -4,6 +4,9 @@ import type { LastTurn } from '@shared/agent-host'
 import type { RemoteSessionInspect } from '@shared/host-dispatch'
 import type { StopReason, ThreadEntry, UserContent } from '@shared/thread'
 import { cutText } from '@shared/whole-text'
+import type { SessionToolStatus } from '../artifacts/service'
+import { t } from '../i18n'
+import { REPORT_TOOL } from '../workflow/prompts'
 
 const MAX_INSPECT_USER_TEXT = 200
 
@@ -119,6 +122,7 @@ export function buildStepTurnEndedPayload(
   error: string | null | undefined,
   cancelledByUser: boolean,
   deps: {
+    stepTools?: SessionToolStatus | null
     didMcpFallback: (sessionId: string) => boolean
     fallbackDescription: (agentId: import('@shared/thread').AgentId) => string
     limit: Parameters<import('../workflow/engine').TaskSessionHooks['turnEnded']>[1]['limit']
@@ -129,8 +133,21 @@ export function buildStepTurnEndedPayload(
   const mcpDisconnected = !cancelled && !error && !structuredReport && deps.didMcpFallback(live.id)
   const effectiveError =
     error || (mcpDisconnected ? deps.fallbackDescription(live.record.agentId) : null)
+  const tools = deps.stepTools
+  let stepToolError: string | undefined
+  if (!cancelled && !effectiveError && !structuredReport && tools && !tools.shared) {
+    if (!tools.connected) stepToolError = t('notice.mcp.stepDisconnected')
+    else if (
+      tools.listedTools &&
+      !tools.listedTools.includes(REPORT_TOOL) &&
+      !tools.reportViaGateway
+    ) {
+      stepToolError = t('notice.mcp.stepReportMissing')
+    }
+  }
   return {
     byUser: live.userTurn,
+    ...(stepToolError ? { stepToolError } : {}),
     ...(cancelled ? { cancelled: true } : {}),
     ...(cancelledByUser ? { cancelledByUser: true } : {}),
     ...(turn?.lastUserText ? { userText: turn.lastUserText } : {}),

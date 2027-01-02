@@ -22042,13 +22042,25 @@ export class SessionManager {
     cancelledByUser = false,
   ): boolean {
     if (live.record.origin !== 'task') return false
+    const firstTurn = this.userMessages(live) === 1
+    const stepTools = this.deps.mcp?.sessionToolStatus?.(live.id)
     const payload = buildStepTurnEndedPayload(live, turn, cancelled, error, cancelledByUser, {
+      stepTools,
       didMcpFallback: (id) => this.mcpBridgeFallback.didSessionFallBack(id),
       fallbackDescription: (id) =>
         t('notice.mcp.workflowFallback.description', { agent: this.deps.agents.name(id) }),
       limit: stepLimit(live.record),
       output: turn ? this.turnAnswer(live, turn) : null,
     })
+    if (firstTurn || payload.stepToolError) {
+      this.deps.diagnostics.log('info', `Session ${live.id}: workflow step MCP tools`, {
+        connected: stepTools?.connected ?? null,
+        shared: stepTools?.shared ?? false,
+        reportViaGateway: stepTools?.reportViaGateway ?? false,
+        listed: stepTools?.listedTools != null,
+        tools: stepTools?.listedTools ?? [],
+      })
+    }
     this.deps.task?.current?.turnEnded(live.id, payload)
     return true
   }
