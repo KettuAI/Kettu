@@ -433,16 +433,40 @@ export class ConfigWatch {
     noLevels?: readonly string[]
   }): boolean {
     if (!meta.config) return false
-    if (!meta.config.some((option) => option.category === 'thought_level')) return true
-    if (!meta.levels) return false
-    if (Object.keys(meta.levels).length === 0) return true
+    const hasThoughtLevel = meta.config.some((option) => option.category === 'thought_level')
     const modelOption = meta.config.find(
       (option) => option.category === 'model' && option.type === 'select',
     )
-    if (!modelOption?.choices?.length) return false
+    const activeModel = typeof modelOption?.value === 'string' ? modelOption.value : null
+    const choices = modelOption?.choices ?? []
     const knownNoLevels = new Set(meta.noLevels ?? [])
-    return modelOption.choices.some(
-      (choice) => !meta.levels![choice.value] && !knownNoLevels.has(choice.value),
+    const activeKnownNoLevels = activeModel !== null && knownNoLevels.has(activeModel)
+
+    if (activeKnownNoLevels) {
+      if (hasThoughtLevel) return true
+    } else if (!hasThoughtLevel) {
+      return true
+    }
+
+    if (!meta.levels) return false
+    if (choices.length > 0) {
+      return choices.some(
+        (choice) => !meta.levels![choice.value] && !knownNoLevels.has(choice.value),
+      )
+    }
+    return !activeKnownNoLevels && Object.keys(meta.levels).length === 0
+  }
+
+  private sameEffortOption(a: ConfigOption | undefined, b: ConfigOption): boolean {
+    if (!a || a.id !== b.id || a.value !== b.value) return false
+    const aChoices = a.choices ?? []
+    const bChoices = b.choices ?? []
+    if (aChoices.length !== bChoices.length) return false
+    return aChoices.every(
+      (choice, index) =>
+        choice.value === bChoices[index]!.value &&
+        choice.name === bChoices[index]!.name &&
+        (choice.description ?? undefined) === (bChoices[index]!.description ?? undefined),
     )
   }
 
@@ -452,24 +476,23 @@ export class ConfigWatch {
     if (!this.host.hooks().optionsKnown(slot.id)) return true
     const meta = this.host.hooks().optionsMeta?.(slot.id)
     if (!meta) return false
-    const initialHasEffort = initial.some((option) => option.category === 'thought_level')
-    const cachedHasEffort = Boolean(
-      meta.config?.some((option) => option.category === 'thought_level'),
-    )
-    if (initialHasEffort && !cachedHasEffort) return true
+    const initialEffort = initial.find((option) => option.category === 'thought_level')
+    const cachedEffort = meta.config?.find((option) => option.category === 'thought_level')
+    if (initialEffort && !this.sameEffortOption(cachedEffort, initialEffort)) return true
     const initialLevels = runtime.init.initialModelLevels
     if (initialLevels) {
       const activeModel = initial.find((option) => option.category === 'model')?.value
-      if (
-        typeof activeModel === 'string' &&
-        initialLevels[activeModel] === null &&
-        cachedHasEffort
-      ) {
+      if (typeof activeModel === 'string' && initialLevels[activeModel] === null && cachedEffort) {
         return true
       }
       if (meta.levels) {
+        const knownNoLevels = new Set(meta.noLevels ?? [])
         for (const [modelId, level] of Object.entries(initialLevels)) {
-          if (level ? !meta.levels[modelId] : Boolean(meta.levels[modelId])) return true
+          if (level) {
+            if (!this.sameEffortOption(meta.levels[modelId], level)) return true
+          } else if (meta.levels[modelId] || !knownNoLevels.has(modelId)) {
+            return true
+          }
         }
       }
     }
