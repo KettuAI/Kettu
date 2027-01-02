@@ -756,7 +756,7 @@ export interface SessionRecord {
   pendingInterSession?: QueuedPrompt[]
   /** Callers that got a "not idle" report and await one final idle or terminal notification. */
   pendingIdleReports?: PendingIdleReport[]
-  /** The message of the last turn, which failed, and those whose senders were told that it did. */
+  /** A failed turn's message and those whose senders were told of it, until they hear its end. */
   failedReports?: string[]
   ultracode?: boolean // legacy override, read only when migrating an old thread
   customTitle?: string // the user's own title, which wins over the agent's

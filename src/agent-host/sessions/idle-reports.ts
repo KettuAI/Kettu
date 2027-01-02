@@ -273,7 +273,8 @@ export class IdleReportController {
     if (stopReason === null) {
       const own = turn.entryId === null ? [] : [turn.entryId]
       const told = [...targets, ...deferredCandidates].map((item) => item.entryId)
-      live.record.failedReports = [...(live.record.failedReports ?? []), ...own, ...told]
+      const before = live.record.failedReports ?? []
+      live.record.failedReports = [...new Set([...before, ...own, ...told])]
     } else delete live.record.failedReports
     if (fromWaitingBackground && targets.length > 0) {
       const reported = (turn.waitReported ??= new Map())

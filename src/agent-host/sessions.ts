@@ -19973,8 +19973,7 @@ export class SessionManager {
       const failed = live.record.failedReports ?? []
       if (carriesOn(live.thread.byId[entryId]) || failed.includes(entryId)) {
         for (const id of failed) this.recordTurnReportEntry(live, turn, id)
-      }
-      delete live.record.failedReports
+      } else delete live.record.failedReports
     }
     this.recordTurnReportEntry(live, turn, entryId)
     live.agyAutoCompact.eligibleTurn = null
@@ -26100,7 +26099,11 @@ export class SessionManager {
       this.reportStopEpoch.set(id, (this.reportStopEpoch.get(id) ?? 0) + 1)
       this.idleReports.interruptWork(id, 'stop', undefined, stoppedSessionIds)
       this.idleReports.clearForStop(id)
-      delete (this.live.get(id)?.record ?? this.records.get(id))?.failedReports
+      const stopped = this.live.get(id)?.record ?? this.records.get(id)
+      if (stopped?.failedReports) {
+        delete stopped.failedReports
+        this.saveRecord(id)
+      }
     }
     const starterIds = new Set<string>()
     for (const item of [...childSessionRecords, record]) {

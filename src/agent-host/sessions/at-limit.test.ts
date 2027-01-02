@@ -207,6 +207,9 @@ interface PlanLimitNoticeRecord {
   body: string
 }
 
+/** In place of a failure: the agent never answers the prompt. */
+const NO_ANSWER = new Error('no answer')
+
 async function createHarness(opts: {
   dir?: string
   initialNow?: number
@@ -372,6 +375,7 @@ async function createHarness(opts: {
           }
           targets.get(acpId)!.apply({ patches: [{ op: 'entry.add', entry }], effects: [] })
         }
+        if (err === NO_ANSWER) return new Promise<PromptResult>(() => {})
         if (err) throw err
         return { stopReason: 'end_turn' as StopReason } as PromptResult
       },
@@ -822,10 +826,11 @@ describe('per-agent atLimit host behavior', () => {
   const wait = { mode: 'wait' as const, to: [] }
   const swap = { mode: 'swap' as const, to: [{ agent: AGY_ID, model: 'gemini-4-neon' }] }
   it.each([
-    ['another agent', swap, 'Google Antigravity', false],
-    ['the same agent once it reset', wait, 'Codex', false],
-    ['the same agent after Kettu restarted', wait, 'Codex', true],
-  ])(
+    ['another agent', swap, 'Google Antigravity', null],
+    ['the same agent once it reset', wait, 'Codex', null],
+    ['the same agent with a restart of Kettu before it', wait, 'Codex', 'before'],
+    ['the same agent with a restart of Kettu within it', wait, 'Codex', 'within'],
+  ] as const)(
     'tells the caller how a turn cut off at a limit ended on %s',
     async (_, rule, name, restart) => {
       vi.useFakeTimers()
@@ -841,12 +846,23 @@ describe('per-agent atLimit host behavior', () => {
       })
       const child = await askForReport(first)
       const hosts = [first]
+      if (restart === 'within') {
+        first.failNext(CODEX_ID, NO_ANSWER)
+        await passReset(first)
+        expect(first.prompts.at(-1)?.text).toBe(CONTINUE_PROMPT)
+      }
       if (restart) {
         first.sessions.shutdown()
         await first.sessions.flush()
         hosts.push(await createHarness({ ...stored, dir: first.dir }))
       }
-      await passReset(hosts.at(-1)!)
+      const last = hosts.at(-1)!
+      if (restart === 'within') {
+        const update = { version: 1 as const, createdAt: BASE_NOW, fromVersion: '0.2.4' }
+        const sessions = [{ sessionId: child, waitingForUser: false }]
+        await last.sessions.reconcileInterruptedOnStartup({ ...update, sessions })
+        await last.sessions.resumeInterrupted(child)
+      } else await passReset(last)
       await vi.waitFor(() =>
         expect(told(hosts)).toEqual([
           `Codex session ${child} for failed`,
