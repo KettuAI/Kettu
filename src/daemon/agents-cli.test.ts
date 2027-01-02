@@ -372,6 +372,37 @@ describe('runAgentsCli end-to-end against loopback ArtifactService', () => {
     }
   }
 
+  it('points to CLI commands when host or agent lookup fails', async () => {
+    const { dataDir } = await startMockHost(true)
+    const unknown =
+      'Unknown host "missing". Available hosts: local. Call list_targets to inspect hosts.'
+    const absent =
+      'Pi is not installed on this computer. list_agents shows the agents that can start.'
+    const remote = 'No agent pi on "Mac". Call list_agents(host: "mac") to see available agents.'
+    const run = ['run', '--project', '/repo', '--prompt', 'test', '--agent']
+    for (const [args, hint, message] of [
+      [['list', '--agent', 'missing'], 'kettu agents list'],
+      [[...run, 'missing'], 'kettu agents list'],
+      [['list', '--host', 'missing'], 'kettu hosts', unknown],
+      [['sessions', '--host', 'missing'], 'kettu hosts', unknown],
+      [[...run, 'pi'], 'kettu agents list', absent],
+      [[...run, 'pi', '--host', 'Mac'], 'kettu agents list --host', remote],
+    ] as const) {
+      let stderr = ''
+      const code = await runAgentsCli([...args, '--data', dataDir], {
+        stderr: (text) => {
+          stderr += text
+        },
+        ...(message && {
+          callRpc: async () => ({ ok: false, code: 'not_found', message }) as const,
+        }),
+      })
+      expect(code).toBe(1)
+      expect(stderr).toContain(hint)
+      expect(stderr).not.toMatch(/list_targets|list_agents/)
+    }
+  })
+
   it('drives list, run (--prompt, --prompt-file, stdin), wait (completed & timeout), show, history, and sessions', async () => {
     const h = await startMockHost(true)
     const run = async (args: string[], extra?: { stdinText?: string; stdinIsTTY?: boolean }) => {

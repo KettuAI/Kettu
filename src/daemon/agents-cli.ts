@@ -1342,7 +1342,22 @@ export async function runAgentsCli(
   }
 
   if (!response.ok) {
-    writeErr(`kettu agents: ${response.message}\n`)
+    // The shared session tools describe recovery in terms of MCP calls.
+    const message = response.message
+      .replace(/Call list_targets to inspect hosts\.$/, 'Run `kettu hosts` to list paired hosts.')
+      .replace(
+        /, as list_agents (?:names|gives) it\.$/,
+        '. Run `kettu agents list` for available IDs.',
+      )
+      .replace(
+        /\. Call list_agents\(host: "[^"]+"\) to (?:inspect|see) available agents\.$/,
+        '. Run `kettu agents list --host <H>` for that host.',
+      )
+      .replace(
+        /\. (?:Call )?list_agents (?:without agent |shows |gives |to inspect )[^.]+\.$/,
+        '. Run `kettu agents list` to see available agents and options.',
+      )
+    writeErr(`kettu agents: ${message}\n`)
     return 1
   }
 
