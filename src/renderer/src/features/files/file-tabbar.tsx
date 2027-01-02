@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, type MouseEvent } from 'react'
+import { use, useCallback, useEffect, useMemo, useRef, type MouseEvent } from 'react'
 import {
   DragDropProvider,
   DragOverlay,
@@ -9,7 +9,14 @@ import {
   type DragStartEvent,
 } from '@dnd-kit/react'
 import { isSortable, useSortable } from '@dnd-kit/react/sortable'
-import { AtIcon, Cancel01Icon, FolderOpenIcon, Link01Icon } from '@hugeicons/core-free-icons'
+import {
+  ArrowDown01Icon,
+  AtIcon,
+  Cancel01Icon,
+  Folder01Icon,
+  FolderOpenIcon,
+  Link01Icon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
@@ -19,8 +26,18 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from '@renderer/components/ui/context-menu'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { PaneTitleContext } from '@renderer/features/shell/pane-title'
 import { PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
+import { FILES_NARROW, useNarrowerThan } from '@renderer/features/tab-window/title-room'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { agentName } from '@renderer/stores/agents'
 import {
@@ -59,6 +76,7 @@ const fileTabSensors = [
     keyboardCodes: { ...KeyboardSensor.defaults.keyboardCodes, start: ['Space'] },
   }),
 ]
+import { mentionFileTab, tabFilePath } from './file-tab'
 import { FileTypeIcon } from './file-type-icon'
 import { mentionPaths, useComposerTarget } from './mention-lines'
 import { copyPaths } from './operations'
@@ -74,13 +92,11 @@ interface FileTabBarProps {
   onSelectTab?: () => void
 }
 
-function tabFilePath(tab: FileDocTab): string {
-  return tab.filePath ?? (tab.id.includes('\0') ? tab.id.slice(tab.id.indexOf('\0') + 1) : tab.id)
-}
-
 /**
  * The Files workspace's own tab strip (34 px): open files, reorderable by drag, draggable straight
  * into any visible session composer to attach `@file`, with the right file-rail toggle at the end.
+ * In the files' own window it stands in the title row: the files alone, and in a narrow one only the
+ * current file, with the others behind their number.
  */
 export function FileTabBar({
   panel,
@@ -98,6 +114,8 @@ export function FileTabBar({
   const openFiles = useFilesStore((s) => s.open[projectPath])
   const reviews = useFileReviews(panel)
   const hover = useAnchoredFileHover()
+  const titled = use(PaneTitleContext) !== null
+  const single = useNarrowerThan(FILES_NARROW) && titled
 
   const reviewCounts = useMemo(() => {
     const counts = new Map<string, number>()
@@ -188,20 +206,9 @@ export function FileTabBar({
 
   const mention = useCallback(
     (tab: FileDocTab) => {
-      if (!composerTarget) return
-      const fileRoot = tab.root ?? projectPath
-      const path = tabFilePath(tab)
-      const displayPath =
-        tab.root && tab.root !== projectPath
-          ? `${nameOf(tab.root.replace(/\\/g, '/').replace(/\/+$/, ''))}/${path}`
-          : undefined
-      const missed = mentionPaths(composerTarget, fileRoot, [
-        { path, folder: false, ...(displayPath ? { displayPath } : {}) },
-      ])
-      if (missed === 'no-composer') toast(t('files:tree.noComposer'))
-      else if (missed === 'full') toast(t('composer:attachments.limit'))
+      if (composerTarget) mentionFileTab(composerTarget, projectPath, tab)
     },
-    [composerTarget, projectPath, t],
+    [composerTarget, projectPath],
   )
 
   const onDragStart = (event: DragStartEvent) => {
@@ -247,7 +254,7 @@ export function FileTabBar({
   }
 
   return (
-    <div className="kp-ftabs">
+    <div className="kp-ftabs" data-titled={titled ? (single ? 'one' : 'all') : undefined}>
       <DragDropProvider
         sensors={fileTabSensors}
         onDragStart={onDragStart}
@@ -256,9 +263,18 @@ export function FileTabBar({
       >
         <div role="tablist" aria-label={t('files:tabs.stripLabel')} className="kp-ftabs__strip">
           {tabs.length === 0 ? (
-            <span className="kp-ftabs__empty">{t('files:tabs.noneOpen')}</span>
+            titled ? (
+              <span className="k-tw-name">
+                <span className="k-tw-mark">
+                  <PaneIcon icon={Folder01Icon} size={16} />
+                </span>
+                <h1>{t('files:panel.title')}</h1>
+              </span>
+            ) : (
+              <span className="kp-ftabs__empty">{t('files:tabs.noneOpen')}</span>
+            )
           ) : (
-            tabs.map((tab, index) => {
+            (single ? tabs.filter((tab) => tab.id === activePath) : tabs).map((tab, index) => {
               const filePath = tabFilePath(tab)
               const name = nameOf(filePath)
               const note = (duplicateNames.get(name) ?? 0) > 1 ? nameOf(folderOf(filePath)) : ''
@@ -290,7 +306,9 @@ export function FileTabBar({
                       : null
                   }
                   onCloseRight={
-                    index < tabs.length - 1 ? () => closeBatch(tabs.slice(index + 1)) : null
+                    !single && index < tabs.length - 1
+                      ? () => closeBatch(tabs.slice(index + 1))
+                      : null
                   }
                   onMention={() => mention(tab)}
                   onCopyRelative={() => copyPaths(tab.root ?? projectPath, [filePath], true)}
@@ -321,16 +339,94 @@ export function FileTabBar({
         </DragOverlay>
         <AnchoredFileHoverPopover hover={hover} side="bottom" />
       </DragDropProvider>
-      <div className="kp-ftabs__tools">
-        <PanelButton
-          label={railOpen ? t('files:rail.hide') : t('files:rail.show')}
-          pressed={railOpen}
-          onClick={onToggleRail}
-        >
-          <PaneIcon icon={FolderOpenIcon} size={15} />
-        </PanelButton>
-      </div>
+      {single && tabs.length > 1 && (
+        <OpenFilesMenu
+          tabs={tabs}
+          activePath={activePath}
+          isDirty={(tab) => !!openFiles?.find((file) => file.path === tab.id)?.dirty}
+          onSelect={switchTo}
+        />
+      )}
+      {!titled && (
+        <div className="kp-ftabs__tools">
+          <RailToggle open={railOpen} onToggle={onToggleRail} />
+        </div>
+      )}
     </div>
+  )
+}
+
+/** Shows and hides the list of the project's files. */
+export function RailToggle({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+  const { t } = useTranslation('files')
+  return (
+    <PanelButton label={open ? t('rail.hide') : t('rail.show')} pressed={open} onClick={onToggle}>
+      <PaneIcon icon={FolderOpenIcon} size={15} />
+    </PanelButton>
+  )
+}
+
+/** The open files behind their number, where the title row has room for the current one alone. */
+function OpenFilesMenu({
+  tabs,
+  activePath,
+  isDirty,
+  onSelect,
+}: {
+  tabs: readonly FileDocTab[]
+  activePath: string | null
+  isDirty: (tab: FileDocTab) => boolean
+  onSelect: (tab: FileDocTab) => void
+}) {
+  const { t } = useTranslation('files')
+  return (
+    <DropdownMenu>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <DropdownMenuTrigger
+              render={
+                <button
+                  type="button"
+                  aria-label={t('tabs.stripLabel')}
+                  className="kp-ftabs__all app-region-no-drag"
+                />
+              }
+            />
+          }
+        >
+          {tabs.length}
+          <PaneIcon icon={ArrowDown01Icon} size={12} />
+        </TooltipTrigger>
+        <TooltipContent>{t('tabs.stripLabel')}</TooltipContent>
+      </Tooltip>
+      <DropdownMenuContent align="start" className="max-w-80 min-w-52">
+        <DropdownMenuRadioGroup value={activePath ?? ''}>
+          {tabs.map((tab) => {
+            const path = tabFilePath(tab)
+            return (
+              <DropdownMenuRadioItem
+                key={docKey(tab)}
+                value={tab.id}
+                title={path}
+                closeOnClick
+                onClick={() => onSelect(tab)}
+              >
+                <FileTypeIcon path={path} projectPath={tab.root} className="size-4 shrink-0" />
+                <span className="truncate">{nameOf(path)}</span>
+                {isDirty(tab) && (
+                  <span
+                    role="img"
+                    aria-label={t('preview.unsaved')}
+                    className="size-1.5 shrink-0 rounded-full bg-(--text-tertiary)"
+                  />
+                )}
+              </DropdownMenuRadioItem>
+            )
+          })}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }
 

@@ -119,6 +119,7 @@ function FileRow({ file, top, counted }: { file: ChangedFile; top: number; count
       role="button"
       tabIndex={0}
       title={dest}
+      data-opens="pane:files"
       onClick={(event) => {
         // A link in the note opens itself.
         if ((event.target as Element).closest('a, button')) return

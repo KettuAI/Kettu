@@ -19,13 +19,17 @@ import {
 } from '@shared/browser'
 import { emitAppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
-import { addDraftBrowserAnnotation } from '@renderer/features/session/composer/browser-annotations'
+import {
+  addDraftBrowserAnnotation,
+  hydrateDraftBrowserAnnotations,
+} from '@renderer/features/session/composer/browser-annotations'
 import { newSessionDraftId } from '@renderer/features/session/composer/drafts'
 import { allPanes, focusedPane } from '@renderer/features/split/layout'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { ensureSessionStorageMigrated } from '@renderer/lib/session-storage-migration'
 import { i18n } from '@renderer/lib/i18n'
 import { readJson, writeRaw } from '@renderer/lib/storage'
+import { isMainWindow } from '@renderer/lib/window-role'
 import { agentName } from '@renderer/stores/agents'
 import { usePendingSession } from '@renderer/stores/pending-sessions'
 import { useProjectsStore } from '@renderer/stores/projects'
@@ -39,6 +43,8 @@ import {
   stageSurfaceKeys,
   surfaceKey,
 } from '@renderer/stores/surface-tabs'
+import { answerPicked, type PickedAnswer } from '@renderer/stores/tab-session'
+import { dockedPages, tabWindowOf, useTabWindows } from '@renderer/stores/tab-windows'
 import {
   clearDraftBrowserPanel,
   closeSidePanel,
@@ -216,6 +222,8 @@ const toRestore = new Map<string, PendingPages>(
 )
 /** Sessions whose pages are being opened again now. */
 const restoring = new Set<string>()
+/** In a window that opened after the pages did: resolves once it knows which there are. */
+let learning: Promise<void> | null = null
 for (const [sessionId, saved] of toRestore) {
   awaitSurfaceKeys(
     sessionId,
@@ -257,7 +265,8 @@ function rememberPages(state: BrowserState): void {
   if (restoring.has(state.sessionId)) return
   const pending = toRestore.get(state.sessionId)
   if (pending && !pending.stagedKeys) return
-  const open = state.tabs.flatMap((tab) => (tab.url ? [{ id: tab.id, url: tab.url }] : []))
+  // A page in a window of its own is kept with that window.
+  const open = dockedPages(state).flatMap((tab) => (tab.url ? [{ id: tab.id, url: tab.url }] : []))
   // Pages a restore could not open yet stay saved beside the open ones.
   const pages = pending ? [...open, ...pending.pages] : open
   const before = savedPages[state.sessionId]
@@ -414,6 +423,7 @@ export function commitDraftBrowserTransfer(fromPanel: string, toSessionId: strin
  * could not be opened stay saved, and the next call opens only them.
  */
 export async function restorePages(sessionId: string): Promise<void> {
+  if (learning) await learning
   const { byId } = useSessionsStore.getState()
   if (sessionId in byId && sessionArchived(byId, sessionId)) {
     forgetSavedPages(sessionId)
@@ -422,7 +432,7 @@ export async function restorePages(sessionId: string): Promise<void> {
   const pending = toRestore.get(sessionId)
   if (!pending || restoring.has(sessionId)) return
   if (!pending.stagedKeys) {
-    if (useBrowserStore.getState().bySession[sessionId]?.tabs.length) {
+    if (dockedPages(useBrowserStore.getState().bySession[sessionId]).length > 0) {
       toRestore.delete(sessionId)
       awaitSurfaceKeys(sessionId, [])
       return
@@ -497,11 +507,17 @@ export function closedTakeoverBrowserPanels(
     if (prev !== 'browser' || nextSidePane[panel] !== undefined) continue
     const sessionId = panelSession(panel)
     if (!sessionId) continue
-    if (activeBrowserControl(bySession[sessionId])?.kind === 'you') {
+    const browser = bySession[sessionId]
+    if (activeBrowserControl(browser)?.kind === 'you' && !isAgentAway(browser)) {
       closed.push(sessionId)
     }
   }
   return closed
+}
+
+/** Whether the page the agent works in is in a window of its own, which shows its controls. */
+function isAgentAway(browser: BrowserState | undefined): boolean {
+  return !!browser?.agentTab && tabWindowOf('browser', browser.agentTab) !== null
 }
 
 // Sessions whose taken-over browser tab is closing in the current turn so closing the last tab
@@ -552,6 +568,23 @@ function resolveDraftComposerForBrowser(
   }
 }
 
+/** Why the session's composer takes no page element now; null when it does. */
+function refusedAnnotation(sessionId: string): PickedAnswer['refused'] {
+  const session = useSessionsStore.getState().byId[sessionId]
+  const threadSession = useThreadsStore.getState().replicas[sessionId]?.state?.session
+  const origin = threadSession?.origin ?? session?.origin
+  if (!session || session.archivedAt !== null || origin === 'subagent') {
+    return { text: i18n.t('composer:browserAnnotations.noActiveSession'), tone: 'warning' }
+  }
+  if (threadSession?.heldOutside === true) {
+    return { text: i18n.t('composer:browserAnnotations.sessionHeldOutside'), tone: 'warning' }
+  }
+  if ((threadSession?.status ?? session.status) === 'starting') {
+    return { text: i18n.t('composer:browserAnnotations.sessionStarting'), tone: 'info' }
+  }
+  return null
+}
+
 /**
  * Handles a picked page element from the built-in browser: attaches it to the active session's
  * composer draft and focuses the composer, or shows a clear non-crashing notice when the target
@@ -582,35 +615,19 @@ export function handleBrowserAnnotatedEvent(event: BrowserElementAnnotatedEvent)
     emitAppEvent({ kind: 'focus-composer', paneId: target.paneId })
     return true
   }
-  const session = useSessionsStore.getState().byId[event.sessionId]
-  const threadSession = useThreadsStore.getState().replicas[event.sessionId]?.state?.session
-  const origin = threadSession?.origin ?? session?.origin
-  if (!session || session.archivedAt !== null || origin === 'subagent') {
-    toast(i18n.t('composer:browserAnnotations.noActiveSession'), undefined, { tone: 'warning' })
-    return false
+  let refused = refusedAnnotation(event.sessionId)
+  if (!refused) {
+    hydrateDraftBrowserAnnotations(event.sessionId)
+    if (addDraftBrowserAnnotation(event.sessionId, event.annotation).limitReached) {
+      const limit = { count: MAX_BROWSER_ANNOTATIONS }
+      refused = { text: i18n.t('composer:browserAnnotations.limit', limit), tone: 'warning' }
+    }
   }
-  if (threadSession?.heldOutside === true) {
-    toast(i18n.t('composer:browserAnnotations.sessionHeldOutside'), undefined, { tone: 'warning' })
-    return false
-  }
-  const status = threadSession?.status ?? session.status
-  if (status === 'starting') {
-    toast(i18n.t('composer:browserAnnotations.sessionStarting'), undefined, { tone: 'info' })
-    return false
-  }
-  const result = addDraftBrowserAnnotation(event.sessionId, event.annotation)
-  if (result.limitReached) {
-    toast(
-      i18n.t('composer:browserAnnotations.limit', { count: MAX_BROWSER_ANNOTATIONS }),
-      undefined,
-      {
-        tone: 'warning',
-      },
-    )
-    return false
-  }
-  emitAppEvent({ kind: 'focus-composer', sessionId: event.sessionId })
-  return true
+  // The user stays in the page's own window, which is where they are told.
+  if (tabWindowOf('browser', event.tabId) !== null) answerPicked({ tabId: event.tabId, refused })
+  else if (refused) toast(refused.text, undefined, { tone: refused.tone })
+  else emitAppEvent({ kind: 'focus-composer', sessionId: event.sessionId })
+  return refused === null
 }
 
 export { shouldAutoCloseBotBrowserOnState, shouldAutoOpenBotBrowserOnState }
@@ -647,6 +664,7 @@ export function initBrowser(): void {
     const ext = useBrowserStore.getState().externalBySession[state.sessionId]
     if (
       (!ext || ext.engine === 'builtin') &&
+      !isAgentAway(state) &&
       shouldAutoOpenBotBrowserOnState(prev, state, origin)
     ) {
       if (useViewStore.getState().sidePane[state.sessionId] !== 'browser') {
@@ -657,6 +675,15 @@ export function initBrowser(): void {
         closeSidePanel(state.sessionId)
       }
     }
+  })
+  if (!isMainWindow()) {
+    learning = window.kettu.browser
+      .resend()
+      .catch((error: unknown) => console.error('Could not read the open pages', error))
+      .finally(() => (learning = null))
+  }
+  useTabWindows.subscribe(() => {
+    for (const state of Object.values(useBrowserStore.getState().bySession)) rememberPages(state)
   })
   window.kettu.browser.onExternalState((state) => {
     if (isDraftBrowserSession(state.sessionId)) {

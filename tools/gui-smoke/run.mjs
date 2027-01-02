@@ -21,6 +21,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
@@ -51,6 +52,9 @@ const out = resolve(values.out ?? join('gui-smoke-results', `${locale}-${sidebar
 const onWindows = process.platform === 'win32'
 const settleMs = Number(values['settle-ms'])
 const deadline = Date.now() + Number(values['timeout-ms'])
+
+/** The button of a tab's window that closes it and returns the tab. */
+const PUT_BACK = /^(put back|放回原处)$/i
 
 // Where each layout of the sidebar keeps what the walk clicks.
 const READY = '[data-onboarding-step], [data-kettu-region="sidebar"]'
@@ -236,14 +240,7 @@ const browser = await chromium.connectOverCDP(String(endpoint))
 const page = await findMainWindow()
 // A step that cannot click or find what it needs fails fast; the crash checks explain why.
 page.setDefaultTimeout(10_000)
-page.on('pageerror', (error) => pending.push(`uncaught exception: ${error.message}`))
-page.on('crash', () => pending.push('the renderer process crashed'))
-page.on('console', (message) => {
-  if (message.type() !== 'error') return
-  const text = message.text()
-  if (FATAL_CONSOLE.some((pattern) => pattern.test(text))) pending.push(`console: ${text}`)
-  else consoleErrors.push(text.slice(0, 500))
-})
+watch(page)
 
 try {
   // The settings file turns onboarding on, so the first screen must be its welcome step; the
@@ -260,6 +257,11 @@ try {
   await walkSettings()
   await step('frames of a running session', () => checkBeat(browser, page, join(root, 'project')))
   await step('frames of a Bot at rest', () => checkRest(browser, page))
+  const sessionId = await fakeSession()
+  if (sessionId) {
+    await walkSessionWindow(sessionId)
+    await walkTabWindows(sessionId)
+  }
   await walkTitleBars()
 } catch (error) {
   steps.push({ name: 'walk', ok: false, error: describe(error), ms: 0 })
@@ -611,6 +613,173 @@ async function walkSshAddDialog(ids) {
   })
 }
 
+/**
+ * A session's own window shows its thread, and brings the session back when it closes.
+ * @param {string} sessionId
+ */
+async function walkSessionWindow(sessionId) {
+  const row = page.locator(`[data-session-id="${sessionId}"]`).first()
+  /** @type {import('playwright-core').Page | undefined} */
+  let own
+  await step('session window: open', async () => {
+    await row.click({ button: 'right' })
+    // The menu shows a moment before it takes the keyboard.
+    await page.locator('[role="menu"]:focus-within').first().waitFor()
+    await page.keyboard.press('w')
+    own = await openedWindow()
+    await own.locator('[data-kettu-region="composer"]').first().waitFor({ timeout: 15_000 })
+    await row.locator('[data-own-window-mark]').waitFor({ state: 'attached' })
+    if ((await own.locator('[data-error-boundary], [data-session-id]').count()) > 0) {
+      throw new Error('the window shows more than its session')
+    }
+  })
+  await step('session window: back to the main window', async () => {
+    if (!own) throw new Error('the session has no window to come back from')
+    await own.getByRole('button', { name: /bring back to main window|放回主窗口/i }).click()
+    await row.locator('[data-own-window-mark]').waitFor({ state: 'detached' })
+    await page.locator('[data-composer]:visible').first().waitFor()
+    if (appPages().length !== 1) throw new Error('the window of the session stayed open')
+  })
+}
+
+/**
+ * Each kind of tab shows in a window of its own, and goes back to its panel.
+ * @param {string} sessionId the session the main window shows
+ */
+async function walkTabWindows(sessionId) {
+  const site = createServer((_request, response) => {
+    response.setHeader('content-type', 'text/html')
+    response.end('<title>Smoke page</title><p>A page</p>')
+  })
+  await new Promise((listening) => site.listen(0, '127.0.0.1', () => listening(undefined)))
+  const { port } = /** @type {import('node:net').AddressInfo} */ (site.address())
+  // Sessions shown before stay in the page, out of sight, with buttons and tabs of their own.
+  const tab = page.locator('.kp-stab[data-selected]:visible')
+  await step('tab window: terminal in the panel', async () => {
+    await page
+      .getByRole('button', { name: /^(show side panel|显示侧边面板)/i })
+      .filter({ visible: true })
+      .click()
+    await page.locator('[data-surface-list] [data-opens="pane:terminal"]:visible').click()
+    await tab.waitFor()
+    await page.locator('[data-kettu-pane="terminal"] .xterm-screen:visible').waitFor()
+  })
+  await walkTabWindow('terminal', '.xterm-screen')
+  await step('tab window: page in the panel', async () => {
+    await page.evaluate(
+      ([id, url]) => /** @type {any} */ (window).kettu.browser.openTab(id, url),
+      [sessionId, `http://127.0.0.1:${port}/`],
+    )
+    await page.locator('.kp-stab:visible').filter({ hasText: 'Smoke page' }).click()
+    await tab.filter({ hasText: 'Smoke page' }).waitFor()
+  })
+  await walkTabWindow('browser', '.k-tw-slot:not([hidden])')
+  site.close()
+  for (const kind of ['files', 'git', 'artifacts', 'requests', 'side']) {
+    await step(`tab window: ${kind} in the panel`, async () => {
+      await page
+        .getByRole('button', { name: /^(new tab|新标签页)$/i })
+        .filter({ visible: true })
+        .click()
+      await page.locator(`[data-surface-list] [data-opens="pane:${kind}"]:visible`).click()
+      await page
+        .locator(`${paneOf(kind)}:visible`)
+        .first()
+        .waitFor()
+    })
+    await walkTabWindow(kind, `${paneOf(kind)} > *`)
+  }
+  // The board floats beside the thread here, where it is no tab of the panel.
+  /** @type {import('playwright-core').Page | undefined} */
+  let board
+  await step('tab window: board › open', async () => {
+    await page.evaluate(
+      ([id, projectPath]) =>
+        /** @type {any} */ (window).kettu.tabWindows.open({
+          kind: 'board',
+          id,
+          sessionId: id,
+          projectPath,
+        }),
+      [sessionId, join(root, 'project')],
+    )
+    board = await openedWindow()
+    await showsTab(board, 'board', `${paneOf('board')} > *`)
+  })
+  await step('tab window: board › put back', async () => {
+    if (!board) throw new Error('the board has no window to come back from')
+    const closed = board.waitForEvent('close')
+    await board.getByRole('button', { name: PUT_BACK }).click()
+    await closed
+  })
+}
+
+/**
+ * @param {import('playwright-core').Page} own the window of a tab
+ * @param {string} kind
+ * @param {string} shows what the window has once the tab shows there
+ */
+async function showsTab(own, kind, shows) {
+  await own.locator(`[data-tab-window="${kind}"]`).waitFor({ timeout: 15_000 })
+  await own.locator(shows).first().waitFor()
+  if ((await own.locator('[data-error-boundary]').count()) > 0) {
+    throw new Error(`the window of the ${kind} shows an error`)
+  }
+}
+
+/** @param {string} kind */
+function paneOf(kind) {
+  return `[data-kettu-pane="${kind === 'side' ? 'side-chat' : kind}"]`
+}
+
+/**
+ * Moves the panel's selected tab to a window of its own and back.
+ * @param {string} kind
+ * @param {string} shows what its window has once the tab shows there
+ */
+async function walkTabWindow(kind, shows) {
+  const tabs = page.locator('.kp-stab:visible')
+  const away = page.locator('[data-tab-away]:visible')
+  /** @type {import('playwright-core').Page | undefined} */
+  let own
+  await step(`tab window: ${kind} › open`, async () => {
+    const alone = (await tabs.count()) === 1
+    await page.locator('.kp-stab[data-selected]:visible').click({ button: 'right' })
+    await page
+      .getByRole('menuitem', { name: /^(open in its own window|在独立窗口中打开)$/i })
+      .click()
+    own = await openedWindow()
+    await showsTab(own, kind, shows)
+    // The tab stays in its row, and the panel folds when it has no other tab to show.
+    if (alone) await tabs.waitFor({ state: 'detached' })
+    else await away.waitFor()
+  })
+  await step(`tab window: ${kind} › put back`, async () => {
+    if (!own) throw new Error(`the ${kind} has no window to come back from`)
+    await own.getByRole('button', { name: PUT_BACK }).click()
+    await away.waitFor({ state: 'detached' })
+    await page
+      .locator(`${paneOf(kind)}:visible`)
+      .first()
+      .waitFor()
+    if (appPages().length !== 1) throw new Error(`the window of the ${kind} stayed open`)
+  })
+}
+
+/** The window that opened beside the main one, which fails the step under way if it crashes. */
+async function openedWindow() {
+  const until = Date.now() + 15_000
+  while (Date.now() < until) {
+    const own = appPages().find((candidate) => candidate !== page)
+    if (own) {
+      watch(own)
+      return own
+    }
+    await sleep(200)
+  }
+  throw new Error('no window opened')
+}
+
 // ---- Steps and checks
 
 /**
@@ -678,14 +847,31 @@ async function shoot(name) {
   return file
 }
 
+/** The pages of the app's windows: the main one and those of single sessions and tabs. */
+function appPages() {
+  return browser
+    .contexts()
+    .flatMap((context) => context.pages())
+    .filter((candidate) => /(?:\/renderer|^kettu-app:\/\/app)\/index\.html/.test(candidate.url()))
+}
+
+/** Fails the step under way on a crash of `target`. @param {import('playwright-core').Page} target */
+function watch(target) {
+  target.on('pageerror', (error) => pending.push(`uncaught exception: ${error.message}`))
+  target.on('crash', () => pending.push('the renderer process crashed'))
+  target.on('console', (message) => {
+    if (message.type() !== 'error') return
+    const text = message.text()
+    if (FATAL_CONSOLE.some((pattern) => pattern.test(text))) pending.push(`console: ${text}`)
+    else consoleErrors.push(text.slice(0, 500))
+  })
+}
+
 async function findMainWindow() {
   const until = Date.now() + 60_000
   while (Date.now() < until) {
-    for (const context of browser.contexts()) {
-      for (const candidate of context.pages()) {
-        if (/(?:\/renderer|^kettu-app:\/\/app)\/index\.html/.test(candidate.url())) return candidate
-      }
-    }
+    const [found] = appPages()
+    if (found) return found
     if (appExit) break
     await sleep(250)
   }

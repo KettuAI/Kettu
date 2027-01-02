@@ -272,6 +272,27 @@
     "closeOthers": "关闭其他",
     "closeRight": "关闭右边的"
   },
+  "tabWindow": {
+    "open": "在独立窗口中打开",
+    "show": "显示窗口",
+    "away": "在独立窗口中 · 点击显示",
+    "mark": "显示「{{name}}」的独立窗口",
+    "putBack": "放回原处",
+    "showSession": "显示会话",
+    "pin": "窗口置顶",
+    "close": "关闭窗口",
+    "more": "更多",
+    "endPage": "关掉网页",
+    "endTerminal": "结束终端…",
+    "endTerminals": "结束这两个终端…",
+    "endDevice": "断开设备",
+    "deleteSide": "删除侧聊",
+    "composed": "已放进「{{title}}」的输入框",
+    "drop": "松手，在这里打开窗口",
+    "terminalLost": "没能打开终端",
+    "pageGone": "这个网页已经关掉了",
+    "back": "返回"
+  },
   "turnNotice": {
     "open": "打开",
     "dismissAll": "全部关闭",

@@ -9,7 +9,7 @@ import { documentSections } from '@shared/artifact-changes'
 import { isHtmlPath } from '@shared/artifact-files'
 import { parseWorkbook } from '@shared/artifact-sheet'
 import { parseDeck } from '@shared/artifact-slides'
-import { CONTENT_ENTRIES } from '@shared/artifact-types'
+import { CONTENT_ENTRIES, type ArtifactTypeName } from '@shared/artifact-types'
 import { parseDiagram } from '@shared/diagram/format'
 import { THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH, type ThumbnailPart } from '@shared/artifacts'
 import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
@@ -36,9 +36,25 @@ export interface ViewerPart {
 
 /**
  * Raised when captures change how they draw, such as with scrollbars hidden or at another width, so
- * images kept on disk under a content's hash alone are drawn again.
+ * images kept on disk under a content's hash alone are drawn again. Those of a viewer are named by
+ * its look instead: give every viewer below a new one too.
  */
 export const CAPTURE_LOOK = 3
+
+/**
+ * How each type's viewer draws. The names of its images hold this and not the app's version, so an
+ * update keeps them. Give a viewer a new number whenever the same content would come out
+ * different: another layout, style or font, other Mermaid pictures in a document, or for `diagram`
+ * other shapes or lines, whose look also names the images of documents and decks with diagrams in
+ * them. A release's version is how that release drew: its images are taken over.
+ */
+export const VIEWER_LOOK: Readonly<Record<ArtifactTypeName, number | string>> = {
+  // Releases up to 0.2.4 kept some images without their Mermaid pictures.
+  document: 1,
+  slides: '0.2.4',
+  sheet: '0.2.4',
+  diagram: '0.2.4',
+}
 
 /** How a content file of this computer is named: its hash. */
 const CONTENT_FILE = /^([0-9a-f]{64})\.html$/
@@ -67,12 +83,11 @@ function digest(parts: readonly (string | number)[]): string {
  * How to draw a part of a found version, or null when it has no such part. A frame is named by
  * its own file, the files every frame shares and its size; a slide by its own content, the deck's
  * look and its pictures; a document's theme by the version and the theme. A type's are named with
- * the app's version too, since its viewer comes with the app.
+ * its viewer's look too.
  */
 export async function partPlan(
   found: FoundContent,
   part: ThumbnailPart,
-  appVersion: string,
   ready?: (paths: readonly string[]) => Promise<void>,
   embeddedDigest = '',
 ): Promise<PartPlan | null> {
@@ -151,6 +166,7 @@ export async function partPlan(
   }
   const type = found.type
   if (!type) return null
+  const look = VIEWER_LOOK[type.name]
   if ('section' in part) {
     if (type.name !== 'document') return null
     const markdown = await text(CONTENT_ENTRIES.document)
@@ -173,7 +189,7 @@ export async function partPlan(
         ...(embeddedDigest ? [embeddedDigest] : []),
         type.format,
         part.theme,
-        appVersion,
+        look,
       ]),
     }
   }
@@ -188,7 +204,7 @@ export async function partPlan(
         ...(embeddedDigest ? [embeddedDigest] : []),
         type.format,
         part.theme,
-        appVersion,
+        look,
       ]),
     }
   }
@@ -200,7 +216,7 @@ export async function partPlan(
     return {
       kind: 'viewer',
       viewer: { sheet: part.sheet },
-      name: digest(['sheet', found.key, type.format, part.sheet, appVersion]),
+      name: digest(['sheet', found.key, type.format, part.sheet, look]),
     }
   }
   if ('page' in part) {
@@ -213,7 +229,7 @@ export async function partPlan(
     return {
       kind: 'viewer',
       viewer: { page: part.page },
-      name: digest(['diagram', JSON.stringify(page), type.format, appVersion]),
+      name: digest(['diagram', JSON.stringify(page), type.format, look]),
     }
   }
   if (type.name !== 'slides') return null
@@ -248,7 +264,7 @@ export async function partPlan(
       ...pictures,
       ...(embeddedDigest ? [embeddedDigest] : []),
       type.format,
-      appVersion,
+      look,
     ]),
   }
 }

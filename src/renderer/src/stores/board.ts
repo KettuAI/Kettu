@@ -10,6 +10,7 @@ import { githubReferenceOf } from '@shared/git'
 import { host } from '@renderer/lib/host'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { invalidateSessionOutputs } from '@renderer/features/sidebar/use-outputs'
+import { askAwayPane } from './pane-asks'
 import { useSessionsStore } from './sessions'
 import { hasSessionSidePanel, openSession, toggleBoard } from './view'
 
@@ -176,9 +177,6 @@ export function openBoardSection(
   if (isBotMain || !hasSessionSidePanel(sessionId)) return
   openSession(sessionId, projectPath)
   toggleBoard(sessionId, true)
-  if (options?.expandDrawer) {
-    setBoardHistoryOpen(sessionId, section, true)
-  }
   focusBoardSection(sessionId, section, options)
 }
 
@@ -188,6 +186,8 @@ export function focusBoardSection(
   section: BoardSectionId,
   options?: { expandDrawer?: boolean; itemId?: string },
 ): void {
+  if (askAwayPane(sessionId, { kind: 'board', section, options })) return
+  if (options?.expandDrawer) setBoardHistoryOpen(sessionId, section, true)
   setBoardSectionOpen(section, true)
   focusSeq += 1
   useBoardStore.setState({

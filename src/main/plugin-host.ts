@@ -41,7 +41,6 @@ export class PluginHost {
       label: 'plugin-host',
       modulePath: pluginHostPath,
       serviceName: 'Kettu Plugin Host',
-      execArgv: ['--max-old-space-size=256'],
       initMessage: () => ({ type: 'plugin-host:init', wasmPath }),
       shutdownMessage: { type: 'plugin-host:shutdown' },
       readyType: 'plugin-host:ready',

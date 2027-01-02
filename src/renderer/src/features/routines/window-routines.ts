@@ -4,7 +4,12 @@ import type { RoutineView } from '@shared/routines'
 import { routineHost } from '@renderer/lib/host'
 import { isAway, useOtherHosts } from '@renderer/stores/hosts'
 import { routinesRead, useRoutinesStore, type RoutinesRead } from '@renderer/stores/routines'
-import { useShowsHost, useWindowHost, useWindowHostAway } from '@renderer/stores/window-host'
+import {
+  useShowsHost,
+  useWindowHost,
+  useWindowHostAway,
+  windowHosts,
+} from '@renderer/stores/window-host'
 import { filterOnlineRoutines } from './signal'
 
 export interface WindowRoutines {
@@ -18,17 +23,26 @@ export interface WindowRoutines {
   away: boolean
 }
 
+function routinesOn(
+  shows: (hostId: string | null) => boolean,
+  { order, byId }: ReturnType<typeof useRoutinesStore.getState>,
+): RoutineView[] {
+  return order
+    .filter((id) => shows(routineHost(id)))
+    .map((id) => byId[id])
+    .filter((routine): routine is RoutineView => !!routine)
+}
+
 /** The routines of the hosts the window shows, in the store's order. */
 export function useShownRoutines(): RoutineView[] {
   const shows = useShowsHost()
-  return useRoutinesStore(
-    useShallow((s) =>
-      s.order
-        .filter((id) => shows(routineHost(id)))
-        .map((id) => s.byId[id])
-        .filter((routine): routine is RoutineView => !!routine),
-    ),
-  )
+  return useRoutinesStore(useShallow((s) => routinesOn(shows, s)))
+}
+
+/** The same list as it is now, for readers outside React. */
+export function shownRoutines(): RoutineView[] {
+  const hosts = windowHosts()
+  return routinesOn((hostId) => hosts.includes(hostId), useRoutinesStore.getState())
 }
 
 /** Visible routines excluding offline remote hosts, used for actionable sidebar status signals. */

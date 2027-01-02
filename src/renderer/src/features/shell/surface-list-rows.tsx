@@ -29,6 +29,7 @@ export function surfaceRow(
       role="menuitem"
       aria-disabled={row.off ? true : undefined}
       tabIndex={row.off ? -1 : 0}
+      data-opens={row.off ? undefined : `pane:${row.id}`}
       onClick={row.off ? undefined : onPick}
       className={row.off ? cn(ROW, 'cursor-default py-1.5') : ROW_ON}
       {...(themeHover === undefined ? undefined : { 'data-theme-hover': themeHover })}
@@ -77,6 +78,7 @@ export function pluginRow(
       key={pluginPaneKey(pane)}
       type="button"
       role="menuitem"
+      data-opens="pane:plugin"
       onClick={onPick}
       className={ROW_ON}
       {...(themeHover === undefined ? undefined : { 'data-theme-hover': themeHover })}

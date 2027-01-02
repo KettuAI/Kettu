@@ -46,6 +46,7 @@ export function ToolFileSection({
             type="button"
             className="ks-tool-file focus-ring"
             title={t('tool.openFile', { path: shown })}
+            data-opens="pane:files"
             onClick={() => openFile(projectPath, target.path, null, { preview: true })}
           >
             {name}

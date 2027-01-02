@@ -3,7 +3,7 @@
 
 import { randomBytes, randomInt, randomUUID } from 'node:crypto'
 import { constants as fsConstants } from 'node:fs'
-import { link, lstat, mkdir, open, readFile, realpath, rm } from 'node:fs/promises'
+import { link, lstat, mkdir, open, readFile, realpath, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 
 /** The names `temporaryPath` gives, and no others: what a crash left is found by them. */
@@ -78,7 +78,7 @@ export function inWriteTurn<T>(file: string, write: () => Promise<T>): Promise<T
  */
 export async function writeTemporary(
   file: string,
-  contents: string,
+  contents: string | Buffer,
   mode?: number,
 ): Promise<string> {
   await mkdir(path.dirname(file), { recursive: true })
@@ -107,15 +107,47 @@ export function replaceFile(
   rename: (from: string, to: string) => Promise<void>,
   mode?: number,
 ): Promise<void> {
+  return inWriteTurn(file, () => replaceNow(file, contents, rename, mode))
+}
+
+/**
+ * `replaceFile`, but a file that holds `contents` already is left alone. The file itself is
+ * compared, not what was written last, as it may have been removed or changed from outside.
+ */
+export function replaceFileIfChanged(
+  file: string,
+  contents: string,
+  rename: (from: string, to: string) => Promise<void>,
+): Promise<void> {
   return inWriteTurn(file, async () => {
-    const temporary = await writeTemporary(file, contents, mode)
-    try {
-      await rename(temporary, file)
-    } catch (error) {
-      await rm(temporary, { force: true }).catch(() => {})
-      throw error
-    }
+    const bytes = Buffer.from(contents, 'utf8')
+    if (!(await holds(file, bytes))) await replaceNow(file, bytes, rename)
   })
+}
+
+/** Whether the file is exactly `bytes`. One that cannot be read counts as different. */
+async function holds(file: string, bytes: Buffer): Promise<boolean> {
+  try {
+    const { size } = await stat(file)
+    return size === bytes.length && bytes.equals(await readFile(file))
+  } catch {
+    return false
+  }
+}
+
+async function replaceNow(
+  file: string,
+  contents: string | Buffer,
+  rename: (from: string, to: string) => Promise<void>,
+  mode?: number,
+): Promise<void> {
+  const temporary = await writeTemporary(file, contents, mode)
+  try {
+    await rename(temporary, file)
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => {})
+    throw error
+  }
 }
 
 const fileLocks = new PathQueue()

@@ -35,6 +35,7 @@ const terminalsMock = vi.fn()
 const terminalsAtMock = vi.fn()
 const notifyTerminalMock = vi.fn()
 const toastMock = vi.fn()
+const undoToastMock = vi.fn()
 const attachmentHosts = new Map<string, string>()
 const terminalHosts = new Map<string, string>()
 const sessionHosts = new Map<string, string>()
@@ -79,7 +80,8 @@ function mockBotHost(id: string): string | null {
 
 vi.mock('@renderer/components/ui/toast', () => ({
   toast: (...args: unknown[]) => toastMock(...args),
-  undoToast: vi.fn(),
+  undoToast: (...args: unknown[]) => undoToastMock(...args),
+  namedTitle: (say: (name: string) => string, name: string) => say(name),
   showToast: vi.fn(),
   dismissToast: vi.fn(),
   lastingToast: vi.fn(),
@@ -329,6 +331,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     terminalsAtMock.mockReset()
     notifyTerminalMock.mockReset()
     toastMock.mockReset()
+    undoToastMock.mockReset()
     attachmentHosts.clear()
     terminalHosts.clear()
     sessionHosts.clear()
@@ -9368,21 +9371,24 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const firstErrSnapshot = filesMod.useFilesStore.getState().byProject[remoteProject]
       expect(firstErrSnapshot?.error).toBe('Host offline')
 
-      // Repeated identical errors reuse the same snapshot and ensureLinkChecked retries at most once.
+      // Links and a session that shows again wait for the pause after a failure, which doubles.
+      // Repeated identical errors reuse the same snapshot.
       vi.advanceTimersByTime(2_000)
       filesMod.ensureLinkChecked(remoteProject, 'batch2_skc_review.html')
-      await flushMicrotasks()
+      filesMod.ensureFreshFiles(remoteProject)
+      await vi.advanceTimersByTimeAsync(27_999)
+      expect(listCalls).toBe(1)
+      await vi.advanceTimersByTimeAsync(1)
       expect(listCalls).toBe(2)
       expect(filesMod.useFilesStore.getState().byProject[remoteProject]).toBe(firstErrSnapshot)
 
-      vi.advanceTimersByTime(2_000)
       filesMod.ensureLinkChecked(remoteProject, 'other.html')
-      await flushMicrotasks()
+      await vi.advanceTimersByTimeAsync(59_999)
       expect(listCalls).toBe(2)
 
-      // 2. Once the remote host comes back, keepFilesFresh / ensureFreshFiles recover automatically.
+      // 2. Once the remote host comes back, its projects are listed at once.
       mode = 'initial'
-      filesMod.ensureFreshFiles(remoteProject)
+      filesMod.rewatchFiles(REMOTE_HOST)
       await flushMicrotasks()
       expect(listCalls).toBe(3)
       expect(filesMod.useFilesStore.getState().byProject[remoteProject]?.error).toBeNull()
@@ -10051,6 +10057,193 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           [],
         ),
       ).toEqual([wtRepoA, wtRoot, wtRepoB])
+    })
+  })
+
+  describe('files and repositories read again in the background', () => {
+    it('lists what a view shows on focus, and the rest when needed or while the user rests', async () => {
+      const filesMod = await import('./files')
+      const listed: HostParams<'files.list'>[] = []
+      hostMock.mockImplementation((method: string, params: HostParams<'files.list'>) => {
+        if (method !== 'files.list') return Promise.resolve(undefined)
+        listed.push(params)
+        return Promise.resolve({ paths: ['a.ts'], truncated: false })
+      })
+      const lists = async (ms = 0) => {
+        await vi.advanceTimersByTimeAsync(ms)
+        return listed.splice(0)
+      }
+      for (const root of ['/shown', '/a', '/b']) filesMod.keepFilesFresh(root)
+      filesMod.showFileList('/shown')
+      expect(await lists()).toEqual(['/shown', '/a', '/b'].map((projectPath) => ({ projectPath })))
+
+      filesMod.refreshWatchedFiles()
+      expect(await lists()).toEqual([{ projectPath: '/shown', background: true }])
+      filesMod.ensureFreshFiles('/a')
+      expect(await lists()).toEqual([{ projectPath: '/a', background: true }])
+      filesMod.ensureFreshFiles('/a')
+      expect(await lists(5 * 60_000 - 1)).toEqual([])
+      expect(await lists(1)).toEqual([{ projectPath: '/b', background: true }])
+
+      // Opening the list of a folder that was left waiting reads it at once.
+      filesMod.refreshWatchedFiles()
+      await lists()
+      filesMod.showFileList('/b')
+      expect(await lists()).toEqual([{ projectPath: '/b' }])
+      expect(await lists(60 * 60_000)).toEqual([{ projectPath: '/a', background: true }])
+
+      // An agent at work holds back the lists of its own computer, and of no other.
+      const { useSessionsStore } = await import('./sessions')
+      const worksIn = (projectPath: string) =>
+        useSessionsStore.setState({
+          byId: { s1: { id: 's1', projectPath, status: 'running' } as SessionSummary },
+        })
+      worksIn('/a')
+      filesMod.refreshWatchedFiles()
+      await lists()
+      expect(await lists(60 * 60_000)).toEqual([])
+      worksIn(`kettu-host:${'b'.repeat(32)}:/a`)
+      expect(await lists(4_999)).toEqual([])
+      expect(await lists(1)).toEqual([{ projectPath: '/a', background: true }])
+    })
+
+    it('lists the folders a turn worked in at its end, and the rest when needed', async () => {
+      const filesMod = await import('./files')
+      const { foldersOfTurn } = await import('./turn-repositories')
+      const { useThreadsStore } = await import('./threads')
+      const roots = new Set(['/work/api', '/work/web', '/work/docs', '/work/site'])
+      const listed: string[] = []
+      hostMock.mockImplementation((method: string, params: HostParams<'files.list'>) => {
+        if (method !== 'files.list') return Promise.resolve(undefined)
+        listed.push(params.projectPath)
+        return Promise.resolve({ paths: ['a.ts'], truncated: false })
+      })
+      const lists = async (ms = 0) => {
+        await vi.advanceTimersByTimeAsync(ms)
+        return listed.splice(0).sort()
+      }
+      const endTurn = (...entries: object[]) => {
+        const all = [
+          { kind: 'user', id: 'prompt' },
+          ...entries.map((e, i) => ({ id: `e${i}`, ...e })),
+        ]
+        const state = {
+          order: all.map(({ id }) => id),
+          byId: Object.fromEntries(all.map((e) => [e.id, e])),
+        }
+        useThreadsStore.setState({ replicas: { s1: { state } } } as never)
+        const summary = { id: 's1', projectPath: '/work/api' } as SessionSummary
+        filesMod.sessionTurnEnded('s1', roots, true, foldersOfTurn(summary, roots))
+      }
+      const tool = { kind: 'tool', title: '', content: [], locations: [] }
+      for (const root of roots) filesMod.keepFilesFresh(root)
+      expect(await lists()).toEqual([...roots].sort())
+
+      endTurn({ ...tool, toolKind: 'edit', locations: [{ path: '/work/api/a.ts' }] })
+      expect(await lists(1_000)).toEqual(['/work/api'])
+      // What a command names and the reply speaks of counts as well.
+      endTurn(
+        { ...tool, toolKind: 'execute', rawInput: 'make -C ../docs' },
+        { kind: 'agent', markdown: 'Wrote `/work/web/new.ts`' },
+      )
+      expect(await lists(1_000)).toEqual(['/work/api', '/work/docs', '/work/web'])
+
+      // Opening the list of a folder that was left out reads it, and its end follows it from then on.
+      const hide = filesMod.showFileList('/work/site')
+      expect(await lists()).toEqual(['/work/site'])
+      endTurn()
+      expect(await lists(1_000)).toEqual(['/work/api', '/work/site'])
+      hide()
+      // A subagent's calls are not in this thread, so its turn may have worked anywhere.
+      endTurn({ kind: 'subagent', sessionId: 's2' })
+      expect(await lists(1_000)).toEqual([...roots].sort())
+    })
+
+    it('reads the repositories a turn worked in, the others and a hidden project later', async () => {
+      const { loadProjectRepositories, showProjects, useGitStore } = await import('./git')
+      const { projectTurnEnded } = await import('./turn-repositories')
+      const { useProjectsStore } = await import('./projects')
+      const { useThreadsStore } = await import('./threads')
+      const roots = ['/work/api', '/work/web', '/work/docs', '/work/site']
+      const asked: HostParams<'git.repositories'>[] = []
+      let changed = 0
+      hostMock.mockImplementation((method: string, params: HostParams<'git.repositories'>) => {
+        if (method !== 'git.repositories') return new Promise(() => {})
+        asked.push(params)
+        const read = params.repositories ?? roots
+        return Promise.resolve(read.map((root) => ({ root, name: root, changed })))
+      })
+      const asks = async (ms = 0) => {
+        await vi.advanceTimersByTimeAsync(ms)
+        return asked.splice(0)
+      }
+      const counts = () => useGitStore.getState().repositories['/work']?.map((repo) => repo.changed)
+      useProjectsStore.setState({
+        projects: [
+          {
+            path: '/work',
+            name: 'work',
+            repositories: roots.map((path) => ({
+              path,
+              name: path,
+              source: 'discovered',
+              git: true,
+            })),
+          } as Project,
+        ],
+      })
+      const tool = (id: string, entry: Partial<ToolEntry>) => ({
+        kind: 'tool',
+        id,
+        title: '',
+        content: [],
+        locations: [],
+        ...entry,
+      })
+      const endTurn = (...tools: (Partial<ToolEntry> & { rawInputDigest?: object })[]) => {
+        const entries = [
+          { kind: 'user', id: 'before' },
+          tool('t0', { toolKind: 'edit', locations: [{ path: '/work/site/old.ts' }] }),
+          { kind: 'user', id: 'prompt' },
+          ...tools.map((entry, i) => tool(`t${i + 1}`, entry)),
+        ]
+        const state = {
+          order: entries.map(({ id }) => id),
+          byId: Object.fromEntries(entries.map((entry) => [entry.id, entry])),
+        }
+        useThreadsStore.setState({ replicas: { s1: { state } } } as never)
+        projectTurnEnded('/work', { id: 's1', projectPath: '/work/api' } as SessionSummary)
+      }
+
+      showProjects(['/work/api'])
+      void loadProjectRepositories('/work')
+      expect(await asks()).toEqual([{ projectPath: '/work' }])
+
+      changed = 1
+      endTurn(
+        { toolKind: 'read', locations: [{ path: '/work/web/read.ts' }] },
+        { toolKind: 'execute', rawInput: 'cd ../docs && git commit -am x' },
+      )
+      expect(await asks(1_499)).toEqual([])
+      expect(await asks(1)).toEqual([
+        { projectPath: '/work', repositories: ['/work/api', '/work/docs'] },
+      ])
+      expect(counts()).toEqual([1, 0, 1, 0])
+      expect(await asks(2 * 60_000)).toEqual([{ projectPath: '/work' }])
+      expect(counts()).toEqual([1, 1, 1, 1])
+
+      // A long command whose text the window was not sent may have worked anywhere.
+      endTurn({ toolKind: 'execute', title: 'make', rawInputDigest: { size: 4_000, lines: 90 } })
+      expect(await asks(1_500)).toEqual([{ projectPath: '/work' }])
+      expect(await asks(10 * 60_000)).toEqual([])
+
+      // Out of view it waits, until a pane or another view shows it.
+      showProjects([])
+      endTurn({ toolKind: 'edit', locations: [{ path: '/work/web/a.ts' }] })
+      expect(await asks(10 * 60_000)).toEqual([])
+      showProjects(['/work/web'])
+      expect(await asks()).toEqual([{ projectPath: '/work' }])
+      expect(await asks(10 * 60_000)).toEqual([])
     })
   })
 
@@ -13844,7 +14037,10 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         await vi.advanceTimersByTimeAsync(0)
         await flushMicrotasks()
         expect(archivedCalls).toEqual(['s-local-retry'])
-        expect(toastMock.mock.calls[0]![0]).toBe('project.archivedFinished:{"count":1}')
+        expect(toastMock).not.toHaveBeenCalled()
+        expect(undoToastMock.mock.calls[0]![0]).toEqual({
+          title: { parts: ['project.archivedFinished:{"count":', '1', '}'] },
+        })
 
         // A session missing from useSessionsStore.byId cannot have its terminals verified and
         // must fail closed instead of being archived as idle.
@@ -14082,6 +14278,41 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         archiveFinishedMod.resetArchiveFinishedState()
       }
     })
+  })
+
+  it('adds archives up in one toast, whose Undo brings every one of them back', async () => {
+    const { archivedToast } = await import('@renderer/features/sidebar/archive-toast')
+    const restored: string[] = []
+    const archive = (id: string) =>
+      archivedToast({
+        title: id,
+        sessions: [id],
+        restore: () => {
+          restored.push(id)
+          return Promise.resolve([])
+        },
+      })
+    const last = () =>
+      undoToastMock.mock.calls.at(-1) as [
+        unknown,
+        { onClick: () => void },
+        { id?: string; onDismiss: () => void },
+      ]
+    undoToastMock.mockReturnValue('toast-1')
+    archive('s-gone-with-its-toast')
+    last()[2].onDismiss()
+
+    archive('s-1')
+    expect(last()[2].id).toBeUndefined()
+    archive('s-2')
+    expect(last()[2].id).toBe('toast-1')
+
+    last()[1].onClick()
+    await flushMicrotasks()
+    expect(restored).toEqual(['s-1', 's-2'])
+    archive('s-3')
+    expect(last()[2].id).toBeUndefined()
+    last()[2].onDismiss()
   })
 
   describe('config sync master_key_exists auto-refresh and key replacement cache invalidation (#6405)', () => {
@@ -27077,6 +27308,101 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         } finally {
           sessBCard.unmount()
           sessAV2Card.unmount()
+        }
+
+        // 5. Settled decision card expanded in thread passes onEnlarge to DecisionFullCard, and
+        //    enlarging it opens the read-only compare stage highlighting the picked option (#14631).
+        resetAll()
+        const settledEntry = makeDecisionEntry('dec-settled', {
+          recommendedA: true,
+          status: 'answered',
+          answer: { kind: 'pick', optionId: 'B', answeredAt: 1500 },
+        })
+        seedThreadEntry('sess-settled', settledEntry)
+
+        const settledThread = mountComponent(() =>
+          renderThreadCard({
+            sessionId: 'sess-settled',
+            entryId: 'dec-settled',
+            agentName: 'Claude',
+          }),
+        )
+        try {
+          const toggle = collectElements(
+            settledThread.current,
+            (el) => el.props.className === 'ks-dec-settled__toggle',
+          )[0]
+          expect(toggle).toBeDefined()
+          ;(toggle!.props.onClick as () => void)()
+
+          const fullCard = collectElements(
+            settledThread.current,
+            (el) => el.type === DecisionFullCard,
+          )[0]
+          expect(fullCard).toBeDefined()
+          expect(typeof fullCard!.props.onEnlarge).toBe('function')
+          ;(fullCard!.props.onEnlarge as () => void)()
+          expect(inboxUiMod.useInboxUiStore.getState().enlargedDecision).toEqual({
+            sessionId: 'sess-settled',
+            entryId: 'dec-settled',
+          })
+        } finally {
+          settledThread.unmount()
+        }
+
+        const inlineSettled = mountComponent(() =>
+          DecisionFullCard({
+            sessionId: 'sess-settled',
+            entry: settledEntry,
+            agentName: 'Claude',
+            onEnlarge: () => inboxUiMod.openInboxRequest('sess-settled', 'dec-settled', true),
+          }),
+        )
+        try {
+          const enlargeBtn = collectElements(
+            inlineSettled.current,
+            (el) => el.type === 'button' && el.props.className === 'ks-dec__icon-btn',
+          )[0]
+          expect(enlargeBtn).toBeDefined()
+        } finally {
+          inlineSettled.unmount()
+        }
+
+        const enlargedSettled = mountComponent(() =>
+          DecisionFullCard({
+            sessionId: 'sess-settled',
+            entry: settledEntry,
+            agentName: 'Claude',
+            enlarged: true,
+          }),
+        )
+        try {
+          const stage = findCompareStage(enlargedSettled.current)
+          expect(stage).toBeDefined()
+          expect(stage?.props.readOnly).toBe(true)
+          expect(stage?.props.selectedId).toBe('B')
+        } finally {
+          enlargedSettled.unmount()
+        }
+
+        const withdrawnEntry = makeDecisionEntry('dec-withdrawn', {
+          recommendedA: true,
+          status: 'withdrawn',
+        })
+        const enlargedWithdrawn = mountComponent(() =>
+          DecisionFullCard({
+            sessionId: 'sess-settled',
+            entry: withdrawnEntry,
+            agentName: 'Claude',
+            enlarged: true,
+          }),
+        )
+        try {
+          const stage = findCompareStage(enlargedWithdrawn.current)
+          expect(stage).toBeDefined()
+          expect(stage?.props.readOnly).toBe(true)
+        } finally {
+          enlargedWithdrawn.unmount()
         }
       } finally {
         Object.assign(window, {

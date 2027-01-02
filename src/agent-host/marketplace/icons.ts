@@ -15,12 +15,17 @@ import {
 import type { MarketCall, MarketIcon, MarketResults } from '@shared/market-publish'
 import type { LogFn } from '../storage'
 import { checkIcon, checkPreviewImage, iconDataUrl } from '../plugins/icon'
+import { MarketCallError } from './market-call-error'
 
 const SHA256 = /^[0-9a-f]{64}$/
 /** The most data URLs held in memory; the folder keeps the rest. */
 const KEPT = 200
-/** How long an icon that could not be fetched is not asked for again. */
+/** How many are fetched at once, so each comes before its time is up on a slow connection. */
+const FETCHES = 8
+/** How long an icon the service refused is not asked for again. */
 const RETRY_MS = 5 * 60_000
+/** The same for one the connection lost, which may come the next time. */
+const LOST_MS = 15_000
 /** How long one that came back wrong is not asked for again, since its bytes will not change. */
 const REFUSED_MS = 6 * 60 * 60_000
 /** How long a list waits for its icons; one still on its way shows the next time. */
@@ -36,11 +41,17 @@ export interface MarketIconsDeps {
 
 const sha256 = (data: Uint8Array): string => createHash('sha256').update(data).digest('hex')
 
+/** An answer with a status is the service's word; anything else is the connection's. */
+const retryIn = (error: unknown): number =>
+  error instanceof MarketCallError && error.failure.status !== null ? RETRY_MS : LOST_MS
+
 export class MarketIcons {
   private readonly kept = new Map<string, string>()
   private readonly loading = new Map<string, Promise<string | null>>()
   private readonly retryAt = new Map<string, number>()
   private readonly now: () => number
+  private fetching = 0
+  private readonly waiting: (() => void)[] = []
 
   constructor(private readonly deps: MarketIconsDeps) {
     this.now = deps.now ?? Date.now
@@ -133,13 +144,13 @@ export class MarketIcons {
     }
     let answer: MarketResults['icon']
     try {
-      answer = await this.deps.call({
+      answer = await this.fetched({
         kind: 'icon',
         url: asset.url,
         avatar: true,
       })
     } catch (error) {
-      this.retryAt.set(key, this.now() + RETRY_MS)
+      this.retryAt.set(key, this.now() + retryIn(error))
       this.deps.log('warn', `Could not fetch an avatar pack preview: ${(error as Error).message}`)
       return null
     }
@@ -176,13 +187,13 @@ export class MarketIcons {
     }
     let answer: MarketResults['icon']
     try {
-      answer = await this.deps.call({
+      answer = await this.fetched({
         kind: 'icon',
         url: icon.url,
         ...(mode === 'preview' ? { preview: true } : {}),
       })
     } catch (error) {
-      this.retryAt.set(key, this.now() + RETRY_MS)
+      this.retryAt.set(key, this.now() + retryIn(error))
       this.deps.log('warn', `Could not fetch a Marketplace image: ${(error as Error).message}`)
       return null
     }
@@ -203,6 +214,22 @@ export class MarketIcons {
     }
     await this.store(file, data)
     return this.keep(key, iconDataUrl(data, icon.type))
+  }
+
+  /** Makes the call once fewer than `FETCHES` others are on their way, in the order they came. */
+  private async fetched(
+    call: Extract<MarketCall, { kind: 'icon' }>,
+  ): Promise<MarketResults['icon']> {
+    if (this.fetching < FETCHES) this.fetching++
+    else await new Promise<void>((resolve) => this.waiting.push(resolve))
+    try {
+      return await this.deps.call(call)
+    } finally {
+      // Its place goes to the next in line, or is free again.
+      const next = this.waiting.shift()
+      if (next) next()
+      else this.fetching--
+    }
   }
 
   private keep(hash: string, url: string): string {

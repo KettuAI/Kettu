@@ -288,6 +288,10 @@
   margin-left: max(0px, calc((100% - 640px) / 2));
   margin-right: 0;
 }
+/* Model providers: centered wider column so the partner strip and 3×3 cards match the Add dialog. */
+.kettu-settings .kettu-settings__body[data-section='providers'] {
+  max-width: calc(800px * var(--ui-scale));
+}
 .kettu-settings [data-section='harnesses'] .ui-sg-card {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(320px * var(--ui-scale))), 1fr));

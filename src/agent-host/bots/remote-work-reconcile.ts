@@ -13,6 +13,7 @@ import { HostError } from '../errors'
 import { SessionToolError } from '../session-tools/errors'
 import { isLeftToUser, isQueuedResume, isReleased, updateTurnFailureError } from './resume-order'
 import { plannedLimitContinueAt } from './work-state'
+import { nextVisibilitySeq, tagVis } from './work-lifecycle'
 
 /** Grace period after remote work launch before a missing probe may mark the request failed. */
 export const REMOTE_MISSING_GRACE_MS = 15_000
@@ -149,11 +150,13 @@ export class RemoteWorkReconciler {
       if (state === undefined) return { kind: 'unavailable' }
       return state ? { kind: 'found', state } : { kind: 'missing' }
     }
+    const seq = nextVisibilitySeq()
     const res = await this.host.callRemote({
       kind: 'session_state',
       hostId: request.targetHostId,
       sessionId: request.sessionId,
     })
+    if (res.ok && res.data && typeof res.data === 'object') tagVis(res.data, seq)
     return classifyRemoteWorkProbe(res, request.targetHostName)
   }
 

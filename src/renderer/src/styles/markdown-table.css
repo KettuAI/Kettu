@@ -1,0 +1,383 @@
+/* A table in a reply: plain rows in the reply's own type with one thin line between them, and no
+   frame, vertical lines or fills. markdown-table-columns.ts decides what one that does not fit does,
+   and table-slide.ts sets what only the drawn widths tell. */
+.markdown {
+  & [data-table-frame] {
+    position: relative;
+    margin-block: 0.2667em 0;
+  }
+  & [data-table-frame],
+  &.table-dialog-body {
+    --table-surface: var(--bg-app);
+    /* Opaque, since the line of a pinned column lies over those that slide under it. */
+    --table-line: color-mix(in srgb, var(--table-surface) 90%, var(--fill-ink));
+  }
+  & [data-table-scroll] {
+    max-width: 100%;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+  }
+  & [data-table-scroll]:focus-visible {
+    outline: var(--border-width-focus) solid var(--focus-ring-color);
+    outline-offset: -1.5px;
+    border-radius: var(--radius-code);
+  }
+  /* The right edge fades while there is more, by as much as is left, so nothing jumps at the end.
+     The build would fold the timeline into an `animation` shorthand, which no browser reads. */
+  @supports (animation-timeline: scroll()) {
+    & [data-table-scroll] {
+      mask-image: linear-gradient(to right, black calc(100% - var(--table-fade)), transparent);
+      animation-name: table-fade;
+      animation-timing-function: linear;
+      animation-fill-mode: both;
+      animation-timeline: scroll(self inline);
+      animation-range: calc(100% - 40px) 100%;
+    }
+  }
+
+  & [data-streamdown='table'] {
+    position: relative;
+    width: 100%;
+    margin: 0;
+    border: 0;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-family: var(--font-sans);
+    font-size: var(--prose-size);
+    font-variant-numeric: tabular-nums;
+    line-height: calc(var(--prose-size) + 9px);
+  }
+  & [data-streamdown='table-header'] {
+    background: transparent;
+  }
+  & [data-streamdown='table-row'] {
+    border: 0;
+  }
+  & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell']) {
+    padding: 8px var(--table-gap, 24px) 8px 0;
+    border: 0;
+    border-bottom: var(--border-width) solid var(--table-line);
+    color: var(--text-primary);
+    font-size: inherit;
+    line-height: inherit;
+    text-align: left;
+    vertical-align: top;
+    white-space: nowrap;
+  }
+  & [data-streamdown='table-header-cell'] {
+    position: relative;
+    color: var(--foreground);
+    font-weight: var(--font-weight-semibold);
+  }
+  & [data-streamdown='table-row']:last-child > [data-streamdown='table-cell'] {
+    border-bottom: 0;
+  }
+  &
+    :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell'])[data-numeric]:not(
+      :last-child
+    ):has(+ :not([data-numeric])) {
+    padding-right: calc(var(--table-gap, 24px) + 16px);
+  }
+  & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell'])[data-numeric] {
+    text-align: right;
+  }
+  & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell']):last-child {
+    min-width: var(--table-last, 0);
+    padding-right: var(--table-end, 0);
+  }
+
+  /* The gap to the next picture would count as more to slide to. */
+  & [data-streamdown='table-cell']:last-child [data-local-image] {
+    margin-right: 0;
+  }
+
+  /* A little too wide: the longest column takes what the others leave. */
+  & [data-streamdown='table-header-cell'][data-gives] {
+    min-width: 14em;
+  }
+  & [data-streamdown='table-cell'][data-gives] {
+    width: 100%;
+    max-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* Too wide: it slides, and a cell is as long as it likes up to 26 characters. */
+  & [data-fit='slides'] [data-streamdown='table-cell'] {
+    max-width: max(var(--table-last, 0px), min(calc(26em + 24px), var(--table-room, 26em)));
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  & [data-fit='slides'] [data-streamdown='table-cell']:not(:last-child) {
+    max-width: min(calc(26em + 24px), var(--table-room, 26em));
+  }
+  & [data-fit='slides'] [data-streamdown='table-cell'][data-whole] {
+    max-width: max(var(--table-last, 0px), var(--table-room, 100vw));
+  }
+  & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell'])[data-wraps] {
+    min-width: min(var(--table-wrap), var(--table-room, 100vw));
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
+    white-space: normal;
+  }
+  &
+    :is(
+      [data-streamdown='table-header-cell'],
+      [data-streamdown='table-cell']
+    )[data-wraps]:last-child {
+    min-width: max(var(--table-last, 0px), min(var(--table-wrap), var(--table-room, 100vw)));
+  }
+  /* A `wbr` breaks even where text does not wrap. */
+  &
+    :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell']):not([data-wraps])
+    wbr {
+    display: none;
+  }
+
+  /* Code, files and links in a cell are text of their row, without a chip. */
+  &
+    :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell'])
+    [data-streamdown='inline-code'] {
+    padding: 0;
+    background: none;
+    color: inherit;
+    font-size: calc(0.9em + var(--code-size-offset));
+    line-height: 1;
+    overflow-wrap: inherit;
+  }
+  & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell']) .ks-ref-page {
+    max-width: 100%;
+    vertical-align: text-bottom;
+  }
+  & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell']) [data-file-ref] {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
+    text-align: left;
+    vertical-align: text-bottom;
+  }
+  &
+    :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell'])
+    [data-file-ref]
+    > [data-kettu-slot='link'] {
+    display: block;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* A picture as wide as its column leaves no room for the gap to the next one. */
+  &
+    :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell'])
+    > [data-local-image]:last-child {
+    margin-right: 0;
+  }
+  & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell']) [data-live-title] {
+    > .thread-link {
+      display: block;
+      overflow-x: clip;
+      text-overflow: ellipsis;
+    }
+    & .session-ref-title {
+      display: inline;
+    }
+  }
+  & [data-long-id] {
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    outline: none;
+  }
+  & [data-long-id]:hover {
+    color: var(--foreground);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  & [data-long-id]:focus-visible {
+    outline: var(--border-width-focus) solid var(--focus-ring-color);
+  }
+
+  /* Nothing is pinned until someone pins it. The pin stands in the gap beside the column's name. */
+  & [data-table-pin] {
+    position: absolute;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    margin: calc((var(--prose-size) + 9px - 20px) / 2) 0 0 2px;
+    border-radius: var(--radius-sm);
+    color: var(--text-tertiary);
+    cursor: pointer;
+    opacity: 0;
+    outline: none;
+    & svg {
+      width: 13px;
+      height: 13px;
+    }
+  }
+  & [data-streamdown='table-header-cell']:hover > [data-table-pin],
+  & [data-table-pin]:is(:focus-visible, [aria-pressed='true']) {
+    opacity: 1;
+  }
+  & [data-table-pin]:hover {
+    background: var(--bg-hover);
+    color: var(--foreground);
+  }
+  & [data-table-pin]:focus-visible {
+    outline: var(--border-width-focus) solid var(--focus-ring-color);
+  }
+  & [data-table-pin][aria-pressed='true'] {
+    color: var(--foreground);
+    & path {
+      fill: currentColor;
+    }
+  }
+  @media (hover: none) {
+    & [data-table-pin] {
+      display: none;
+    }
+  }
+  & [data-streamdown='table'] [data-pinned] {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+  }
+  /* What slides under the pinned column goes out in the gap beside it. */
+  & [data-table-scroll][data-stuck] [data-pinned] {
+    background: linear-gradient(to right, var(--table-surface) calc(100% - 8px), transparent);
+    box-shadow: -2px 0 0 var(--table-surface);
+  }
+}
+@keyframes table-fade {
+  from {
+    --table-fade: 40px;
+  }
+  to {
+    --table-fade: 0px;
+  }
+}
+
+[data-table-tools] {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: calc(2px * var(--spacing-scale));
+  user-select: none;
+  -webkit-user-select: none;
+  & .block-frame-action {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+  }
+}
+[data-table-frame] > [data-table-tools] {
+  height: 26px;
+  padding-top: 2px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-fast);
+}
+[data-table-frame]:is(:hover, :focus-within) > [data-table-tools],
+[data-table-frame] > [data-table-tools][data-has-copied] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* The enlarged table: its names stay while it scrolls, and its rows run on to the window's edge. */
+.table-dialog {
+  --prose-size: var(--thread-prose-size);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: min(calc(100dvh - 48px), var(--dialog-room));
+  padding-bottom: 0;
+  overflow: hidden;
+}
+.table-dialog-head {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 8px;
+  padding-right: calc(28px * var(--ui-scale));
+  & > [data-slot='dialog-title'] {
+    padding-right: 0;
+  }
+  & > [data-table-tools] {
+    align-self: center;
+    margin-block: -4px;
+    margin-left: auto;
+  }
+}
+.table-dialog-filter {
+  position: relative;
+  display: flex;
+  align-items: center;
+  margin-right: 6px;
+  & svg {
+    position: absolute;
+    left: 9px;
+    width: 13px;
+    height: 13px;
+    color: var(--text-tertiary);
+    pointer-events: none;
+  }
+  & input {
+    width: calc(180px * var(--ui-scale));
+    height: calc(28px * var(--ui-scale));
+    padding: 0 8px 0 28px;
+    border: var(--border-width) solid var(--border-default);
+    border-radius: var(--radius-code);
+    background: var(--bg-app);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: var(--text-small);
+    outline: none;
+    transition: border-color var(--duration-fast);
+  }
+  & input::placeholder {
+    color: var(--text-placeholder);
+  }
+  & input::-webkit-search-cancel-button {
+    display: none;
+  }
+  & input:focus {
+    border-color: var(--border-strong);
+  }
+}
+.table-dialog-body {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  & [data-table-scroll] {
+    flex: 1;
+    min-height: 0;
+    padding-bottom: 16px;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: var(--scrollbar-width);
+  }
+  & [data-streamdown='table'] [data-streamdown='table-header-cell'] {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--table-surface);
+  }
+  & [data-streamdown='table'] [data-streamdown='table-header-cell'][data-pinned] {
+    z-index: 3;
+  }
+  & [data-out] {
+    visibility: collapse;
+  }
+}
+.table-dialog-none {
+  position: absolute;
+  inset: 72px 0 auto;
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-ui);
+  text-align: center;
+}

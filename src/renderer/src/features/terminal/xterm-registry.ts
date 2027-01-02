@@ -7,7 +7,7 @@ import { TerminalInputQueue, TerminalReplayGate } from '@shared/terminal-input'
 import { emitAppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
 import { openSessionLink } from '@renderer/features/session/open-link'
-import { isShellResizing } from '@renderer/features/shell/shell-resize'
+import { countCache } from '@renderer/lib/cache-sizes'
 import { copyOrTell, tellPasteBlocked } from '@renderer/lib/clipboard'
 import { ClipboardBlocked, readClipboardText } from '@renderer/lib/clipboard-access'
 import { createCssColorResolver } from '@renderer/lib/css-color'
@@ -16,7 +16,13 @@ import { i18n } from '@renderer/lib/i18n'
 import { isMac, isMod, isWeb, platform } from '@renderer/lib/platform'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { holdsTerminalInput, setSink, useTerminalsStore } from '@renderer/stores/terminals'
+import { composeInSession } from '@renderer/stores/tab-session'
+import {
+  holdsTerminalInput,
+  isTerminalReadOnly,
+  setSink,
+  useTerminalsStore,
+} from '@renderer/stores/terminals'
 import { onColorsChange } from '@renderer/stores/themes'
 import { attachShellIntegration, type ShellIntegration } from './shell-integration'
 import { createTerminalKeyController, terminalPasteShortcut } from './terminal-keys'
@@ -140,6 +146,7 @@ export interface Instance {
 
 const instances = new Map<string, Promise<Instance>>()
 const ready = new Map<string, Instance>()
+countCache('terminals', () => ready.size)
 
 setLiveTerminalSizeProvider((panel, split) => {
   if (split) return null
@@ -278,13 +285,6 @@ function watchOnce(): void {
  * terminal's owning session when it has one. Mod-click is the terminal's primary link gesture, so
  * it opens at the default planned destination (including localhost in the session browser).
  */
-function isTerminalReadOnly(id: string): boolean {
-  const terminal = useTerminalsStore.getState().byId[id]
-  const sessionId = terminal?.sessionId ?? terminal?.owner?.sessionId
-  if (!sessionId) return false
-  return isSummaryBotWorkReadOnly(useSessionsStore.getState().byId[sessionId])
-}
-
 export function openTerminalLink(
   terminalId: string,
   event: Pick<MouseEvent, 'metaKey' | 'ctrlKey'>,
@@ -794,12 +794,7 @@ function isGlidingClosed(instance: Instance): boolean {
 }
 
 export function fitNow(instance: Instance): boolean {
-  if (
-    !instance.visible ||
-    !instance.element.isConnected ||
-    isGlidingClosed(instance) ||
-    isShellResizing(instance.element)
-  ) {
+  if (!instance.visible || !instance.element.isConnected || isGlidingClosed(instance)) {
     return false
   }
   const dims = instance.fit.proposeDimensions()
@@ -899,11 +894,10 @@ export function askAboutSelection(instance: Instance): boolean {
   const text = instance.term.getSelection().replace(/\s+$/, '')
   if (!text) return false
   const fence = text.includes('```') ? '````' : '```'
-  emitAppEvent({
-    kind: 'insert-into-composer',
-    sessionId: null,
-    text: `${fence}\n${text}\n${fence}\n`,
-  })
+  const quote = `${fence}\n${text}\n${fence}\n`
+  if (!composeInSession({ kind: 'text', text: quote })) {
+    emitAppEvent({ kind: 'insert-into-composer', sessionId: null, text: quote })
+  }
   instance.term.clearSelection()
   return true
 }

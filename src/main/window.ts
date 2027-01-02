@@ -19,8 +19,12 @@ import type { StartMode } from './login-item'
 import { revivePage, watchPage } from './page-recovery'
 import { loadRenderer, rendererPage } from './renderer'
 import { isSafeThemeInput } from './theme-safe-mode'
-import { resolveWindowMaterial, type ResolvedWindowMaterial } from './theme-window'
-import { windowColors, type WindowColors } from './themes'
+import {
+  resolveWindowMaterial,
+  windowColors,
+  type ResolvedWindowMaterial,
+  type WindowColors,
+} from './theme-window'
 import {
   boundsNeedReapply,
   captureWindowState,
@@ -31,6 +35,7 @@ import {
   roundRect,
   type Rect,
   type SavedWindowState,
+  type Size,
   type WindowPlacement,
 } from './window-bounds'
 import {
@@ -109,13 +114,14 @@ export function isPanel(contents: WebContents): boolean {
   return window !== null && panels.has(window) && !computerOverlays.has(window)
 }
 
-// Computer use's windows over the desktop: never the one to talk to, and none of the app's.
+// The windows drawn over the desktop, computer use's and the outline of a tab that is dragged out:
+// never the one to talk to, and none of the app's.
 const computerOverlays = new WeakSet<BrowserWindow>()
 let creatingOverlay = false
 
 /**
- * Creates one of computer use's windows over the desktop. Each is a panel to the rest of the app,
- * and the hooks every new window gets, which run while it is being created, can tell it apart.
+ * Creates a window that is drawn over the desktop. Each is a panel to the rest of the app, and the
+ * hooks every new window gets, which run while it is being created, can tell it apart.
  */
 export function createOverlayWindow(
   options: Electron.BrowserWindowConstructorOptions,
@@ -131,7 +137,7 @@ export function createOverlayWindow(
   }
 }
 
-/** Whether `window` is one of computer use's windows, or one being created. */
+/** Whether `window` is one drawn over the desktop, or one being created. */
 export function isOverlayWindow(window: BrowserWindow): boolean {
   return creatingOverlay || computerOverlays.has(window)
 }
@@ -277,6 +283,36 @@ export function isScreenContents(contents: WebContents): boolean {
   return window !== null && screenWindows.has(window)
 }
 
+// Windows that each show one session, by its key, or one tab of a side panel. They are the app's own
+// windows, so the theme, the zoom and the pace of updates reach them, but none is the main one: it
+// alone has the session list.
+const ownWindows = new WeakSet<BaseWindow>()
+const tabWindows = new WeakSet<BaseWindow>()
+const windowsBySession = new Map<string, BrowserWindow>()
+// The windows there were when one is being created, which the hooks a new window gets run beside.
+let besideNewOwnWindow: ReadonlySet<BaseWindow> | null = null
+
+/** Whether `window` shows one session or one tab, or is being created to. */
+export function isOwnWindow(window: BaseWindow): boolean {
+  return ownWindows.has(window) || besideNewOwnWindow?.has(window) === false
+}
+
+/** Whether `window` shows one tab, once it is created. */
+export function isTabWindow(window: BaseWindow): boolean {
+  return tabWindows.has(window)
+}
+
+/** The window a session has to itself, or null while the main window shows it. */
+export function sessionWindowOf(sessionId: string): BrowserWindow | null {
+  const window = windowsBySession.get(sessionId)
+  return window && !window.isDestroyed() ? window : null
+}
+
+/** The window that shows a session, or would. */
+export function windowForSession(sessionId?: string): BrowserWindow | null {
+  return (sessionId !== undefined ? sessionWindowOf(sessionId) : null) ?? mainWindow()
+}
+
 /**
  * Whether `window` is a secondary window (menu bar tray panel, computer-use overlay, hidden browser
  * host, detached DevTools, another computer's screen, or offscreen renderer) rather than an
@@ -327,6 +363,16 @@ export function appWindows(): BrowserWindow[] {
       !contents.isOffscreen?.()
     )
   })
+}
+
+/** The app's windows that hold the session list, of which there is one at most in practice. */
+export function mainWindows(): BrowserWindow[] {
+  return appWindows().filter((window) => !isOwnWindow(window))
+}
+
+/** The main window, whichever window has the focus. */
+export function mainWindow(): BrowserWindow | null {
+  return mainWindows()[0] ?? null
 }
 
 let lastFocused: BrowserWindow | null = null
@@ -481,9 +527,14 @@ function applyAlwaysOnTopToWindow(window: BrowserWindow, enabled: boolean): void
 export function applyAlwaysOnTop(enabled: boolean): void {
   if (enabled === alwaysOnTop) return
   alwaysOnTop = enabled
-  for (const window of appWindows()) {
+  for (const window of mainWindows()) {
     applyAlwaysOnTopToWindow(window, enabled)
   }
+}
+
+/** Keeps a session's or a tab's window above other apps' windows, or stops to. */
+export function pinOwnWindow(window: BrowserWindow, pinned: boolean): void {
+  if (isOwnWindow(window)) applyAlwaysOnTopToWindow(window, pinned)
 }
 
 export function applyTheme(theme: SettingsFile['appearance']['theme']): void {
@@ -544,16 +595,20 @@ export function watchTheme(): void {
 
 const CAPTURE_THROTTLE_MS = 100
 
-/** Owns window-state.json: the main window's size, position and maximized state. */
+/**
+ * Keeps a window's size, position and maximized state: the main window's in window-state.json, a
+ * session window's where its writer puts it.
+ */
 export class WindowStateStore {
   private readonly tracked = new Set<BrowserWindow>()
   private readonly lastNormal = new WeakMap<BrowserWindow, Rect>()
   private readonly restoring = new WeakSet<BrowserWindow>()
   private readonly pendingCapture = new Map<BrowserWindow, ReturnType<typeof setTimeout>>()
 
-  private constructor(
+  constructor(
     private saved: SavedWindowState | null,
-    private readonly writer: JsonFileWriter,
+    private readonly writer: Pick<JsonFileWriter, 'schedule' | 'flush'>,
+    private readonly sizes: { size: Size; min: Size } = { size: DEFAULT_SIZE, min: MIN_SIZE },
   ) {}
 
   private canCapture(window: BrowserWindow): boolean {
@@ -620,8 +675,8 @@ export class WindowStateStore {
       this.saved,
       workAreas,
       screen.getPrimaryDisplay().workArea,
-      DEFAULT_SIZE,
-      MIN_SIZE,
+      this.sizes.size,
+      this.sizes.min,
       screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea,
     )
   }
@@ -660,7 +715,7 @@ export class WindowStateStore {
       fullScreen,
       workAreas,
       platform: process.platform,
-      min: MIN_SIZE,
+      min: this.sizes.min,
     })
     this.lastNormal.set(window, nextLastNormalBounds)
     this.saved = state
@@ -718,10 +773,61 @@ export function configureWindows(windowOptions: WindowOptions): void {
 // How each main window comes up the first time.
 const openings = new WeakMap<BrowserWindow, WindowOpening>()
 
+/** How one of the app's windows differs from another. */
+interface AppWindowKind {
+  state: WindowStateStore
+  min: Size
+  /** What its preload is told beside the system's language. */
+  args: string[]
+  onTop(): boolean
+  /** Comes up without taking the focus, as one a launch brings back does. */
+  quiet: boolean
+}
+
 export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
   if (!options) throw new Error('configureWindows must run before a window is created')
+  return createAppWindow(start, {
+    state: options.state,
+    min: MIN_SIZE,
+    args: [],
+    onTop: () => alwaysOnTop,
+    quiet: false,
+  })
+}
+
+/** Creates a window that loads the app's page for one session or one tab alone. */
+function createOwnWindow(kind: AppWindowKind): BrowserWindow {
+  besideNewOwnWindow = new Set(BrowserWindow.getAllWindows())
+  try {
+    const window = createAppWindow('window', kind)
+    ownWindows.add(window)
+    return window
+  } finally {
+    besideNewOwnWindow = null
+  }
+}
+
+/** Creates the window of one tab of a side panel. */
+export function createTabWindow(kind: AppWindowKind): BrowserWindow {
+  const window = createOwnWindow(kind)
+  tabWindows.add(window)
+  return window
+}
+
+/** Creates the window of one session. */
+export function createSessionWindow(sessionId: string, kind: AppWindowKind): BrowserWindow {
+  const window = createOwnWindow(kind)
+  windowsBySession.set(sessionId, window)
+  window.once('closed', () => {
+    if (windowsBySession.get(sessionId) === window) windowsBySession.delete(sessionId)
+  })
+  return window
+}
+
+function createAppWindow(start: StartMode, kind: AppWindowKind): BrowserWindow {
+  if (!options) throw new Error('configureWindows must run before a window is created')
   const isMac = process.platform === 'darwin'
-  const placement = options.state.placement()
+  const placement = kind.state.placement()
   // On macOS the Dock carries the icon, updated by src/main/app-icon.ts.
   const icon = isMac ? null : currentWindowIcon()
 
@@ -730,10 +836,10 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
   const initialBg = initialMaterial.kind === 'opaque' ? colors(initialMode).background : '#00000000'
   const window = new BrowserWindow({
     ...placement.bounds,
-    minWidth: MIN_SIZE.width,
-    minHeight: MIN_SIZE.height,
+    minWidth: kind.min.width,
+    minHeight: kind.min.height,
     show: false,
-    alwaysOnTop,
+    alwaysOnTop: kind.onTop(),
     backgroundColor: initialBg,
     ...(initialMaterial.kind === 'vibrancy'
       ? { vibrancy: initialMaterial.vibrancy, visualEffectState: 'active' as const }
@@ -756,7 +862,7 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
       v8CacheOptions: 'bypassHeatCheck',
       // The page resolves Settings › General › Language itself; only the system's choice is
       // main's to know.
-      additionalArguments: [`--kettu-system-locale=${options.systemLocale}`],
+      additionalArguments: [`--kettu-system-locale=${options.systemLocale}`, ...kind.args],
     },
   })
   windowColorModes.set(window, initialMode)
@@ -789,10 +895,10 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
   })
 
   applyWindowAppIcon(window)
-  if (alwaysOnTop) applyAlwaysOnTopToWindow(window, true)
+  if (kind.onTop()) applyAlwaysOnTopToWindow(window, true)
   // 窗口从隐藏、最小化或全屏恢复显示时重申置顶层级，避免部分系统恢复后丢失置顶状态。
   const reapplyAlwaysOnTop = (): void => {
-    if (alwaysOnTop) applyAlwaysOnTopToWindow(window, true)
+    if (kind.onTop()) applyAlwaysOnTopToWindow(window, true)
   }
   window.on('show', reapplyAlwaysOnTop)
   window.on('restore', reapplyAlwaysOnTop)
@@ -850,13 +956,13 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
     focusTracker.onWindowClosed(window)
   })
   window.webContents.on('did-finish-load', () => visibilityTracker.onWindowLoaded(window))
-  options.state.beginRestore(window, placement.bounds)
-  options.state.track(window)
+  const state = kind.state
+  state.beginRestore(window, placement.bounds)
+  state.track(window)
   watchPage(window, start !== 'hidden')
   // Set on every load: webPreferences.zoomFactor would come back on a reload after the user
   // chose 100%. Set here, it applies before the page's first script runs.
   window.webContents.on('did-navigate', () => liveContents(window)?.setZoomFactor(zoom))
-  const state = options.state
   let { bounds, maximized, fullScreen } = placement
   let restoreFullScreenTimer: ReturnType<typeof setTimeout> | null = null
   const finishRestoreAfterFullScreen = (): void => {
@@ -893,11 +999,13 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
   }
   const steps: Record<OpeningStep, () => void> = {
     place,
-    show: () => window.show(),
+    show: () => (kind.quiet ? window.showInactive() : window.show()),
     maximize: () => window.maximize(),
     fullScreen: () => window.setFullScreen(true),
     minimize: () => window.minimize(),
-    focus: () => window.focus(),
+    focus: () => {
+      if (!kind.quiet) window.focus()
+    },
   }
   const opening = new WindowOpening(start, (look) => {
     refreshPlacement()
@@ -958,18 +1066,22 @@ export function currentWindow(): BrowserWindow | null {
   if (focused && liveContents(focused) && !panels.has(focused) && !screenWindows.has(focused)) {
     return focused
   }
-  return appWindows()[0] ?? null
+  return mainWindow() ?? appWindows()[0] ?? null
 }
 
 // macOS: windows that closing hid, their pages kept as they were.
 const hiddenOnClose = new WeakSet<BrowserWindow>()
 
-/** Whether closing `window` hides it: on macOS, the last app window, so reopening it is instant. */
+/**
+ * Whether closing `window` hides it: on macOS, the last main window, so reopening it is instant. A
+ * session's or tab's window closes for good, which leaves what it showed to the main window.
+ */
 export function hidesOnClose(window: BrowserWindow): boolean {
   return (
     process.platform === 'darwin' &&
     !panels.has(window) &&
-    appWindows().every((other) => other === window || !other.isVisible())
+    !isOwnWindow(window) &&
+    mainWindows().every((other) => other === window || !other.isVisible())
   )
 }
 
@@ -1122,7 +1234,22 @@ export function setWindowHistoryHandler(
  * yet shows once its page has drawn, never empty.
  */
 export function showMainWindow(): BrowserWindow {
-  const window = currentWindow() ?? createMainWindow()
+  return bringForward(mainWindow() ?? createMainWindow())
+}
+
+/**
+ * What a click on the Dock icon shows. macOS brings the app's windows forward by itself, so a
+ * session's or tab's window the user was in stays in front, unless the main one is out of sight.
+ */
+export function showOnActivate(): void {
+  const main = mainWindow()
+  const seen = main !== null && main.isVisible() && !main.isMinimized()
+  if (seen && lastFocused && isOwnWindow(lastFocused) && isFrontWindow(lastFocused)) return
+  showMainWindow()
+}
+
+/** Shows one of the app's windows and gives it the focus. */
+export function bringForward(window: BrowserWindow): BrowserWindow {
   const opening = openings.get(window)
   if (revivePage(window, opening && (() => opening.showNow()))) return window
   beforeShowWindowListener?.(window)

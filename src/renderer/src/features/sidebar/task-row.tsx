@@ -34,6 +34,7 @@ import { isGloballyPinned, isProjectPinned, sessionPinScope } from '@shared/sess
 import { isStoppedWorkflowStepsExpanded } from '@shared/sidebar-collapsed'
 import { planPinMenu } from '@shared/sidebar-pin-model'
 import { nodeHasDraft } from '@shared/sidebar-drafts'
+import { taskStepPlace } from '@shared/task-steps'
 import type { TaskSummary, TaskView } from '@shared/workflow'
 import { allTaskStepSessionIds } from '@shared/workflow-step-rows'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -62,7 +63,13 @@ import { useStepTitleParts } from '@renderer/features/tasks/use-step-title'
 import { TaskCard } from '@renderer/features/tasks/task-card'
 import { badgeInUse } from './row-badges'
 import { RowToolTooltip } from './row-tool-tooltip'
-import { hasSessionIndicator, joinBackground, rowStatus, type RowStatus } from './row-status'
+import {
+  hasSessionIndicator,
+  joinBackground,
+  rowStatus,
+  useQuotaBack,
+  type RowStatus,
+} from './row-status'
 import { opens } from '@renderer/features/theme-components/active'
 import { drawnKey, useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { MenuPress, ThemedControl } from '@renderer/features/theme-components/themed-control'
@@ -103,7 +110,7 @@ import { SessionCard } from './session-card'
 import { SessionRow } from './session-row'
 import { cacheGone, useGoneLabel, useSessionCache, type SessionCache } from './session-cache'
 import { RowBody, RowEnd, SessionIndicator } from './session-indicator'
-import { DeleteSessionDialog, SessionMenuItems } from './session-menu'
+import { DeleteSessionDialog, SessionMenuItems } from './session-menu-lazy'
 import { MenuWhat } from './sidebar-menu-parts'
 import { runSessionMenuAccelerator } from './session-menu-model'
 import { sessionPullRequests } from './session-prs'
@@ -257,6 +264,7 @@ export const TaskRow = memo(function TaskRow({
     taskRowStatus(task, sessions, !expanded, view),
     origin && !flat && !expanded ? rowStatus(origin, true) : null,
   )
+  useQuotaBack(origin)
   const { prs, sessionByUrl } = useMemo(() => pullRequestsOf(sessions), [sessions])
   const hasBadges = prs.length > 0
   const activeBadgeOpen = hasBadges && badgeOpen
@@ -277,10 +285,7 @@ export const TaskRow = memo(function TaskRow({
     showProjectPinMark ||
     (!away && hasSessionIndicator(status, null))
   const stepCount = steps.length + (originId !== undefined ? 1 : 0)
-  const progress =
-    folded && task.status === 'running' && task.at !== null
-      ? { at: task.at, total: task.steps.length }
-      : null
+  const progress = folded && task.status === 'running' ? taskStepPlace(task) : null
   const tabStop = useIsSessionTabStop(task.id, !tabStopDisabled)
   // Archive is the rightmost tool where the menu offers it, never on a computer that is away.
   const archiveTool = task.status !== 'running' && task.archivedAt == null && !away && !selecting
@@ -444,6 +449,7 @@ export const TaskRow = memo(function TaskRow({
       data-kettu-slot="sidebar-item"
       data-sidebar-row=""
       data-task-id={task.id}
+      data-opens="task"
       data-row-stop={tabStopDisabled ? undefined : task.id}
       tabIndex={tabStop ? 0 : -1}
       role={selecting ? 'treeitem' : undefined}
@@ -871,7 +877,7 @@ export const StoppedWorkflowRow = memo(function StoppedWorkflowRow({
     menuMounted || moreMounted ? (
       <>
         <MenuWhat name={task.title} hostId={hostId} />
-        <DropdownMenuItem onClick={() => openTask(task.id)}>
+        <DropdownMenuItem data-opens="task" onClick={() => openTask(task.id)}>
           <MenuGlyph icon={LinkSquare02Icon} />
           {t('sidebar:row.open')}
         </DropdownMenuItem>
@@ -897,6 +903,7 @@ export const StoppedWorkflowRow = memo(function StoppedWorkflowRow({
       data-kettu-slot="sidebar-item"
       data-sidebar-row=""
       data-stopped-workflow-row=""
+      data-opens={hasSteps ? undefined : 'task'}
       data-task-id={task.id}
       data-row-stop={tabStopDisabled ? undefined : task.id}
       tabIndex={tabStop ? 0 : -1}
@@ -1309,7 +1316,9 @@ const StepRowItem = memo(function StepRowItem({
     view,
     roundNumber: row.roundNumber,
   })
-  const name = titleParts.full
+  const name = titleParts.skipped
+    ? `${titleParts.full}${t('separator')}${t('state.skipped')}`
+    : titleParts.full
   const hasDraft = useDraftedSelector((ids) => Boolean(sessionId && ids.has(sessionId)), false)
   const hasEndContent =
     hasDraft || Boolean(hostName) || (!away && hasSessionIndicator(status, expiring))
@@ -1348,6 +1357,7 @@ const StepRowItem = memo(function StepRowItem({
             className={cn('ui-as-side__item ui-as-chat-row__link', away && 'text-(--faint)!')}
             data-sidebar-row=""
             data-session-id={sessionId ?? undefined}
+            data-opens={sessionId ? undefined : 'task'}
             data-row-stop={tabStopDisabled ? undefined : row.id}
             tabIndex={tabStop ? 0 : -1}
             aria-current={current ? 'page' : undefined}
@@ -1381,7 +1391,7 @@ const StepRowItem = memo(function StepRowItem({
                       hostId={hostId}
                       className={cn(
                         'transition-[filter,opacity] duration-(--duration-base)',
-                        cacheGone(cache) && 'opacity-40 grayscale',
+                        (cacheGone(cache) || titleParts.skipped) && 'opacity-40 grayscale',
                       )}
                     />
                   ) : (
@@ -1501,17 +1511,19 @@ function NestedSessionRow({
   const menuItems =
     menuMounted || moreMounted ? (
       summary ? (
-        <SessionMenuItems
-          summary={summary}
-          what
-          onNewSubSession={NOOP}
-          onDelete={() => setDeleting(true)}
-          onClose={() => {
-            setMenuOpen(false)
-            setMoreOpen(false)
-          }}
-          subagents={subagents}
-        />
+        <PartBoundary>
+          <SessionMenuItems
+            summary={summary}
+            what
+            onNewSubSession={NOOP}
+            onDelete={() => setDeleting(true)}
+            onClose={() => {
+              setMenuOpen(false)
+              setMoreOpen(false)
+            }}
+            subagents={subagents}
+          />
+        </PartBoundary>
       ) : (
         <RemoteStepMenuItems sessionId={sessionId} onOpen={onOpen} />
       )
@@ -1590,13 +1602,15 @@ function NestedSessionRow({
           </DropdownMenu>
         </span>
       </div>
-      {summary && (
-        <DeleteSessionDialog
-          sessionId={summary.id}
-          title={sessionTitle(summary)}
-          open={deleting}
-          onOpenChange={setDeleting}
-        />
+      {summary && deleting && (
+        <PartBoundary>
+          <DeleteSessionDialog
+            sessionId={summary.id}
+            title={sessionTitle(summary)}
+            open={deleting}
+            onOpenChange={setDeleting}
+          />
+        </PartBoundary>
       )}
     </>
   )

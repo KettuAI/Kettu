@@ -1,12 +1,14 @@
 import { shouldAutoArchiveFinishedBotWork } from '@shared/session-auto-archive'
 import {
   BOT_TERMINAL_STATUSES,
+  botDefaultWorkVisibility,
   isBotRequestWaitingLimit,
   type Bot,
   type BotRemoteAnswer,
   type BotRemoteCall,
   type BotRequest,
   type BotView,
+  type BotWorkVisibility,
 } from '@shared/bots'
 import {
   botDeliveryCanAct,
@@ -38,6 +40,7 @@ import {
   DELIVERY_CLEANUP_MAX_BACKOFF_MS,
 } from './delivery-cleanup'
 import { buildBotWorkAutoArchiveSummary } from './work-auto-archive-summary'
+import { isUnregisteredExtraFolder } from './work-lifecycle'
 import { plannedLimitContinueAt } from './work-state'
 
 /** What it needs of the Bot manager. */
@@ -596,6 +599,7 @@ export class DeliveryActions {
       if (state === 'removed' && this.host.deps.settings().autoArchiveFinishedBotWork !== true) {
         return false
       }
+      if (state === 'removed' && this.effectiveWorkVisibility(request) === 'project') return false
     }
     return true
   }
@@ -772,6 +776,24 @@ export class DeliveryActions {
     return false
   }
 
+  private effectiveWorkVisibility(request: BotRequest): BotWorkVisibility {
+    if (request.workspace || !request.projectPath) return 'bot_private'
+    const ref =
+      request.targetHostId === null && request.sessionId
+        ? this.host.deps.sessions.botRefOf?.(request.sessionId)
+        : null
+    const live =
+      ref?.role === 'work' && ref.botId === request.botId && request.sessionId
+        ? (ref.visibility ?? this.host.deps.sessions.botWorkVisibility?.(request.sessionId))
+        : undefined
+    if (live) return live
+    if (request.visibility) return request.visibility
+    if (isUnregisteredExtraFolder(this.host.deps.projects(), this.host.deps.platform, request)) {
+      return 'bot_private'
+    }
+    return botDefaultWorkVisibility(this.host.bots.get(request.botId))
+  }
+
   canAutoArchiveFinishedWork(request: BotRequest): boolean {
     if (this.host.disposed() || this.host.requests.get(request.id) !== request) return false
     if (this.host.goesOn(request)) return false
@@ -792,6 +814,7 @@ export class DeliveryActions {
         this.host.isStoppingSession(request.targetHostId, request.sessionId))
     return shouldAutoArchiveFinishedBotWork({
       enabled: this.host.deps.settings().autoArchiveFinishedBotWork === true,
+      visibility: this.effectiveWorkVisibility(request),
       status: request.status,
       sourceKind: request.source.kind,
       archivedAt: request.archivedAt,

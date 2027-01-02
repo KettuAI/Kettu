@@ -1,9 +1,11 @@
 import { useContext, useEffect, useState, type RefObject } from 'react'
+import { addressRisk, type AddressRisk } from '@shared/address-risk'
 import type { PluginLinkCard } from '@shared/plugin-refs'
+import { isPublicWebUrl } from '@shared/remote-images'
 import { SessionIdContext } from '@renderer/features/session/media/grants'
 import { sessionHost } from '@renderer/lib/host'
 import { useLinkCard, useLinkMatch, type LinkMatch } from '@renderer/stores/plugin-refs'
-import { useWebPreviewCard } from '@renderer/stores/web-previews'
+import { showWebPreview, useWebPreviewState } from '@renderer/stores/web-previews'
 
 // The title after a bare address, cut so a reference never takes over its line.
 const TITLE_CHARS = 48
@@ -54,19 +56,34 @@ export function usePluginLink(
   }
 }
 
+/** A preview that waits for the user, since the link's address seems to carry something. */
+export interface HeldPreview {
+  risk: AddressRisk
+  /** `empty`: the user asked for it and the page gave none. */
+  status: 'waiting' | 'loading' | 'empty'
+  show: () => void
+}
+
 /**
  * Automatic metadata card for an ordinary public web link, fetched once the link scrolls into view.
- * Returns null when disabled, still loading, or failed so the link stays plain.
+ * The card is null when disabled, still loading, or failed so the link stays plain. Unless
+ * `loadsRisky`, one whose address seems to carry something waits for the user.
  */
 export function useWebPreview(
   url: string,
   anchor: RefObject<HTMLElement | null>,
   enabled: boolean,
-): PluginLinkCard | null {
+  loadsRisky: boolean,
+): { card: PluginLinkCard | null; held: HeldPreview | null } {
   const sessionId = useContext(SessionIdContext)
   const hostId = sessionId ? sessionHost(sessionId) : null
+  const risk = enabled && !loadsRisky && isPublicWebUrl(url) ? addressRisk(url) : null
   const seen = useOnScreen(anchor, enabled)
-  return useWebPreviewCard(hostId, url, enabled && seen)
+  const state = useWebPreviewState(hostId, url, enabled && seen, risk === null)
+  if (state?.status === 'ready') return { card: state.card, held: null }
+  if (risk === null) return { card: null, held: null }
+  const status = state === undefined ? 'waiting' : state.status === 'failed' ? 'empty' : 'loading'
+  return { card: null, held: { risk, status, show: () => showWebPreview(hostId, url) } }
 }
 
 const onScreenListeners = new Map<Element, Set<() => void>>()

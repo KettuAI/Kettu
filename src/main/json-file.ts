@@ -1,6 +1,6 @@
 import { readFile, rename } from 'node:fs/promises'
 import { basename, dirname, extname, join } from 'node:path'
-import { replaceFile } from './atomic-write'
+import { replaceFile, replaceFileIfChanged } from './atomic-write'
 import type { Logger } from './log'
 
 export type JsonReadResult =
@@ -69,6 +69,10 @@ const RENAME_RETRIES = 5
 export function writeFileAtomic(path: string, data: string, mode?: number): Promise<void> {
   return replaceFile(path, data, renameWithRetry, mode)
 }
+
+/** A save that changes nothing leaves the file alone, and counts as one that reached the disk. */
+const writeStateFile = (path: string, data: string): Promise<void> =>
+  replaceFileIfChanged(path, data, renameWithRetry)
 
 async function renameWithRetry(from: string, to: string): Promise<void> {
   for (let attempt = 0; ; attempt++) {
@@ -165,7 +169,7 @@ export class JsonFileWriter {
     private readonly log: Logger,
     private readonly delayMs = 500,
     private readonly retryMs = 5_000,
-    private readonly writeFile: (path: string, data: string) => Promise<void> = writeFileAtomic,
+    private readonly writeFile: (path: string, data: string) => Promise<void> = writeStateFile,
   ) {}
 
   /** True while a scheduled or failed value has not yet been confirmed on disk. */

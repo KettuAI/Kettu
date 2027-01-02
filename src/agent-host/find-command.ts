@@ -1,7 +1,7 @@
 // Finding executables on PATH, the way the platform's shell does, without spawning one.
 
 import { constants } from 'node:fs'
-import { access, stat } from 'node:fs/promises'
+import { access, readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 
@@ -58,12 +58,47 @@ export function candidateNames(command: string, env: Env, platform: Platform): s
   return hasKnownExt ? [command] : extensions.map((known) => command + known.toLowerCase())
 }
 
+/** The names in a folder, in lower case; null when only asking for each file can tell. */
+export type ListFolder = (folder: string) => Promise<ReadonlySet<string> | null>
+
 export interface FindCommandOptions {
   platform: Platform
   env: Env
   /** Whether a file exists and can be executed; injected so tests run on any OS. */
   isExecutable(file: string): Promise<boolean>
+  /**
+   * Spares asking for files that are not there. Only used on Windows: elsewhere a folder is asked
+   * for one name, and macOS has the user allow the listing of some folders.
+   */
+  listFolder?: ListFolder
 }
+
+/**
+ * Lists each folder once, for the commands looked up in one go: asking every folder of PATH for
+ * every command with every extension takes thousands of questions. What is installed later is not in
+ * the lists, so whoever looks again needs new ones.
+ */
+export function folderLists(): ListFolder {
+  const lists = new Map<string, Promise<ReadonlySet<string> | null>>()
+  return (folder) => {
+    let list = lists.get(folder)
+    if (!list) lists.set(folder, (list = namesIn(folder)))
+    return list
+  }
+}
+
+async function namesIn(folder: string): Promise<ReadonlySet<string> | null> {
+  try {
+    return new Set((await readdir(folder)).map((name) => name.toLowerCase()))
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException
+    // A folder may let its files be used and not let them be listed.
+    return code === 'ENOENT' || code === 'ENOTDIR' ? new Set() : null
+  }
+}
+
+/** Names as a folder lists them. Windows finds a file by others too, such as `LONGNA~1`. */
+const PLAIN_NAME = /^[\w@+.-]*[\w@+-]$/
 
 /**
  * Resolves a command to an absolute path: a path is checked as is, a bare name is looked
@@ -99,10 +134,14 @@ export async function* findCommands(
     return
   }
   if (command.includes('/') || (platform === 'win32' && command.includes('\\'))) return
+  const listFolder =
+    platform === 'win32' && PLAIN_NAME.test(command) ? options.listFolder : undefined
   const seen = new Set<string>()
   for (const dir of pathEntries(env, platform)) {
     if (!p.isAbsolute(dir)) continue
+    const listed = await listFolder?.(dir)
     for (const name of names) {
+      if (listed && !listed.has(name.toLowerCase())) continue
       const file = p.join(dir, name)
       if (!(await options.isExecutable(file))) continue
       const key = platform === 'win32' ? file.toLowerCase() : file
@@ -124,6 +163,12 @@ export async function isExecutableFile(file: string, platform: Platform): Promis
   } catch {
     return false
   }
+}
+
+/** Looks commands up on this computer. Those looked up in one go share a lookup, or its lists. */
+export function commandLookup(platform: Platform, env: Env, listFolder = folderLists()) {
+  const isExecutable = (file: string): Promise<boolean> => isExecutableFile(file, platform)
+  return { platform, env, isExecutable, listFolder }
 }
 
 /** Node.js refuses to spawn these without a shell (CVE-2024-27980). */

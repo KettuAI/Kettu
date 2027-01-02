@@ -51,6 +51,8 @@ Computer use runs Cua Driver's `cua-driver` program (MIT) as a child of the agen
 
 Remote Desktop is part of the app, not a plugin. Its program, `kettu-remote-desktop` from `KettuAI/plugins`, runs as a child of the main process only while the user allows remote control: `tools/install/remote-desktop.mjs` fetches the pinned release into `resources/remote-desktop/`, checked by SHA-256, and the app ships it in its resources.
 
+Usage logs and the lists of projects' files are being moved to `kettu-core`, a Go program in `native/core` that runs as a child of the agent host and speaks JSON lines on its standard streams. It ships with the app and the daemon, switched off unless `KETTU_CORE=1`. Until the TypeScript of both goes, in `src/agent-host/usage/readers` and `src/agent-host/files.ts`, a change to one is made in both, and `pnpm test:core` runs the tests of both against the program ([native/core](./native/core/README.md)).
+
 Claude Code's `@anthropic-ai/claude-agent-sdk` is never a dependency: Kettu installs it into its data folder on first use and loads it at runtime, because the SDK's license grants no right to redistribute it. Codex's `@openai/codex` is not one either: Kettu runs the user's own `codex`. The repository holds only its own types for the parts of the SDK it uses, and lint rejects a value import of the package.
 
 Cline's `@cline/sdk` is no dependency either: the `cline` package Kettu installs into its data folder brings it, and a process of Kettu's own (`src/agent-host/cline/cline-host.ts`) loads it from there, so the SDK always has its CLI's version. It is Cline's preferred interface: a version outside the range the catalog takes it on that the harness compatibility manifest does not let through, one the manifest holds back, or a start over it that fails, runs `cline --acp` instead.
@@ -100,6 +102,7 @@ src/
 │   └── styles/        globals.css: Tailwind entry and theme tokens
 └── shared/            Shared across processes and clients: the IPC and host contracts, the thread
                        model, the encrypted channel and the host link
+native/                Kettu's own native programs and addons, among them kettu-core
 tools/
 ├── fake-agent/        Scripted ACP agent for development and tests
 └── workflow/          The release run's scripts: signing, the update files and the protocol bridge

@@ -1,0 +1,248 @@
+/* The window of one tab: its tools stand in the title row, in one line with the window's own. */
+
+/* No sidebar is ever beside the sheet, which keeps up with the window as it is resized. */
+.kettu-frame.k-tw-frame.ui-as-app {
+  grid-template-columns: var(--frame-gap) minmax(0, 1fr) 0;
+  transition: none;
+}
+
+/* What ends the tab's tools; More and Put back after it are the same on every tab's window. */
+.k-tw-line {
+  flex: none;
+  width: var(--border-width);
+  height: 16px;
+  margin: 0 5px;
+  background: var(--border-default);
+}
+.k-tw-back {
+  color: var(--text-primary);
+}
+.k-tw-pane {
+  flex: 1;
+  height: auto;
+}
+
+/* As the title row, an artifact's bar stands over the sheet, which has an edge of its own. */
+[data-tab-window='artifact'] .avs:not([data-stacked]) .avs-top {
+  box-shadow: none;
+}
+
+/* A page's tools: where it goes, its address in the middle, and what can be done with it. */
+.k-tw-slot {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale));
+  min-width: 0;
+  height: 100%;
+}
+.k-tw-slot[hidden] {
+  display: none;
+}
+.k-tw-address {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 0 14px;
+}
+.k-tw-address .kp-addr {
+  max-width: calc(520px * var(--ui-scale));
+  height: calc(28px * var(--ui-scale));
+  margin: 0;
+  background: var(--bg-hover);
+  box-shadow: none;
+}
+.k-tw-address .kp-addr:focus-within {
+  box-shadow:
+    inset 0 0 0 var(--border-width) var(--border-default),
+    0 0 0 3px var(--bg-hover);
+}
+@media (width < 520px) {
+  .k-tw-address {
+    padding: 0 6px;
+  }
+}
+
+/* Hardly any room: Back and Forward stand here only while there is a page to go to. */
+@media (width < 440px) {
+  .k-tw-slot > .kp-tool:disabled {
+    display: none;
+  }
+}
+
+/* A terminal's name and the session it is from. */
+.k-tw-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+}
+.k-tw-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--icon-default);
+}
+.k-tw-field {
+  position: relative;
+  min-width: 0;
+}
+.k-tw-field[data-renaming] {
+  min-width: 160px;
+  border-radius: var(--tab-radius);
+  box-shadow: 0 0 0 var(--border-width-strong) var(--focus);
+}
+.k-tw-field[data-renaming] > h1 {
+  visibility: hidden;
+}
+.k-tw-field .kp-stab__rename {
+  padding: 0 6px;
+}
+.k-tw-session {
+  flex: 0 100 auto;
+  min-width: 0;
+  margin-left: 12px;
+  overflow: hidden;
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-tw-session:hover {
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.k-tw-session:focus-visible {
+  border-radius: var(--radius-sm);
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+  outline-offset: 2px;
+}
+.k-tw-from {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  max-width: calc(280px * var(--ui-scale));
+}
+
+/* What a pane shows, sized to it, so that the row drags the window beside it; and its tools. */
+.k-tw-place {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 100%;
+}
+.k-tw-place:empty {
+  display: none;
+}
+.k-tw-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale));
+}
+
+/* A change's own window keeps the file's name longest: first the folder goes, then the numbers. */
+@media (width < 620px) {
+  .k-tw-place .kp-diff-name > span {
+    display: none;
+  }
+  .k-tw-tools .kp-doc__hunks > span:first-child {
+    display: none;
+  }
+}
+@media (width < 440px) {
+  .k-tw-place .kp-doc__path ~ *,
+  .k-tw-tools .kp-diff-sep {
+    display: none;
+  }
+}
+
+/* Git's lists stay as they are under a change that is shown in their place. */
+.k-tw-under {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.k-tw-under[data-covered] {
+  visibility: hidden;
+}
+.k-tw-over {
+  position: absolute;
+  inset: 0;
+}
+
+/* A side chat's name is a button, in line with the names of the other kinds. */
+.k-tw-side {
+  gap: 2px;
+}
+.k-tw-side .ks-side__name {
+  max-width: 100%;
+  padding: 0 6px;
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
+}
+.k-tw-side .k-tw-field[data-renaming] {
+  margin-left: 6px;
+}
+.k-tw-field[data-renaming] > .ks-side__name {
+  visibility: hidden;
+}
+.k-tw-pane .ks-side-pane {
+  --thread-column: calc(760px * var(--ui-scale));
+}
+.k-tw-pane .ks-side-pane .ks-thread .ks-thread__column {
+  max-width: var(--thread-column);
+}
+
+/* A device fills its window, with its hardware buttons in a row of their own under it. */
+.k-tw-system {
+  flex: none;
+  font-size: var(--text-small);
+  font-weight: var(--weight-normal);
+  color: var(--text-tertiary);
+}
+[data-tab-window='devices'] .kp-stage {
+  --hw-row: calc(48px * var(--ui-scale));
+  padding: 0;
+}
+[data-tab-window='devices'] .kp-device-screen {
+  padding: 12px;
+}
+[data-tab-window='devices'] .kp-device-screen__room {
+  max-height: none;
+}
+[data-tab-window='devices'] .kp-stage__pill {
+  --ctl-dock-rest: 8px;
+  bottom: calc(var(--hw-row) + 12px);
+}
+[data-tab-window='devices'] .kp-hw {
+  position: static;
+  flex: none;
+  justify-content: center;
+  gap: calc(6px * var(--spacing-scale));
+  height: var(--hw-row);
+  padding: 0;
+  border-top: var(--border-width) solid var(--border-default);
+  border-radius: 0;
+  background: none;
+  translate: none;
+}
+[data-tab-window='devices'] .kp-hw__gap {
+  display: none;
+}
+[data-tab-window='devices'] .kp-hw[data-held] .kp-tool {
+  color: var(--text-disabled);
+}

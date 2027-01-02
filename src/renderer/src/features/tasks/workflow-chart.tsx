@@ -6,6 +6,7 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react'
 import {
   BubbleChatIcon,
+  Cancel01Icon,
   CheckmarkCircle02Icon,
   SparklesIcon,
   Tick02Icon,
@@ -14,6 +15,7 @@ import {
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import {
+  canSkipStep,
   isLocalHostAlias,
   stepModeOf,
   type StepMode,
@@ -24,6 +26,7 @@ import {
 import type { AgentId } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { listOf, localStepName } from '@renderer/features/session/new-session/workflow-picks'
 import { cn } from '@renderer/lib/utils'
@@ -39,6 +42,7 @@ import {
 import { useEdgeLabelSizes } from './use-edge-label-sizes'
 import { outcomeTitle, whoPicksText } from './model'
 import { Phrase } from './phrase'
+import { workflowToDraw } from './workflow-leave-out'
 
 /** Vertical top-to-bottom metrics matching the Stage 1 blueprint visual rhythm. */
 const STANDARD_METRICS: FlowMetrics = {
@@ -66,8 +70,25 @@ const COMPACT_PARALLEL_METRICS: FlowMetrics = {
 }
 
 const MIN_FIT = 0.72
+/** Height of a step left out, drawn as a chip. */
+const CHIP_H = 28
+const NONE_LEFT_OUT: ReadonlySet<string> = new Set()
 const CHART_LABEL_CLASS =
   'max-w-60 truncate rounded px-1 py-0.5 text-[calc(10px*var(--ui-scale))] leading-none whitespace-nowrap'
+
+/** Ends an arrow at a chip's edge, which stands in the middle of a row as tall as a step. */
+function toChipEdges(
+  points: FlowEdge['points'],
+  fromInset: number,
+  toInset: number,
+): FlowEdge['points'] {
+  if (fromInset === 0 && toInset === 0) return points
+  return points.map(([x, y], i) => {
+    if (i === 0) return [x, y - fromInset]
+    if (i === points.length - 1) return [x, y + toInset]
+    return [x, y]
+  })
+}
 
 export interface WorkflowChartProps {
   workflow: Workflow
@@ -80,6 +101,10 @@ export interface WorkflowChartProps {
   hostId: string | null
   /** The tools the workflow names, for their titles. */
   tools?: readonly SuggestedTool[]
+  /** The steps the user left out, drawn as chips in their places. */
+  skipped?: ReadonlySet<string>
+  /** Leaves a step out or brings it back; none for a chart that is only read. */
+  onToggleSkip?: (stepId: string, skip: boolean) => void
   className?: string
   chartRef?: Ref<HTMLDivElement>
 }
@@ -90,12 +115,24 @@ export const WorkflowChart = memo(function WorkflowChart({
   agentName = '',
   hostId,
   tools = [],
+  skipped = NONE_LEFT_OUT,
+  onToggleSkip,
   className,
   chartRef,
 }: WorkflowChartProps) {
   const { t } = useTranslation(['session', 'tasks'])
   const box = useRef<HTMLDivElement>(null)
   const [room, setRoom] = useState(0)
+  // The step left out or brought back last. Steps glide to their new places only after that, not
+  // while the chart first finds its size, and a keyboard user goes on from the step's new button,
+  // since the one they pressed left with its old form.
+  const [toggled, setToggled] = useState<{ stepId: string; byKeyboard: boolean } | null>(null)
+  const toggleSkip = onToggleSkip
+    ? (stepId: string, skip: boolean, byKeyboard: boolean) => {
+        setToggled({ stepId, byKeyboard })
+        onToggleSkip(stepId, skip)
+      }
+    : undefined
   useLayoutEffect(() => {
     const el = box.current
     if (!el) return
@@ -114,15 +151,13 @@ export const WorkflowChart = memo(function WorkflowChart({
   }, [])
 
   // Review steps show their mode badge on the tile itself rather than a noisy self-loop arrow.
+  const whole = useMemo(() => workflowToDraw(workflow, NONE_LEFT_OUT), [workflow])
   const drawn = useMemo(
-    () => ({
-      ...workflow,
-      steps: workflow.steps.map((step) => ({ ...step, youReview: false })),
-    }),
-    [workflow],
+    () => (skipped.size > 0 ? workflowToDraw(workflow, skipped) : whole),
+    [workflow, skipped, whole],
   )
 
-  const laneEdges = useMemo(() => flowLaneEdges(drawn), [drawn])
+  const laneEdges = useMemo(() => flowLaneEdges(whole), [whole])
   const labelEntries = useMemo(
     () =>
       laneEdges.flatMap((edge) => {
@@ -141,21 +176,34 @@ export const WorkflowChart = memo(function WorkflowChart({
     maxWidth: 240,
   })
 
-  const { layout, metrics } = useMemo(() => {
-    const probe = layoutFlow(drawn, STANDARD_METRICS, { labelSizeOf })
+  const { layout, metrics, width } = useMemo(() => {
+    const lay = (metrics: FlowMetrics) =>
+      layoutFlow(drawn, metrics, {
+        labelSizeOf,
+        lengthOf: (id) => (skipped.has(id) ? CHIP_H : metrics.nodeH),
+      })
+    // As wide as with every step in, so a back arrow that goes does not move the steps sideways.
+    const sized = (metrics: FlowMetrics) => {
+      const layout = lay(metrics)
+      const full = drawn === whole ? layout : layoutFlow(whole, metrics, { labelSizeOf })
+      return { layout, metrics, width: Math.max(layout.width, full.width) }
+    }
+    const probe = lay(STANDARD_METRICS)
     const rowCounts = new Map<number, number>()
     for (const node of probe.nodes) rowCounts.set(node.row, (rowCounts.get(node.row) ?? 0) + 1)
     const maxParallel = Math.max(1, ...rowCounts.values())
     if (maxParallel >= 2 && room > 0 && probe.width > room - 16) {
-      return {
-        layout: layoutFlow(drawn, COMPACT_PARALLEL_METRICS, { labelSizeOf }),
-        metrics: COMPACT_PARALLEL_METRICS,
-      }
+      return sized(COMPACT_PARALLEL_METRICS)
     }
-    return { layout: probe, metrics: STANDARD_METRICS }
-  }, [drawn, labelSizeOf, room])
+    return sized(STANDARD_METRICS)
+  }, [drawn, whole, labelSizeOf, room, skipped])
 
-  const fit = room > 0 ? Math.min(1, Math.max(MIN_FIT, (room - 16) / layout.width)) : 1
+  const chipInset = (stepId: string): number => {
+    const node = skipped.has(stepId) ? layout.nodes.find((n) => n.id === stepId) : undefined
+    return node ? (node.length - CHIP_H) / 2 : 0
+  }
+
+  const fit = room > 0 ? Math.min(1, Math.max(MIN_FIT, (room - 16) / width)) : 1
 
   const labelOf = (edge: FlowEdge): string | null =>
     (edge.back || (edge.to === 'end:dropped' && edge.points.length > 4)) && edge.outcomes.length > 0
@@ -182,26 +230,29 @@ export const WorkflowChart = memo(function WorkflowChart({
         <div
           ref={chartRef}
           className="relative shrink-0"
-          style={{ width: layout.width * fit, height: layout.height * fit }}
+          style={{ width: width * fit, height: layout.height * fit }}
         >
           <div
             className="relative origin-top-left"
             style={{
-              width: layout.width,
+              width,
               height: layout.height,
               transform: fit === 1 ? undefined : `scale(${fit})`,
             }}
           >
             <svg
               aria-hidden
-              width={layout.width}
+              width={width}
               height={layout.height}
               className="pointer-events-none absolute inset-0"
             >
               {layout.edges.map((edge) => {
+                const drawnPoints = edge.back
+                  ? edge.points
+                  : toChipEdges(edge.points, chipInset(edge.from), chipInset(edge.to))
                 const { points, dot } = edge.join
-                  ? intoJoin(edge.points)
-                  : { points: edge.points, dot: null }
+                  ? intoJoin(drawnPoints)
+                  : { points: drawnPoints, dot: null }
                 const dashed = edge.back || edge.to === 'end:dropped'
                 return (
                   <g key={edge.id} className={edge.back ? 'text-warning' : 'text-(--thread-faint)'}>
@@ -255,23 +306,43 @@ export const WorkflowChart = memo(function WorkflowChart({
               return (
                 <div
                   key={node.id}
-                  className="absolute"
+                  data-workflow-step={step.id}
+                  className={cn(
+                    'absolute top-0 left-0',
+                    toggled &&
+                      'transition-transform duration-(--duration-slow) ease-out-quart motion-reduce:transition-none',
+                  )}
                   style={{
-                    left: node.x,
-                    top: node.y,
+                    transform: `translate(${node.x}px, ${node.y}px)`,
                     width: metrics.nodeW,
                     height: node.length,
                   }}
                 >
-                  <StepTile
-                    workflow={workflow}
-                    tools={tools}
-                    step={step}
-                    index={index}
-                    agentId={agentId}
-                    agentName={agentName}
-                    hostId={hostId}
-                  />
+                  {skipped.has(step.id) ? (
+                    <LeftOutChip
+                      name={localStepName(workflow, step.id)}
+                      autoFocus={toggled?.byKeyboard && toggled.stepId === step.id}
+                      onBringBack={
+                        toggleSkip && ((byKeyboard) => toggleSkip(step.id, false, byKeyboard))
+                      }
+                    />
+                  ) : (
+                    <StepTile
+                      workflow={workflow}
+                      tools={tools}
+                      step={step}
+                      index={index}
+                      agentId={agentId}
+                      agentName={agentName}
+                      hostId={hostId}
+                      autoFocus={toggled?.byKeyboard && toggled.stepId === step.id}
+                      onLeaveOut={
+                        toggleSkip && canSkipStep(workflow, step.id, skipped)
+                          ? (byKeyboard) => toggleSkip(step.id, true, byKeyboard)
+                          : undefined
+                      }
+                    />
+                  )}
                 </div>
               )
             })}
@@ -321,6 +392,21 @@ function modeBadgeTone(mode: StepMode): string {
   }
 }
 
+function ModeBadge({ mode, className }: { mode: StepMode; className?: string }) {
+  const { t } = useTranslation('session')
+  return (
+    <span
+      className={cn(
+        'shrink-0 rounded-full px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] leading-none font-medium',
+        modeBadgeTone(mode),
+        className,
+      )}
+    >
+      {t(`newSession.workflow.mode.${mode}`)}
+    </span>
+  )
+}
+
 /** Concise secondary line under a step's name: remote host, independent review, or tools. */
 function stepLine(
   tools: readonly SuggestedTool[],
@@ -346,6 +432,52 @@ function toolTitles(tools: readonly SuggestedTool[], step: WorkflowStep): string
   )
 }
 
+/** A step the user left out: its name struck through, and the way to bring it back. */
+function LeftOutChip({
+  name,
+  autoFocus,
+  onBringBack,
+}: {
+  name: string
+  autoFocus?: boolean
+  onBringBack?: (byKeyboard: boolean) => void
+}) {
+  const { t } = useTranslation(['session', 'tasks'])
+  const look =
+    'inline-flex h-7 max-w-full items-center gap-1.75 rounded-[9px] border border-dashed border-(--thread-line-strong) bg-(--bg-code-block) px-2.75 text-small text-tertiary'
+  const words = (
+    <>
+      <span className="truncate line-through decoration-(--thread-faint)">
+        <Phrase text={name} />
+      </span>
+      <span className="shrink-0">{t('tasks:state.skipped')}</span>
+    </>
+  )
+  return (
+    <div className="grid size-full place-items-center">
+      {onBringBack ? (
+        <button
+          type="button"
+          autoFocus={autoFocus}
+          aria-label={t('tasks:leaveOut.bringBackStep', { step: name })}
+          onClick={(event) => onBringBack(event.detail === 0)}
+          className={cn(
+            look,
+            'group/left-out transition-colors outline-none hover:border-(--border-strong) focus-visible:ring-[1.5px] focus-visible:ring-(--focus)',
+          )}
+        >
+          {words}
+          <span className="shrink-0 font-medium transition-colors group-hover/left-out:text-primary group-focus-visible/left-out:text-primary">
+            {t('tasks:leaveOut.bringBack')}
+          </span>
+        </button>
+      ) : (
+        <span className={look}>{words}</span>
+      )}
+    </div>
+  )
+}
+
 function StepTile({
   workflow,
   tools,
@@ -354,6 +486,8 @@ function StepTile({
   agentId,
   agentName,
   hostId,
+  autoFocus,
+  onLeaveOut,
 }: {
   workflow: Workflow
   tools: readonly SuggestedTool[]
@@ -362,12 +496,18 @@ function StepTile({
   agentId: AgentId | null
   agentName: string
   hostId: string | null
+  /** Focuses the button that leaves the step out as it mounts. */
+  autoFocus?: boolean
+  onLeaveOut?: (byKeyboard: boolean) => void
 }) {
   const { t } = useTranslation(['session', 'tasks'])
   const name = localStepName(workflow, step.id)
   const mode = stepModeOf(step)
   const line = stepLine(tools, step, t)
   const titles = toolTitles(tools, step)
+  // The step's details give way to the tip of its button, so one floating layer shows at a time.
+  const [detailsOpen, setDetailsOpen] = useState(false)
+  const [onButton, setOnButton] = useState(false)
   const stepNum = String(index + 1).padStart(2, '0')
   const who =
     mode === 'input'
@@ -377,7 +517,7 @@ function StepTile({
         : t('workflow.card.tip.picks', { who: whoPicksText({ workflow, pins: {} }, step.id) })
 
   return (
-    <HoverCard>
+    <HoverCard open={detailsOpen && !onButton} onOpenChange={setDetailsOpen}>
       <HoverCardTrigger
         delay={250}
         closeDelay={0}
@@ -385,7 +525,7 @@ function StepTile({
           <span
             tabIndex={0}
             className={cn(
-              'flex size-full min-w-0 cursor-default items-center gap-2 rounded-[10px] bg-card px-2.5 shadow-(--thread-card-shadow) outline-none focus-visible:ring-[1.5px] focus-visible:ring-(--focus)',
+              'group/step-tile flex size-full min-w-0 cursor-default items-center gap-2 rounded-[10px] bg-card px-2.5 shadow-(--thread-card-shadow) outline-none focus-visible:ring-[1.5px] focus-visible:ring-(--focus)',
               mode === 'input' && 'border border-dashed border-(--border-strong)',
             )}
           />
@@ -407,14 +547,34 @@ function StepTile({
             </span>
           )}
         </span>
-        <span
-          className={cn(
-            'shrink-0 rounded-full px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] leading-none font-medium',
-            modeBadgeTone(mode),
-          )}
-        >
-          {t(`newSession.workflow.mode.${mode}`)}
-        </span>
+        {onLeaveOut ? (
+          <span className="grid shrink-0 items-center justify-items-end *:col-start-1 *:row-start-1">
+            <ModeBadge
+              mode={mode}
+              className="group-focus-within/step-tile:invisible group-hover/step-tile:invisible"
+            />
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    autoFocus={autoFocus}
+                    aria-label={t('tasks:leaveOut.step', { step: name })}
+                    onClick={(event) => onLeaveOut(event.detail === 0)}
+                    onPointerEnter={() => setOnButton(true)}
+                    onPointerLeave={() => setOnButton(false)}
+                    className="pointer-events-none -mr-0.75 grid size-6 place-items-center rounded-[7px] text-tertiary opacity-0 outline-none group-focus-within/step-tile:pointer-events-auto group-focus-within/step-tile:opacity-100 group-hover/step-tile:pointer-events-auto group-hover/step-tile:opacity-100 hover:bg-hover hover:text-primary focus-visible:ring-[1.5px] focus-visible:ring-(--focus)"
+                  />
+                }
+              >
+                <Glyph icon={Cancel01Icon} size={13} />
+              </TooltipTrigger>
+              <TooltipContent side="top">{t('tasks:leaveOut.tip')}</TooltipContent>
+            </Tooltip>
+          </span>
+        ) : (
+          <ModeBadge mode={mode} />
+        )}
       </HoverCardTrigger>
       <HoverCardContent side="right" align="start" sideOffset={8} className="w-72 p-3">
         <div className="flex flex-col gap-1.5 text-meta leading-relaxed">
@@ -422,14 +582,7 @@ function StepTile({
             <span className="text-ui font-medium text-primary">
               {stepNum} {name}
             </span>
-            <span
-              className={cn(
-                'shrink-0 rounded-full px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium',
-                modeBadgeTone(mode),
-              )}
-            >
-              {t(`newSession.workflow.mode.${mode}`)}
-            </span>
+            <ModeBadge mode={mode} />
           </div>
           {step.prompt && (
             <span className="line-clamp-5 whitespace-pre-line text-secondary">{step.prompt}</span>

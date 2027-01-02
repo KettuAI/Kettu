@@ -12,7 +12,7 @@ import {
   type ThemedToken,
   type ThemeRegistrationAny,
 } from 'shiki'
-import { createJavaScriptRegexEngine } from 'shiki/engine/javascript'
+import { countCache } from '@renderer/lib/cache-sizes'
 import { recordWorkerTask } from '@renderer/lib/perf-spans'
 import { tooLargeForHighlight } from '@shared/code-highlight-limit'
 import { normalizeCodeLanguage } from '@shared/code-language'
@@ -33,9 +33,23 @@ import {
   type CodeHighlightJobResult,
 } from './code-highlight-shared'
 import CodeHighlightWorker from './code-highlight-worker?worker'
+import {
+  ASCII,
+  engine,
+  isReady,
+  kindOf,
+  learnRules,
+  narrow,
+  RulesNotCompiled,
+  withRules,
+  type TextKind,
+} from './code-rules'
 
 const CHARS_PER_COST = 64
 const MAX_STREAM_PREFIXES = 8
+const FIRST_LINES = 40
+/** A worker that had nothing to do for this long gives its memory back; the next job starts one. */
+const WORKER_REST_MS = 5 * 60_000
 const DESKTOP_MAX_CACHE_ENTRIES = 600
 const DESKTOP_MAX_CACHE_COST = 180_000
 const WEB_MAX_CACHE_ENTRIES = 300
@@ -93,11 +107,19 @@ interface WorkerPendingJob {
   dark: string
   themes: [ThemeInput, ThemeInput]
   callbacks: Set<(result: HighlightResult) => void>
+  isIncomplete: boolean
   enqueuedAt: number
   sentAt: number
 }
 
-const engine = createJavaScriptRegexEngine({ forgiving: true })
+interface PluginOptions extends CodePluginOptions {
+  /**
+   * Compiles a language's rules as soon as its first block needs them, although that holds the
+   * thread up: for a page that is printed or captured once it is drawn.
+   */
+  compilesAtOnce?: boolean
+}
+
 const tokenizer = createTokenizer()
 let sharedHighlighterPromise: Promise<Highlighter> | null = null
 let sharedHighlighter: Highlighter | null = null
@@ -107,8 +129,11 @@ const loadingThemes = new Map<string, Promise<void>>()
 const loadingLangs = new Map<string, Promise<void>>()
 
 const tokenCache = new Map<string, CacheEntry>()
+countCache('codeBlocks', () => tokenCache.size)
 let totalCost = 0
 const streamPrefixes: StreamPrefix[] = []
+/** The last streaming code the worker colored. */
+const workerStreams: string[] = []
 
 // Per-task synchronous highlight budget reset at the end of the current JS turn.
 let syncBudgetUsedMs = 0
@@ -116,6 +141,7 @@ let syncBudgetResetScheduled = false
 
 // Web Worker 懒加载单例、已发送资源集合与在途任务去重表。
 let workerInstance: Worker | null = null
+let workerRest: ReturnType<typeof setTimeout> | null = null
 let workerDisabled = false
 let nextWorkerJobId = 1
 const workerSentLangs = new Set<string>()
@@ -241,6 +267,20 @@ async function ensureLanguage(highlighter: Highlighter, language: string): Promi
   await pending
 }
 
+/** Gets ready what highlighting a language on this thread takes, apart from its rules. */
+async function loadHere(
+  lang: string,
+  themes: readonly [ThemeInput, ThemeInput],
+): Promise<Highlighter> {
+  const highlighter = await getSharedHighlighter()
+  await Promise.all([
+    ensureTheme(highlighter, themes[0]),
+    ensureTheme(highlighter, themes[1]),
+    ensureLanguage(highlighter, lang),
+  ])
+  return highlighter
+}
+
 function putStreamPrefix(entry: StreamPrefix): void {
   streamPrefixes.push(entry)
   if (streamPrefixes.length > MAX_STREAM_PREFIXES) {
@@ -248,12 +288,19 @@ function putStreamPrefix(entry: StreamPrefix): void {
   }
 }
 
-function hasMatchingStreamPrefix(lang: string, light: string, dark: string, code: string): boolean {
+/** Whether a streaming block was highlighted here up to this code, or with `whole`, all of it. */
+function hasMatchingStreamPrefix(
+  lang: string,
+  light: string,
+  dark: string,
+  code: string,
+  whole = false,
+): boolean {
   for (let i = streamPrefixes.length - 1; i >= 0; i--) {
     const entry = streamPrefixes[i]!
     if (entry.lang !== lang || entry.light !== light || entry.dark !== dark) continue
     if (entry.lastCode === code) return true
-    if (entry.prefix.length > 0 && code.startsWith(entry.prefix)) return true
+    if (!whole && entry.prefix.length > 0 && code.startsWith(entry.prefix)) return true
   }
   return false
 }
@@ -369,6 +416,40 @@ function highlightWith(
   return result
 }
 
+interface Block {
+  key: string
+  code: string
+  lang: string
+  light: string
+  dark: string
+  isIncomplete: boolean
+}
+
+/**
+ * Highlights on this thread. Null when that takes a rule that is not compiled for `required` yet;
+ * without `required` it is compiled on the spot.
+ */
+function highlightHere(
+  highlighter: Highlighter,
+  { key, code, lang, light, dark, isIncomplete }: Block,
+  required: TextKind | null,
+): HighlightResult | null {
+  const startedAt = nowMs()
+  const streams = [...streamPrefixes]
+  try {
+    const result = withRules(required, () =>
+      highlightWith(highlighter, code, lang, light, dark, isIncomplete),
+    )
+    consumeSyncBudget(nowMs() - startedAt)
+    if (!isIncomplete) setCached(key, code, result)
+    return result
+  } catch (error) {
+    if (!(error instanceof RulesNotCompiled)) throw error
+    streamPrefixes.splice(0, streamPrefixes.length, ...streams)
+    return null
+  }
+}
+
 function highlightOnMainAsync(
   key: string,
   code: string,
@@ -379,33 +460,31 @@ function highlightOnMainAsync(
   isIncomplete: boolean,
   callbacks: Iterable<(result: HighlightResult) => void>,
   allowWorkerOffload = false,
+  required: TextKind | null = null,
 ): void {
   const callbackList = Array.isArray(callbacks) ? callbacks : [...callbacks]
-  void getSharedHighlighter()
-    .then(async (highlighter) => {
-      await Promise.all([
-        ensureTheme(highlighter, themes[0]),
-        ensureTheme(highlighter, themes[1]),
-        ensureLanguage(highlighter, lang),
-      ])
-      let result = getCached(key)
+  const offload = (): boolean =>
+    allowWorkerOffload &&
+    callbackList.length > 0 &&
+    offloadCallbacksToWorker(key, code, lang, light, dark, themes, callbackList, isIncomplete)
+  void loadHere(lang, themes)
+    .then((highlighter) => {
+      let result: HighlightResult | null | undefined = getCached(key)
       if (!result) {
         if (
-          allowWorkerOffload &&
           !isIncomplete &&
-          callbackList.length > 0 &&
           isSyncBudgetExhausted() &&
           !hasMatchingStreamPrefix(lang, light, dark, code) &&
-          offloadCallbacksToWorker(key, code, lang, light, dark, themes, callbackList)
+          offload()
         ) {
           return
         }
-        const startedAt = nowMs()
-        result = highlightWith(highlighter, code, lang, light, dark, isIncomplete)
-        consumeSyncBudget(nowMs() - startedAt)
-        if (!isIncomplete) setCached(key, code, result)
+        const block = { key, code, lang, light, dark, isIncomplete }
+        result = highlightHere(highlighter, block, required)
+        if (!result && offload()) return
+        result ??= highlightHere(highlighter, block, null)
       }
-      for (const cb of callbackList) cb(result)
+      if (result) for (const cb of callbackList) cb(result)
     })
     .catch((error: unknown) => {
       console.error('[CodePlugin] Failed to highlight code:', error)
@@ -428,7 +507,16 @@ async function resolveLangRegs(lang: string): Promise<LanguageRegistration[] | n
   return Array.isArray(mod.default) ? mod.default : [mod.default]
 }
 
+function restWorker(): void {
+  if (workerRest) clearTimeout(workerRest)
+  workerRest = setTimeout(() => {
+    if (workerJobsByKey.size === 0) disposeWorker()
+  }, WORKER_REST_MS)
+}
+
 function disposeWorker(): void {
+  if (workerRest) clearTimeout(workerRest)
+  workerRest = null
   if (workerInstance) {
     workerInstance.terminate()
     workerInstance = null
@@ -455,6 +543,16 @@ function failAllWorkerJobs(): void {
   }
 }
 
+/** Compiles what the worker needed for a block, so that later ones can be highlighted here. */
+function learnFrom({ code, lang, light, dark, themes }: WorkerPendingJob, rules: string[]): void {
+  if (BUILTIN_PLAIN_LANGS.has(lang)) return
+  learnRules(lang, rules, kindOf(code), async () => {
+    const highlighter = await loadHere(lang, themes)
+    // The first lines take what else is done once for a language, such as reading its grammar.
+    tokenizer.tokenize(highlighter, code.split('\n', FIRST_LINES).join('\n'), lang, light, dark)
+  })
+}
+
 function getWorker(): Worker | null {
   if (workerDisabled) return null
   if (workerInstance) return workerInstance
@@ -462,11 +560,12 @@ function getWorker(): Worker | null {
   try {
     const worker = workerFactoryOverride ? workerFactoryOverride() : new CodeHighlightWorker()
     worker.onmessage = (event: MessageEvent<CodeHighlightJobResult>) => {
-      const { id, result, error } = event.data
+      const { id, result, rules, error } = event.data
       const job = workerJobsById.get(id)
       if (!job) return
       workerJobsById.delete(id)
       workerJobsByKey.delete(job.key)
+      restWorker()
       const doneAt = nowMs()
       recordWorkerTask(
         'highlight',
@@ -475,7 +574,12 @@ function getWorker(): Worker | null {
       )
       if (result) {
         setCached(job.key, job.code, result)
+        if (job.isIncomplete && job.code) {
+          workerStreams.push(job.code)
+          if (workerStreams.length > MAX_STREAM_PREFIXES) workerStreams.shift()
+        }
         for (const cb of job.callbacks) cb(result)
+        learnFrom(job, rules ?? [])
       } else {
         console.warn('[CodePlugin] Worker highlight failed, falling back to main thread:', error)
         highlightOnMainAsync(
@@ -586,6 +690,7 @@ function offloadCallbacksToWorker(
   dark: string,
   themes: readonly [ThemeInput, ThemeInput],
   callbacks: Iterable<(result: HighlightResult) => void>,
+  isIncomplete: boolean,
 ): boolean {
   const worker = getWorker()
   if (!worker) return false
@@ -604,6 +709,7 @@ function offloadCallbacksToWorker(
     dark,
     themes: [themes[0], themes[1]],
     callbacks: new Set(callbacks),
+    isIncomplete,
     enqueuedAt,
     sentAt: enqueuedAt,
   }
@@ -612,26 +718,16 @@ function offloadCallbacksToWorker(
   return true
 }
 
-function offloadToWorker(
-  key: string,
-  code: string,
-  lang: string,
-  light: string,
-  dark: string,
-  themes: readonly [ThemeInput, ThemeInput],
-  callback: (result: HighlightResult) => void,
-): boolean {
-  return offloadCallbacksToWorker(key, code, lang, light, dark, themes, [callback])
-}
-
 /**
  * 供 Streamdown 使用的共享单实例 Shiki 高亮插件：
  * - 跨语言共享单个引擎并有界管理缓存；
  * - 流式代码块走增量行前缀复用，小块保留主线程同步零闪烁；
  * - 未命中缓存的大型静态代码块（>= 80 行或 >= 4 KB）自动下沉 `shiki/core` 轻核 Worker，
  *   按需复用主线程拆包的语言与主题 JSON，避免主线程掉帧且零包体膨胀。
+ *
+ * A language whose rules this thread has not compiled yet goes to the worker too, streaming or not.
  */
-export function createCodePlugin(options: CodePluginOptions = {}): CodeHighlighterPlugin {
+export function createCodePlugin(options: PluginOptions = {}): CodeHighlighterPlugin {
   const defaultThemes: [ThemeInput, ThemeInput] = options.themes ?? ['github-light', 'github-dark']
   return {
     name: 'shiki',
@@ -646,43 +742,55 @@ export function createCodePlugin(options: CodePluginOptions = {}): CodeHighlight
       return defaultThemes
     },
     highlight(
-      { code, language, themes, isIncomplete = false }: HighlightOptions,
+      { code: given, language, themes, isIncomplete = false }: HighlightOptions,
       callback?: (result: HighlightResult) => void,
     ): HighlightResult | null {
-      if (tooLargeForHighlight(code)) return plainResult(code)
+      if (tooLargeForHighlight(given)) return plainResult(given)
       const normalized = normalizeLanguage(language)
       const lang = SUPPORTED.has(normalized) ? normalized : 'text'
       const light = themeName(themes[0])
       const dark = themeName(themes[1])
-      const key = cacheKey(code, lang, light, dark)
+      const key = cacheKey(given, lang, light, dark)
       const cached = getCached(key)
       if (cached) {
         recordWorkerTask('highlight', 0, 0, true)
         return cached
       }
 
-      // Offload large static blocks or overflow cache-miss blocks after the per-task sync budget is spent.
-      if (
-        !isIncomplete &&
-        callback &&
-        (shouldOffloadToWorker(code) || isSyncBudgetExhausted()) &&
-        !hasMatchingStreamPrefix(lang, light, dark, code) &&
-        offloadToWorker(key, code, lang, light, dark, themes, callback)
-      ) {
-        return null
-      }
+      const kind = kindOf(given)
+      const code = kind === ASCII ? narrow(given) : given
+      const callbacks = callback ? [callback] : []
+      const atOnce = !callback || options.compilesAtOnce === true
+      const ready = atOnce || BUILTIN_PLAIN_LANGS.has(lang) || isReady(lang, kind)
+      const offload = (): boolean =>
+        callback !== undefined &&
+        offloadCallbacksToWorker(key, code, lang, light, dark, themes, callbacks, isIncomplete)
+      // New text of a streaming block shows at once until it has colors, and with them after that.
+      const untilColored = (): HighlightResult | null =>
+        isIncomplete && !workerStreams.some((colored) => code.startsWith(colored))
+          ? plainResult(code)
+          : null
 
+      // Offload a language that is not ready here, large static blocks, and overflow cache-miss
+      // blocks after the per-task sync budget is spent.
+      const elsewhere = ready
+        ? !isIncomplete &&
+          (shouldOffloadToWorker(code) || isSyncBudgetExhausted()) &&
+          !hasMatchingStreamPrefix(lang, light, dark, code)
+        : !hasMatchingStreamPrefix(lang, light, dark, code, true)
+      if (elsewhere && offload()) return untilColored()
+
+      const required = atOnce || !ready ? null : kind
       if (
         sharedHighlighter &&
         loadedThemes.has(light) &&
         loadedThemes.has(dark) &&
         loadedLangs.has(lang)
       ) {
-        const startedAt = nowMs()
-        const result = highlightWith(sharedHighlighter, code, lang, light, dark, isIncomplete)
-        consumeSyncBudget(nowMs() - startedAt)
-        if (!isIncomplete) setCached(key, code, result)
-        return result
+        const block = { key, code, lang, light, dark, isIncomplete }
+        const result = highlightHere(sharedHighlighter, block, required)
+        if (result) return result
+        return offload() ? untilColored() : highlightHere(sharedHighlighter, block, null)
       }
 
       highlightOnMainAsync(
@@ -693,8 +801,9 @@ export function createCodePlugin(options: CodePluginOptions = {}): CodeHighlight
         dark,
         themes,
         isIncomplete,
-        callback ? [callback] : [],
+        callbacks,
         true,
+        required,
       )
       return null
     },

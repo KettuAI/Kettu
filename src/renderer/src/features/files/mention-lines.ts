@@ -6,6 +6,7 @@ import { useMemo } from 'react'
 import { EditorView } from '@codemirror/view'
 import type { SelectedLineRange } from '@pierre/diffs'
 import type { Project, SessionSummary } from '@shared/agent-host'
+import type { ComposerContent } from '@shared/composer-content'
 import { formatDiffMentionText, type DiffAskSide } from '@shared/diff-ask'
 import { isWorktreeUnreadable } from '@shared/git'
 import type { SessionView } from '@shared/thread'
@@ -13,6 +14,8 @@ import { usePendingSession } from '@renderer/stores/pending-sessions'
 import { attachMention } from '@renderer/features/session/composer/attachments'
 import { isNewSessionDraft, newSessionDraftId } from '@renderer/features/session/composer/drafts'
 import { allPanes, findPane, focusedPane, type Layout } from '@renderer/features/split/layout'
+import { queryShown } from '@renderer/lib/covered'
+import { ownTab } from '@renderer/lib/window-role'
 import { isAway, otherHosts, useHostsStore, useOtherHost } from '@renderer/stores/hosts'
 import {
   findProjectForSession,
@@ -20,6 +23,7 @@ import {
   useProjectsStore,
 } from '@renderer/stores/projects'
 import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
+import { composeInSession } from '@renderer/stores/tab-session'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
   isNewSessionNoProjectPanel,
@@ -58,6 +62,9 @@ export interface ComposerTargetSnapshot {
   hostAway?: boolean
 }
 
+/** Stands for the pane of the composer that a tab's window hands its mentions to. */
+const SESSION_PANE = 'session'
+
 function findComposerPaneId(
   panel: string,
   main: MainView,
@@ -66,6 +73,7 @@ function findComposerPaneId(
   projects: readonly Project[],
   pendingByPane: Readonly<Record<string, string>>,
 ): string | null {
+  if (ownTab()) return SESSION_PANE
   if (!sessionsShown(main) || isTaskPanel(panel)) return null
   const focused = focusedPane(layout)
   const candidates = [focused, ...allPanes(layout).filter((p) => p.id !== focused.id)]
@@ -163,9 +171,11 @@ export function currentComposerTarget(panel: string): ComposerTarget | null {
   const isNew = isNewSessionPanel(panel)
   const sessionId = isNew || isTaskPanel(panel) ? null : panelSession(panel)
   const summary = sessionId ? sessionsById[sessionId] : undefined
-  const threadSession = sessionId
-    ? (useThreadsStore.getState().replicas[sessionId]?.state?.session ?? null)
-    : null
+  const threadSession = ownTab()
+    ? summary
+    : sessionId
+      ? (useThreadsStore.getState().replicas[sessionId]?.state?.session ?? null)
+      : null
   const hostId = isNew ? newSessionPanelHost(panel) : summary ? hostOfSession(summary) : null
   const otherHost =
     hostId === null
@@ -215,9 +225,10 @@ export function useComposerTarget(panel: string): ComposerTarget | null {
   const archivedSession = useSessionsStore((s) =>
     sessionId ? sessionArchived(s.byId, sessionId) : false,
   )
-  const threadStatus = useThreadsStore((s) =>
+  const loadedStatus = useThreadsStore((s) =>
     sessionId ? (s.replicas[sessionId]?.state?.session?.status ?? null) : null,
   )
+  const threadStatus = ownTab() ? (summary?.status ?? null) : loadedStatus
   const newPath = isNew ? newSessionPanelPath(panel) : null
   const hostId = isNew ? newSessionPanelHost(panel) : summary ? hostOfSession(summary) : null
   const otherHost = useOtherHost(hostId)
@@ -311,9 +322,8 @@ function draftOf(target: ComposerDestination): string {
 function editorInPane(paneId: string): EditorView | null {
   const escaped = CSS.escape(paneId)
   const editor =
-    document.querySelector<HTMLElement>(
-      `[data-split-pane="${escaped}"] [data-composer] .cm-editor`,
-    ) ?? document.querySelector<HTMLElement>(`[data-split-pane="${escaped}"] .cm-editor`)
+    queryShown(`[data-split-pane="${escaped}"] [data-composer] .cm-editor`) ??
+    queryShown(`[data-split-pane="${escaped}"] .cm-editor`)
   const view = editor ? EditorView.findFromDOM(editor) : null
   return view && !view.state.readOnly ? view : null
 }
@@ -344,9 +354,7 @@ function composerOf(target: ComposerDestination): EditorView | null {
 
 /** The composer of a Bot's page, which shows alone and lies in no pane. */
 function editorOfDraft(draft: string): EditorView | null {
-  const editor = document.querySelector<HTMLElement>(
-    `[data-composer-session="${CSS.escape(draft)}"] .cm-editor`,
-  )
+  const editor = queryShown(`[data-composer-session="${CSS.escape(draft)}"] .cm-editor`)
   const view = editor ? EditorView.findFromDOM(editor) : null
   return view && !view.state.readOnly ? view : null
 }
@@ -362,11 +370,17 @@ function typeMention(view: EditorView, text: string): void {
   view.focus()
 }
 
+/** From a tab's window, to its session's composer in whichever window has that. */
+function handOver(content: ComposerContent): MentionMiss | null {
+  return composeInSession(content) ? null : 'no-composer'
+}
+
 /**
  * Puts `quote` in the composer of `target` as a block of its own at the caret, with the caret on a
  * line after it, which an empty line keeps out of a Markdown quote; null once it is there.
  */
 export function quoteInComposer(target: ComposerDestination, quote: string): MentionMiss | null {
+  if (ownTab()) return handOver({ kind: 'quote', text: quote })
   const view = composerOf(target)
   if (!view) return 'no-composer'
   const { from, to } = view.state.selection.main
@@ -392,6 +406,14 @@ export function mentionPaths(
   projectPath: string,
   entries: readonly { path: string; folder: boolean; displayPath?: string }[],
 ): MentionMiss | null {
+  if (ownTab()) {
+    const files = entries.map(({ path, folder, displayPath }) => ({
+      path,
+      folder,
+      ...(displayPath !== undefined && { name: displayPath }),
+    }))
+    return handOver({ kind: 'files', projectPath, files })
+  }
   const view = composerOf(target)
   if (!view) return 'no-composer'
   const textOnly = isAttachmentsDisabledEditor(view)
@@ -419,6 +441,17 @@ export function mentionLines(
     attachFile?: boolean
   },
 ): MentionMiss | null {
+  const commitRef = options?.commitRef ?? null
+  const side = options?.side ?? 'additions'
+  const shouldAttach = options?.attachFile !== false && commitRef === null && side !== 'deletions'
+  if (ownTab()) {
+    return handOver({
+      kind: 'files',
+      projectPath,
+      files: shouldAttach ? [{ path, folder: false }] : [],
+      text: formatDiffMentionText(path, lines, { fullPath: !shouldAttach, commitRef, side }),
+    })
+  }
   let target: ComposerTarget | null = null
   if (panel !== undefined) {
     target = currentComposerTarget(panel)
@@ -443,9 +476,6 @@ export function mentionLines(
   if (!target) return 'no-composer'
   const view = composerOf(target)
   if (!view) return 'no-composer'
-  const commitRef = options?.commitRef ?? null
-  const side = options?.side ?? 'additions'
-  const shouldAttach = options?.attachFile !== false && commitRef === null && side !== 'deletions'
   const textOnly = !shouldAttach || isAttachmentsDisabledEditor(view)
   if (!textOnly && attachMention(target.draft, projectPath, path, false) > 0) return 'full'
   typeMention(

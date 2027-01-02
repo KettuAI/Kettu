@@ -165,6 +165,8 @@ export interface FleetCombinedView {
   /** Stable per-task/per-offer IDs active in this view, used for subset-based anti-bounce dismissal. */
   activeDismissIds: string[]
   hasRemoteParticipation: boolean
+  /** False while a client is being checked, so what is left of it is not known yet. */
+  canSettle: boolean
   totalTriggerable: number
   totalFailed: number
   totalAttention: number
@@ -1005,6 +1007,9 @@ export function deriveFleetCombinedView(
     dismissKey,
     activeDismissIds,
     hasRemoteParticipation,
+    canSettle:
+      clients.overallPhase !== 'checking' &&
+      !clients.nodes.some((node) => node.phase === 'checking'),
     totalTriggerable,
     totalFailed,
     totalAttention,

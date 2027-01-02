@@ -32,8 +32,9 @@ import {
   ThreadMapper,
 } from './mapper'
 
+/** Each notification with its time and whether the turn is being stopped then. */
 function run(
-  notifications: [string, unknown, number?][],
+  notifications: [string, unknown, number?, boolean?][],
   options: {
     replaying?: boolean
     title?: string
@@ -79,12 +80,12 @@ function run(
   let n = 0
   let now = 1_000
   const unknown: string[] = []
-  for (const [method, params, time] of notifications) {
+  for (const [method, params, time, cancelling = false] of notifications) {
     if (time !== undefined) now = time
     const ctx: MapperContext = {
       thread,
       replaying: options.replaying ?? false,
-      cancelling: false,
+      cancelling,
       scope,
       now,
       nextId: () => `e:${++n}`,
@@ -195,6 +196,80 @@ describe('output speed', () => {
     })
   })
 
+  it('times each request as before when the one before it is reported again (#14667)', () => {
+    type Sent = Parameters<typeof run>[0]
+    const user = { type: 'userMessage', id: 'u', content: [] }
+    const reasoning = { type: 'reasoning', id: 'r', summary: [], content: [] }
+    const sent: Sent = [
+      [...completed(user), 1_000],
+      ['item/agentMessage/delta', { ...at, itemId: 'm', delta: 'Hi' }, 4_000],
+      usage(300, 0, 6_000),
+    ]
+    /** The latest request once the last report comes at 30,000, and its speed. */
+    const latest = (...then: Sent) => {
+      const { lastRequest, speed } = run([...sent, ...then, usage(1_000, 700, 30_000)]).thread
+        .session
+      return { at: lastRequest?.at, ms: lastRequest?.ms, first: speed?.last.firstTokenMs }
+    }
+    const next: Sent = [[...started(reasoning), 9_000]]
+    expect(latest(...next)).toEqual({ at: 6_000, ms: 24_000, first: 3_000 })
+    // It has written nothing yet.
+    expect(latest(usage(300, 0, 8_000), ...next)).toEqual(latest(...next))
+
+    // It was cut off after its call, so the next one goes out only now.
+    const cut: Sent = [
+      ...next,
+      [...completed(reasoning), 10_000],
+      [...started(command), 11_000],
+      [...completed(command), 14_000],
+      usage(300, 0, 14_100),
+    ]
+    const over = latest(...cut, [
+      'item/agentMessage/delta',
+      { ...at, itemId: 'n', delta: 'Ho' },
+      17_100,
+    ])
+    expect(over).toEqual({ at: 14_100, ms: 15_900, first: 3_000 })
+    // Until then the one before it stays the latest, and is timed once.
+    const { lastRequest, speed } = run([...sent, ...cut]).thread.session
+    expect({ lastRequest, speed }).toEqual({
+      lastRequest: run(sent).thread.session.lastRequest,
+      speed: run(sent).thread.session.speed,
+    })
+    // It was stopped, and the next one goes out with a message.
+    const later = { ...at, turnId: 'turn-2' }
+    const message: Sent = [
+      ['item/completed', { ...later, item: { ...user, id: 'v' } }, 20_000],
+      ['item/agentMessage/delta', { ...later, itemId: 'n', delta: 'Ho' }, 23_000],
+    ]
+    const [method, params] = usage(300)
+    const stopped = latest(...next, [method, params, 12_000, true], ...message)
+    expect(stopped).toEqual({ at: 20_000, ms: 10_000, first: 3_000 })
+    // The same in a subagent, where Kettu does not know of the stop.
+    expect(latest(...next, [method, params, 12_000], ...message)).toEqual(stopped)
+    // The same when it is told of only in the next turn.
+    const told = latest(...next, [method, { ...(params as object), ...later }, 20_000], ...message)
+    expect(told).toEqual(stopped)
+  })
+
+  it('times a request after a compaction from its end, whatever that reports as the sum', () => {
+    const user = { type: 'userMessage', id: 'u', content: [] }
+    const [method, first] = usage(300)
+    const { tokenUsage } = first as { tokenUsage: { total: object; last: object } }
+    const none = { ...tokenUsage.last, totalTokens: 90, inputTokens: 0, outputTokens: 0 }
+    for (const total of [tokenUsage.total, none]) {
+      const { lastRequest } = run([
+        [...completed(user), 1_000],
+        [method, first, 6_000],
+        [method, { ...at, tokenUsage: { ...tokenUsage, total, last: none } }, 10_000],
+        // The request before the compaction once more, which it does not hide.
+        [method, first, 11_000],
+        usage(1_000, 0, 18_000),
+      ]).thread.session
+      expect(lastRequest).toMatchObject({ at: 10_000, ms: 8_000, output: 1_000 })
+    }
+  })
+
   it('keeps the latest request with its input split from what came from the cache', () => {
     const last = {
       totalTokens: 41_210,
@@ -204,15 +279,18 @@ describe('output speed', () => {
       outputTokens: 610,
       reasoningOutputTokens: 200,
     }
-    const { thread } = run([
+    const report = (total: typeof last, now: number): [string, unknown, number] => [
+      'thread/tokenUsage/updated',
+      { ...at, tokenUsage: { total, last, modelContextWindow: 272_000 } },
+      now,
+    ]
+    const sent: Parameters<typeof run>[0] = [
       [...completed({ type: 'userMessage', id: 'u', content: [] }), 1_000],
-      [
-        'thread/tokenUsage/updated',
-        { ...at, tokenUsage: { total: last, last, modelContextWindow: 272_000 } },
-        7_000,
-      ],
-    ])
+      report(last, 7_000),
+    ]
+    const { thread } = run(sent)
     expect(thread.session.lastRequest).toEqual({
+      id: 41_210,
       at: 1_000,
       input: 2_600,
       cacheRead: 36_000,
@@ -220,6 +298,32 @@ describe('output speed', () => {
       output: 610,
       ms: 6_000,
     })
+    // Some providers leave out the sum of a request, and so of the thread.
+    const next = { ...last, inputTokens: 81_200, outputTokens: 1_220, totalTokens: 0 }
+    const none = { ...last, inputTokens: 0, outputTokens: 0, totalTokens: 0 }
+    const ids = [next, none].map(
+      (total) => run([...sent, report(total, 9_000)]).thread.session.lastRequest?.id,
+    )
+    expect(ids).toEqual([82_420, undefined])
+
+    // Codex may report a request again: at once, after a compaction, or in the next turn when the
+    // first report came as the turn before was being stopped.
+    const first = thread.session.lastRequest
+    const compacted = { ...none, totalTokens: 9_000 }
+    const again = run([
+      ...sent,
+      report(last, 7_100),
+      [
+        'thread/tokenUsage/updated',
+        { ...at, tokenUsage: { total: last, last: compacted, modelContextWindow: 272_000 } },
+        8_000,
+      ],
+      report(last, 8_100),
+      [...report(next, 9_000), true],
+      report(next, 9_500),
+    ])
+    expect(again.thread.session.lastRequest).toEqual(first)
+    expect(again.thread.session.speed).toEqual(thread.session.speed)
   })
 
   it('ignores compaction tokenUsage reports without wiping pending usage or forging cache hits', () => {
@@ -1554,9 +1658,9 @@ describe('imageGeneration', () => {
       db.write('s-img', { head, entries: [{ pos: 0, entry }] })
       db.close()
 
-      // Verify raw SQLite stores bytes in blobs instead of inlining base64 in entries.json.
+      // The bytes are kept apart, named in blob_refs, instead of inlined as base64 in entries.json.
       const raw = new DatabaseSync(dbFile)
-      expect(raw.prepare('SELECT COUNT(*) AS n FROM blobs').get()!.n).toBe(1)
+      expect(raw.prepare('SELECT COUNT(*) AS n FROM blob_refs').get()!.n).toBe(1)
       const storedJson = String(
         raw.prepare("SELECT json FROM entries WHERE entry_id = 't:ig-large'").get()!.json,
       )

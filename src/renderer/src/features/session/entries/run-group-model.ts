@@ -5,7 +5,7 @@ import {
   type AnyToolContent,
   type ThreadEntry,
 } from '@shared/thread'
-import { onMediaCacheInvalidate } from '../media/grants'
+import { toolTime } from '../tool-times'
 import { thoughtTitle, toolStep, type RunStep } from './helpers'
 import { drawnTiles, trailingPictures, type DrawnTile, type RowPicture } from './row-pictures'
 import { stepFacts, type StepFacts } from './tool-call-model'
@@ -13,7 +13,6 @@ import { stepFacts, type StepFacts } from './tool-call-model'
 const EMPTY_DIFFS: readonly AnyToolContent[] = []
 const EMPTY_PICTURES: readonly RowPicture[] = []
 const EMPTY_TILES: readonly DrawnTile[] = []
-const MAX_RUN_SNAPSHOT_CACHE = 400
 
 /** Minimal projection of one entry needed by `RunGroup`'s header and child fact props. */
 export interface RunItemSnapshot {
@@ -140,6 +139,7 @@ export function sameRunSnapshot(a: RunSnapshot, b: RunSnapshot): boolean {
   for (let i = 0; i < a.items.length; i++) {
     const ia = a.items[i]!
     const ib = b.items[i]!
+    if (ia === ib) continue
     if (
       ia.id !== ib.id ||
       ia.kind !== ib.kind ||
@@ -152,6 +152,43 @@ export function sameRunSnapshot(a: RunSnapshot, b: RunSnapshot): boolean {
   return true
 }
 
+function runStep(entry: ThreadEntry): RunStep | null {
+  if (entry.kind === 'thought') {
+    return { kind: 'thought', durationMs: entry.durationMs, streaming: entry.streaming }
+  }
+  if (entry.kind === 'tool') return toolStep(entry)
+  return entry.kind === 'memory' && isMemoryStep(entry) ? { kind: 'memory' } : null
+}
+
+// Worked out once per entry, since one that changes is a new object, and gone with it.
+const itemOfEntry = new WeakMap<
+  ThreadEntry,
+  { startedAt?: number; durationMs?: number; item: RunItemSnapshot }
+>()
+
+/** A step as its run shows it. */
+function runItem(sessionId: string, entry: ThreadEntry): RunItemSnapshot {
+  // A call's time is the one thing its entry does not say.
+  const time: ReturnType<typeof toolTime> =
+    entry.kind === 'tool' ? toolTime(sessionId, entry.id) : {}
+  const known = itemOfEntry.get(entry)
+  const timed = known?.startedAt === time.startedAt && known?.durationMs === time.durationMs
+  if (known && timed) return known.item
+  const item: RunItemSnapshot = {
+    id: entry.id,
+    kind: entry.kind,
+    facts: stepFacts(sessionId, entry),
+    step: runStep(entry),
+  }
+  itemOfEntry.set(entry, { ...time, item })
+  return item
+}
+
+function goesOn({ step }: RunItemSnapshot): boolean {
+  if (step?.kind === 'thought') return step.streaming === true
+  return step?.kind === 'tool' && (step.status === 'pending' || step.status === 'in_progress')
+}
+
 export function buildRunSnapshot(
   sessionId: string,
   entries: readonly (ThreadEntry | undefined)[],
@@ -162,22 +199,7 @@ export function buildRunSnapshot(
   for (const entry of entries) {
     if (entry !== undefined) shown.push(entry)
   }
-  const items: RunItemSnapshot[] = []
-  let running = false
-  for (const entry of shown) {
-    const facts = stepFacts(sessionId, entry)
-    let step: RunStep | null = null
-    if (entry.kind === 'thought') {
-      step = { kind: 'thought', durationMs: entry.durationMs, streaming: entry.streaming }
-      if (entry.streaming) running = true
-    } else if (entry.kind === 'tool') {
-      step = toolStep(entry)
-      if (step.status === 'pending' || step.status === 'in_progress') running = true
-    } else if (entry.kind === 'memory' && isMemoryStep(entry)) {
-      step = { kind: 'memory' }
-    }
-    items.push({ id: entry.id, kind: entry.kind, facts, step })
-  }
+  const items = shown.map((entry) => runItem(sessionId, entry))
 
   const pictures = trailingPictures(shown, projectPath)
   const tiles = drawnTiles(shown, projectPath)
@@ -201,7 +223,7 @@ export function buildRunSnapshot(
     }
   }
   let lastThoughtTitle: string | null = null
-  if (running || latest) {
+  if (latest || items.some(goesOn)) {
     for (let i = shown.length - 1; i >= 0; i--) {
       const entry = shown[i]!
       if (entry.kind !== 'thought') continue
@@ -272,143 +294,57 @@ export function runProgress(
   return named && { entryId: named.id, running: current !== null, done }
 }
 
-export interface CachedRunSelection {
-  key: string
+/** What a run's snapshot is read from. */
+export interface RunSource {
   sessionId: string
   projectPath: string
   latest: boolean
   entryIds: readonly string[]
   byId: Readonly<Record<string, ThreadEntry>> | undefined
-  rawEntries: (ThreadEntry | undefined)[]
-  snapshot: RunSnapshot
-}
-
-const runSnapshotCache = new Map<string, CachedRunSelection>()
-
-onMediaCacheInvalidate((event) => {
-  if (event.kind === 'all' && event.cleared) {
-    runSnapshotCache.clear()
-    return
-  }
-  if (event.kind === 'session' && event.forgotten) {
-    for (const [key, entry] of runSnapshotCache) {
-      if (entry.sessionId === event.sessionId) runSnapshotCache.delete(key)
-    }
-  }
-})
-
-export function runSnapshotCacheKey(
-  sessionId: string,
-  projectPath: string,
-  latest: boolean,
-  entryIds: readonly string[],
-): string {
-  const len = entryIds.length
-  const first = len > 0 ? entryIds[0]! : ''
-  const mid = len > 2 ? entryIds[len >> 1]! : ''
-  const last = len > 1 ? entryIds[len - 1]! : ''
-  return `${sessionId}\0${projectPath}\0${latest ? '1' : '0'}\0${len}\0${first}\0${mid}\0${last}`
-}
-
-function readCachedRunSelection(key: string): CachedRunSelection | undefined {
-  const hit = runSnapshotCache.get(key)
-  if (!hit) return undefined
-  runSnapshotCache.delete(key)
-  runSnapshotCache.set(key, hit)
-  return hit
-}
-
-function writeCachedRunSelection(selection: CachedRunSelection): void {
-  runSnapshotCache.delete(selection.key)
-  runSnapshotCache.set(selection.key, selection)
-  while (runSnapshotCache.size > MAX_RUN_SNAPSHOT_CACHE) {
-    const oldest = runSnapshotCache.keys().next().value
-    if (oldest === undefined) break
-    runSnapshotCache.delete(oldest)
-  }
 }
 
 /**
- * Selects or rebuilds a `RunSnapshot` backed by a bounded cross-mount LRU cache, with an O(1)
- * `byId` reference fast path when remounting an unchanged session thread.
+ * The newest snapshot of a run on screen, which alone keeps it. Its source tells an update that
+ * leaves the run as it was; without one the snapshot is built again and compared.
  */
-export function selectCachedRunSnapshot(params: {
-  key: string
-  sessionId: string
-  projectPath: string
-  entryIds: readonly string[]
-  latest: boolean
-  byId: Readonly<Record<string, ThreadEntry>> | undefined
-  localPrev?: CachedRunSelection
-}): CachedRunSelection {
-  const { key, sessionId, projectPath, entryIds, latest, byId, localPrev } = params
-  const exact = localPrev?.key === key ? localPrev : readCachedRunSelection(key)
-  const exactMatchesIds =
-    exact !== undefined &&
-    exact.sessionId === sessionId &&
-    exact.projectPath === projectPath &&
-    exact.latest === latest &&
-    sameStrings(exact.entryIds, entryIds)
-  if (exactMatchesIds) {
-    if (exact.byId === byId) return exact
-    let unchanged = true
-    for (let i = 0; i < entryIds.length; i++) {
-      const id = entryIds[i]!
-      if (exact.rawEntries[i] !== byId?.[id]) {
-        unchanged = false
-        break
-      }
-    }
-    if (unchanged) {
-      const refreshed: CachedRunSelection = { ...exact, entryIds, byId }
-      if (byId) writeCachedRunSelection(refreshed)
-      return refreshed
+export interface RunSelection {
+  snapshot: RunSnapshot
+  source: (RunSource & { entries: readonly (ThreadEntry | undefined)[] }) | null
+}
+
+/** The snapshot of a run as it is `now`: the one before where nothing it shows has changed. */
+export function selectRunSnapshot(now: RunSource, prev?: RunSelection): RunSelection {
+  const { sessionId, projectPath, latest, entryIds, byId } = now
+  const source = prev?.source
+  if (
+    source &&
+    source.sessionId === sessionId &&
+    source.projectPath === projectPath &&
+    source.latest === latest &&
+    sameStrings(source.entryIds, entryIds)
+  ) {
+    if (source.byId === byId) return prev
+    const { entries } = source
+    if (entryIds.every((id, i) => entries[i] === byId?.[id])) {
+      return { snapshot: prev.snapshot, source: { ...now, entries } }
     }
   }
 
-  const rawEntries = entryIds.map((id) => byId?.[id])
-  const candidate = buildRunSnapshot(sessionId, rawEntries, latest, projectPath)
-  const prevSnapshot = (exactMatchesIds ? exact.snapshot : undefined) ?? localPrev?.snapshot
-  if (prevSnapshot && sameRunSnapshot(prevSnapshot, candidate)) {
-    const kept: CachedRunSelection = {
-      key,
-      sessionId,
-      projectPath,
-      latest,
-      entryIds,
-      byId,
-      rawEntries,
-      snapshot: prevSnapshot,
-    }
-    if (byId) writeCachedRunSelection(kept)
-    return kept
+  const entries = entryIds.map((id) => byId?.[id])
+  const built = buildRunSnapshot(sessionId, entries, latest, projectPath)
+  return {
+    snapshot: prev ? keepSame(prev.snapshot, built) : built,
+    source: { ...now, entries },
   }
+}
 
-  const snapshot: RunSnapshot = prevSnapshot
-    ? {
-        items: candidate.items,
-        diffs: sameDiffs(prevSnapshot.diffs, candidate.diffs)
-          ? prevSnapshot.diffs
-          : candidate.diffs,
-        pictures: samePictures(prevSnapshot.pictures, candidate.pictures)
-          ? prevSnapshot.pictures
-          : candidate.pictures,
-        drawn: sameTiles(prevSnapshot.drawn, candidate.drawn)
-          ? prevSnapshot.drawn
-          : candidate.drawn,
-        lastThoughtTitle: candidate.lastThoughtTitle,
-      }
-    : candidate
-  const next: CachedRunSelection = {
-    key,
-    sessionId,
-    projectPath,
-    latest,
-    entryIds,
-    byId,
-    rawEntries,
-    snapshot,
+function keepSame(prev: RunSnapshot, next: RunSnapshot): RunSnapshot {
+  if (sameRunSnapshot(prev, next)) return prev
+  return {
+    items: next.items,
+    diffs: sameDiffs(prev.diffs, next.diffs) ? prev.diffs : next.diffs,
+    pictures: samePictures(prev.pictures, next.pictures) ? prev.pictures : next.pictures,
+    drawn: sameTiles(prev.drawn, next.drawn) ? prev.drawn : next.drawn,
+    lastThoughtTitle: next.lastThoughtTitle,
   }
-  if (byId) writeCachedRunSelection(next)
-  return next
 }

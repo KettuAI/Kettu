@@ -6618,6 +6618,7 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
 
   it('emits updated disabled and officialDisabled status transitions immediately (#6726)', async () => {
     let currentSettings = makeSettings({ defaultAgent: 'claude-code' })
+    currentSettings.agents['claude-code'] = { enabled: true }
     let officialDisabled = false
     let usableBound = true
     const { agents, emitted } = await createManager({
@@ -6682,6 +6683,7 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
     emitted.length = 0
     const disabledSettings = currentSettings
     currentSettings = makeSettings({ defaultAgent: 'claude-code', disabledAgents: [] })
+    currentSettings.agents = prevSettings.agents
     await agents.settingsChanged(disabledSettings, currentSettings)
     expect(agents.status('claude-code').disabled).toBe(false)
     expect(emitted.at(-1)).toMatchObject({ id: 'claude-code', disabled: false })

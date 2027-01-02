@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { REMOVED_PLUGIN_METHODS, type HostEvent } from '@shared/agent-host'
+import type { HostEvent } from '@shared/agent-host'
 import type { PortChannel } from '@shared/port-channel'
 import type { PortDevice } from '@shared/remote/device'
+import { REMOVED_PLUGIN_METHODS } from '@shared/removed-methods'
 import type { DiffContent, ToolEntry } from '@shared/thread'
 import {
   DEVICE_INTERACTIVE_RUNNING,
@@ -33,8 +34,11 @@ class FakePort implements PortChannel<unknown> {
   }
   onClose(): void {}
   close(): void {}
+  receive(message: unknown): void {
+    this.listener?.(message)
+  }
   request(id: number, method: string, params: unknown): void {
-    this.listener?.({ type: 'request', id, method, params })
+    this.receive({ type: 'request', id, method, params })
   }
   answer(id: number): Answer | undefined {
     return this.sent.find((message) => message.id === id)
@@ -290,6 +294,64 @@ describe("a paired device's requests", () => {
     ])
   })
 
+  it('let Antigravity check the shared account even when the normal queue is full', async () => {
+    const { hub: h, calls } = hub()
+    const port = new FakePort()
+    h.add(port, DEVICE)
+    const total = DEVICE_RUNNING + DEVICE_WAITING + 1
+    for (let id = 1; id <= total; id++) {
+      port.request(id, 'files.list', { projectPath: `/p/${id}` })
+    }
+    const params = { agentId: 'antigravity' }
+    port.request(total + 1, 'agents.checkSharedAccount', params)
+    await settle()
+    expect(port.answer(total)?.error?.code).toBe('busy')
+    expect(calls.slice(DEVICE_RUNNING)).toEqual([{ method: 'agents.checkSharedAccount', params }])
+  })
+
+  it('start a shared account check when a slow session open frees an interactive slot', async () => {
+    const { hub: h, calls, release } = hub()
+    const port = new FakePort()
+    h.add(port, DEVICE)
+    for (let id = 1; id <= DEVICE_INTERACTIVE_RUNNING; id++) {
+      port.request(id, 'sessions.open', { sessionId: `s${id}` })
+    }
+    const params = { agentId: 'antigravity' }
+    const check = DEVICE_INTERACTIVE_RUNNING + 1
+    port.request(check, 'agents.checkSharedAccount', params)
+    await settle()
+    expect(calls).toHaveLength(DEVICE_INTERACTIVE_RUNNING)
+    expect(port.answer(check)).toBeUndefined()
+    release()
+    await settle()
+    expect(calls.slice(DEVICE_INTERACTIVE_RUNNING)).toEqual([
+      { method: 'agents.checkSharedAccount', params },
+    ])
+  })
+
+  it('keep live actions available even when shared account checks fill the interactive queue', async () => {
+    const { hub: h, calls } = hub()
+    const port = new FakePort()
+    h.add(port, DEVICE)
+    const total = DEVICE_INTERACTIVE_RUNNING + DEVICE_WAITING + 1
+    for (let id = 1; id <= total; id++) {
+      port.request(id, 'agents.checkSharedAccount', { agentId: 'antigravity' })
+    }
+    port.request(total + 1, 'sessions.cancel', { sessionId: 's1' })
+    port.request(total + 2, 'permissions.respond', {
+      sessionId: 's1',
+      requestId: 'r',
+      optionId: 'o',
+    })
+    await settle()
+    expect(port.sent.map((message) => message.id)).toEqual([total])
+    expect(port.answer(total)?.error?.code).toBe('busy')
+    expect(calls.slice(DEVICE_INTERACTIVE_RUNNING).map((call) => call.method)).toEqual([
+      'sessions.cancel',
+      'permissions.respond',
+    ])
+  })
+
   it('keep slow interactive session opens from blocking live cancellations or approvals', async () => {
     const { hub: h, calls } = hub()
     const port = new FakePort()
@@ -299,6 +361,7 @@ describe("a paired device's requests", () => {
     }
     await settle()
     expect(calls).toHaveLength(DEVICE_INTERACTIVE_RUNNING)
+    port.request(199, 'agents.checkSharedAccount', { agentId: 'antigravity' })
     port.request(200, 'sessions.cancel', { sessionId: 's1' })
     port.request(201, 'permissions.respond', { sessionId: 's1', requestId: 'r', optionId: 'o' })
     await settle()
@@ -340,6 +403,39 @@ describe('a port that takes only some events', () => {
     release()
     await settle()
     expect(panel.answer(1)).toMatchObject({ type: 'response' })
+  })
+})
+
+describe('whether somebody can see a port', () => {
+  it('is told for windows and devices, as they open and whenever it changes', () => {
+    const told: [string, boolean][] = []
+    const h = new PortHub({
+      handlers: {} as Handlers,
+      validators: {} as Validators,
+      closed: () => {},
+      hidden: (portId, hidden) => told.push([portId, hidden]),
+      log: () => {},
+    })
+    const window = new FakePort()
+    const phone = new FakePort()
+    h.setWindowPace(7, 2_000)
+    const windowId = h.add(window, null, null, 7)
+    const phoneId = h.add(phone, DEVICE)
+    h.add(new FakePort(), null, ['agent.status'], 8)
+    expect(told.splice(0)).toEqual([
+      [windowId, true],
+      [phoneId, false],
+    ])
+    h.setWindowPace(7, 0)
+    phone.receive({ type: 'pace', ms: 250 })
+    phone.receive({ type: 'pace', ms: 0 })
+    // Only main says it of a window.
+    window.receive({ type: 'pace', ms: 250 })
+    expect(told).toEqual([
+      [windowId, false],
+      [phoneId, true],
+      [phoneId, false],
+    ])
   })
 })
 

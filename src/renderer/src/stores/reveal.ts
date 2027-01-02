@@ -1,4 +1,6 @@
 import { create } from 'zustand'
+import { showOwnWindow } from './session-windows'
+import { openInSessionPanel } from './tab-windows'
 
 /** A message of a session that Search or a session report opened it for, until its thread has gone there. */
 export interface RevealTarget {
@@ -15,5 +17,8 @@ export const useRevealStore = create<{ target: (RevealTarget & { at: number }) |
 }))
 
 export function revealMessage(target: RevealTarget): void {
+  const { sessionId, entryId } = target
+  if (openInSessionPanel({ kind: 'message', entryId }, sessionId)) return
+  if (showOwnWindow(sessionId, { entryId })) return
   useRevealStore.setState({ target: { ...target, at: Date.now() } })
 }

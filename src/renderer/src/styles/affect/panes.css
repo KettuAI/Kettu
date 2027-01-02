@@ -9,7 +9,9 @@
   height: 100%;
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
+  /* As a sheet clips; `hidden` would also cut the outline of the card, on its border. */
+  overflow: clip;
+  overflow-clip-margin: border-box;
   font-size: var(--ui-size);
   color: var(--text-secondary);
 }
@@ -95,7 +97,7 @@
   display: block;
   width: 100%;
   height: 100%;
-  border: var(--border-width) solid var(--border-subtle);
+  border: var(--border-width) solid var(--sheet-edge);
   border-left: 0;
   border-radius: 0 var(--radius-card) var(--radius-card) 0;
   background: var(--bg-app);
@@ -151,7 +153,7 @@
   width: calc(2 * (var(--radius-card) + var(--border-width)));
   border-radius: var(--radius-card);
   box-shadow:
-    inset 0 0 0 var(--border-width) var(--border-subtle),
+    inset 0 0 0 var(--border-width) var(--sheet-edge),
     inset 0 0 0 var(--border-width) var(--bg-app);
   clip-path: inset(0 0 0 50%);
   pointer-events: none;
@@ -375,6 +377,16 @@
   min-width: 0;
   min-height: 0;
 }
+/* Dragged out of view by the divider, or back into it (features/shell/side-panel-fold.ts), it keeps
+   its width and moves with its right edge, cut where the sidebar starts. */
+.kettu-pane-area[data-folding] > #content {
+  position: relative;
+  clip-path: inset(0 0 0 0);
+}
+.kettu-pane-area[data-folding] .kp-main-col {
+  position: absolute;
+  inset: 0 0 0 auto;
+}
 .kp-main-col__body {
   position: relative;
   flex: 1;
@@ -532,7 +544,7 @@
   height: calc(24px * var(--ui-scale));
   border-radius: var(--radius);
 }
-.kp-ctx .kp-size-btn {
+:is(.kp-ctx, .k-tw-slot) .kp-size-btn {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
@@ -804,6 +816,13 @@
   opacity: 0.5;
   filter: grayscale(1);
 }
+/* A tab that is in a window of its own: it stays in the row and leads there. */
+.kp-stab[data-away] {
+  color: var(--text-tertiary);
+}
+.kp-stab[data-away] .kp-stab__icon {
+  opacity: 0.6;
+}
 /* A tab the theme draws: its place in the row, and the field over it while it is renamed. */
 .kp-stab-place {
   position: relative;
@@ -1024,6 +1043,16 @@
     opacity var(--stab-in) var(--ease-out-quint),
     transform var(--stab-in) var(--ease-out-quint);
 }
+/* Where the close button would be, the mark of its window is always there. */
+.kp-stab .kp-stab__x.kp-stab__away {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+.kp-stab__away > svg {
+  width: 12px;
+  height: 12px;
+}
 .kp-stab__x:hover {
   background: var(--pane-tab-x-hover);
   color: var(--pane-tab-ink-active);
@@ -1051,6 +1080,25 @@
   .kp-stab:not([data-selected], [data-editing])
   .kp-stab__badge {
   display: block;
+}
+/* A tab in a window of its own has the mark of that window at its icon's corner. */
+.kp-stabs[data-tight]:not([data-measuring])
+  .kp-stab[data-away]:not([data-selected], [data-editing])
+  .kp-stab__away {
+  top: auto;
+  right: 2px;
+  bottom: 2px;
+  display: grid;
+  width: 11px;
+  height: 11px;
+  border-radius: calc(var(--radius) * 0.5);
+  background: var(--bg-sidebar);
+  color: var(--text-secondary);
+  transform: none;
+}
+.kp-stabs[data-tight]:not([data-measuring]) .kp-stab__away > svg {
+  width: 9px;
+  height: 9px;
 }
 /* The selected or renaming tab keeps its name, cut short only when even the icons leave it too
    little room. */

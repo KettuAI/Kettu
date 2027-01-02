@@ -164,10 +164,7 @@ import {
   trailingPictures,
   type RowPicture,
 } from '@renderer/features/session/entries/row-pictures'
-import {
-  runSnapshotCacheKey,
-  selectCachedRunSnapshot,
-} from '@renderer/features/session/entries/run-group-model'
+import { selectRunSnapshot } from '@renderer/features/session/entries/run-group-model'
 import {
   createMediaFileState,
   reduceMediaFileState,
@@ -766,7 +763,7 @@ describe('media grants cache', () => {
     expect(selectRowThumbs(pictures, 's-thumbs', '/proj').shown.at(-1)?.entryId).toBe('tool-49')
   })
 
-  it('caches entryPictures per ToolEntry reference and caches RunSnapshot across remounts (#6502)', () => {
+  it('caches entryPictures per ToolEntry reference and keeps a RunSnapshot while its run stays the same (#6502)', () => {
     const tool: ToolEntry = {
       kind: 'tool',
       id: 't-1',
@@ -784,66 +781,37 @@ describe('media grants cache', () => {
     expect(entryPictures(tool, '/proj-a')).toBe(firstPics)
     expect(entryPictures(tool, '/proj-b')).not.toBe(firstPics)
 
+    const run = { sessionId: 's-snap', projectPath: '/proj-a', latest: false }
     const byId: Record<string, ThreadEntry> = { 't-1': tool }
-    const entryIds = ['t-1']
-    const key = runSnapshotCacheKey('s-snap', '/proj-a', false, entryIds)
+    const first = selectRunSnapshot({ ...run, entryIds: ['t-1'], byId })
 
-    const firstSelection = selectCachedRunSnapshot({
-      key,
-      sessionId: 's-snap',
-      projectPath: '/proj-a',
-      entryIds,
-      latest: false,
-      byId,
-    })
+    // The ids arrive as a new array whenever the thread changes shape.
+    expect(selectRunSnapshot({ ...run, entryIds: ['t-1'], byId }, first)).toBe(first)
 
-    // Simulated unmount + remount (`localPrev` undefined) with identical `byId` hits the O(1) cache.
-    const remountSelection = selectCachedRunSnapshot({
-      key,
-      sessionId: 's-snap',
-      projectPath: '/proj-a',
-      entryIds: ['t-1'],
-      latest: false,
-      byId,
-      localPrev: undefined,
-    })
-    expect(remountSelection).toBe(firstSelection)
-    expect(remountSelection.snapshot).toBe(firstSelection.snapshot)
+    // An update elsewhere in the thread keeps the snapshot, and only the newest thread is held.
+    const updatedById: Record<string, ThreadEntry> = { ...byId, 't-2': { ...tool, id: 't-2' } }
+    const updated = selectRunSnapshot({ ...run, entryIds: ['t-1'], byId: updatedById }, first)
+    expect(updated.snapshot).toBe(first.snapshot)
+    expect(updated.source?.byId).toBe(updatedById)
 
-    // Unrelated update to `byId` keeps the same snapshot reference and refreshes cached `byId`.
-    const updatedById: Record<string, ThreadEntry> = { ...byId }
-    const unchangedSelection = selectCachedRunSnapshot({
-      key,
-      sessionId: 's-snap',
-      projectPath: '/proj-a',
-      entryIds: ['t-1'],
-      latest: false,
-      byId: updatedById,
-      localPrev: undefined,
-    })
-    expect(unchangedSelection.snapshot).toBe(firstSelection.snapshot)
+    // Hidden, it holds none of the thread; shown again, it has the same snapshot.
+    const hidden = { snapshot: updated.snapshot, source: null }
+    const shown = selectRunSnapshot({ ...run, entryIds: ['t-1'], byId: updatedById }, hidden)
+    expect(shown.snapshot).toBe(first.snapshot)
 
-    // Forgetting the session drops its cached run snapshot.
-    forgetSessionMedia('s-snap')
-    const afterForget = selectCachedRunSnapshot({
-      key,
-      sessionId: 's-snap',
-      projectPath: '/proj-a',
-      entryIds: ['t-1'],
-      latest: false,
-      byId: updatedById,
-      localPrev: undefined,
-    })
-    expect(afterForget).not.toBe(unchangedSelection)
+    // A step that changed is told, as is a thread that is gone.
+    const failed: ToolEntry = { ...tool, status: 'failed' }
+    const changed = selectRunSnapshot(
+      { ...run, entryIds: ['t-1'], byId: { ...updatedById, 't-1': failed } },
+      shown,
+    )
+    expect(changed.snapshot.items[0]?.facts?.status).toBe('error')
+    expect(
+      selectRunSnapshot({ ...run, entryIds: ['t-1'], byId: undefined }, hidden).snapshot.items,
+    ).toEqual([])
   })
 
-  it('uses a compact structural runSnapshotCacheKey without collisions and scans trailingPictures backwards (#6358)', () => {
-    // 5,000 IDs must not allocate a ~50 KB joined string key.
-    const hugeIds = Array.from({ length: 5_000 }, (_, i) => `tool-entry-${i}`)
-    const hugeKey = runSnapshotCacheKey('s-huge', '/proj-a', false, hugeIds)
-    expect(hugeKey.length).toBeLessThan(256)
-
-    // Two runs sharing (length, first, mid, last) but differing at index 1 must NOT collide.
+  it('tells apart runs that differ in one step and scans trailingPictures backwards (#6358)', () => {
     const makeTool = (id: string, title: string, path?: string): ToolEntry => ({
       kind: 'tool',
       id,
@@ -863,31 +831,11 @@ describe('media grants cache', () => {
       't-3': makeTool('t-3', 'Step 3'),
       't-4': makeTool('t-4', 'Step 4'),
     }
-    const idsA = ['t-0', 't-a', 't-2', 't-3', 't-4']
-    const idsB = ['t-0', 't-b', 't-2', 't-3', 't-4']
-    const keyA = runSnapshotCacheKey('s-col', '/proj-a', false, idsA)
-    const keyB = runSnapshotCacheKey('s-col', '/proj-a', false, idsB)
-    expect(keyA).toBe(keyB)
-
-    const selA = selectCachedRunSnapshot({
-      key: keyA,
-      sessionId: 's-col',
-      projectPath: '/proj-a',
-      entryIds: idsA,
-      latest: false,
-      byId,
-    })
-    const selB = selectCachedRunSnapshot({
-      key: keyB,
-      sessionId: 's-col',
-      projectPath: '/proj-a',
-      entryIds: idsB,
-      latest: false,
-      byId,
-    })
+    const run = { sessionId: 's-col', projectPath: '/proj-a', latest: false, byId }
+    const selA = selectRunSnapshot({ ...run, entryIds: ['t-0', 't-a', 't-2', 't-3', 't-4'] })
+    const selB = selectRunSnapshot({ ...run, entryIds: ['t-0', 't-b', 't-2', 't-3', 't-4'] }, selA)
     expect(selA.snapshot.items[1]?.id).toBe('t-a')
     expect(selB.snapshot.items[1]?.id).toBe('t-b')
-    expect(selB).not.toBe(selA)
 
     // trailingPictures scans backwards, stops extracting ordinary tool media after
     // MAX_THUMB_CANDIDATES trailing pictures and preserves thread order; the pictures tools made

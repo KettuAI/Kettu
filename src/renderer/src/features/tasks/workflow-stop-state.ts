@@ -15,23 +15,22 @@ import {
 
 export type WorkflowStepTrayMode = HeldByUser | 'cancelled'
 
-/** Resolves the step currently held, running, awaiting attention, or furthest started. */
+/**
+ * Resolves the step currently held, running, awaiting attention, or furthest started, with its
+ * place among the steps the user did not leave out.
+ */
 export function activeWorkflowStep(task: Pick<TaskSummary, 'steps' | 'at'>): {
   step: TaskStepSummary
   index: number
 } | null {
-  const heldIdx = task.steps.findIndex((step) => normalizeHeldByUser(step.heldByUser) !== null)
-  if (heldIdx >= 0) return { step: task.steps[heldIdx]!, index: heldIdx + 1 }
-  const runningIdx = task.steps.findIndex((step) => step.state === 'running')
-  if (runningIdx >= 0) return { step: task.steps[runningIdx]!, index: runningIdx + 1 }
-  const activeIdx = task.steps.findIndex(
-    (step) => step.state === 'needs_you' || step.state === 'error',
-  )
-  if (activeIdx >= 0) return { step: task.steps[activeIdx]!, index: activeIdx + 1 }
-  if (task.at !== null && task.at >= 1 && task.at <= task.steps.length) {
-    return { step: task.steps[task.at - 1]!, index: task.at }
-  }
-  return null
+  const kept = task.steps.filter((step) => !step.skipped)
+  const started = task.steps.slice(0, task.at ?? 0).filter((step) => !step.skipped)
+  const step =
+    kept.find((s) => normalizeHeldByUser(s.heldByUser) !== null) ??
+    kept.find((s) => s.state === 'running') ??
+    kept.find((s) => s.state === 'needs_you' || s.state === 'error') ??
+    started.at(-1)
+  return step ? { step, index: kept.indexOf(step) + 1 } : null
 }
 
 /**

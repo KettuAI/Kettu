@@ -1,8 +1,10 @@
-import { useEffect } from 'react'
+import { useEffect, useLayoutEffect } from 'react'
 import { create } from 'zustand'
 import type { PluginLinkCard } from '@shared/plugin-refs'
 import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
+import { countCache } from '@renderer/lib/cache-sizes'
 import { hostAt } from '@renderer/lib/host'
+import { limitLinkCards } from './link-card-limit'
 import { useSettingsStore } from './settings-store'
 
 export type WebPreviewState =
@@ -14,8 +16,15 @@ interface WebPreviewsStore {
 }
 
 export const useWebPreviewsStore = create<WebPreviewsStore>()(() => ({ cards: {} }))
+countCache('webCards', () => Object.keys(useWebPreviewsStore.getState().cards).length)
 
 const MAX_CACHED = 250
+const limit = limitLinkCards<WebPreviewState>(
+  () => useWebPreviewsStore.getState().cards,
+  (cards) => useWebPreviewsStore.setState({ cards }),
+  MAX_CACHED,
+)
+countCache('webCardsKb', limit.sizeKb)
 const keyOf = (hostId: string | null): string => hostId ?? ''
 const previewKey = (hostId: string | null, url: string): string => {
   const parsed = URL.parse(url)
@@ -28,14 +37,8 @@ const previewKey = (hostId: string | null, url: string): string => {
 const inFlight = new Set<string>()
 
 function setPreview(key: string, next: WebPreviewState): void {
-  useWebPreviewsStore.setState((state) => {
-    const cards = { ...state.cards, [key]: next }
-    const keys = Object.keys(cards)
-    if (keys.length > MAX_CACHED) {
-      for (const oldest of keys.slice(0, keys.length - MAX_CACHED)) delete cards[oldest]
-    }
-    return { cards }
-  })
+  useWebPreviewsStore.setState((state) => ({ cards: { ...state.cards, [key]: next } }))
+  limit.check()
 }
 
 function webLinkPreviewsEnabled(
@@ -62,22 +65,31 @@ function lookUp(hostId: string | null, url: string): void {
     })
 }
 
+/** Gets the card of a link that is not asked for by itself, since the user wants it. */
+export function showWebPreview(hostId: string | null, url: string): void {
+  lookUp(hostId, url)
+}
+
 /**
- * Automatic metadata card for an ordinary public web link. Returns null while disabled, loading,
- * or on failure so the link keeps its default plain appearance and tooltip.
+ * What is known of the card of an ordinary public web link; undefined while previews are off or
+ * nothing asked for it. With `asks` it is asked for, which an address the user has to allow first
+ * is not.
  */
-export function useWebPreviewCard(
+export function useWebPreviewState(
   hostId: string | null,
   url: string,
   wanted: boolean,
-): PluginLinkCard | null {
+  asks: boolean,
+): WebPreviewState | undefined {
   const enabled = useSettingsStore((s) => webLinkPreviewsEnabled(s.settings))
   const active = wanted && enabled
   const key = active ? previewKey(hostId, url) : ''
   const state = useWebPreviewsStore((s) => (key ? s.cards[key] : undefined))
   const missing = state === undefined
+  // With the commit that shows it, so that no check comes between the two.
+  useLayoutEffect(() => (key ? limit.hold(key) : undefined), [key])
   useEffect(() => {
-    if (active && missing) lookUp(hostId, url)
-  }, [active, missing, hostId, url])
-  return active && state?.status === 'ready' ? state.card : null
+    if (active && missing && asks) lookUp(hostId, url)
+  }, [active, missing, asks, hostId, url])
+  return active ? state : undefined
 }

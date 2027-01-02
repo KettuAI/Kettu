@@ -13,23 +13,24 @@ export interface RoutineChildCheckHost {
   reportableCallerOf(live: Live, entryId: string): { starterId: string; senderKey: string } | null
 }
 
-function isReportableFrom(from: FromSession | undefined, starterId: string): boolean {
+export function isReportableFrom(from: FromSession | undefined, starterId: string): boolean {
   if (!from) return false
   if (from.ended !== undefined || from.event !== undefined || from.hostId) return false
   if (from.report === false) return false
   return from.sessionId === starterId
 }
 
-function hasReportableWorkForStarter(
-  host: RoutineChildCheckHost,
+export function hasReportableWorkForStarter(
+  host: Pick<RoutineChildCheckHost, 'reportableCallerOf'>,
   childLive: Live,
   starterId: string,
 ): boolean {
-  if (childLive.turn && !childLive.turn.ended) {
+  if (childLive.turn && !childLive.turn.ended && !childLive.turn.suppressReport) {
     const ids = new Set<string>()
     if (childLive.turn.entryId) ids.add(childLive.turn.entryId)
     for (const id of childLive.turn.reportEntryIds ?? []) ids.add(id)
     for (const id of ids) {
+      if (childLive.turn.waitReported?.get(starterId) === id) continue
       if (host.reportableCallerOf(childLive, id)?.starterId === starterId) return true
     }
   }
@@ -45,12 +46,15 @@ function hasReportableWorkForStarter(
   ) {
     return true
   }
-  for (const item of childLive.thread.session.queue) {
-    if (isReportableFrom(item.from, starterId)) return true
+  if (!childLive.thread.session.queuePaused) {
+    for (const item of childLive.thread.session.queue) {
+      if (isReportableFrom(item.from, starterId)) return true
+    }
   }
   for (const item of childLive.pendingInterSession) {
     if (isReportableFrom(item.from, starterId)) return true
   }
+  if (isReportableFrom(childLive.startingBotPrompt?.from, starterId)) return true
   return false
 }
 

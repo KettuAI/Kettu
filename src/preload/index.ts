@@ -6,6 +6,8 @@ import { isLocale, type Locale } from '@shared/locale'
 import { TERMINAL_METHODS, type TerminalEvent, type TerminalsApi } from '@shared/terminal-host'
 import { DEVICE_METHODS, type DeviceEvent } from '@shared/device-host'
 import { REMOTE_DESKTOP_METHODS, type RemoteDesktopEvent } from '@shared/remote-desktop'
+import { readSessionWindowArg } from '@shared/session-window'
+import { readTabWindowArg } from '@shared/tab-window'
 import { hostRequestLimit } from '@shared/host-request-limits'
 import { filePaths } from './attachments'
 import { HostsClient } from './hosts-client'
@@ -625,6 +627,7 @@ const api: KettuApi = {
     close: (id) => invoke('browser:close', id),
     newTab: (id) => invoke('browser:new-tab', id),
     openTab: (id, url) => invoke('browser:open-tab', id, url),
+    resend: () => invoke('browser:resend'),
     restoreTab: (id, url) => invoke('browser:restore-tab', id, url),
     selectTab: (id, tab) => invoke('browser:select-tab', id, tab),
     closeTab: (id, tab) => invoke('browser:close-tab', id, tab),
@@ -754,7 +757,7 @@ const api: KettuApi = {
     onBetaChanged,
   },
   agents: {
-    request: (method, params) => agents.request(method, params),
+    request: (method, params, cause) => agents.request(method, params, cause),
     onEvent: (listener) => agents.onEvent(listener),
     onConnection: (listener) => agents.onConnection(listener),
     onSilent: onSilentHost,
@@ -835,7 +838,39 @@ const api: KettuApi = {
     askBack: (hostId) => send('screen-window:ask-back', hostId),
     close: (hostId) => send('screen-window:close', hostId),
   },
-  caret: { usualBlink: () => invoke('caret:usual-blink') },
+  sessionWindows: {
+    own: readSessionWindowArg(process.argv),
+    list: () => invoke('session-windows:list'),
+    onChanged: subscribe('session-windows:changed'),
+    open: (target) => send('session-window:open', target),
+    show: (sessionId, place) => send('session-window:show', sessionId, place ?? {}),
+    close: (sessionId) => invoke('session-window:close', sessionId),
+    putBack: (sessionId) => send('session-window:put-back', sessionId),
+    pin: (sessionId, pinned) => send('session-window:pin', sessionId, pinned),
+    archive: (subSessions) => send('session-window:archive', subSessions),
+    showInMain: (view) => send('session-window:show-in-main', view),
+  },
+  tabWindows: {
+    own: readTabWindowArg(process.argv),
+    list: () => invoke('tab-windows:list'),
+    onChanged: subscribe('tab-windows:changed'),
+    open: (target, at) => send('tab-window:open', target, at ?? null),
+    show: (key, page) => send('tab-window:show', key, page ?? null),
+    onPage: subscribe('tab-window:page'),
+    close: (key) => invoke('tab-window:close', key),
+    putBack: (key) => send('tab-window:put-back', key),
+    pin: (key, pinned) => send('tab-window:pin', key, pinned),
+    showSession: () => send('tab-window:show-session'),
+    compose: (content) => send('tab-window:compose', content),
+    renewed: (id) => send('tab-window:renewed', id),
+    split: (beside) => send('tab-window:split', beside),
+    shape: (shape) => send('tab-window:shape', shape),
+    outline: (look) => send('tab-window:outline', look),
+  },
+  caret: {
+    usualBlink: () => invoke('caret:usual-blink'),
+    onUsualBlinkChanged: subscribe('caret:usual-blink-changed'),
+  },
   unreadFiles: {
     list: () => invoke('unread-files:list'),
     retry: () => invoke('unread-files:retry'),

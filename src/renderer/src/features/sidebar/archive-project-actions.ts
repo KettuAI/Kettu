@@ -1,7 +1,7 @@
 import { Archive03Icon } from '@hugeicons/core-free-icons'
 import type { Project } from '@shared/agent-host'
 import { archiveProject, newSession, unarchiveProject } from '@renderer/app/actions'
-import { toast } from '@renderer/components/ui/toast'
+import { namedTitle, toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
@@ -19,7 +19,7 @@ export async function archiveProjectNow(project: Project): Promise<void> {
   try {
     await archiveProject(project.path)
     toast(
-      i18n.t('sidebar:project.archive.archived', { name: project.name }),
+      namedTitle((name) => i18n.t('sidebar:project.archive.archived', { name }), project.name),
       {
         label: i18n.t('sidebar:row.undo'),
         onClick: () => {

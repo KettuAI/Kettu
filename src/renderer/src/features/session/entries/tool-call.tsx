@@ -297,6 +297,8 @@ export function StepCard({
         fresh && 'ks-step-new',
         leads && 'ks-step-leads',
         opening && 'ks-step-opening',
+        // Tells older-steps.ts that the step's text is in use.
+        opened && 'ks-step-opened',
         late && 'ks-step-late',
       ) || undefined,
     shine: true,

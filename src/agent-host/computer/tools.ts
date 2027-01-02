@@ -35,6 +35,7 @@ const PID: Schema = {
 const WINDOW: Schema = {
   type: 'integer',
   minimum: 0,
+  maximum: Number.MAX_SAFE_INTEGER,
   description: 'The window’s id, from computer_list_windows.',
 }
 const TOKEN: Schema = {
@@ -650,7 +651,7 @@ export function computerCall(name: string, input: unknown, platform: Platform): 
     put(args, 'on_screen_only', read.flag('on_screen_only'))
     return { tool: name, driverTool, args, pid, windowId: null, acts: false }
   }
-  const windowId = read.integer('window_id', 0, MAX_PID, true)!
+  const windowId = read.integer('window_id', 0, Number.MAX_SAFE_INTEGER, true)!
   const target = { kind: 'window', pid, window_id: windowId }
   switch (name) {
     case 'computer_get_window_state': {

@@ -51,18 +51,16 @@ import type { HereThing } from './installed-things'
 import { UseHereButton } from './installed-use-here'
 import type { InstalledWork } from './installed-work'
 import { CardGrid, MarketCard, type CardNote } from './market-cards'
-import { FacesPicture, ThemePicture } from './market-pictures'
+import { ThemePicture } from './market-pictures'
 import { CardButton, CardState, MarketButton, Shelf, Tray, TrayLine } from './market-ui'
 import { opens } from './market-rows'
-import { PackAvatarThumb } from './pack-faces'
+import { PackPicture } from './pack-faces'
 import { ComponentPackPreview, ThemeComponentsMix } from './theme-components'
 import { useFirstLoadable, useListingCover, useThemePreviewImages } from './theme-preview-image'
+import { useNear } from './use-near'
 
 type ThemeThing = Extract<HereThing, { is: 'theme' }>
 type PackThing = Extract<HereThing, { is: 'pack' }>
-
-/** Faces shown of a pack, as many as its card has room for. */
-const FACES = 5
 
 export function LooksList({ things, work }: { things: readonly HereThing[]; work: InstalledWork }) {
   const { t } = useTranslation('marketplace')
@@ -132,7 +130,8 @@ function LookPicture({ thing }: { thing: ThemeThing }) {
     hostId === null
       ? resolveEffectiveTheme(state, item?.id ?? BUILTIN_THEME_ID)
       : (item?.theme ?? null)
-  const cover = useListingCover(item?.marketplace?.listingId)
+  const { ref: frame, near } = useNear(true)
+  const cover = useListingCover(item?.marketplace?.listingId, near)
   const { image } = useFirstLoadable(
     useThemePreviewImages(hostId === null ? (item?.id ?? null) : null, theme, cover),
   )
@@ -140,7 +139,7 @@ function LookPicture({ thing }: { thing: ThemeThing }) {
   const colors = (mode: ThemeMode) =>
     // Kettu's own look is no theme file, and has both modes.
     theme === null || themeVariant(theme, mode) ? themeColors(theme, mode) : undefined
-  return <ThemePicture light={colors('light')} dark={colors('dark')} image={image} />
+  return <ThemePicture light={colors('light')} dark={colors('dark')} image={image} frame={frame} />
 }
 
 function InUse({ thing, work }: { thing: ThemeThing; work: InstalledWork }) {
@@ -235,7 +234,6 @@ function LookCard({
 
 function PackCard({ thing }: { thing: PackThing }) {
   const { t } = useTranslation('marketplace')
-  const { hostId } = useHostScope()
   const { pack } = thing
   const bots = usePackUsers(pack)
   const characters = pack.avatars.length
@@ -246,21 +244,7 @@ function PackCard({ thing }: { thing: PackThing }) {
       description={thing.line}
       maker={null}
       tile={null}
-      picture={
-        <FacesPicture packKey={packKey(pack)}>
-          {pack.avatars.slice(0, FACES).map((avatar) => (
-            <PackAvatarThumb
-              key={avatar.id}
-              pack={pack}
-              avatar={avatar}
-              state="idle"
-              bare
-              size={40}
-              hostId={hostId}
-            />
-          ))}
-        </FacesPicture>
-      }
+      picture={<PackPicture item={{ id: packKey(pack) }} pack={pack} />}
       note={{
         tone: 'dim',
         text:

@@ -16,6 +16,7 @@ import { currentComposerTarget } from '@renderer/features/files/mention-lines'
 import { PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { composeInSession } from '@renderer/stores/tab-session'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { consoleErrorLocation, formatConsoleErrorForAgent } from './devtools-format'
 
@@ -147,8 +148,10 @@ export function BrowserDevToolsDock({
           toast(t('devtools.noActiveSession'), undefined, { tone: 'warning' })
           return
         }
-        emitAppEvent({ kind: 'insert-into-composer', sessionId, text })
-        emitAppEvent({ kind: 'focus-composer', sessionId })
+        if (!composeInSession({ kind: 'text', text })) {
+          emitAppEvent({ kind: 'insert-into-composer', sessionId, text })
+          emitAppEvent({ kind: 'focus-composer', sessionId })
+        }
       }
       setSentId(entry.id)
       if (sentTimer.current) clearTimeout(sentTimer.current)

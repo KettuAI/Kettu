@@ -1,0 +1,88 @@
+/* The notice of a new Inbox message, which looks like a toast. */
+.k-ib-toast {
+  position: absolute;
+  z-index: 45;
+  top: 52px;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: min(400px * var(--ui-scale), calc(100% - 24px));
+  padding: 10px 8px 10px 14px;
+  border-radius: calc(var(--radius) * 8 / 3);
+  background: var(--toast);
+  box-shadow: var(--elevation-toast);
+  color: var(--toast-foreground);
+  translate: -50%;
+  animation: k-ib-in 260ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.k-ib-toast__icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  color: var(--attention);
+}
+
+.k-ib-toast__icon[data-kind='fail'] {
+  color: var(--danger);
+}
+
+.k-ib-toast__icon[data-kind='report'],
+.k-ib-toast__icon[data-kind='chosen'] {
+  color: var(--thread-muted);
+}
+
+.k-ib-toast__body {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.k-ib-toast__name,
+.k-ib-toast__title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.k-ib-toast__name {
+  font-size: calc(13px * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  line-height: calc(20px * var(--ui-scale));
+}
+
+.k-ib-toast__title {
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--toast-muted);
+}
+
+.k-ib-toast .k-ib-btn {
+  height: calc(28px * var(--ui-scale));
+  padding: 0 11px;
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: color-mix(in srgb, var(--toast-foreground) 7%, transparent);
+  box-shadow: none;
+  color: var(--toast-foreground);
+  font-size: calc(12.5px * var(--ui-scale));
+}
+
+.k-ib-toast .k-ib-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--toast-foreground) 11%, transparent);
+}
+
+.k-ib-toast .k-ib-pop__icon-btn {
+  margin-left: -6px;
+  color: var(--toast-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .k-ib-toast {
+    animation: none;
+  }
+}
+
+:root[data-reduce-motion='always'] .k-ib-toast {
+  animation: none;
+}

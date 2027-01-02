@@ -202,10 +202,13 @@ export function SortableList({
   onPress,
   onPreview,
   dragPinKind,
+  columns = false,
   className,
   children,
 }: {
   className?: string
+  /** The groups stand in columns, so a place beside another counts as well as one under it. */
+  columns?: boolean
   /** `id` is the group that moved, which `from` misses once the list changed during the drag. */
   onMove: (from: number, to: number, id: string) => void
   /** A press held long enough to pick a group up and let go where it began, as a click. */
@@ -225,6 +228,7 @@ export function SortableList({
       onPress={onPress}
       onPreview={onPreview}
       dragPinKind={dragPinKind}
+      columns={columns}
       onReset={reset}
       className={className}
     >
@@ -238,11 +242,13 @@ function SortableListInner({
   onPress,
   onPreview,
   dragPinKind,
+  columns,
   onReset,
   className,
   children,
 }: {
   className?: string
+  columns: boolean
   onMove: (from: number, to: number, id: string) => void
   onPress?: (id: string) => void
   onPreview?: (preview: { from: number; to: number } | null) => void
@@ -321,22 +327,24 @@ function SortableListInner({
         onDragOver={dragOver}
         onDragEnd={dragEnded}
       >
-        <SortableBridges registry={registry} />
+        <SortableBridges registry={registry} columns={columns} />
       </DragDropProvider>
     </>
   )
 }
 
-function SortableBridges({ registry }: { registry: SortableRegistry }) {
+function SortableBridges({ registry, columns }: { registry: SortableRegistry; columns: boolean }) {
   const entries = useSyncExternalStore(
     registry.subscribe,
     registry.getSnapshot,
     registry.getSnapshot,
   )
-  return entries.map((entry) => <SortableBridge key={entry.token} entry={entry} />)
+  return entries.map((entry) => (
+    <SortableBridge key={entry.token} entry={entry} columns={columns} />
+  ))
 }
 
-function SortableBridge({ entry }: { entry: SortableEntry }) {
+function SortableBridge({ entry, columns }: { entry: SortableEntry; columns: boolean }) {
   const { id, index, disabled } = useSyncExternalStore(
     entry.subscribe,
     entry.getProps,
@@ -346,7 +354,7 @@ function SortableBridge({ entry }: { entry: SortableEntry }) {
     id,
     index,
     disabled,
-    collisionDetector: verticalSortableCollisionDetector,
+    ...(!columns && { collisionDetector: verticalSortableCollisionDetector }),
   })
   const lifted = isSortableGroupLifted({ isDragging, isDropping })
 

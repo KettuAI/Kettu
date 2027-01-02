@@ -37,6 +37,7 @@ import {
   TOP_LAYER_TIER_RANK,
 } from './protected-surface-core'
 import {
+  activateQuitHintLayer,
   activateTopLayer,
   deactivateTopLayer,
   hasActiveModalTopLayer,
@@ -571,6 +572,15 @@ describe('createTopLayerCoordinator', () => {
     ])
   })
 
+  it('never anchors a quit hint to an explicit protected modal owner', () => {
+    const { coordinator, stackNames } = createFakeBrowserTopLayer()
+    const confirm = { name: 'confirm', connected: true }
+    const hint = { name: 'hint', connected: true }
+    coordinator.activate({ id: 'confirm', handle: confirm, tier: 'protected-modal' })
+    coordinator.activate({ id: 'hint', handle: hint, tier: 'quit-hint', ownerId: 'confirm' })
+    expect(stackNames()).toEqual(['hint', 'confirm'])
+  })
+
   it('keeps toasts above every dialog, in the built-in look over a trust surface (#9436)', () => {
     expect(resolveToastTier(new Set())).toBe('toast')
     expect(resolveToastTier(new Set(['toast', 'elevated-inline', 'popover']))).toBe('toast')
@@ -926,7 +936,7 @@ describe('resolveToastAnchorLayout', () => {
   })
 
   it('steps under a find bar it would overlap side by side and stays put when clear of it', () => {
-    // Toasts span [582, 938] around the area's center.
+    // Toasts span [560, 960] around the area's center.
     const overlapping = { left: 900, top: 112, right: 1236, bottom: 148, width: 336, height: 36 }
     const stepped = resolveToastAnchorLayout({
       area,
@@ -937,7 +947,7 @@ describe('resolveToastAnchorLayout', () => {
     expect(stepped.placement).toBe('top')
     expect(stepped.anchorTop).toBe(136)
 
-    const clear = { left: 960, top: 112, right: 1236, bottom: 148, width: 276, height: 36 }
+    const clear = { left: 980, top: 112, right: 1236, bottom: 148, width: 256, height: 36 }
     const kept = resolveToastAnchorLayout({
       area,
       floorTop: 680,
@@ -1232,25 +1242,164 @@ describe('hasActiveModalTopLayer', () => {
       deactivateTopLayer('test-elevated')
     }
   })
+})
 
-  it('bypasses the no-op activation cache and re-promotes a protected modal on bringToFront (#7520)', async () => {
-    const stack: string[] = []
-    function createTrackedPopover(name: string) {
-      return {
-        isConnected: true,
-        matches(selector: string) {
-          return selector === ':popover-open' && stack.includes(name)
-        },
-        showPopover() {
-          if (!stack.includes(name)) stack.push(name)
-        },
-        hidePopover() {
-          const idx = stack.indexOf(name)
-          if (idx >= 0) stack.splice(idx, 1)
-        },
-      }
+function trackedPopovers() {
+  const stack: string[] = []
+  function createTrackedPopover(name: string) {
+    return {
+      isConnected: true,
+      matches(selector: string) {
+        return selector === ':popover-open' && stack.includes(name)
+      },
+      showPopover() {
+        if (!stack.includes(name)) stack.push(name)
+      },
+      hidePopover() {
+        const idx = stack.indexOf(name)
+        if (idx >= 0) stack.splice(idx, 1)
+      },
     }
+  }
 
+  const element = (name: string) => createTrackedPopover(name) as unknown as HTMLElement
+  return { stack, createTrackedPopover, element }
+}
+
+describe('activateQuitHintLayer', () => {
+  it.each(['settings', 'hint'])(
+    'keeps the quit hint above Settings and below trust surfaces when %s opens first (#14512)',
+    async (first) => {
+      const { stack, element } = trackedPopovers()
+      const settings = { id: 'settings', element: element('settings'), tier: 'modal' } as const
+      if (first === 'settings') activateTopLayer(settings)
+      const close = activateQuitHintLayer(element('hint'))
+      try {
+        if (first === 'hint') activateTopLayer(settings)
+        await Promise.resolve()
+        expect(stack).toEqual(['settings', 'hint'])
+
+        activateTopLayer({
+          id: 'approval',
+          element: element('approval'),
+          tier: 'elevated-inline',
+          ownerId: settings.id,
+        })
+        await Promise.resolve()
+        expect(stack).toEqual(['settings', 'hint', 'approval'])
+        deactivateTopLayer('approval')
+        await Promise.resolve()
+        expect(stack).toEqual(['settings', 'hint'])
+
+        activateTopLayer({ id: 'confirm', element: element('confirm'), tier: 'protected-modal' })
+        await Promise.resolve()
+        expect(stack).toEqual(['settings', 'hint', 'confirm'])
+      } finally {
+        close()
+        deactivateTopLayer('confirm')
+        deactivateTopLayer('approval')
+        deactivateTopLayer(settings.id)
+      }
+      expect(stack).toEqual([])
+    },
+  )
+
+  it('returns the active quit hint to the page when Settings closes', async () => {
+    const { stack, element } = trackedPopovers()
+    activateTopLayer({ id: 'settings', element: element('settings'), tier: 'modal' })
+    const close = activateQuitHintLayer(element('hint'))
+    try {
+      // A stale owner would leave the hint in its old position before this page toast.
+      activateTopLayer({ id: 'toast', element: element('toast'), tier: 'toast' })
+      await Promise.resolve()
+      expect(stack).toEqual(['toast', 'settings', 'hint'])
+      deactivateTopLayer('settings')
+      await Promise.resolve()
+      expect(stack).toEqual(['toast', 'hint'])
+
+      activateTopLayer({ id: 'menu', element: element('menu'), tier: 'popover' })
+      activateTopLayer({ id: 'page', element: element('page'), tier: 'elevated-inline' })
+      await Promise.resolve()
+      expect(stack).toEqual(['toast', 'hint', 'page', 'menu'])
+    } finally {
+      close()
+      deactivateTopLayer('page')
+      deactivateTopLayer('menu')
+      deactivateTopLayer('toast')
+      deactivateTopLayer('settings')
+    }
+  })
+
+  it('keeps the quit hint below modal menus, toasts and lower dialog approvals', async () => {
+    const { stack, element } = trackedPopovers()
+    activateTopLayer({ id: 'settings', element: element('settings'), tier: 'modal' })
+    const close = activateQuitHintLayer(element('hint'))
+    try {
+      activateTopLayer({ id: 'toast', element: element('toast'), tier: 'modal-toast' })
+      activateTopLayer({
+        id: 'menu',
+        element: element('menu'),
+        tier: 'popover',
+        ownerId: 'settings',
+      })
+      await Promise.resolve()
+      expect(stack).toEqual(['settings', 'hint', 'menu', 'toast'])
+
+      activateTopLayer({ id: 'dialog', element: element('dialog'), tier: 'modal' })
+      await Promise.resolve()
+      expect(stack).toEqual(['settings', 'menu', 'dialog', 'hint', 'toast'])
+      activateTopLayer({
+        id: 'approval',
+        element: element('approval'),
+        tier: 'elevated-inline',
+        ownerId: 'settings',
+      })
+      await Promise.resolve()
+      expect(stack).toEqual(['settings', 'hint', 'approval', 'menu', 'dialog', 'toast'])
+    } finally {
+      close()
+      deactivateTopLayer('approval')
+      deactivateTopLayer('dialog')
+      deactivateTopLayer('menu')
+      deactivateTopLayer('toast')
+      deactivateTopLayer('settings')
+    }
+  })
+
+  it('opens the quit hint under the Account sign-in card and any page trust card', async () => {
+    const { stack, element } = trackedPopovers()
+    activateTopLayer({ id: 'settings', element: element('settings'), tier: 'modal' })
+    activateTopLayer({
+      id: 'sign-in',
+      element: element('sign-in'),
+      tier: 'elevated-inline',
+      ownerId: 'settings',
+    })
+    const close = activateQuitHintLayer(element('hint'))
+    try {
+      await Promise.resolve()
+      expect(stack).toEqual(['settings', 'hint', 'sign-in'])
+
+      activateTopLayer({ id: 'confirm', element: element('confirm'), tier: 'protected-modal' })
+      await Promise.resolve()
+      expect(stack).toEqual(['settings', 'hint', 'sign-in', 'confirm'])
+
+      activateTopLayer({ id: 'page', element: element('page'), tier: 'elevated-inline' })
+      await Promise.resolve()
+      expect(stack).toEqual(['hint', 'page', 'settings', 'sign-in', 'confirm'])
+    } finally {
+      close()
+      deactivateTopLayer('page')
+      deactivateTopLayer('confirm')
+      deactivateTopLayer('sign-in')
+      deactivateTopLayer('settings')
+    }
+  })
+})
+
+describe('activateTopLayer', () => {
+  it('bypasses the no-op activation cache and re-promotes a protected modal on bringToFront (#7520)', async () => {
+    const { stack, createTrackedPopover } = trackedPopovers()
     const settings = createTrackedPopover('settings')
     const hostPath = createTrackedPopover('host-path')
     const addAgent = createTrackedPopover('add-agent')

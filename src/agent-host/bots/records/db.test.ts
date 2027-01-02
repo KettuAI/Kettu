@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { BotPageCursor } from '@shared/bot-paging'
 import { tempFolder } from '../../testing/temp'
 import type { BotRequestRow } from './calls'
-import { BOT_RECORDS_FILE, BOT_RECORDS_VERSION, BotRecordsDb } from './db'
+import { BOT_RECORDS_FILE, BotRecordsDb } from './db'
+import { BOT_RECORDS_SCHEMA } from './schema'
 
 const opened: BotRecordsDb[] = []
 
@@ -143,7 +144,7 @@ describe('the Bots database', () => {
     const file = await tempFile()
     open(file).close()
     const raw = new DatabaseSync(file)
-    raw.exec(`PRAGMA user_version = ${BOT_RECORDS_VERSION + 1}`)
+    raw.exec(`PRAGMA user_version = ${BOT_RECORDS_SCHEMA.length + 1}`)
     raw.close()
     expect(() => open(file)).toThrow(expect.objectContaining({ code: 'unavailable' }))
     expect(existsSync(file)).toBe(true)

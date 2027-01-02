@@ -1721,6 +1721,22 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       await handleBotRemoteCall({
         ...base,
         call: {
+          kind: 'archive_session',
+          hostId: HOST_ID,
+          sessionId: 's1',
+          summary: { title: 'Done', context: 'Finished.' },
+        },
+      }),
+    ).toEqual({
+      ok: false,
+      code: 'failed',
+      message: expect.stringContaining('Unknown method sessions.toolArchive'),
+    })
+
+    expect(
+      await handleBotRemoteCall({
+        ...base,
+        call: {
           kind: 'respond_permission',
           hostId: HOST_ID,
           sessionId: 's1',
@@ -1733,6 +1749,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     expect(methods).toEqual([
       'sessions.toolArchive',
       'sessions.archive',
+      'sessions.toolArchive',
       'sessions.toolRespondPermission',
       'permissions.respond',
     ])
@@ -2143,7 +2160,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     })
     expect(noneLeft).toEqual({ ok: true, data: null })
 
-    // botRemoteSessionUpdateEvent preserves botId, botRequestId, createdAt, worktree, and baseBranch.
+    // botRemoteSessionUpdateEvent preserves botId, botRequestId, visibility, createdAt, worktree, and baseBranch.
     const event = botRemoteSessionUpdateEvent(HOST_ID, {
       id: 'remote-newest-closed',
       status: 'running',
@@ -2153,7 +2170,13 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       archivedAt: null,
       createdAt: 2000,
       worktree: { path: 'C:\\worktrees\\new-attempt', base: 'dev', state: 'active' },
-      bot: { botId: 'bot-1', role: 'work', requestId: 'req-7705', homeHostId: 'home-1' },
+      bot: {
+        botId: 'bot-1',
+        role: 'work',
+        requestId: 'req-7705',
+        homeHostId: 'home-1',
+        visibility: 'project',
+      },
     } as unknown as SessionSummary)
     expect(event).toMatchObject({
       kind: 'session_update',
@@ -2161,9 +2184,28 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       sessionId: 'remote-newest-closed',
       botId: 'bot-1',
       botRequestId: 'req-7705',
+      visibility: 'project',
       createdAt: 2000,
       worktree: true,
       baseBranch: 'dev',
+    })
+
+    const stateRes = await readRemoteBotSessionState({
+      call: { kind: 'session_state', hostId: HOST_ID, sessionId: 'remote-newest-closed' },
+      host: makeHost([ARCHIVED_SESSIONS_LAZY_FEATURE]),
+      callHost: async () => ({
+        summary: {
+          id: 'remote-newest-closed',
+          status: 'ready',
+          permissionCount: 0,
+          archivedAt: null,
+          bot: { botId: 'bot-1', role: 'work', requestId: 'req-7705', visibility: 'project' },
+        },
+      }),
+    })
+    expect(stateRes).toMatchObject({
+      ok: true,
+      data: { status: 'ready', visibility: 'project' },
     })
 
     // Timeout PortErrors map to `timeout` (not `offline`), and explicit application errors stay `failed`.
@@ -2689,5 +2731,37 @@ describe('Bot remote dispatch on-demand SSH wake', () => {
     })
     expect(ensureHostOnline).toHaveBeenCalledWith(standbyHost.id)
     expect(sent).toEqual({ ok: true, data: { delivered: 'sent' } })
+  })
+
+  it('filters relocated former-host stubs from list_remote_bots responses (#14116)', async () => {
+    const host = makeHost()
+    const liveBot = { id: 'bot-live', name: 'Live', handle: 'live' }
+    const relocatedStub = {
+      id: 'bot-stub',
+      name: 'Relocated',
+      handle: 'relocated',
+      paused: true,
+      relocatedTo: { hostId: 'host-a', hostName: 'Host A', at: 10 },
+    }
+    const res = await handleBotRemoteCall({
+      call: { kind: 'list_remote_bots' },
+      hosts: [host],
+      openHostIds: new Set([host.id]),
+      getAccountContext: accountContext,
+      callHost: async (_hostId, method) =>
+        method === 'bots.list' ? { bots: [liveBot, relocatedStub], requests: [] } : null,
+    })
+    expect(res).toEqual({
+      ok: true,
+      data: [
+        {
+          hostId: host.id,
+          hostName: host.name,
+          platform: host.platform,
+          online: true,
+          bots: [liveBot],
+        },
+      ],
+    })
   })
 })

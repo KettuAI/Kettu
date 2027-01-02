@@ -187,17 +187,18 @@
   z-index: 1;
   background: transparent;
 }
-.kettu-agent-picker__agent[data-slot-id] > :first-child {
+.kettu-agent-picker__agent[data-slot-id] > .kettu-agent-picker__mark {
   transition: scale var(--duration-sm) ease-out;
 }
-.kettu-agent-picker__agent[data-slot-id]:not([aria-disabled='true']):active > :first-child {
+.kettu-agent-picker__agent[data-slot-id]:not([aria-disabled='true']):active
+  > .kettu-agent-picker__mark {
   scale: 0.9;
 }
 .kettu-agent-picker__agent[data-slot-id][aria-selected='true'] {
   --agent-dot-ring: var(--ui-mdpc-fill);
   color: var(--ui-mdpc-ink);
 }
-.kettu-agent-picker__agent[data-slot-id][aria-selected='true'] > :first-child {
+.kettu-agent-picker__agent[data-slot-id][aria-selected='true'] > .kettu-agent-picker__mark {
   animation: kettu-picker-pop var(--duration-morph) var(--kettu-picker-glide);
 }
 @keyframes kettu-picker-pop {
@@ -282,6 +283,11 @@
 }
 .kettu-agent-picker__tip-l3 {
   color: var(--night-warning);
+  font-variant-numeric: tabular-nums;
+}
+.kettu-agent-picker__tip-l3[data-tone='muted'] {
+  color: var(--tooltip-fg);
+  opacity: 0.68;
 }
 /* An agent whose tag says something is wrong carries a dot of the tag's color. */
 .kettu-agent-picker__alert {
@@ -678,7 +684,7 @@
   .kettu-agent-picker .kettu-agent-picker__cols.ui-mdpc__cols {
     transition: opacity var(--duration-xs) ease-out !important;
   }
-  .kettu-agent-picker__agent[data-slot-id] > :first-child,
+  .kettu-agent-picker__agent[data-slot-id] > .kettu-agent-picker__mark,
   .kettu-agent-picker__glyph-in {
     animation: none !important;
     transition: none !important;
@@ -692,7 +698,9 @@
 :root[data-reduce-motion='always'] .kettu-agent-picker .kettu-agent-picker__cols.ui-mdpc__cols {
   transition: opacity var(--duration-xs) ease-out !important;
 }
-:root[data-reduce-motion='always'] .kettu-agent-picker__agent[data-slot-id] > :first-child,
+:root[data-reduce-motion='always']
+  .kettu-agent-picker__agent[data-slot-id]
+  > .kettu-agent-picker__mark,
 :root[data-reduce-motion='always'] .kettu-agent-picker__glyph-in {
   animation: none !important;
   transition: none !important;

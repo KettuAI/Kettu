@@ -476,6 +476,35 @@ describe('sub-session final idle reports after not-idle turn end', () => {
     expect(fx.fake.prompts[3]!.text).not.toContain('not idle')
   })
 
+  it.each(['archive', 'delete', 'close'] as const)(
+    'sends one final cancelled report on %s with pending background work (#14841)',
+    async (action) => {
+      const fx = setup()
+      const { parentId, childId, childPrompt, childTarget } = await createParentAndChild(fx)
+
+      childTarget.apply({
+        patches: [],
+        effects: [
+          { kind: 'backgroundRunning', running: true, listed: true },
+          { kind: 'tasks', tasks: [runningBgTask('bg-1', 'pnpm build')] },
+        ],
+      })
+      childPrompt.done.resolve({ stopReason: 'end_turn' })
+      await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(3))
+      fx.fake.prompts[2]!.done.resolve({ stopReason: 'end_turn' })
+
+      await fx.sessions[action](childId)
+
+      await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(4))
+      expect(fx.fake.prompts[3]!.text).toContain(`session ${childId} for was stopped (cancelled`)
+      expect(fx.fake.prompts[3]!.text).not.toContain('not idle')
+      const { entries } = await fx.sessions.snapshot(parentId)
+      expect(
+        entries.filter((e) => e.kind === 'user' && e.from?.ended?.stopReason === 'cancelled'),
+      ).toHaveLength(1)
+    },
+  )
+
   it('tells the caller how a carried-on turn ended when a message joined it while it waited', async () => {
     const fx = setup({ steering: true })
     const { childId, childPrompt, childTarget } = await createParentAndChild(fx)

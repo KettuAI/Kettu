@@ -1,6 +1,11 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
-import type { DeviceEnvironment, DeviceInfo, DeviceOperator } from '@shared/device-host'
+import type {
+  DeviceButton,
+  DeviceEnvironment,
+  DeviceInfo,
+  DeviceOperator,
+} from '@shared/device-host'
 import { isExternalStarter } from '@shared/external-mcp'
 import {
   beginSessionDeviceMove,
@@ -14,9 +19,11 @@ import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
+import { ownTab } from '@renderer/lib/window-role'
 import { pluginNameOf } from '@renderer/stores/plugin-names'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { isSurfaceKind } from '@renderer/stores/surface-tabs'
+import { foldSurface, isSurfaceKind } from '@renderer/stores/surface-tabs'
+import { awayTabs } from '@renderer/stores/tab-windows'
 import { showPanelSidePane, useViewStore } from '@renderer/stores/view'
 
 interface DevicesStore {
@@ -145,6 +152,25 @@ export function devicesOf(devices: DeviceInfo[], sessionId: string | null): Devi
   return sessionId ? devices.filter((device) => device.sessionId === sessionId) : []
 }
 
+/** The session's devices that its panel can show: those in no window of their own. */
+export function dockedDevices(devices: DeviceInfo[], sessionId: string | null): DeviceInfo[] {
+  const away = awayTabs('devices')
+  const held = devicesOf(devices, sessionId)
+  return away.length === 0 ? held : held.filter((device) => !away.includes(device.id))
+}
+
+/** The panels that show a device go on with another once it is in a window of its own. */
+export function leaveAwayDevices(): void {
+  const { devices, selected } = useDevicesStore.getState()
+  for (const id of awayTabs('devices')) {
+    const sessionId = devices.find((device) => device.id === id)?.sessionId
+    if (!sessionId) continue
+    const [next] = dockedDevices(devices, sessionId)
+    if (!next) foldSurface(sessionId, 'devices')
+    else if (selected[sessionId] === id) selectDevice(sessionId, next.id)
+  }
+}
+
 export async function openDevice(sessionId: string, deviceId: string): Promise<void> {
   let startVersion = 0
   let token = 0
@@ -219,6 +245,13 @@ export function controlDevice(
     .catch((error: unknown) => toast(errorMessage(error)))
 }
 
+/** Presses a hardware button of the device. */
+export function pressDeviceButton(sessionId: string, deviceId: string, button: DeviceButton): void {
+  void window.kettu.devices
+    .request('devices.input', { deviceId, sessionId, input: { type: 'button', button } })
+    .catch(() => undefined)
+}
+
 /** Shuts a simulator or emulator down; its tab stays, to start it again. */
 export async function shutDownDevice(sessionId: string, deviceId: string): Promise<void> {
   try {
@@ -263,9 +296,11 @@ export function initDevices(): void {
   // From main, so a window that never opened the pane still hears it; a web page hears it from
   // the device host itself.
   const opened = ({ sessionId, deviceId }: { sessionId: string; deviceId: string }): void => {
-    if (!useSessionsStore.getState().byId[sessionId]) return
-    useDevicesStore.setState((s) => selectSessionDevice(s, sessionId, deviceId))
+    // The window of a tab stays on that tab, and a device in one of its own shows there.
+    if (ownTab() || !useSessionsStore.getState().byId[sessionId]) return
     void loadDevices()
+    if (awayTabs('devices').includes(deviceId)) return
+    useDevicesStore.setState((s) => selectSessionDevice(s, sessionId, deviceId))
     const shown = useViewStore.getState().sidePane[sessionId]
     if (shown === undefined || shown === 'surfaces') {
       showPanelSidePane(sessionId, 'devices')

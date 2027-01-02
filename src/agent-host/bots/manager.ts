@@ -198,7 +198,6 @@ import {
   botDeliveryOver,
   botDeliveryStuck,
   botDeliveryWaits,
-  hasPendingBotDelivery,
   parseBotDelivery,
   type BotDeliveryAction,
 } from '@shared/bot-delivery'
@@ -290,6 +289,7 @@ import {
   refusalOf,
   deliveryStopped,
   isMissingWorktreeOrRepoError,
+  plainWorkContext,
   workRulesContext,
   type BotDeliveryReport,
 } from './delivery'
@@ -500,10 +500,16 @@ import { RequestWorkers, workPermissionCeiling } from './request-worker'
 import {
   canElevateWorkOrder,
   clearWorkEscalationState,
+  defaultBotWorkVisibility,
   elevateWorkOrder,
   finalizeStoppedWork,
+  launchBotWorkVisibility,
+  nextVisibilitySeq,
+  remoteEventWorkState,
   settleClosedOrArchivedWaitingState,
   settleDetachedWork,
+  syncRequestVisibility,
+  tagVis,
   type WorkLifecycleHost,
 } from './work-lifecycle'
 import { WorkLevels } from './work-levels'
@@ -535,6 +541,11 @@ import type { ExternalJobSource } from './external-jobs'
 import { BotMoves } from './bot-moves'
 import { isOpenBotRequest } from './bot-records'
 import type { BotRequestStart } from './records/calls'
+import {
+  hasActiveWorkForBotMainSession,
+  hasOpenBotWorkFrom,
+  type BotOpenWorkHost,
+} from './open-work'
 import { BotPages } from './bot-pages'
 import { BotChatViews } from './chat-view'
 import { RequestLedger } from './request-ledger'
@@ -569,6 +580,8 @@ export class BotManager {
   private readonly reportTimers = new Map<string, ReturnType<typeof setTimeout>>()
   /** 正在执行异步汇报投递的 Bot 计数表，用于在防抖取出到送达主会话之间保持主会话活跃不被误释放。 */
   private readonly flushingReports = new Map<string, number>()
+  /** Request IDs popped from `pendingReports` and awaiting handoff to `SessionManager.queue`. */
+  private readonly flushingReportIds = new Set<string>()
   /** Serializes queue drains across Bots so global concurrency limits are never overshot. */
   private readonly queueDrainer = new BotQueueDrainer(
     (botIds) => this.drainQueueOnce(botIds),
@@ -2611,6 +2624,7 @@ export class BotManager {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
+    if (bot.relocatedTo) return []
     return this.channels
       .listPairedTargets(bot.id, botChats(bot))
       .map((target) => ({ ...target, outboundFiles: this.channels.takesFiles(target.channelKey) }))
@@ -2664,7 +2678,7 @@ export class BotManager {
       )
     }
     const bot = this.bots.get(params.botId)
-    if (!bot) throw notFound(`Bot ${params.botId} not found`)
+    if (!bot || bot.relocatedTo) throw notFound(`Bot ${params.botId} not found`)
 
     const files = await this.channelReplies.files.readPaths(
       { sessionId: params.callerSessionId, botId: bot.id, channelKey: params.channelKey },
@@ -3136,70 +3150,34 @@ export class BotManager {
     return { grants, proposer: { createdBy } }
   }
 
-  /** Whether work a regular session handed to a Bot is unfinished or its change still waits. */
-  hasOpenWorkFrom(sessionId: string): boolean {
-    if (this.remoteHandoffs.hasOpenOutboundForSession(sessionId)) return true
-    for (const handoffs of [this.handoffs, this.settlingHandoffs]) {
-      for (const handoff of handoffs.values()) {
-        if (handoff.sourceSessionId === sessionId) return true
-      }
+  private openWorkHost(): BotOpenWorkHost {
+    return {
+      bots: this.bots,
+      requests: this.requests,
+      handoffs: this.handoffs,
+      settlingHandoffs: this.settlingHandoffs,
+      remoteHandoffs: this.remoteHandoffs,
+      pendingReports: this.pendingReports,
+      flushingReports: this.flushingReports,
+      flushingReportIds: this.flushingReportIds,
+      reportTimers: this.reportTimers,
+      readingWorkReply: this.readingWorkReply,
+      unattendedRounds: this.unattendedRounds,
+      botIdOfChat: (id) => this.botIdOfChat(id),
+      chatSessionOfRequest: (bot, req) => this.chatSessionOfRequest(bot, req),
+      canFlushReport: (req) => this.canFlushReport(req),
+      routineReportPolicyOf: (req) => this.routineReportPolicyOf(req),
     }
-    for (const req of this.requests.values()) {
-      if (req.source.sessionId !== sessionId || (req.source.hostId ?? null) !== null) continue
-      if (req.archivedAt !== null || req.supersededBy) continue
-      if (!BOT_TERMINAL_STATUSES.has(req.status)) return true
-      if (hasPendingBotDelivery(req.delivery)) return true
-    }
-    return false
   }
 
-  /**
-   * Whether `sessionId` is a Bot's main conversation with active dispatched work, outgoing handoffs,
-   * or a pending completion report debounce, used by SessionManager to hold the main agent warm
-   * across idle release windows until in-flight work settles.
-   */
+  /** Whether work a session handed to or dispatched via a Bot is unfinished or awaits delivery/report. */
+  hasOpenWorkFrom(sessionId: string, options?: { reportingOnly?: boolean }): boolean {
+    return hasOpenBotWorkFrom(this.openWorkHost(), sessionId, options)
+  }
+
+  /** Whether `sessionId` is a Bot chat with active work, outgoing handoffs, or a pending report. */
   hasActiveWorkForMainSession(sessionId: string): boolean {
-    const botId = this.botIdOfChat(sessionId)
-    const bot = botId ? this.bots.get(botId) : undefined
-    if (!bot) return false
-    // A chat stays loaded while the work it handed out runs or waits to report back to it.
-    const ofChat = (req: BotRequest) => this.chatSessionOfRequest(bot, req) === sessionId
-    const hasPendingReport =
-      !bot.paused &&
-      (this.pendingReports.get(bot.id) ?? []).some(
-        (req) =>
-          req.archivedAt === null &&
-          !req.supersededBy &&
-          req.status !== 'cancelled' &&
-          BOT_TERMINAL_STATUSES.has(req.status) &&
-          ofChat(req),
-      )
-    if (hasPendingReport) return true
-    if ((this.flushingReports.get(bot.id) ?? 0) > 0) return true
-    if (this.reportTimers.has(bot.id) && sessionId === bot.mainSessionId) return true
-    for (const reqId of this.readingWorkReply) {
-      const req = this.requests.get(reqId)
-      if (
-        req &&
-        req.botId === bot.id &&
-        req.archivedAt === null &&
-        !req.supersededBy &&
-        req.source.kind !== 'handoff' &&
-        ofChat(req)
-      ) {
-        return true
-      }
-    }
-    for (const handoff of this.handoffs.values()) {
-      if (handoff.sourceSessionId === sessionId) return true
-    }
-    for (const req of this.requests.values()) {
-      if (req.botId !== bot.id || req.archivedAt !== null || req.supersededBy) continue
-      // A job another session handed over answers that session, not a chat.
-      if (req.source.kind === 'handoff') continue
-      if (BOT_WORKING_STATUSES.has(req.status) && ofChat(req)) return true
-    }
-    return false
+    return hasActiveWorkForBotMainSession(this.openWorkHost(), sessionId)
   }
 
   /**
@@ -3326,6 +3304,9 @@ export class BotManager {
   ): boolean {
     const request = this.findLatestRequestForSession(targetHostId, sessionId)
     if (!request) return false
+    const parent = request.parentRequestId && this.requests.get(request.parentRequestId)
+    if (parent && parent.sessionId === callerSessionId && request.archivedAt === null)
+      return parent.archivedAt === null && !BOT_TERMINAL_STATUSES.has(parent.status)
     if (request.archivedAt !== null || request.parentRequestId) return false
     if (request.source.kind === 'handoff') return false
     if (targetHostId === null && this.deps.sessions.botRefOf) {
@@ -3347,7 +3328,7 @@ export class BotManager {
     { report, rearmed }: { report: boolean; rearmed: boolean },
   ): void {
     const request = this.findLatestRequestForSession(targetHostId, sessionId)
-    if (!request || request.source.kind === 'routine') return
+    if (!request || (request.source.kind === 'routine' && !request.parentRequestId)) return
     const source = { ...request.source }
     if (report) delete source.reportPolicy
     else if (rearmed) source.reportPolicy = 'on_error'
@@ -3536,10 +3517,10 @@ export class BotManager {
   }
 
   /** Finds a Bot by its unique lowercase handle. */
-  findByHandle(handle: string): Bot | null {
+  findByHandle(handle: string, activeOnly = false): Bot | null {
     const clean = handle.trim().toLowerCase()
     for (const bot of this.bots.values()) {
-      if (bot.handle === clean) return bot
+      if ((!activeOnly || !bot.relocatedTo) && bot.handle === clean) return bot
     }
     return null
   }
@@ -3556,7 +3537,7 @@ export class BotManager {
     const seen = new Set<string>()
     const out: BotMentionTarget[] = []
     for (const handle of handles) {
-      const bot = this.findByHandle(handle)
+      const bot = this.findByHandle(handle, true)
       if (!bot || seen.has(bot.id) || !this.canSeeBot(sessionId, bot.id)) continue
       seen.add(bot.id)
       out.push({
@@ -6773,15 +6754,14 @@ export class BotManager {
   }
 
   /** Returns the default work-session visibility configured for a Bot (`bot_private` unless opted in). */
-  defaultWorkVisibility(botId: string): BotWorkVisibility {
-    return botDefaultWorkVisibility(this.bots.get(botId))
+  defaultWorkVisibility(botId: string, sessionId?: string): BotWorkVisibility {
+    return defaultBotWorkVisibility(this.workLifecycleHost(), botId, sessionId)
   }
 
   /** Keeps the Bot ledger's `visibility` field in sync when a work session toggles visibility in place. */
-  onWorkVisibilityChanged(sessionId: string, visibility: BotWorkVisibility): void {
-    const req = this.findLatestRequestForSession(null, sessionId)
-    if (!req || req.visibility === visibility) return
-    req.visibility = visibility
+  onWorkVisibilityChanged(sessionId: string, visibility: BotWorkVisibility, hostId?: string): void {
+    const req = this.findLatestRequestForSession(hostId ?? null, sessionId)
+    if (!req || !syncRequestVisibility(req, visibility)) return
     req.updatedAt = this.now()
     void this.persistRequests()
     this.emitRequest(req)
@@ -9132,7 +9112,7 @@ export class BotManager {
     await this.load()
     await this.recallWorkOf(params.sessionId)
     const bot = this.bots.get(params.botId)
-    if (!bot || (!params.byUser && !this.canSeeBot(params.sessionId, bot.id))) {
+    if (!bot || bot.relocatedTo || (!params.byUser && !this.canSeeBot(params.sessionId, bot.id))) {
       throw notFound(`Bot ${params.botId} not found`)
     }
     const trail = this.handoffTrailOf(params.sessionId)
@@ -9611,6 +9591,7 @@ export class BotManager {
       now,
       useToolChannel: true,
     })
+    this.deps.sessions.noteWorkDelegated?.(callerSessionId)
     return delivery
   }
 
@@ -10085,6 +10066,19 @@ export class BotManager {
    * -> 5. Local or cross-computer dispatch -> 6. Persist ledger & update main dispatch card.
    */
   async dispatch(params: DispatchParams): Promise<BotRequest> {
+    const request = await this.dispatchInner(params)
+    if (
+      BOT_WORKING_STATUSES.has(request.status) &&
+      request.source.sessionId &&
+      !request.source.hostId &&
+      this.routineReportPolicyOf(request) === 'always'
+    ) {
+      this.deps.sessions.noteWorkDelegated?.(request.source.sessionId)
+    }
+    return request
+  }
+
+  private async dispatchInner(params: DispatchParams): Promise<BotRequest> {
     await this.load()
     await this.requests.recall([params.retryOf, params.after])
     if (params.parentSessionId) await this.recallWorkOf(params.parentSessionId)
@@ -10390,7 +10384,9 @@ export class BotManager {
       ...(requestedRole ? { role: requestedRole } : {}),
       visibility: isBotWorkVisibility(params.visibility)
         ? params.visibility
-        : botDefaultWorkVisibility(bot),
+        : isExtraFolder && !authorized.inheritedProjectPath
+          ? 'bot_private'
+          : botDefaultWorkVisibility(bot),
       worktree: useWorktree,
       ...(params.repositories && params.repositories.length > 0
         ? { repositories: [...params.repositories] }
@@ -11445,6 +11441,7 @@ export class BotManager {
   > {
     if (request.targetHostId === null || !this.deps.remote) return { kind: 'not_found' }
     const excluded = this.ignoredRemoteSessionSet(request)
+    const seq = nextVisibilitySeq()
     const res = await this.callRemote({
       kind: 'find_request_session',
       hostId: request.targetHostId,
@@ -11477,6 +11474,7 @@ export class BotManager {
       return { kind: 'not_found' }
     }
     const match = parseRemoteRequestMatch(res.data, excluded)
+    if (match) tagVis(match.state, seq)
     return match
       ? { kind: 'found', match }
       : {
@@ -11502,7 +11500,7 @@ export class BotManager {
     },
   ): Promise<void> {
     if (update.archivedAt != null && !BOT_TERMINAL_STATUSES.has(request.status)) {
-      await this.applySessionState(request, { ...update, archivedAt: null })
+      await this.applySessionState(request, tagVis({ ...update, archivedAt: null }, update))
       if (!this.disposed && request.archivedAt === null) {
         await this.applySessionState(request, update)
       }
@@ -11561,6 +11559,7 @@ export class BotManager {
     })
     request.sessionId = match.sessionId
     this.lastWaitingProbeFailure.delete(request.id)
+    syncRequestVisibility(request, st?.visibility, st ?? undefined)
     request.branch = typeof match.branch === 'string' ? match.branch : null
     request.worktree =
       useWorktree &&
@@ -11691,9 +11690,7 @@ export class BotManager {
         fromOutside && isTrustedBotWorkSource(request.source.kind)
           ? 'channel'
           : request.source.kind,
-      visibility: request.workspace
-        ? 'bot_private'
-        : (request.visibility ?? botDefaultWorkVisibility(bot)),
+      visibility: launchBotWorkVisibility(this.workLifecycleHost(), bot, request),
     }
     const level = effectiveBotRequestLevel(request)
     request.level = level
@@ -15234,6 +15231,7 @@ export class BotManager {
 
   /** Handles remote host online/offline, rename, project, and session state events pushed by main. */
   async onRemoteEvent(event: BotRemoteEvent): Promise<void> {
+    if (event.kind === 'session_update') tagVis(event)
     await this.load()
     if (event.kind === 'host_renamed') {
       const trimmed = event.hostName.trim()
@@ -15288,20 +15286,7 @@ export class BotManager {
       return
     }
     if (event.kind === 'session_update') {
-      const eventState: BotWorkSessionState = {
-        status: event.status,
-        permissionCount: event.permissionCount,
-        error: event.error ?? null,
-        lastTurnEndedAt: event.lastTurnEndedAt ?? null,
-        ...(event.lastTurnReason !== undefined ? { lastTurnReason: event.lastTurnReason } : {}),
-        ...(event.lastTurnContinuesAt !== undefined
-          ? { lastTurnContinuesAt: event.lastTurnContinuesAt }
-          : {}),
-        workPending: event.workPending === true,
-        ...(event.archivedAt !== undefined ? { archivedAt: event.archivedAt } : {}),
-        ...(event.interrupted !== undefined ? { interrupted: event.interrupted } : {}),
-        ...(event.droppedCalls ? { droppedCalls: event.droppedCalls } : {}),
-      }
+      const eventState = remoteEventWorkState(event)
       if (event.botRequestId && this.dispatchingRemote.has(event.botRequestId)) {
         const inFlight = this.requests.get(event.botRequestId)
         if (
@@ -15361,6 +15346,7 @@ export class BotManager {
         }
       }
       if (!request) return
+      syncRequestVisibility(request, event.visibility, event, this.workLifecycleHost())
       this.workers.seen(event.hostId, event.sessionId, event)
       await this.noteRemoteResume(request, event)
       // Read a newer delivery first, so the turn that reported it ends with its card.
@@ -16912,6 +16898,7 @@ export class BotManager {
       lastTurnReason?: StopReason | 'failed' | 'limit' | null
       lastTurnContinuesAt?: number | null
       interrupted?: SessionInterrupted | null
+      visibility?: BotWorkVisibility
     },
   ): Promise<void> {
     const bot = this.bots.get(request.botId)
@@ -16919,6 +16906,7 @@ export class BotManager {
     if (request.sessionId && this.isStoppingSession(request.targetHostId, request.sessionId)) {
       return
     }
+    syncRequestVisibility(request, update.visibility, update, this.workLifecycleHost())
     const cutBefore = request.cutAt
     const prevContinuesAt = request.continuesAt
     const plannedContinueAt = plannedLimitContinueAt(update)
@@ -17598,7 +17586,8 @@ export class BotManager {
    * The worker context block a local Bot work session gets: for worktree sessions, executor
    * boundaries, read-only no-change guidance, explicit `ROLE.md` work rules, and conditional
    * code-change delivery rules; for non-worktree sessions, only explicit `ROLE.md` work rules
-   * (`null` when none are declared so orchestrator-only instructions stay isolated).
+   * (`null` when none are declared so orchestrator-only instructions stay isolated). A job handed
+   * over to the Bot gets the whole role, since that session acts as the Bot.
    */
   async workContext(botId: string, sessionId: string, rulesOnly = false): Promise<string | null> {
     await this.load()
@@ -17608,7 +17597,7 @@ export class BotManager {
     if (!bot || !request || request.botId !== botId || request.targetHostId !== null) return null
     const role = (await this.refreshRole(bot.id)).markdown.trim()
     if (rulesOnly || !this.hasActiveWorkWorktree(request, sessionId)) {
-      return workRulesContext({ botName: bot.name, botHandle: bot.handle, role })
+      return plainWorkContext(request, { botName: bot.name, botHandle: bot.handle, role })
     }
     return deliveryContext({
       botName: bot.name,
@@ -18023,11 +18012,13 @@ export class BotManager {
 
     for (const item of batch.keys()) {
       this.reportingRequests.set(item.id, (this.reportingRequests.get(item.id) ?? 0) + 1)
+      this.flushingReportIds.add(item.id)
     }
     try {
       await this.dispatchFlushedMainReports(botId, rawItems, batch, deferred, touched)
     } finally {
       for (const item of batch.keys()) {
+        this.flushingReportIds.delete(item.id)
         const left = (this.reportingRequests.get(item.id) ?? 1) - 1
         if (left <= 0) this.reportingRequests.delete(item.id)
         else this.reportingRequests.set(item.id, left)
@@ -18067,11 +18058,17 @@ export class BotManager {
     report: { text: string; from: FromSession },
   ): Promise<void> {
     const rollback = this.routineRuns.claimReports(items)
-    try {
-      await this.deps.sessions.sendMessage(sessionId, [{ type: 'text', text: report.text }], {
+    const sending = this.deps.sessions.sendMessage(
+      sessionId,
+      [{ type: 'text', text: report.text }],
+      {
         kettu: true,
         from: report.from,
-      })
+      },
+    )
+    for (const item of items) this.flushingReportIds.delete(item.id)
+    try {
+      await sending
     } catch (error) {
       rollback()
       throw error

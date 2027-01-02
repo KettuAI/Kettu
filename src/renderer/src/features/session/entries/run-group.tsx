@@ -1,18 +1,10 @@
-import {
-  memo,
-  startTransition,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react'
+import { memo, startTransition, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { IconSvgElement } from '@hugeicons/react'
 import type { ToolCallLabels } from '@renderer/components/affect/tool-call-card'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ToolCallGroup } from '@renderer/components/affect/tool-call-card'
+import { countCache } from '@renderer/lib/cache-sizes'
 import { cn } from '@renderer/lib/utils'
 import { uiScale } from '@renderer/lib/ui-scale'
 import { useFindMatches, useFindRevealGroupNonce, useFindRevealedId } from '@renderer/stores/find'
@@ -33,9 +25,8 @@ import {
 import { RowThumbs } from './row-thumbs'
 import {
   runProgress,
-  runSnapshotCacheKey,
-  selectCachedRunSnapshot,
-  type CachedRunSelection,
+  selectRunSnapshot,
+  type RunSelection,
   type RunSnapshot,
 } from './run-group-model'
 import { StepBlock } from './step-block'
@@ -98,30 +89,51 @@ const NAMED_CHARS = 500
 // A step's row is 30 px tall, so a window this tall shows at most its height over this many.
 const STEP_PX = 30
 
+// Each run on screen holds its snapshot and the entries it was read from.
+let runsOnScreen = 0
+countCache('runs', () => runsOnScreen)
+
 function useRunSnapshot(
   sessionId: string,
   projectPath: string,
   entryIds: readonly string[],
   latest: boolean,
 ): RunSnapshot {
-  const cache = useRef<CachedRunSelection | undefined>(undefined)
-  const key = useMemo(
-    () => runSnapshotCacheKey(sessionId, projectPath, latest, entryIds),
-    [sessionId, projectPath, latest, entryIds],
-  )
+  const kept = useRef<RunSelection | undefined>(undefined)
+  // A hidden session's runs stay mounted, and would hold the thread as it was when it went.
+  useEffect(() => {
+    runsOnScreen++
+    return () => {
+      runsOnScreen--
+      if (kept.current) kept.current = { snapshot: kept.current.snapshot, source: null }
+    }
+  }, [])
   return useThreadsStore((s) => {
-    const next = selectCachedRunSnapshot({
-      key,
-      sessionId,
-      projectPath,
-      entryIds,
-      latest,
-      byId: s.replicas[sessionId]?.state?.byId,
-      localPrev: cache.current,
-    })
-    cache.current = next
-    return next.snapshot
+    const byId = s.replicas[sessionId]?.state?.byId
+    kept.current = selectRunSnapshot(
+      { sessionId, projectPath, latest, entryIds, byId },
+      kept.current,
+    )
+    return kept.current.snapshot
   })
+}
+
+/**
+ * What opens and closes a run: tells `tell`, and has a first open mount as many steps as a window
+ * shows. Made apart from the run's row, since the group keeps the one of its first render, which
+ * would keep all that render had, the run's snapshot too.
+ */
+function opensRun(
+  tell: readonly (((open: boolean) => void) | undefined)[],
+  mount: readonly ((steps: number) => void)[],
+): (open: boolean) => void {
+  return (open) => {
+    if (open && mount.length > 0) {
+      const fit = Math.ceil(window.innerHeight / (STEP_PX * uiScale()))
+      for (const set of mount) set(fit)
+    }
+    for (const change of tell) change?.(open)
+  }
 }
 
 /** A call in words as its card's row has them, alone in changing with the call. */
@@ -209,15 +221,6 @@ export const RunGroup = memo(function RunGroup({
   const [shown, setShown] = useState(groupOpen)
   if (groupOpen && !shown) setShown(true)
   const opened = auto.opened || shown
-  const foldOpenChange = fold?.onOpenChange
-  const autoOpenChange = auto.onOpenChange
-  const onOpenChange = useCallback(
-    (next: boolean) => {
-      autoOpenChange(next)
-      foldOpenChange?.(next)
-    },
-    [autoOpenChange, foldOpenChange],
-  )
   // A long run draws only the steps near the view, which leave a space of a row each when they are
   // away from it: not when steps open by themselves or a theme draws them, at heights of their own.
   const themedTool = useThemeComponent('thread.tool')
@@ -239,16 +242,9 @@ export const RunGroup = memo(function RunGroup({
       setShownSteps(Number.POSITIVE_INFINITY)
     }
   }
-  const open = useCallback(
-    (next: boolean) => {
-      if (next && !opened && !long) {
-        const fit = Math.ceil(window.innerHeight / (STEP_PX * uiScale()))
-        setShownSteps(fit)
-        setLateFrom(fit)
-      }
-      onOpenChange(next)
-    },
-    [opened, long, onOpenChange],
+  const open = opensRun(
+    [auto.onOpenChange, fold?.onOpenChange],
+    opened || long ? [] : [setShownSteps, setLateFrom],
   )
   useEffect(() => {
     if (shownSteps !== Number.POSITIVE_INFINITY) {
@@ -371,10 +367,6 @@ export const RunGroup = memo(function RunGroup({
     mixed && servers.has(id)
       ? (servers.get(id) ?? t('drawing.own', { agent: agentName }))
       : undefined
-  const drawnLabels = useMemo(
-    () => ({ ...labels, failedCount: (count: number) => t('drawing.failedCount', { count }) }),
-    [labels, t],
-  )
   const failedSteps = snapshot.items.filter((item) => item.facts?.status === 'error')
   const onlyDrawingsFailed =
     failedSteps.length > 0 &&
@@ -533,7 +525,11 @@ export const RunGroup = memo(function RunGroup({
         runningAnnouncement={labels.usingTools}
         ongoing={ongoing}
         chevron="before"
-        labels={onlyDrawingsFailed ? drawnLabels : labels}
+        labels={
+          onlyDrawingsFailed
+            ? { ...labels, failedCount: (count) => t('drawing.failedCount', { count }) }
+            : labels
+        }
         time={computed.known}
         duration={computed.summary.running ? undefined : computed.total}
         icons={computed.icons}

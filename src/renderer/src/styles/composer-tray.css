@@ -148,6 +148,9 @@ button.ks-row:focus-visible {
   gap: var(--space-2);
   min-width: min(100%, 200px);
 }
+.ks-tray__section[data-workflow-tray='skipped'] .ks-workflow-row__lead {
+  flex-basis: 260px;
+}
 .ks-tray__section[data-section='workflow'] .ks-workflow-row__lead > .ks-row__mark {
   margin-top: 1px;
 }

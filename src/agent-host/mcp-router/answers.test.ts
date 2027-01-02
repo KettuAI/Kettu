@@ -3,7 +3,14 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { McpSpec } from '@shared/marketplace'
-import { Answers, answersFile, MAX_ANSWER_BYTES, parseAnswersFile, specDigest } from './answers'
+import {
+  Answers,
+  answersFile,
+  MAX_ANSWER_BYTES,
+  parseAnswersFile,
+  specDigest,
+  type AnswersFile,
+} from './answers'
 
 const spec: McpSpec = {
   type: 'stdio',
@@ -46,6 +53,28 @@ describe('what a command server answered last', () => {
       lists: { 'tools/list': { tools: [{ name: 'search' }] } },
     })
     expect(again.get('srv', specDigest({ ...spec, command: 'uvx' }))).toBeNull()
+  })
+
+  it('is written again when it changed, or its time is a day old', async () => {
+    let now = 1_797_060_000_000
+    const file = answersFile(dir, () => {})
+    const answers = new Answers(file, () => now)
+    const digest = specDigest(spec)
+    const answer = async (tools: unknown[]): Promise<number> => {
+      answers.opened('srv', digest, 'legacy', { ...init })
+      answers.listed('srv', digest, 'tools/list', { tools })
+      await answers.flush()
+      const { servers } = JSON.parse(await readFile(file.file, 'utf8')) as AnswersFile
+      expect(servers.srv!.lists['tools/list']).toEqual({ tools })
+      return servers.srv!.at
+    }
+    const first = now
+    expect(await answer([])).toBe(first)
+    now += 60 * 60 * 1000
+    expect(await answer([])).toBe(first)
+    expect(await answer([{ name: 'search' }])).toBe(now)
+    now += 24 * 60 * 60 * 1000
+    expect(await answer([{ name: 'search' }])).toBe(now)
   })
 
   it('forgets a list the server said changed, and servers the library no longer has', () => {

@@ -2,17 +2,24 @@
 // archive/close/detach, pausing resumable work on `stop_session(cascade: false)`, and elevating
 // in-flight read-only work orders under an existing `full` Bot grant.
 
+import type { Project } from '@shared/agent-host'
 import { grantLevelForTarget } from '@shared/bot-grants'
 import {
   BOT_TERMINAL_STATUSES,
+  botDefaultWorkVisibility,
+  isBotWorkVisibility,
   type Bot,
   type BotRemoteAnswer,
   type BotRemoteCall,
+  type BotRemoteEvent,
   type BotRequest,
   type BotTemporaryGrant,
+  type BotWorkSessionState,
+  type BotWorkVisibility,
 } from '@shared/bots'
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
+import { samePath } from '../paths'
 import type { RemoteStops } from '../sessions/remote-cascade'
 import type { BotManagerDeps } from './manager-deps'
 import { queuedBotIds } from './queue-drainer'
@@ -46,6 +53,107 @@ export function clearWorkEscalationState(request: BotRequest): boolean {
     changed = true
   }
   return changed
+}
+
+let visibilitySeq = 0
+const visibilityOrder = new WeakMap<object, number>()
+
+export function nextVisibilitySeq(): number {
+  return ++visibilitySeq
+}
+
+export function tagVis<T extends object>(snapshot: T, source?: number | object): T {
+  const inherited =
+    source && typeof source === 'object' ? visibilityOrder.get(tagVis(source)) : source
+  visibilityOrder.set(snapshot, inherited ?? visibilityOrder.get(snapshot) ?? ++visibilitySeq)
+  return snapshot
+}
+
+export function remoteEventWorkState(
+  event: Extract<BotRemoteEvent, { kind: 'session_update' }>,
+): BotWorkSessionState {
+  const eventState: BotWorkSessionState = {
+    status: event.status,
+    permissionCount: event.permissionCount,
+    error: event.error ?? null,
+    lastTurnEndedAt: event.lastTurnEndedAt ?? null,
+    ...(event.lastTurnReason !== undefined ? { lastTurnReason: event.lastTurnReason } : {}),
+    ...(event.lastTurnContinuesAt !== undefined
+      ? { lastTurnContinuesAt: event.lastTurnContinuesAt }
+      : {}),
+    workPending: event.workPending === true,
+    ...(event.archivedAt !== undefined ? { archivedAt: event.archivedAt } : {}),
+    ...(event.interrupted !== undefined ? { interrupted: event.interrupted } : {}),
+    ...(isBotWorkVisibility(event.visibility) ? { visibility: event.visibility } : {}),
+    ...(event.droppedCalls ? { droppedCalls: event.droppedCalls } : {}),
+  }
+  return tagVis(eventState, event)
+}
+
+export function isUnregisteredExtraFolder(
+  projects: readonly Project[],
+  platform: Platform,
+  request: Pick<BotRequest, 'targetHostId' | 'extraFolder' | 'projectPath'>,
+): boolean {
+  if (!request.extraFolder || request.targetHostId !== null) return false
+  return !projects.some(
+    (project) =>
+      samePath(project.path, request.projectPath, platform) ||
+      (project.folders?.some((folder) => samePath(folder, request.projectPath, platform)) ?? false),
+  )
+}
+
+export function defaultBotWorkVisibility(
+  host: Pick<WorkLifecycleHost, 'bots' | 'deps' | 'findLatestRequestForSession'>,
+  botId: string,
+  sessionId?: string,
+): BotWorkVisibility {
+  const request = sessionId ? host.findLatestRequestForSession(null, sessionId) : undefined
+  if (
+    request?.workspace ||
+    (request && isUnregisteredExtraFolder(host.deps.projects(), host.deps.platform, request))
+  ) {
+    return 'bot_private'
+  }
+  return botDefaultWorkVisibility(host.bots.get(botId))
+}
+
+export function launchBotWorkVisibility(
+  host: Pick<WorkLifecycleHost, 'deps'>,
+  bot: Bot,
+  request: Pick<
+    BotRequest,
+    'workspace' | 'visibility' | 'targetHostId' | 'extraFolder' | 'projectPath'
+  >,
+): BotWorkVisibility {
+  if (request.workspace) return 'bot_private'
+  if (isBotWorkVisibility(request.visibility)) return request.visibility
+  if (isUnregisteredExtraFolder(host.deps.projects(), host.deps.platform, request)) {
+    return 'bot_private'
+  }
+  return botDefaultWorkVisibility(bot)
+}
+
+export function syncRequestVisibility(
+  request: BotRequest,
+  visibility: unknown,
+  source?: number | object,
+  host?: Pick<WorkLifecycleHost, 'persistRequests' | 'emitRequest'>,
+): boolean {
+  const order =
+    source && typeof source === 'object'
+      ? (visibilityOrder.get(tagVis(source)) ?? 0)
+      : (source ?? ++visibilitySeq)
+  if (request.workspace || !isBotWorkVisibility(visibility)) return false
+  if (order < (visibilityOrder.get(request) ?? 0)) return false
+  visibilityOrder.set(request, order)
+  if (request.visibility === visibility) return false
+  request.visibility = visibility
+  if (host) {
+    void host.persistRequests()
+    host.emitRequest(request)
+  }
+  return true
 }
 
 /**

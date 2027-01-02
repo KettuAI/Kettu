@@ -22,6 +22,7 @@ import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { useBoardStore } from '@renderer/stores/board'
 import { useFileDragStore } from '@renderer/features/files/file-drag'
 import { LinkConfirmHost } from '@renderer/features/session/link-confirm'
+import { loadMarkdown } from '@renderer/features/session/markdown/preload'
 import { ThemeReplaceHost } from '@renderer/features/settings/theme-replace-dialog'
 import { useViewerStore } from '@renderer/stores/viewer'
 import { useTimeAsk } from '@renderer/features/reminders/model'
@@ -31,7 +32,7 @@ import { HostBanner } from '@renderer/features/shell/host-banner'
 import { HostNoticeCorner } from '@renderer/features/shell/host-notice-corner'
 import { useHostNoticeShift } from '@renderer/features/shell/host-notice'
 import { LaunchCover } from '@renderer/features/shell/launch-cover'
-import { useLaunchCoverShown } from '@renderer/features/shell/use-launch-cover'
+import { useLaunchCoverShown, useLaunching } from '@renderer/features/shell/use-launch-cover'
 import { SplitDragProvider } from '@renderer/features/split/session-drag'
 import { MainArea } from '@renderer/features/shell/main-area'
 import {
@@ -41,6 +42,7 @@ import {
   PeekDragHole,
 } from '@renderer/features/shell/top-bar'
 import { NARROW_WINDOW_MAX_WIDTH, usePhoneWindow } from '@renderer/features/shell/narrow'
+import { readPartsAhead } from '@renderer/features/shell/read-ahead'
 import { rideTitleRow } from '@renderer/features/shell/title-row-ride'
 import { SIDEBAR_WIDTH_STORAGE_KEY, useToolbarStore } from '@renderer/features/shell/toolbar-model'
 import { useToolbarLayout } from '@renderer/features/shell/use-toolbar-layout'
@@ -60,6 +62,7 @@ import { SidebarList, SidebarNotices } from '@renderer/features/sidebar/app-side
 import { GroupFolderDialog } from '@renderer/features/sidebar/group-folder-dialog'
 import { SidebarHeadActions } from '@renderer/features/sidebar/sidebar-head-actions'
 import { WindowBottom } from '@renderer/features/theme-components/window-bottom'
+import { TabWorkbench } from '@renderer/features/tab-window/tab-workbench'
 import { useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
 import { useArchiveQuestion } from '@renderer/features/sidebar/archive-confirm-model'
 import { useRestartQuestion } from '@renderer/features/sidebar/restart-model'
@@ -80,6 +83,7 @@ import {
 import { onThemeStyleChange } from '@renderer/lib/theme-style'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { uiScale } from '@renderer/lib/ui-scale'
+import { isMainWindow, ownTab } from '@renderer/lib/window-role'
 import { cn } from '@renderer/lib/utils'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useGitStore } from '@renderer/stores/git'
@@ -294,13 +298,25 @@ function useMountedOnce(active: boolean): boolean {
   return mounted
 }
 
+/** What follows the app as a whole, which one window does for all of them. */
+function AppMonitors() {
+  useMarketInboxMonitor()
+  useReportNotices()
+  return null
+}
+
 export function App() {
+  // A session's or a tab's own window shows that alone; what the app asks or tells is the main one's.
+  const own = !isMainWindow()
   const settingsOpen = useViewStore((s) => s.settings.open)
   const workbench = useRef<HTMLDivElement>(null)
   useCoverGuard(workbench, settingsOpen)
+  const launching = useLaunching()
   const launchCoverShown = useLaunchCoverShown()
   // A browser shows another computer's host, whose own app ran its onboarding.
-  const onboarding = useSettingsStore((s) => !isWeb && s.loaded && !s.settings.onboarding.done)
+  const onboarding = useSettingsStore(
+    (s) => !isWeb && !own && s.loaded && !s.settings.onboarding.done,
+  )
   const cloud = useSettingsStore((s) => s.settings.cloud.enabled)
   // Keep elevated protected surfaces suppressed through each full-window cover's fade-out.
   const [launchCoverExiting, setLaunchCoverExiting] = useState(false)
@@ -320,7 +336,8 @@ export function App() {
   }
   const handleLaunchCoverExitComplete = useCallback(() => setLaunchCoverExiting(false), [])
   const handleOnboardingExitComplete = useCallback(() => setOnboardingExiting(false), [])
-  const shellInert = launchCoverShown || onboarding
+  // Not while the cover only stays over the chosen view, whose composer takes the focus as it opens.
+  const shellInert = launching || onboarding
   const shellProtectedSuppressed =
     launchCoverShown || launchCoverExiting || onboarding || onboardingExiting
   // Settings and global modals stay mounted once loaded, so they close with their own exits.
@@ -394,11 +411,18 @@ export function App() {
     usePluginProjectAddsStore((s) => s.asks.length > 0),
   )
   useEffect(loadSiteIcons, [])
-  useEffect(loadSoonParts, [])
+  useEffect(() => {
+    // A session needs the reply renderer first of all, and the dialogs are seldom asked for.
+    void loadMarkdown()
+      .catch(() => {})
+      .finally(loadSoonParts)
+  }, [])
+  useEffect(readPartsAhead, [])
   useEffect(installSessionImportEventBridge, [])
   // Prefetch the Settings JS chunk once startup settles so the first open does not wait on parse,
   // without mounting the modal or injecting Settings stylesheets ahead of time.
   useEffect(() => {
+    if (own) return
     let idleId: number | undefined
     const timer = window.setTimeout(() => {
       if (typeof window.requestIdleCallback === 'function') {
@@ -418,20 +442,19 @@ export function App() {
         window.cancelIdleCallback(idleId)
       }
     }
-  }, [])
+  }, [own])
   useKeyboardShortcuts()
   useAppCommands()
   useGitMenuSync()
   useAttentionNotices()
-  useMarketInboxMonitor()
   useActionLog()
-  useReportNotices()
   useMobileHistory()
 
   return (
     <TooltipProvider delay={500}>
       <div data-kettu-region="app" className="h-svh min-h-0 overflow-hidden">
         <ThemeRegionBackground region="window" />
+        {!own && <AppMonitors />}
         <div
           inert={shellInert}
           data-protected-suppressed={shellProtectedSuppressed ? '' : undefined}
@@ -456,7 +479,7 @@ export function App() {
               {/* One drag scope for the sidebar and the main area: a session's row drags into
                   the split. */}
               <SplitDragProvider>
-                <Workbench />
+                {ownTab() ? <TabWorkbench /> : own ? <SessionWorkbench /> : <Workbench />}
               </SplitDragProvider>
             </div>
             {settingsLoaded && (
@@ -521,12 +544,12 @@ export function App() {
             <FolderLinkDialog />
           </PartBoundary>
         )}
-        {pluginProjectAddMounted && (
+        {!own && pluginProjectAddMounted && (
           <PartBoundary>
             <PluginProjectAddDialog />
           </PartBoundary>
         )}
-        {cloud && autoPublishMounted && (
+        {!own && cloud && autoPublishMounted && (
           <PartBoundary>
             <AutoPublishNotice />
           </PartBoundary>
@@ -598,10 +621,12 @@ export function App() {
           </PartBoundary>
         )}
         {/* Mount unconditionally so local-mode own-relay account-free discovery prompts work too. */}
-        <PartBoundary>
-          <DiscoveryRequestDialog />
-        </PartBoundary>
-        {sshSignInMounted && (
+        {!own && (
+          <PartBoundary>
+            <DiscoveryRequestDialog />
+          </PartBoundary>
+        )}
+        {!own && sshSignInMounted && (
           <PartBoundary>
             <SshSignInDialog />
           </PartBoundary>
@@ -660,7 +685,7 @@ export function App() {
           <TransferTray />
         </PartBoundary>
         {/* The web client asks nobody: offers are answered on the computer that receives them. */}
-        {!isWeb && (
+        {!isWeb && !own && (
           <div
             inert={shellInert}
             data-protected-suppressed={shellProtectedSuppressed ? '' : undefined}
@@ -670,7 +695,7 @@ export function App() {
             </PartBoundary>
           </div>
         )}
-        {themeFailureMounted && (
+        {!own && themeFailureMounted && (
           <div
             inert={shellInert}
             data-protected-suppressed={shellProtectedSuppressed ? '' : undefined}
@@ -719,6 +744,7 @@ const ACTIVITY_SIDEBAR_BODY = (
   </MenuLook>
 )
 const EMPTY_NAV: ShellNavItem[] = []
+const NOTHING = <></>
 const CORNER = <CornerControls />
 const CORNER_END = <SidebarHeadActions place="corner" />
 
@@ -734,6 +760,36 @@ function Workbench() {
     return <WorkbenchFrame sidebarStyle="activity" />
   }
   return <ClassicWorkbenchFrame />
+}
+
+/** The frame of a session's own window: no sidebar, so its head starts right after the lights. */
+function SessionWorkbench() {
+  const frame = useRef<HTMLDivElement>(null)
+  useHostNoticeShift(frame)
+  return (
+    <div className="flex h-full flex-col">
+      <div ref={frame} data-kettu-region="workbench" className="relative min-h-0 flex-1">
+        <AppShell
+          className="kettu-frame"
+          chrome="mac"
+          lights={false}
+          workspacePlacement="none"
+          header={false}
+          sideCards={false}
+          sidebarStyle="classic"
+          sidebarBody={NOTHING}
+          corner={NOTHING}
+          nav={EMPTY_NAV}
+          collapsed
+          drawer={false}
+          onSearch={() => showSearch(true)}
+        >
+          {MAIN_FRAME}
+        </AppShell>
+      </div>
+      <WindowBottom />
+    </div>
+  )
 }
 
 /** Classic sidebar workbench: subscribes to the Classic row nav and account row hooks. */

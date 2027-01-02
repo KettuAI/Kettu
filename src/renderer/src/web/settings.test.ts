@@ -325,4 +325,35 @@ describe('WebSettings webRemoteAdmin delegation (#4426)', () => {
     const fallback = new WebSettings(storage, 10)
     expect(fallback.current().notifications.toastDuration).toBe('6s')
   })
+
+  it('defaults appearance.closeSidePanelWithLastTab to true and migrates legacy browser storage once', async () => {
+    const storage = memoryStorage()
+    const fresh = new WebSettings(storage, 10)
+    expect(fresh.current().appearance.closeSidePanelWithLastTab).toBe(true)
+
+    // Pre-migration stored false flips to true once and stamps the migration marker.
+    storage.setItem(
+      'kettu.settings',
+      JSON.stringify({ appearance: { closeSidePanelWithLastTab: false } }),
+    )
+    const migrated = new WebSettings(storage, 10)
+    expect(migrated.current().appearance.closeSidePanelWithLastTab).toBe(true)
+    expect(JSON.parse(storage.getItem('kettu.settings')!).closeSidePanelWithLastTabVersion).toBe(1)
+
+    // Turning it off afterwards persists and stays off across reloads.
+    const turnedOff = await migrated.update({ appearance: { closeSidePanelWithLastTab: false } })
+    expect(turnedOff.appearance.closeSidePanelWithLastTab).toBe(false)
+    const reloaded = new WebSettings(storage, 10)
+    expect(reloaded.current().appearance.closeSidePanelWithLastTab).toBe(false)
+
+    // Invalid stored values fall back to the default (true).
+    storage.setItem(
+      'kettu.settings',
+      JSON.stringify({
+        closeSidePanelWithLastTabVersion: 1,
+        appearance: { closeSidePanelWithLastTab: 'invalid' },
+      }),
+    )
+    expect(new WebSettings(storage, 10).current().appearance.closeSidePanelWithLastTab).toBe(true)
+  })
 })

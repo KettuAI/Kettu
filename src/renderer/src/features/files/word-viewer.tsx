@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { BoundedMap } from '@renderer/lib/bounded-map'
-import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
+import { createShellResizeThrottle } from '@renderer/features/shell/shell-resize'
 import { OFFICE_PREVIEW_LIMIT } from '@shared/media'
 import { readMedia } from '@renderer/lib/media-bytes'
 import { useLinkOpener } from '@renderer/features/session/composer/link-opener'
@@ -207,9 +207,10 @@ export default function WordStage({
       }
       // Observe the outer stage instead of the scroll container so scrollbar toggles cannot feed
       // back into the fit scale.
-      const resizeDefer = createShellResizeDeferrer(viewport, syncFit)
+      // Each new fit lays out the whole document again.
+      const drag = createShellResizeThrottle(viewport, { follow: syncFit, onSettle: syncFit })
       const resized = new ResizeObserver(() => {
-        if (resizeDefer.defer()) return
+        if (drag.step()) return
         syncFit()
       })
       resized.observe(viewport)
@@ -249,7 +250,7 @@ export default function WordStage({
       container.addEventListener('wheel', onWheel, { passive: false })
 
       teardown = () => {
-        resizeDefer.dispose()
+        drag.dispose()
         resized.disconnect()
         container.removeEventListener('scroll', onScroll)
         container.removeEventListener('wheel', onWheel)

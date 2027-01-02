@@ -1089,7 +1089,7 @@ function WorkflowDetailSection({
       edges.filter((e) => !e.back && e.to.includes(inspectedStep.id)).map((e) => e.from),
     )
     return steps
-      .filter((s) => incomingFrom.has(s.id) && s.state !== 'done')
+      .filter((s) => incomingFrom.has(s.id) && s.state !== 'done' && !s.skipped)
       .map((s) => summaryStepLabel(s))
   }, [inspectedStep, inspectedState, edges, steps])
 
@@ -1201,15 +1201,17 @@ function WorkflowDetailSection({
 
           {inspectedState === 'todo' ? (
             <p>
-              {ended
-                ? t('overview.flow.notReachedStopped')
-                : waitingForSteps.length > 0
-                  ? formatCjkBoundaries((slot) =>
-                      t('overview.flow.waitingOnSteps', {
-                        steps: waitingForSteps.map((s) => slot(s)).join(t('overview.away.sep')),
-                      }),
-                    )
-                  : t('overview.flow.waitingPrev')}
+              {inspectedStep.skipped
+                ? t('tasks:state.skipped')
+                : ended
+                  ? t('overview.flow.notReachedStopped')
+                  : waitingForSteps.length > 0
+                    ? formatCjkBoundaries((slot) =>
+                        t('overview.flow.waitingOnSteps', {
+                          steps: waitingForSteps.map((s) => slot(s)).join(t('overview.away.sep')),
+                        }),
+                      )
+                    : t('overview.flow.waitingPrev')}
             </p>
           ) : (
             <p dir="auto">

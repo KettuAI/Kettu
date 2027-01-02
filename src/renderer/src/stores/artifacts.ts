@@ -14,6 +14,7 @@ import {
 import { artifactHost, errorMessage, host, hostAt, learnArtifactHost } from '@renderer/lib/host'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { notifyOffscreenCommentBatch } from '@renderer/features/artifacts/comment-stash'
+import { loadArtifactShelf, receiveShelfPatch } from './artifact-shelf'
 import { receiveWriting } from './artifact-writing'
 
 const OPENED_KEY = 'artifacts.opened'
@@ -227,6 +228,8 @@ function read(hostId: string | null): Promise<void> {
     hostAt(hostId, 'artifacts.list', {}),
     hostAt(hostId, 'artifacts.list', { deleted: true }),
     hostAt(hostId, 'artifacts.hidden', undefined).catch((): string[] => []),
+    // With the lists, so that the page never shows them without their folders first.
+    loadArtifactShelf(hostId),
   ])
     .then(
       ([list, deleted, hidden]) => {
@@ -392,6 +395,7 @@ export function onArtifactEvent(listener: ArtifactEventListener): () => void {
 export function receiveArtifactEvent(event: HostEvent, hostId: string | null): void {
   if (!event.type.startsWith('artifacts.')) return
   if (event.type === 'artifacts.seen') markSeen(hostId, event.id, event.version)
+  if (event.type === 'artifacts.shelf') receiveShelfPatch(hostId, event.patch)
   if (event.type === 'artifacts.writing') receiveWriting(hostId, event.id, event.writing)
   if (event.type === 'artifacts.commentBatch') {
     const title = useArtifactsStore.getState().list?.find((a) => a.id === event.id)?.title ?? null
@@ -426,6 +430,18 @@ export function setArtifactsStatusFilter(statusFilter: readonly ArtifactStatus[]
 
 export function setArtifactsOnlyChanged(onlyChanged: boolean): void {
   useArtifactsStore.setState({ onlyChanged })
+}
+
+/** What the page is searched for and filtered by, which each of its folders starts without. */
+export function clearArtifactsFilters(): void {
+  useArtifactsStore.setState({
+    filter: '',
+    kindFilter: null,
+    projectFilter: [],
+    agentFilter: [],
+    statusFilter: [],
+    onlyChanged: false,
+  })
 }
 
 /** A viewer or pane shows the artifact: the page lists it as just opened. */

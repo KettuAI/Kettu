@@ -45,19 +45,22 @@ export function carriedProvider(
  */
 export function useLastProviderChoice(
   sessionId: string,
-  session: Pick<SessionView, 'provider' | 'pendingProvider'>,
+  /** Null while the session is not read yet. */
+  session: Pick<SessionView, 'provider' | 'pendingProvider'> | null,
   own: boolean,
 ): void {
-  const chosen = session.pendingProvider ? session.pendingProvider.provider : session.provider
+  const chosen = session?.pendingProvider ? session.pendingProvider.provider : session?.provider
   const id = chosen?.providerId
-  const seen = useRef({ sessionId, id })
+  const known = session !== null
+  const seen = useRef<{ sessionId: string; id: string | undefined } | null>(null)
   useEffect(() => {
+    if (!known) return
     const before = seen.current
     seen.current = { sessionId, id }
-    if (before.sessionId !== sessionId || before.id === id || own) return
+    if (!before || before.sessionId !== sessionId || before.id === id || own) return
     setPendingSwitch(sessionId, null)
     // The note about a change already made stays.
     const staged = useAgentSwitchStore.getState().providers[sessionId]
     if (staged?.mode === 'handoff') setProviderSwitch(sessionId, null)
-  }, [sessionId, id, own])
+  }, [sessionId, id, known, own])
 }

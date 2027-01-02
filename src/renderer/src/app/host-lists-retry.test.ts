@@ -283,3 +283,25 @@ it('watches a session, its git and its files again when that times out too', asy
   stop()
   git.showProjects([])
 })
+
+it('rehydrates plain PortError rejections from settings.get in readHostAgentOrder', async () => {
+  const env = await setup((_hostId, method) => {
+    if (method === 'settings.get') {
+      return Promise.reject({ code: 'host_offline', message: 'The host is not connected' })
+    }
+    if (method === 'sessions.list') return [session('s1')]
+    return undefined
+  })
+  env.emit(HOST_A, 'open')
+  await wait(0)
+  const call = vi
+    .mocked(console.warn)
+    .mock.calls.find(([label]) => label === `Could not read the order of host ${HOST_A}`)
+  expect(call).toBeDefined()
+  const err = call?.[1]
+  const { PortRequestError } = await import('@shared/port-rpc')
+  expect(err).toBeInstanceOf(PortRequestError)
+  expect((err as InstanceType<typeof PortRequestError>).code).toBe('host_offline')
+  expect((err as InstanceType<typeof PortRequestError>).message).toBe('The host is not connected')
+  expect(String(err)).not.toBe('[object Object]')
+})

@@ -1,3 +1,4 @@
+import '@renderer/styles/git.css'
 import { useMemo, useState, type MouseEvent } from 'react'
 import {
   ArrowExpand01Icon,

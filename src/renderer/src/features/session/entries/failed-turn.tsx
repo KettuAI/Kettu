@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type MouseEvent } from 'react'
 import {
   AlertCircleIcon,
   ArrowRight01Icon,
@@ -26,7 +26,13 @@ import {
 } from '@renderer/lib/remote-session-compat'
 import { cn } from '@renderer/lib/utils'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
-import { openProvidersSettings } from '@renderer/stores/agent-providers'
+import {
+  getAgentProviderConfig,
+  getHostProviderState,
+  officialSourceOff,
+  usableBoundProvidersFor,
+} from '@renderer/stores/agent-providers'
+import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { useFindRevealNonce } from '@renderer/stores/find'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { dismissTurnFailedNotice, useThreadsStore } from '@renderer/stores/threads'
@@ -99,6 +105,24 @@ export function FailedTurnActions({
   )
 }
 
+/** Whether the session's agent has a source on, its own account included, besides the one in use. */
+function hasOtherProvider(sessionId: string, hostId: string | null): boolean {
+  const session = useThreadsStore.getState().replicas[sessionId]?.state?.session
+  if (!session) return false
+  const { agentId, provider: used } = session
+  const state = getHostProviderState(hostId)
+  // Not read yet: the menu reads them as it opens.
+  if (!state?.loaded) return !state?.unsupported
+  const config = getAgentProviderConfig(hostId, agentId)
+  const status = agentsOn(useAgentsStore.getState(), hostId).byId[agentId]
+  if (used && status && !officialSourceOff({ loaded: true, config }, status)) {
+    if (status.signIn !== 'required' && status.account?.kind !== 'none') return true
+  }
+  return usableBoundProvidersFor(agentId, config, state.providers).some(
+    ({ provider }) => provider.id !== used?.providerId,
+  )
+}
+
 /**
  * Actions under a protocol conversion failure notice: "Use another provider" and "Retry".
  */
@@ -122,18 +146,20 @@ export function ProtocolConversionFailedActions({
       setRetrying(false)
     })
   }
-  const useAnotherProvider = (): void => {
-    const trigger = document.querySelector<HTMLElement>('[data-model-picker-trigger]')
-    if (trigger) {
-      trigger.click()
-      return
-    }
-    openProvidersSettings()
+  const useAnotherProvider = (event: MouseEvent<HTMLElement>): void => {
+    // The composer under this very thread: split panes and kept sessions draw other ones beside it.
+    const trigger = event.currentTarget
+      .closest('.ks-session')
+      ?.querySelector<HTMLElement>('.kettu-agent-picker [data-model-picker-trigger]:enabled')
+    const summary = useSessionsStore.getState().byId[sessionId]
+    const hostId = summary ? hostOfSession(summary) : null
+    if (trigger && hasOtherProvider(sessionId, hostId)) trigger.click()
+    else openHostSettingsItem(hostId, 'providers', null)
   }
   return (
     <>
       <div className="col-start-2 mt-2 flex min-w-0 flex-wrap items-center gap-1.5">
-        <Button type="button" size="compact" onClick={useAnotherProvider}>
+        <Button type="button" size="compact" disabled={retrying} onClick={useAnotherProvider}>
           {t('protocolConversion.useAnotherProvider')}
         </Button>
         <Button type="button" size="compact" variant="outline" disabled={retrying} onClick={retry}>

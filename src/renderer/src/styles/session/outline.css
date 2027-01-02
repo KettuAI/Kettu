@@ -24,10 +24,10 @@
 }
 .ks-jump__dots circle {
   fill: var(--thread-fox);
-  opacity: 0.22;
+  fill-opacity: 0.22;
   transform-box: fill-box;
   transform-origin: center;
-  transition: opacity var(--duration-frame-rise) ease;
+  transition: fill-opacity var(--duration-frame-rise) ease;
 }
 .ks-jump:is([data-mark='idle'], [data-mark='ended'], :hover, :focus-visible) .ks-jump__dots,
 .ks-jump:not([data-mark='idle'], [data-mark='ended'], :hover, :focus-visible) .ks-jump__arrow {
@@ -46,10 +46,10 @@
   color: var(--thread-fox);
 }
 .ks-jump[data-mark='running'] circle[data-still] {
-  opacity: 1;
+  fill-opacity: 1;
 }
 .ks-jump[data-mark='waiting'] circle[data-cell='4'] {
-  opacity: 1;
+  fill-opacity: 1;
   /* 等待态中心点心跳按 20fps 步进限帧，避免在 100/120Hz 高刷屏上持续满帧重绘。 */
   animation: ks-jump-beat calc(1.4s * var(--motion-scale)) steps(28, end) infinite;
 }
@@ -57,7 +57,7 @@
   fill: var(--danger);
 }
 .ks-jump[data-mark='failed'] circle[data-cell='4'] {
-  opacity: 1;
+  fill-opacity: 1;
 }
 .ks-jump[data-mark='ended'] .ks-jump__arrow {
   animation: ks-jump-nudge calc(420ms * var(--motion-scale)) cubic-bezier(0.3, 0, 0.3, 1)

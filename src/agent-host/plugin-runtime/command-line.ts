@@ -1,7 +1,7 @@
 // A program's command line as the plugin's page shows it, with what looks like a secret masked.
 
 import { REDACTED } from '@shared/log/redact'
-import { secretKind } from '../memory/secrets'
+import { secretKind } from '@shared/secret-shapes'
 
 const WORD =
   '(?:token|secret|passwo?r?d|passphrase|pass|credentials?|api-?key|private-?key|access-?key|auth|authorization|bearer|cookie|jwt|pat)'

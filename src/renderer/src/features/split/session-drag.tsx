@@ -19,6 +19,7 @@ import { notifyOverlayGeometryChange } from '@renderer/features/browser/overlay-
 import { Glyph } from '@renderer/features/shell/glyph'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { prefersReducedMotion } from '@renderer/stores/settings'
+import { bringHere } from '@renderer/app/session-window'
 import { dropViewAt } from '@renderer/stores/view'
 import {
   clearSessionComposerSettling,
@@ -84,7 +85,10 @@ export function SplitDragProvider({ children }: { children: React.ReactNode }) {
     const size = splitSize()
     if (!drop || !size) return
     const view = viewOf(drop.data)
-    if (view) dropViewAt(view, drop.place, size)
+    if (!view) return
+    const place = (): void => dropViewAt(view, drop.place, size)
+    if (view.kind === 'session') void bringHere(view.sessionId, place)
+    else place()
   }
   return (
     <DragDropProvider sensors={sensors} onDragStart={start} onDragMove={move} onDragEnd={end}>
