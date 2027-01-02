@@ -317,9 +317,10 @@ interface Call {
   args: Record<string, unknown>
 }
 
-interface Job {
+export interface Job {
   id: string
   title: string
+  shell: boolean
   command?: string
   status: BackgroundTaskView['status']
   startedAt: number
@@ -327,6 +328,7 @@ interface Job {
   summary: string | null
   /** Run in the background, or moved there, rather than within its call. */
   background: boolean
+  userStopped?: boolean
 }
 
 /** One dsh session's mapper: what Kettu shows of its events. */
@@ -690,10 +692,13 @@ export class SessionMapper {
     const callId = typeof call?.callId === 'string' ? call.callId : null
     const startedAt = typeof value.startedAt === 'number' ? value.startedAt : now
     const previous = this.jobs.get(id)
+    const shell = typeof value.kind === 'string' && SHELL_TOOLS.has(value.kind)
+    const command = shell && callId !== null ? str(this.calls.get(callId)?.args.command) : null
     const job: Job = previous ?? {
       id,
       title: label,
-      ...(value.kind === 'bash' ? { command: label } : {}),
+      shell,
+      ...(command ? { command } : {}),
       status: 'running',
       startedAt,
       endedAt: null,
@@ -701,6 +706,7 @@ export class SessionMapper {
       background: callId !== null && this.calls.get(callId)?.args.run_in_background === true,
     }
     if (type === 'job/settled') {
+      if (job.userStopped) return
       const status = str(value.status)
       job.status = status === 'completed' ? 'completed' : status === 'killed' ? 'stopped' : 'failed'
       job.endedAt = typeof value.finishedAt === 'number' ? value.finishedAt : now
@@ -725,15 +731,43 @@ export class SessionMapper {
       .filter((job) => job.background)
       .map((job) => ({
         id: job.id,
-        kind: job.command ? 'shell' : 'other',
+        kind: job.shell ? 'shell' : 'other',
         title: job.title,
         ...(job.command ? { command: job.command } : {}),
         status: job.status,
         startedAt: job.startedAt,
         endedAt: job.endedAt,
         summary: job.summary,
-        stopCapability: 'none',
+        stopCapability: job.command ? 'process_tree' : 'none',
         outputReadable: false,
       }))
+  }
+
+  jobById(id: string): Job | null {
+    return this.jobs.get(id)?.background ? this.jobs.get(id)! : null
+  }
+
+  hasRunningCommand(job: Job): boolean {
+    if (!job.command) return false
+    for (const other of this.jobs.values()) {
+      if (other !== job && other.status === 'running' && other.command === job.command) return true
+    }
+    return false
+  }
+
+  settleJobs(summary: string, id?: string, userStop = false): MapperOutput | null {
+    let changed = false
+    for (const job of this.jobs.values()) {
+      if (!job.background || (!userStop && job.status !== 'running')) continue
+      if (id !== undefined && job.id !== id) continue
+      Object.assign(job, {
+        status: 'stopped',
+        endedAt: job.endedAt ?? Date.now(),
+        summary,
+        ...(userStop ? { userStopped: true } : {}),
+      })
+      changed = true
+    }
+    return changed ? { patches: [], effects: [{ kind: 'tasks', tasks: this.tasks() }] } : null
   }
 }
