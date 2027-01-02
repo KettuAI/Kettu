@@ -55,6 +55,7 @@ export function BoardWindow<T extends Post>({
   const viewport = useRef<HTMLDivElement>(null)
   const stream = useRef<HTMLDivElement>(null)
   const steady = useRef<ScrollSteady | null>(null)
+  const reading = useRef<{ row: Element; offset: number } | null>(null)
   const following = useRef(true)
   const moving = useRef<HTMLElement | null>(null)
   const lastCount = useRef(messages.length)
@@ -63,6 +64,7 @@ export function BoardWindow<T extends Post>({
   const [view, setView] = useState(() => ({
     heights: new Map<string, number>(),
     top: null as number | null,
+    firstVisible: null as string | null,
     height: maxHeight,
     scale,
   }))
@@ -82,10 +84,13 @@ export function BoardWindow<T extends Post>({
     return { rows, total, active, heights }
   }, [messages, view.heights, view.scale, scale, activeId])
 
+  // A pixel offset at the old scale can put the reader's post outside the new window.
+  const rescaling = scale !== view.scale
+  const anchorIndex = rescaling ? messages.findIndex((m) => m.id === view.firstVisible) : -1
   const bottom = Math.max(0, total - view.height)
   const { start, end } = findVisibleRange(
     rows,
-    Math.min(view.top ?? bottom, bottom),
+    Math.min(rows[anchorIndex]?.top ?? view.top ?? bottom, bottom),
     view.height,
     view.height,
   )
@@ -105,16 +110,15 @@ export function BoardWindow<T extends Post>({
         (row.top < box.top || row.height > box.height ? row.top - box.top : row.bottom - box.bottom)
     }
     top = Math.max(0, Math.min(top, el.scrollHeight - el.clientHeight))
-    if (Math.abs(top - el.scrollTop) < 0.5) {
+    const smooth = animate && !prefersReducedMotion()
+    const stopping = !smooth && moving.current !== null
+    if (!stopping && Math.abs(top - el.scrollTop) < 0.5) {
       if (toEnd) following.current = true
       return
     }
     following.current = toEnd
-    const smooth = animate && !prefersReducedMotion()
-    if (smooth) {
-      moving.current = target
-      letSmoothScroll(el)
-    }
+    moving.current = smooth ? target : null
+    if (smooth) letSmoothScroll(el)
     el.scrollTo({ top, behavior: smooth ? 'smooth' : 'instant' })
   }
   useImperativeHandle(ref, () => (row) => place(row, true))
@@ -130,7 +134,9 @@ export function BoardWindow<T extends Post>({
     follow()
   }, [messages.length, typing, maxHeight])
   useLayoutEffect(() => {
-    if (!moving.current) following.current = atEnd(viewport.current!)
+    if (moving.current) return
+    following.current = atEnd(viewport.current!)
+    if (following.current) setMissed(0)
   }, [opened])
 
   // Read the corrected scroll offset and actual row heights together. The old
@@ -141,20 +147,28 @@ export function BoardWindow<T extends Post>({
     const height = el.clientHeight
     if (!height) return
     const top = el.scrollTop
+    const box = el.getBoundingClientRect()
+    let firstVisible: string | null = null
+    reading.current = null
     let next = heights
     for (const row of content.children) {
       const id = row.getAttribute('data-message-id')
       if (!id) continue
-      const measured = row.getBoundingClientRect().height
+      const bounds = row.getBoundingClientRect()
+      if (!firstVisible && bounds.bottom > box.top + 1 && bounds.top < box.bottom) {
+        firstVisible = id
+        reading.current = { row, offset: bounds.top - box.top }
+      }
+      const measured = bounds.height
       if (measured <= 0 || Math.abs(measured - (heights.get(id) ?? 0)) < 0.5) continue
       if (next === heights) next = new Map(heights)
       next.set(id, measured)
     }
     if (next === heights && heights.size === view.heights.size && view.scale === scale) {
       const range = findVisibleRange(rows, top, height, height)
-      if (range.start === start && range.end === end) return
+      if (range.start === start && range.end === end && view.firstVisible === firstVisible) return
     }
-    setView({ heights: next, top, height, scale })
+    setView({ heights: next, top, firstVisible, height, scale })
   })
   const resize = useEffectEvent(() => {
     if (following.current && !picked && !moving.current) place(viewport.current!, false)
@@ -204,6 +218,14 @@ export function BoardWindow<T extends Post>({
     }
   }, [])
   useLayoutEffect(() => {
+    const mark = reading.current
+    if (rescaling && following.current && !picked) {
+      place(viewport.current!, false)
+    } else if (rescaling && mark?.row.isConnected && !moving.current) {
+      const el = viewport.current!
+      el.scrollTop +=
+        mark.row.getBoundingClientRect().top - el.getBoundingClientRect().top - mark.offset
+    }
     steady.current?.settle()
   })
 
@@ -220,7 +242,7 @@ export function BoardWindow<T extends Post>({
     if (top > last)
       items.push(<div key={'gap-' + index} aria-hidden style={{ height: top - last }} />)
     items.push(
-      <div key={message.id} data-message-id={message.id} className="grid">
+      <div key={message.id} data-message-id={message.id} className="grid min-w-0">
         {children(message, index)}
       </div>,
     )

@@ -462,13 +462,22 @@ export function CollaborationStream({
   };
 
   // Messages that come in while you watch fade up; the first picture comes in at once
-  const seen = useRef(new Set<string>());
+  const seen = useRef(new Map<string, "typing" | "complete">());
   const mounted = useRef(false);
+  const [announcements, setAnnouncements] = useState<StreamMessage[] | null>(null);
   const fresh = new Set(mounted.current ? messages.filter((m) => !seen.current.has(m.id)).map((m) => m.id) : []);
   useLayoutEffect(() => {
+    const batch: StreamMessage[] = [];
+    for (const m of messages) {
+      if (seen.current.get(m.id) === "complete") continue;
+      seen.current.set(m.id, m.typing ? "typing" : "complete");
+      if (mounted.current && live && !m.typing) batch.push(m);
+    }
     mounted.current = true;
-    for (const m of messages) seen.current.add(m.id);
-  });
+    // Leave the last completed batch in the live region across clock and tab updates.
+    if (!live) setAnnouncements(null);
+    else if (batch.length) setAnnouncements(batch);
+  }, [messages, live]);
   // A click anywhere but the picked message and its card lets it go; a click outside the stream also lets go of the agent
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -898,9 +907,13 @@ export function CollaborationStream({
               }}
         </BoardWindow>
         <div className="sr-only" role="status" aria-live="polite" aria-relevant="additions">
-          {live && Array.from(fresh, id => {
-            const post = byMsg.get(id)!;
-            return <div key={id}>{nameOf(post.from)}: {post.plain ?? post.text}</div>;
+          {live && announcements?.map(post => {
+            const from = nameOf(post.from);
+            if (post.kind === "spawn") {
+              const to = toList(post.to);
+              return <div key={post.id}>{labels.started(from, to.includes("all") ? labels.everyoneLower : to.map(nameOf).join(", "))}</div>;
+            }
+            return <div key={post.id}>{from}: {post.plain ?? post.text}</div>;
           })}
         </div>
       </div>
