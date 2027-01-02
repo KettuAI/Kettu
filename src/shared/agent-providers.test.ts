@@ -1361,6 +1361,30 @@ describe('resolveProviderEffortOption and resolvePickerEffortOption', () => {
     expect(botMode?.value).toBe('medium')
   })
 
+  it('uses only provider-scoped cached picks in the assignment picker', () => {
+    const cached = makeEffortOption('reasoning_effort', 'high', ['low', 'medium', 'high'])
+    const params = {
+      isBotMode: true,
+      harnessId: 'codex',
+      providerView: { providerId: 'p-custom', model: 'shared' },
+      providerRecord: undefined,
+      knownLevels: { shared: cached },
+      fallbackOption: undefined,
+      pickedValue: undefined,
+    } as const
+    expect(resolvePickerEffortOption(params)?.value).toBe('high')
+    const assignment = { ...params, ignoreUnscopedEffort: true }
+    expect(resolvePickerEffortOption(assignment)?.value).toBe('medium')
+    expect(resolvePickerEffortOption({ ...assignment, pickedValue: 'low' })?.value).toBe('low')
+    expect(
+      resolvePickerEffortOption({
+        ...assignment,
+        harnessId: 'opencode',
+        knownLevels: { [encodeProviderModelChoice('p-custom', 'shared')]: cached },
+      })?.value,
+    ).toBe('high')
+  })
+
   it('preserves explicit reasoningLevels, usable cached levels, non-reasoning models, and built-in models', () => {
     const usableCached = makeEffortOption('reasoning_effort', 'medium', [
       'none',

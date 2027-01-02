@@ -1573,6 +1573,8 @@ export interface ResolveProviderEffortParams {
   providerView: SessionProviderView | null
   providerRecord: EffortProvider | undefined
   knownLevels: Readonly<Record<string, ConfigOption>> | undefined
+  /** Reuse choices keyed only by model id without inheriting another source's selection. */
+  ignoreUnscopedEffort?: boolean
   fallbackOption: SelectConfigOption | undefined
   pickedValue: string | undefined
   rememberedEfforts?: Readonly<Record<string, string>>
@@ -1631,6 +1633,7 @@ export function resolveProviderEffortOption({
   providerView,
   providerRecord,
   knownLevels,
+  ignoreUnscopedEffort = false,
   fallbackOption,
   pickedValue,
   rememberedEfforts,
@@ -1667,13 +1670,14 @@ export function resolveProviderEffortOption({
         ? listedByOpenCode(providerView, knownLevels)
         : findKnownProviderLevels(knownLevels, harnessId, providerView.model)
     if (hasUsableEffortChoices(known)) {
-      const carried = effectivePicked
-        ? carriedEffort(
-            known.choices.map((c) => c.value),
-            effectivePicked,
-          )
-        : null
-      resolved = normalizeEffortOption({ ...known, value: carried ?? String(known.value) })
+      const levels = known.choices.map((c) => c.value)
+      const carried = effectivePicked ? carriedEffort(levels, effectivePicked) : null
+      const value =
+        carried ??
+        (ignoreUnscopedEffort && harnessId !== 'opencode'
+          ? defaultProviderEffort(harnessId, modelMeta, levels)
+          : String(known.value))
+      resolved = normalizeEffortOption({ ...known, value })
     }
   }
   let groupedAntigravityBaseId: string | null = null
@@ -1729,6 +1733,7 @@ export function resolvePickerEffortOption({
   providerView,
   providerRecord,
   knownLevels,
+  ignoreUnscopedEffort,
   fallbackOption,
   pickedValue,
   rememberedEfforts,
@@ -1742,6 +1747,7 @@ export function resolvePickerEffortOption({
     providerView,
     providerRecord,
     knownLevels,
+    ignoreUnscopedEffort,
     fallbackOption: effectiveFallback,
     pickedValue,
     rememberedEfforts: isBotMode ? undefined : rememberedEfforts,

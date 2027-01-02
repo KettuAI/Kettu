@@ -300,8 +300,9 @@ export function resolveModelMentionMetadata(input: {
         providerView: { providerId: providerChoice.providerId, model: providerChoice.modelId },
         providerRecord: providers.find((p) => p.id === providerChoice.providerId),
         knownLevels: agentOptions?.levels,
+        ignoreUnscopedEffort: true,
         fallbackOption: undefined,
-        pickedValue: rawEffort ?? undefined,
+        pickedValue: rawEffort || undefined,
       })
     : botPickerLevelsOn(agentOptions, modelId)
   let effort = providerChoice ? null : rawEffort
@@ -330,8 +331,8 @@ export function resolveModelMentionMetadata(input: {
     modelId,
     modelName,
     // Clear the previous level on edit. An unset level stays out of the saved draft and prompt.
-    effort: effort ?? undefined,
-    effortLabel: effortLabel ?? undefined,
+    effort: effort || undefined,
+    effortLabel: effortLabel || undefined,
     ...(clampedMode ? { mode: clampedMode.id, modeLabel: clampedMode.name } : {}),
     ...(providerId ? { providerId } : {}),
     ...(providerName ? { providerName } : {}),
