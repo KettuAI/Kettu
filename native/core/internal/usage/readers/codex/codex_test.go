@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/klauspost/compress/zstd"
 	"github.com/kettuai/kettu/native/core/internal/usage/logs"
+	"github.com/klauspost/compress/zstd"
 )
 
 const (
