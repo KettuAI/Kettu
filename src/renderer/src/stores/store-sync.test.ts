@@ -5850,6 +5850,58 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         hostMock.mockResolvedValueOnce(undefined)
         mod.discardPrepared()
       })
+
+      it('preserves a newer in-flight thought_level pick for another model when openPrepared resolves', async () => {
+        const { useAgentOptionsStore, picksOf } = await import('./agent-options')
+        const mod = await import('@renderer/features/session/new-session/prepared')
+        useAgentOptionsStore.setState({ byId: { codebuddy: entry }, picks: {}, prepared: null })
+        // Pre-open picks hold model A and thought_level = high.
+        mod.setOption(null, 'codebuddy', 'model', 'hy4std')
+        mod.setOption(null, 'codebuddy', 'thought_level', 'high')
+
+        const pendingPrepare = deferred<ReturnType<typeof makePreparedSummary>>()
+        hostMock.mockReturnValueOnce(pendingPrepare.promise)
+        const opening = mod.prepare(target)
+
+        // While sessions.prepare is in flight, switch to model B and pick thought_level = high.
+        mod.setOption(null, 'codebuddy', 'model', 'minimax-m4')
+        mod.setOption(null, 'codebuddy', 'thought_level', 'high')
+
+        // Prepare resolves on model A where 'high' is unsupported (only 'enabled' exists).
+        const limitedEffort: ConfigOption = {
+          ...effort,
+          value: 'enabled',
+          choices: [{ value: 'enabled', name: 'Enabled' }],
+        }
+        hostMock.mockResolvedValueOnce(undefined)
+        hostMock.mockResolvedValueOnce(undefined)
+        pendingPrepare.resolve(
+          makePreparedSummary('race-effort-p1', 'codebuddy', [
+            { ...model, value: 'hy4std' },
+            limitedEffort,
+          ]),
+        )
+        await opening
+        await vi.advanceTimersByTimeAsync(0)
+
+        expect(mod.touchedOptionsOf(null, 'codebuddy')?.has('thought_level')).toBe(true)
+        expect(picksOf(useAgentOptionsStore.getState(), null, 'codebuddy')?.thought_level).toBe(
+          'high',
+        )
+        expect(hostMock).toHaveBeenCalledWith('sessions.setConfigOption', {
+          sessionId: 'race-effort-p1',
+          optionId: 'model',
+          value: 'minimax-m4',
+        })
+        expect(hostMock).toHaveBeenCalledWith('sessions.setConfigOption', {
+          sessionId: 'race-effort-p1',
+          optionId: 'thought_level',
+          value: 'high',
+        })
+
+        hostMock.mockResolvedValueOnce(undefined)
+        mod.discardPrepared()
+      })
     })
 
     it('uses per-model rememberedEfforts per host, keeps unsupported fallback at model default, and handles legacy hosts without rememberedEfforts (#10227)', async () => {

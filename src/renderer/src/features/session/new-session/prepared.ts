@@ -503,6 +503,10 @@ async function openPrepared(
     t.agentId,
     picksOf(useAgentOptionsStore.getState(), t.hostId, t.agentId),
   )
+  const preOpenGen = new Map<string, number>()
+  for (const optionId of Object.keys(picks ?? {})) {
+    preOpenGen.set(optionId, optionWriteGen.get(setKey(t.hostId, t.agentId, optionId)) ?? 0)
+  }
   try {
     const prepareParams = {
       agentId: t.agentId,
@@ -534,14 +538,22 @@ async function openPrepared(
     runDeferredSettles()
     const latestPicks = picksOf(useAgentOptionsStore.getState(), t.hostId, t.agentId)
     const effortIds = effortOptionIdsOf(useAgentOptionsStore.getState(), t.hostId, t.agentId)
+    const liveModel = summary.prepared.config.find((o) => o.category === 'model')
+    const pendingModelChange =
+      Boolean(summary.provider) ||
+      (liveModel !== undefined &&
+        latestPicks?.[liveModel.id] !== undefined &&
+        latestPicks[liveModel.id] !== liveModel.value)
     for (const [optionId, value] of Object.entries(picks ?? {})) {
       if (isDraftOnlyPick(t.hostId, t.agentId, optionId, value)) continue
+      const optKey = setKey(t.hostId, t.agentId, optionId)
+      if ((optionWriteGen.get(optKey) ?? 0) !== (preOpenGen.get(optionId) ?? 0)) continue
       const option = summary.prepared.config.find((o) => o.id === optionId)
       const isEffort = option?.category === 'thought_level' || (!option && effortIds.has(optionId))
+      if (isEffort && pendingModelChange) continue
       if (isEffort && (!option || (option.value !== value && !isConfigValue(option, value)))) {
         if (latestPicks?.[optionId] === value) {
           unmarkTouchedOption(t.hostId, t.agentId, optionId)
-          const optKey = setKey(t.hostId, t.agentId, optionId)
           if (nonRememberedOptions.get(optKey) === value) nonRememberedOptions.delete(optKey)
           optionWriteGen.delete(optKey)
         }
