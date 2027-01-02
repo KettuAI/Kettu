@@ -9,10 +9,12 @@ import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { Toaster } from '@renderer/components/ui/toast'
 import { EXAMPLES_OPEN_KEY } from '@renderer/features/routines/example-cards'
 import { matchingRoutineExampleId, routineExample } from '@renderer/features/routines/examples'
+import { duplicateRoutineDraft } from '@renderer/features/routines/model'
 import RoutinePage from '@renderer/features/routines/routine-page'
 import { ScheduleField } from '@renderer/features/routines/schedule-field'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { removeKey } from '@renderer/lib/storage'
+import { useBotsStore } from '@renderer/stores/bots'
 import { dropFormDrafts } from '@renderer/stores/form-drafts'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
@@ -732,4 +734,86 @@ describe('new routine examples Escape and permission reset', () => {
       ).toBeNull()
     }
   })
+})
+
+describe('a copy of a routine that follows its Bot (#12551)', () => {
+  const copyOf = async (bots: 'loading' | 'there' | 'gone', example = false) => {
+    const source = useRoutinesStore.getState().byId['r-000000000001']!
+    const create = vi.fn().mockResolvedValue(source)
+    useRoutinesStore.setState({ create })
+    const bot = { ...useBotsStore.getState().byId['release-bot']!, agentId: 'codex' as AgentId }
+    useBotsStore.setState({
+      byId: bots === 'there' ? { [bot.id]: bot } : {},
+      loadedHosts: bots === 'loading' ? {} : { '': true },
+      loadingHosts: bots === 'loading' ? { '': true } : {},
+    })
+    const draft = {
+      ...duplicateRoutineDraft(source),
+      agentId: 'claude-code' as AgentId,
+      projectPath: null,
+      botId: bot.id,
+      inheritBotAgent: true,
+      reportPolicy: 'on_error' as const,
+    }
+    render(
+      <TooltipProvider>
+        <RoutinePage
+          routineId={null}
+          example={null}
+          duplicate={{ sourceId: source.id, hostId: null, draft }}
+        />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+    guard.expectNoCrash('routine copy')
+    if (example) {
+      fireEvent.click(screen.getByRole('button', { name: /Start from an example/i }))
+      await settle()
+      fireEvent.click(screen.getByRole('button', { name: 'Fill from Morning triage' }))
+      await settle()
+    }
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Create routine' }))
+    })
+    return create.mock.calls[0]?.[0]
+  }
+
+  const follow = { inheritBotAgent: true, options: [], reportPolicy: 'on_error' }
+
+  it('sends the follow with the agent of the Bot', async () => {
+    expect(await copyOf('there')).toMatchObject({ ...follow, agentId: 'codex' })
+  })
+
+  it('sends the follow before the Bots are read', async () => {
+    expect(await copyOf('loading')).toMatchObject(follow)
+  })
+
+  it('keeps the follow when an example fills in the task', async () => {
+    const sent = await copyOf('there', true)
+    expect(sent).toMatchObject({ ...follow, name: 'Morning triage', agentId: 'codex' })
+  })
+
+  it('does not follow a Bot that is gone', async () => {
+    const sent = await copyOf('gone')
+    expect(sent).toMatchObject({ agentId: 'claude-code' })
+    expect(sent).not.toHaveProperty('inheritBotAgent')
+  })
+})
+
+it('leaves a run alone when "Stop" gets the second click of a double click (#14298)', async () => {
+  const cancelRun = vi.fn().mockResolvedValue(undefined)
+  useRoutinesStore.setState({ cancelRun })
+  render(
+    <TooltipProvider>
+      <RoutinePage routineId="r-000000000002" example={null} />
+    </TooltipProvider>,
+    guard.rootOptions,
+  )
+  await settle()
+  const stop = screen.getByRole('button', { name: 'Stop' })
+  await act(async () => fireEvent.click(stop, { detail: 2 }))
+  expect(cancelRun).not.toHaveBeenCalled()
+  await act(async () => fireEvent.click(stop, { detail: 1 }))
+  expect(cancelRun).toHaveBeenCalledTimes(1)
 })

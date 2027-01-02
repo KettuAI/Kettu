@@ -255,15 +255,17 @@ describe('Inbox review fixes (items 2–13)', () => {
 
     // Wide window: selecting the Bot in Inbox exposes it via shownBotId.
     let isNarrow = false
-    const mqListeners = new Set<() => void>()
+    const mqListeners = new Set<(event: MediaQueryListEvent) => void>()
     vi.spyOn(window, 'matchMedia').mockImplementation(
       (query: string) =>
         ({
           matches: query.includes('759') ? isNarrow : false,
           media: query,
           onchange: null,
-          addEventListener: (_: string, fn: () => void) => mqListeners.add(fn),
-          removeEventListener: (_: string, fn: () => void) => mqListeners.delete(fn),
+          addEventListener: (_: string, fn: (event: MediaQueryListEvent) => void) =>
+            mqListeners.add(fn),
+          removeEventListener: (_: string, fn: (event: MediaQueryListEvent) => void) =>
+            mqListeners.delete(fn),
           addListener: () => {},
           removeListener: () => {},
           dispatchEvent: () => true,
@@ -282,7 +284,8 @@ describe('Inbox review fixes (items 2–13)', () => {
     act(() => {
       isNarrow = true
       useInboxUiStore.setState({ narrowOpened: false })
-      for (const fn of mqListeners) fn()
+      const change = { type: 'change', matches: false } as MediaQueryListEvent
+      for (const fn of mqListeners) fn(change)
     })
     await settle()
     expect(shownBotId(useViewStore.getState())).toBeNull()

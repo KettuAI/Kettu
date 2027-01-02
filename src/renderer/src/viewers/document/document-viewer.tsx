@@ -43,6 +43,7 @@ import {
   DOC_QUOTE_CHARS,
   DOC_TEXT_CHARS,
   docKeptOf,
+  hashDocumentText,
   type DocAsk,
   type DocHeading,
   type DocKept,
@@ -372,7 +373,10 @@ const CALLOUT_ICONS: Record<CalloutKind, IconSvgElement> = {
   caution: AlertDiamondIcon,
 }
 
-const codePlugin = createCodePlugin({ themes: [kettuCodeTheme('light'), kettuCodeTheme('dark')] })
+const codePlugin = createCodePlugin({
+  themes: [kettuCodeTheme('light'), kettuCodeTheme('dark')],
+  compilesAtOnce: true,
+})
 type Language = Parameters<typeof codePlugin.highlight>[0]['language']
 const highlight: Highlight = (code, language, done) =>
   codePlugin.highlight(
@@ -1364,6 +1368,7 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
       step: at(state.step),
       focus: at(state.focus),
       quote: state.quote ?? null,
+      quoteRange: state.quoteRange,
       held,
       room:
         room !== null && room >= 0 && state.room
@@ -1470,9 +1475,9 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
   const selected = useRef(false)
   const readSelection = useCallback(() => {
     if (!state || !editor) return
-    const { from, to, empty } = editor.state.selection
+    const { $from, from, to, empty } = editor.state.selection
+    const block = blockAt($from.index(0))
     if (typable) {
-      const block = blockAt(topIndex(editor, from))
       let caretBox: ReturnType<typeof docBox> | null = null
       // Report caret coordinates only for a collapsed caret; non-empty drag selections must not
       // trigger host caret-following scroll jumps, and hidden nodes can throw or yield a 0x0 box.
@@ -1510,7 +1515,6 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
       ? ''
       : editor.state.doc.textBetween(from, to, ' ').replace(/\s+/g, ' ').trim()
     const range = window.getSelection()?.rangeCount ? window.getSelection()!.getRangeAt(0) : null
-    const block = quote ? blockAt(topIndex(editor, from)) : null
     const rawRect = range ? range.getBoundingClientRect() : null
     const rect =
       rawRect && (rawRect.width > 0 || rawRect.height > 0)
@@ -1524,10 +1528,15 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
       return
     }
     selected.current = true
+    const start = $from.depth && to <= $from.end(1) ? $from.start(1) : null
     report({
       t: 'select',
       ...block,
       quote: Array.from(quote).slice(0, DOC_QUOTE_CHARS).join(''),
+      quoteRange:
+        start === null
+          ? undefined
+          : { from: from - start, to: to - start, hash: hashDocumentText(quote) },
       box: docBox(rect),
       ...(pointerDown.current ? {} : { final: true }),
     })

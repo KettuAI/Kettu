@@ -28,6 +28,8 @@ export interface IndexerOptions {
 // Positions read from the thread database for one slice: a bounded range, however many of the
 // entries in it are tool output, so a slice stays short on a file that is not cached.
 const WINDOW = 100
+// Threads whose last change is read for one slice.
+const MARKS = 100
 // A build of fewer sessions than this is not announced: it is a few sessions that fell behind.
 const ANNOUNCE_FROM = 5
 // Maximum incremental_vacuum slices per reconcile pass so large prunes shrink the file in steps.
@@ -86,8 +88,11 @@ export class Indexer {
       const index = this.index
       if (!index) return
       // A search before the first reconcile has to know the index is still to be built.
-      const stale = this.stale(index)
-      if (stale.length >= ANNOUNCE_FROM) index.setBuild({ done: 0, total: stale.length })
+      const known = index.marks()
+      const missing = this.db
+        .threadIds()
+        .filter((id) => !known.has(id) && !this.excluded.has(id) && !this.deferred.has(id))
+      if (missing.length >= ANNOUNCE_FROM) index.setBuild({ done: 0, total: missing.length })
     })
     if (!this.timer) this.schedule(this.options.startDelayMs ?? 3_000)
   }
@@ -163,12 +168,7 @@ export class Indexer {
     this.closeIndex(true)
   }
 
-  /** The mark of a session's thread before a write, which `written` needs. */
-  markBefore(sessionId: string): number | null {
-    return this.db.threadState(sessionId)?.updatedAt ?? null
-  }
-
-  /** Applies a write that was committed; `before` is `markBefore` from just ahead of it. */
+  /** Applies a write that was committed; `before` is when the thread had last changed ahead of it. */
   written(sessionId: string, change: ThreadWrite, before: number | null): void {
     this.guard(() => {
       if (this.excluded.has(sessionId)) {
@@ -442,7 +442,8 @@ export class Indexer {
   private async catchUp(): Promise<void> {
     const index = this.index
     if (!index || this.needsRebuild) return
-    const stale = this.stale(index)
+    const stale = await this.stale(index)
+    if (!stale) return
     if (stale.length === 0) {
       if (index.build()) index.setBuild(null)
       await this.reclaimFreelistSlices(index)
@@ -491,11 +492,26 @@ export class Indexer {
     }
   }
 
-  /** The sessions whose index is behind their thread, newest first; drops gone and excluded ones. */
-  private stale(index: SearchIndex): string[] {
-    const threads = this.db.threadMarks()
+  /**
+   * The sessions whose index is behind their thread, newest first; drops gone and excluded ones.
+   * Null when it was stopped on the way.
+   */
+  private async stale(index: SearchIndex): Promise<string[] | null> {
+    const threads = new Map<string, number>()
+    for (let after = 0; ;) {
+      const read = this.db.threadMarks(after, MARKS)
+      for (const { sessionId, mark } of read) threads.set(sessionId, mark)
+      if (read.length < MARKS) break
+      after = read.at(-1)!.at
+      await this.rest()
+      if (this.stopped || this.cancelCurrent || this.needsRebuild || this.index !== index)
+        return null
+    }
+    // A thread that was first written meanwhile is in the index, and may not be among those read.
     const known = index.marks()
-    const gone = [...known.keys()].filter((id) => !threads.has(id) || this.excluded.has(id))
+    const gone = [...known.keys()].filter(
+      (id) => this.excluded.has(id) || (!threads.has(id) && !this.db.threadState(id)),
+    )
     for (const id of gone) this.deferred.delete(id)
     index.remove(gone)
     return [...threads]

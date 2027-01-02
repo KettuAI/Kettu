@@ -11,6 +11,7 @@ import { csstreeInlineData } from './tools/build/csstree-inline-data'
 import { pageRuntime } from './tools/build/page-runtime'
 import { ssh2PureJs } from './tools/build/ssh2-pure-js'
 import {
+  coreNotice,
   protocolBridgeNotice,
   standaloneThirdPartyNotices,
 } from './tools/build/third-party-notices'
@@ -55,7 +56,7 @@ export default defineConfig({
     standaloneThirdPartyNotices(
       root,
       ['node-pty', 'node-datachannel'],
-      [protocolBridgeNotice(root)],
+      [coreNotice(root), protocolBridgeNotice(root)],
     ),
     pageRuntime(source('src/shared/artifact-runtime/runtime.ts')),
     asciiSources(),

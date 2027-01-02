@@ -34,7 +34,8 @@ jobs:
       draft: ${{ steps.state.outputs.draft }}
       code: ${{ steps.changes.outputs.code }}
       lint: ${{ steps.changes.outputs.lint }}
-      go: ${{ steps.changes.outputs.go }}
+      bridge: ${{ steps.changes.outputs.bridge }}
+      core: ${{ steps.changes.outputs.core }}
     steps:
       - name: Check draft state
         id: state
@@ -60,10 +61,15 @@ jobs:
         id: changes
         run: |
           changed=$(git diff --name-only HEAD^1 HEAD)
-          if grep -qE '(^native/bridge/|\.go$|(^|/)go\.(mod|sum)$)' <<< "$changed"; then
-            echo "go=true" >> "$GITHUB_OUTPUT"
+          if grep -qE '^native/bridge/' <<< "$changed"; then
+            echo "bridge=true" >> "$GITHUB_OUTPUT"
           else
-            echo "go=false" >> "$GITHUB_OUTPUT"
+            echo "bridge=false" >> "$GITHUB_OUTPUT"
+          fi
+          if grep -qE '^(native/core/|src/agent-host/(usage|acp|pi|core|files|threads|artifacts|bots/records)/|src/agent-host/files[.-]|src/agent-host/testing/(usage|files-core|threads-core|core-script)|tools/testing/core)' <<< "$changed"; then
+            echo "core=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "core=false" >> "$GITHUB_OUTPUT"
           fi
           if grep -qE '\.(ts|tsx|mts|cts|js|mjs|cjs|json|yaml|yml)$' <<< "$changed"; then
             echo "code=true" >> "$GITHUB_OUTPUT"
@@ -171,6 +177,7 @@ jobs:
           node tools/lint/css-colors.mjs
           node tools/lint/css-vars.mjs
           node tools/lint/css-portal-vars.mjs
+          node tools/lint/css-wide.mjs
           node tools/lint/contrast.mjs
           node tools/lint/primary-ink.mjs
           node tools/lint/test-hygiene.mjs
@@ -211,7 +218,7 @@ jobs:
   bridge:
     name: Protocol bridge
     needs: prepare
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.prepare.outputs.draft == 'false' && needs.prepare.outputs.go == 'true' }}
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.prepare.outputs.draft == 'false' && needs.prepare.outputs.bridge == 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -222,6 +229,39 @@ jobs:
       - name: Test protocol bridge
         working-directory: native/bridge
         run: go test -race ./...
+
+  # The log readers, the file lists and the thread database are written twice while kettu-core is
+  # tried out, so what one learns the other must too: the tests of the TypeScript ones run against
+  # the program as well.
+  core:
+    name: Core program
+    needs: prepare
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.prepare.outputs.draft == 'false' && needs.prepare.outputs.core == 'true' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: native/core/go.mod
+          cache-dependency-path: native/core/go.sum
+      - name: Check the program
+        working-directory: native/core
+        run: |
+          test -z "$(gofmt -l .)" || { gofmt -d .; exit 1; }
+          go vet ./...
+          GOOS=windows go vet ./...
+          GOOS=darwin go vet ./...
+          go test ./...
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Check the list of its licenses
+        run: node native/core/licenses.mjs --check
+      - run: pnpm install --frozen-lockfile --ignore-scripts --prefer-offline
+      - name: Run the tests of its parts with it
+        run: pnpm test:core
 
   # Type checks and unit tests never render the interface, so a page that crashes as it opens
   # passes them. This builds the app as it is run from source and clicks through it under Xvfb:
@@ -273,7 +313,7 @@ jobs:
   # could merge before the run that marking it ready starts has reported. GitHub shows a skipped
   # job's name unevaluated; evaluated, it would read `CI (draft)`. Neither is CI.
   check:
-    needs: [prepare, typecheck, lint, test, bridge, gui]
+    needs: [prepare, typecheck, lint, test, bridge, core, gui]
     name: ${{ github.event.pull_request.draft && needs.prepare.outputs.draft != 'false' && 'CI (draft)' || 'CI' }}
     if: ${{ always() && !cancelled() && (!github.event.pull_request.draft || needs.prepare.outputs.draft == 'false') }}
     runs-on: ubuntu-24.04
@@ -285,13 +325,14 @@ jobs:
           LINT_RESULT: ${{ needs.lint.result }}
           TEST_RESULT: ${{ needs.test.result }}
           BRIDGE_RESULT: ${{ needs.bridge.result }}
+          CORE_RESULT: ${{ needs.core.result }}
           GUI_RESULT: ${{ needs.gui.result }}
         run: |
           if [ "$PREPARE_RESULT" != "success" ]; then
             echo "::error::prepare job ended with $PREPARE_RESULT"
             exit 1
           fi
-          for pair in "typecheck:$TYPECHECK_RESULT" "lint:$LINT_RESULT" "test:$TEST_RESULT" "bridge:$BRIDGE_RESULT" "gui:$GUI_RESULT"; do
+          for pair in "typecheck:$TYPECHECK_RESULT" "lint:$LINT_RESULT" "test:$TEST_RESULT" "bridge:$BRIDGE_RESULT" "core:$CORE_RESULT" "gui:$GUI_RESULT"; do
             name="${pair%%:*}"
             result="${pair#*:}"
             if [ "$result" != "success" ] && [ "$result" != "skipped" ]; then

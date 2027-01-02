@@ -31,6 +31,7 @@ import type { ProviderUsage } from '../opencode/provider-usage'
 import { TextRing } from '../ring'
 import type { AgentsFile, AgentUpdatesFile, RememberedInit } from '../storage'
 import { compareVersions, normalizeVersion } from '../versions'
+import type { LiveAnswer } from './antigravity-live'
 import type { AgentRuntime, RunningConfig } from './deps'
 import { keptLimitsOwner, type LimitsOwner } from './limits-owner'
 import type { ModelListCheck } from './model-lists'
@@ -309,6 +310,8 @@ export class Slot {
   /** The account, limits and capabilities as last remembered, so only a change is written. */
   remembered = ''
   limitsRun: Promise<void> | null = null
+  /** `limitsRun` still waits for its turn to start a program. */
+  limitsQueued = false
   /** The `agy usage` read in flight; `done` settles once its token copies are gone. */
   agyUsageRead: { abort: AbortController; done: Promise<void> } | null = null
   /** Whether the in-flight `limitsRun` already probes Antigravity's plan tier. */
@@ -337,6 +340,10 @@ export class Slot {
   limitsDeferredAfterAcpUntil = 0
   /** Timestamp of the last deferred-limits diagnostic event; 0 when not currently deferred. */
   limitsDeferredLoggedAt = 0
+  /** The question to the running Antigravity connection in flight, shared by all who ask. */
+  agyLiveRun: Promise<LiveAnswer> | null = null
+  /** The connection could not tell the limits, so it is not asked again before this (epoch ms). */
+  agyLiveHeldUntil = 0
   claudeAuthStatusRun: Promise<void> | null = null
   claudeAuthStatusReadAt = 0
   /** Upgrades an in-flight `claude auth status` probe to report signed-out state when refreshAccount joins it. */
@@ -551,6 +558,9 @@ export class Slot {
   /** It refused its account as one of its `movedAccounts`, until a sign-in or session succeeds. */
   accountRefused = false
   idleTimer: ReturnType<typeof setTimeout> | null = null
+  /** The process was started to read the quota, and nothing else has asked for it since. */
+  quotaOnly = false
+  quotaOnlyTimer: ReturnType<typeof setTimeout> | null = null
   progressTimer: ReturnType<typeof setTimeout> | null = null
   lastStatus = ''
 

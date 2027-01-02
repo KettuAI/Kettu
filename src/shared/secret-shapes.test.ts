@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { secretKind } from './secrets'
+import { secretKind } from './secret-shapes'
 
 describe('secretKind', () => {
   it.each([

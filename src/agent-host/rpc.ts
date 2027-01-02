@@ -3,7 +3,6 @@
 
 import {
   HOST_METHODS,
-  REMOVED_PLUGIN_METHODS,
   type DeviceResult,
   type HostEvent,
   type HostMethod,
@@ -26,6 +25,7 @@ import { isReadMethod, logDeviceAnswer, logRequest } from '@shared/log/requests'
 import { forbiddenToDevices } from '@shared/remote/allow-list'
 import type { PortDevice } from '@shared/remote/device'
 import { findPlaces, isBinary } from '@shared/remote/places'
+import { REMOVED_PLUGIN_METHODS } from '@shared/removed-methods'
 import type { DigestedThreadEntry, ThreadEntry } from '@shared/thread'
 import { HostError, isHostError } from './errors'
 import { t } from './i18n'
@@ -56,8 +56,12 @@ export interface PortHubDeps {
   closed(portId: string): void
   /** Sees every event broadcast, whether or not a port is open. */
   broadcasted?(event: HostEvent): void
-  /** Notifies when in-flight RPC request count changes. */
-  onRequestActivity?(activeRequests: number): void
+  /** A request of this method was answered, whatever the answer. */
+  onRequestEnd?(method: string): void
+  /** A request is about to run, and what it was made for. */
+  requested?(method: HostMethod, cause: WorkCause): void
+  /** Whether nobody can see the window or the device of a port, told as it opens and changes. */
+  hidden?(portId: string, hidden: boolean): void
   log(level: 'info' | 'warn' | 'error', message: string): void
 }
 
@@ -171,6 +175,8 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
  * session, while slow agent startup never blocks `LIVE_METHODS` cancellations or approvals.
  */
 const INTERACTIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
+  // The composer waits for this check before submitting an Antigravity turn.
+  'agents.checkSharedAccount',
   'sessions.open',
   'sessions.prompt',
   'sessions.send',
@@ -397,6 +403,7 @@ export class PortHub {
         interactive: { limit: DEVICE_INTERACTIVE_RUNNING, running: 0, waiting: [] },
         shared: new Map(),
       })
+      this.deps.hidden?.(portId, false)
     } else if (typeof windowId === 'number' && Number.isSafeInteger(windowId) && windowId > 0) {
       this.windowIds.set(portId, windowId)
       const pacer = new PatchPacer(
@@ -411,6 +418,8 @@ export class PortHub {
       const pace = this.windowPaces.get(windowId) ?? 0
       if (pace > 0) pacer.setPace(pace)
       this.pacers.set(portId, pacer)
+      // The menu bar panel's port, which takes only some events, stays open while nobody sees it.
+      if (!events) this.deps.hidden?.(portId, pace > 0)
     }
     channel.onMessage((data) => void this.receive(portId, channel, data))
     channel.onClose(() => {
@@ -433,7 +442,9 @@ export class PortHub {
     if (next === 0) this.windowPaces.delete(windowId)
     else this.windowPaces.set(windowId, next)
     for (const [portId, wid] of this.windowIds) {
-      if (wid === windowId) this.pacers.get(portId)?.setPace(next)
+      if (wid !== windowId) continue
+      this.pacers.get(portId)?.setPace(next)
+      this.deps.hidden?.(portId, next > 0)
     }
   }
 
@@ -586,7 +597,14 @@ export class PortHub {
     channel: PortChannel<FromPort<HostEvent>>,
     data: unknown,
   ): Promise<void> {
-    const message = data as Partial<Record<'type' | 'id' | 'method' | 'params' | 'cause', unknown>>
+    const message = data as Partial<
+      Record<'type' | 'id' | 'method' | 'params' | 'cause' | 'ms', unknown>
+    >
+    // A device asks for a pace while it is in the background, and for none in the foreground.
+    if (message?.type === 'pace' && this.devices.has(portId)) {
+      this.deps.hidden?.(portId, typeof message.ms === 'number' && message.ms > 0)
+      return
+    }
     if (typeof message !== 'object' || message === null || message.type !== 'request') {
       this.deps.log('warn', `Port ${portId} sent a message that is not a request`)
       return
@@ -672,12 +690,13 @@ export class PortHub {
       rpcOpRing.finish(ringToken, performance.now(), errorCode)
     }
     this.activeRequests++
-    this.deps.onRequestActivity?.(this.activeRequests)
     try {
       let ran = arrived
       const run = (): Promise<Outcome> => {
         ran = performance.now()
-        return because(causeOf(message.cause, method), () =>
+        const cause = causeOf(message.cause, method)
+        this.deps.requested?.(method as HostMethod, cause)
+        return because(cause, () =>
           withOperation(op, () => this.dispatch(method as HostMethod, message.params, ctx)),
         ).then(
           (result): Outcome => ({ ok: true, result }),
@@ -748,7 +767,7 @@ export class PortHub {
     } finally {
       finishRing()
       this.activeRequests--
-      this.deps.onRequestActivity?.(this.activeRequests)
+      this.deps.onRequestEnd?.(method)
     }
   }
 

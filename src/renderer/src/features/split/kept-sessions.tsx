@@ -1,5 +1,4 @@
 import {
-  Activity,
   memo,
   useCallback,
   useEffect,
@@ -19,6 +18,7 @@ import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stor
 import { useThreadsStore } from '@renderer/stores/threads'
 import { ONLINE_HOSTS, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
+import { AtRest } from './at-rest'
 import {
   dropViews,
   isHostExcludedByFilter,
@@ -172,35 +172,25 @@ const KeptSession = memo(function KeptSession({
 }) {
   const pane = useHeldPane(shown)
   const visit = useVisits(shown)
-  // Kept as the session is hidden, when React has let go of the ref before the cleanup that reads it.
-  const box = useRef<HTMLDivElement | null>(null)
-  const attach = useCallback((element: HTMLDivElement | null) => {
-    if (element) box.current = element
-  }, [])
+  const box = useRef<HTMLElement | null>(null)
   const view = useMemo(() => <SessionView sessionId={sessionId} />, [sessionId])
   return (
-    <Activity mode={shown ? 'visible' : 'hidden'}>
-      <div
-        ref={attach}
-        data-kept-slot={shown ? 'active' : 'hidden'}
-        inert={!shown || undefined}
-        className="h-full min-h-0"
-      >
-        <VisitContext value={shown ? visit : null}>
-          <PaneContext value={pane}>{view}</PaneContext>
-        </VisitContext>
-        {/* Placed after `{view}` so its `getAnimations` read runs once after child layout effects
-            finish mutating DOM instead of forcing a premature full-subtree style recalc. */}
-        <Settle visit={visit} box={box} />
-        <Leave sessionId={sessionId} box={box} onLeave={onLeave} />
-      </div>
-    </Activity>
+    <AtRest resting={!shown} boxRef={box} data-kept-slot={shown ? 'active' : 'hidden'}>
+      <VisitContext value={shown ? visit : null}>
+        <PaneContext value={pane}>{view}</PaneContext>
+      </VisitContext>
+      {/* Placed after `{view}` so its `getAnimations` read runs once after child layout effects
+          finish mutating DOM instead of forcing a premature full-subtree style recalc. */}
+      <Settle visit={visit} box={box} />
+      <Leave sessionId={sessionId} box={box} onLeave={onLeave} />
+    </AtRest>
   )
 })
 
 /**
- * Before the session's own effects: hidden, it had no boxes, so every animation in it starts again
- * as it shows. Those that end, such as each entry's entrance, are over already.
+ * Ends what was still moving in when the session was left, such as its last entry. Where the browser
+ * cannot skip a view as a whole, every animation in it starts again as it shows, so this ends those
+ * that were over as well.
  */
 function Settle({ visit, box }: { visit: number; box: RefObject<HTMLElement | null> }) {
   useLayoutEffect(() => {

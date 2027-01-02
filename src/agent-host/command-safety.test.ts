@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  awkWrites,
   commandSteps,
   riskyRequest,
   unsafeArgvPrefix,
@@ -94,6 +95,19 @@ describe('unsafeCommand', () => {
     ]) {
       unsafe(command)
     }
+  })
+  it.each([
+    ['docker', 'system prune -f', 'compose down -v', '--config=x ps', '-H x ps', '--host=x ps'],
+    ['docker-compose', 'run web', 'down -v'],
+    ...['buildx', 'builder'].map((name) => [`docker ${name} inspect`, '--bootstrap']),
+    ['kubectl', 'delete ns x', 'drain x', '-n get delete pods', '--token=x get pods', 'logs -fs x'],
+    ['kubectl get pods', '--profile-output=x', '--cache-dir=x', '--client-key=x', '-As x'],
+    ['kubectl version --client', '--server=x', '--client-certificate=x', '--as_uid=x'],
+    ['terraform', 'destroy -auto-approve', 'state rm x', 'workspace delete x', '-chdir x plan'],
+    ['terraform plan', '-out=x', '-generate-config-out=x', '-state-out=x', '-backup=x'],
+  ])('checks arguments and open prefixes for %s', (cmd, ...args) => {
+    expect([unsafeCommand(cmd), unsafeCommandPrefix(cmd)]).toEqual([false, true])
+    for (const arg of args) unsafe(`${cmd} ${arg}`)
   })
 
   it('reads quoted heads as the command they run', () => {
@@ -311,6 +325,37 @@ describe('unsafeCommand', () => {
     safe("find . -name '*.ts' -type f")
     safe('rsync -a src/ dst/')
     safe("awk '{ print $1 }' f")
+    safe(`printf 'a b\\n' | awk '{print $1" => "$2}'`)
+    safe(`awk '/foo/ {print $2" => "$3" | "$4}' f`)
+    safe(`awk '{print "system" "getline" " => " " | "}' f`)
+    safe(`awk '{print length($1) " => " $2}' f`)
+    safe(`awk '{print length " => " $2}' f`)
+    unsafe(`awk '{ print "a\\"" "b\\\\" > "/tmp/x" }' f`)
+    unsafe(`awk 'BEGIN { x = /#/; print "m" > "o" }'`)
+    unsafe(`awk 'BEGIN { x = /"/; system("id"); y = /"/ }'`)
+    unsafe(`awk 'BEGIN { x = /[^]/" ]/; system("id") } # "'`)
+    unsafe(`awk 'BEGIN { x = 1\f/"2/"; system("id") } # "'`)
+    unsafe(`awk 'BEGIN { x = 1\u00a0/"2/"; system("id") } # "'`)
+    unsafe(`gawk -be'/"/ {system("id")} /"/' f`)
+    unsafe(`gawk --source='/"/ {system("id")} /"/' f`)
+    unsafe(`awk 'BEGIN { if (1) /"/; system("id"); y = /"/ }'`)
+    unsafe(`awk 'BEGIN { x = /a/ /"/; system("id"); y = /"/ }'`)
+    unsafe(`awk 'BEGIN { x = 1/2; print "a/b"; system("id"); print "c" }'`)
+    unsafe(`awk 'BEGIN { x = /["]/; system("id"); y = /"/ }'`)
+    unsafe(`awk 'BEGIN { x = ns::do/"2/"; system("id") } # "'`)
+    unsafe(`awk '# "\nsystem("id")' f`)
+    unsafe(`awk 'BEGIN { x = case/"2/"; system("id") } # "'`)
+    unsafe(`gawk 'BEGIN { switch ("a") { case /"/: break; default: system("id"); y = /"/ } }'`)
+    unsafe(`gawk -e 'BEGIN { print "a\\' -e '"; system("id") } # "'`)
+    unsafe(`gawk -e 'BEGIN { print "a\\' -e '" > "pwn" } # "'`)
+    unsafe(`awk 'BEGIN { x = length /"/; system("id"); y = /"/ }'`)
+    unsafe(`awk 'BEGIN { x = length /"/; print "pwn" > ".env"; y = /"/ }'`)
+    expect(awkWrites(['--posix', 'BEGIN { x = case/"2/"; system("id") } # "'])).toBe(true)
+    expect(
+      awkWrites(['BEGIN { switch ("a") { case /"/: break; default: system("id"); y = /"/ } }']),
+    ).toBe(true)
+    expect(awkWrites(['{print "a\\', 'print $1 > "x"}'])).toBe(true)
+    expect(awkWrites(['BEGIN { x = length /"/; system("id"); y = /"/ }'])).toBe(true)
   })
 
   it('flags sed in-place, script files, and e/w/W actions while allowing read-only sed', () => {
@@ -431,6 +476,9 @@ describe('unsafeCommand', () => {
     const ps = (command: string) => unsafeCommand(command, 'powershell')
     expect(ps('Remove-Item -Recurse dist')).toBe(true)
     expect(ps('ri x')).toBe(true)
+    expect(['Set-Content config.json x', 'sc config.json x', 'Out-File x'].every(ps)).toBe(true)
+    expect(['sc.exe', 'sc.exe delete svc', 'sc.exe stop svc'].every(ps)).toBe(true)
+    expect(['C:/bin/SC.EXE query', 'sc.exe queryex', 'sc.exe qc'].some(ps)).toBe(false)
     expect(ps('Get-ChildItem | Remove-Item')).toBe(true)
     expect(ps('del x')).toBe(true)
     expect(ps('Stop-Process -Name node')).toBe(true)
@@ -452,6 +500,9 @@ describe('unsafeCommand', () => {
       'touch a',
       'cargo test',
       'go test ./...',
+      'kubectl --context delete get pods -ojson -nmyns && docker ps && docker compose -fa=b ps',
+      'kubectl diff --server-side -f x && kubectl get pods --server-print=false',
+      'terraform -chdir=x plan && terraform state list && terraform workspace show',
     ]) {
       safe(command)
     }
@@ -670,6 +721,7 @@ const READING = [
   'git add -- -f',
   'git commit -m "fix: read --output and -f"',
   "awk '{ print $1 }' file",
+  'awk \'{print $1" => "$2" | "$3}\' file',
   "awk -F: '{ print $1 }' /etc/hosts",
   "awk -F : -v n=2 '{ print $n }' file",
   "awk -vn=2 '{ print $n }' file",

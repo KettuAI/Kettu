@@ -37,6 +37,8 @@ export class TabStrip {
   private agentTab: string | null = null
   // Tabs the user opened and allowed the agent, which may use them from then on.
   private readonly allowed = new Set<string>()
+  // Tabs in windows of their own, which the pane never shows.
+  private readonly away = new Set<string>()
 
   get tabs(): readonly StripTab[] {
     return this.list
@@ -44,6 +46,11 @@ export class TabStrip {
 
   get selected(): string | null {
     return this.chosen
+  }
+
+  /** The tab the user has in view: the pane's, else the last one in a window of its own. */
+  get inView(): string | null {
+    return this.chosen ?? this.list.findLast((tab) => this.away.has(tab.id))?.id ?? null
   }
 
   /** The tab the agent's own calls opened or used last; null until it uses one. */
@@ -83,9 +90,39 @@ export class TabStrip {
   }
 
   select(id: string): boolean {
-    if (!this.has(id) || this.chosen === id) return false
+    if (!this.has(id) || this.away.has(id) || this.chosen === id) return false
     this.chosen = id
     return true
+  }
+
+  isAway(id: string): boolean {
+    return this.away.has(id)
+  }
+
+  /**
+   * Marks a tab as one in a window of its own, or as back in the pane. The pane goes on with its
+   * neighbour; one that showed none takes a tab that comes back.
+   */
+  setAway(id: string, away: boolean): boolean {
+    if (!this.has(id) || this.away.has(id) === away) return false
+    if (away) {
+      this.away.add(id)
+      if (this.chosen === id) this.chosen = this.nextTo(this.indexOf(id))
+    } else {
+      this.away.delete(id)
+      this.chosen ??= id
+    }
+    return true
+  }
+
+  /** The tab the pane shows once the one at `index` is not there: the left one, else the right. */
+  private nextTo(index: number): string | null {
+    const here = (tab: StripTab): boolean => !this.away.has(tab.id)
+    return (
+      this.list.slice(0, index).findLast(here)?.id ??
+      this.list.slice(index + 1).find(here)?.id ??
+      null
+    )
   }
 
   /** Whether the agent may act on a tab: one it opened, or one the user allowed it. */
@@ -115,11 +152,11 @@ export class TabStrip {
   }
 
   /**
-   * The tab the agent's calls act on: its own, else the one the pane shows, which it then keeps
-   * as its own so the user's next selection does not move it.
+   * The tab the agent's calls act on: its own, else the one the user has in view, which it then
+   * keeps as its own so the user's next selection does not move it.
    */
   agentTarget(): string | null {
-    if (this.agentTab === null && this.chosen !== null) this.agentTab = this.chosen
+    this.agentTab ??= this.inView
     return this.agentTab
   }
 
@@ -131,17 +168,20 @@ export class TabStrip {
     const index = this.indexOf(id)
     if (index === -1) return
     const { opener } = this.list[index]
+    const next = this.nextTo(index)
     this.list.splice(index, 1)
     this.allowed.delete(id)
+    this.away.delete(id)
     for (const tab of this.list) if (tab.opener === id) tab.opener = null
     if (this.agentTab === id) this.agentTab = opener
     if (this.chosen !== id) return
-    this.chosen = opener ?? this.list[index - 1]?.id ?? this.list[index]?.id ?? null
+    this.chosen = opener !== null && !this.away.has(opener) ? opener : next
   }
 
   clear(): void {
     this.list = []
     this.allowed.clear()
+    this.away.clear()
     this.chosen = null
     this.agentTab = null
   }
@@ -155,18 +195,20 @@ export interface LiveTab {
   lastShown: number
   /** On screen, the agent's in a turn that uses it, or the one being made: never released. */
   keep: boolean
+  /** When its load last showed a sign of life, in ms since the epoch; null when none runs. */
+  loadAliveAt: number | null
 }
 
 /**
  * The tabs to release so that one more page fits under `max`: the least recently shown live ones
- * that nothing keeps, oldest first. Fewer when the kept ones alone fill the limit.
+ * that nothing keeps, a load included, oldest first. Fewer when the kept ones alone fill the limit.
  */
 export function tabsToRelease(tabs: Iterable<LiveTab>, max = MAX_LIVE_TABS): string[] {
   const live = [...tabs].filter((tab) => tab.live)
   const over = live.length - (max - 1)
   if (over <= 0) return []
   return live
-    .filter((tab) => !tab.keep)
+    .filter((tab) => !tab.keep && tab.loadAliveAt === null)
     .sort((a, b) => a.lastShown - b.lastShown)
     .slice(0, over)
     .map((tab) => tab.id)
@@ -188,7 +230,9 @@ export function idleTabsToRelease(
   let nextCheckIn: number | null = null
   for (const tab of tabs) {
     if (!tab.live || tab.keep) continue
-    const elapsed = Math.max(0, now - tab.lastShown)
+    // A page that hangs while it loads never ends its load, so a load keeps its tab only as long as
+    // it gets on.
+    const elapsed = Math.max(0, now - Math.max(tab.lastShown, tab.loadAliveAt ?? 0))
     if (elapsed >= idleMs) {
       release.push(tab.id)
     } else {

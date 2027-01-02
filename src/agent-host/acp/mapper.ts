@@ -538,25 +538,6 @@ function mapUserChunk(ctx: MapperContext, out: Output, chunk: acp.ContentChunk):
   })
 }
 
-/**
- * Whether a tool call leaves work running once it ends: Claude Code's command with
- * `run_in_background`, or its Monitor tool, which watches in the background. Claude Code reports
- * when such work ends only to clients it renders terminals or AIR's async tasks for.
- */
-function startsBackgroundWork(update: acp.ToolCallUpdate): boolean {
-  const input = update.rawInput
-  if (
-    typeof input === 'object' &&
-    input !== null &&
-    (input as Record<string, unknown>).run_in_background === true &&
-    typeof (input as Record<string, unknown>).command === 'string'
-  ) {
-    return true
-  }
-  const meta = update._meta as { claudeCode?: { toolName?: unknown } } | null | undefined
-  return meta?.claudeCode?.toolName === 'Monitor'
-}
-
 /** 当 ACP 工具完成帧在 `rawOutput` 中携带工作流结构化结果时，提取为 `ToolEntry.structured`。 */
 function acpWorkflowStructured(
   title: string | undefined,
@@ -695,8 +676,6 @@ function mapToolCall(
       changes.content = [{ type: 'markdown', markdown: toLf(failureText) }]
     }
   }
-  if (!ctx.replaying && startsBackgroundWork(update)) out.effects.push({ kind: 'background' })
-
   if (existing?.kind === 'tool') {
     if (Object.keys(changes).length > 0) {
       out.patches.push({ op: 'entry.update', id, changes: changes as EntryChanges })

@@ -560,4 +560,46 @@ describe('a watched folder that is deleted and created again', () => {
     expect(open(dir)).toHaveLength(1)
     usage.close()
   })
+
+  it('has its usage logs walked unless every change since the last scan was named', async () => {
+    const dir = path.join(root, 'agent', 'logs')
+    const other = path.join(root, 'other', 'logs')
+    for (const folder of [dir, other]) await mkdir(folder, { recursive: true })
+    const usage = new UsageLogWatcher({
+      home: root,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      debounceMs: 10,
+      onAgentsChanged: () => {},
+    })
+    const named = (name: string) => ({ paths: [path.join(dir, name)], followed: true })
+    const change = (name: string | null): void => open(dir)[0]!.listener('change', name)
+    const targets = new Map([['codex' as const, [dir]]])
+    usage.update(targets)
+    expect(usage.take('codex')).toBeNull()
+    // A folder on a network drive may never report anything.
+    expect(usage.take('codex')).toBeNull()
+    change('a.jsonl')
+    expect(usage.take('codex')).toEqual(named('a.jsonl'))
+    usage.update(targets)
+    expect(usage.take('codex')).toEqual({ paths: [], followed: true })
+
+    change('a.jsonl')
+    change(null)
+    expect(usage.take('codex')).toBeNull()
+    change('b.jsonl')
+    expect(usage.take('codex')).toEqual(named('b.jsonl'))
+
+    // The folder is another one now, as when a link leads elsewhere.
+    await rename(dir, `${dir}-old`)
+    await rename(other, dir)
+    usage.update(targets)
+    change('a.jsonl')
+    expect(usage.take('codex')).toBeNull()
+    change('b.jsonl')
+    expect(usage.take('codex')).toEqual(named('b.jsonl'))
+
+    await ended(await remove(dir))
+    expect(usage.take('codex')).toBeNull()
+    usage.close()
+  })
 })

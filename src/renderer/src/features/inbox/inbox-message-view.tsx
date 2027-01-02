@@ -86,6 +86,7 @@ import { InboxOptionsList } from './inbox-options-list'
 import { useInboxUiStore, type InboxSubItemPick } from './inbox-store'
 import { inboxLaterPresets, type InboxLaterPresetId } from './later-presets'
 import { buildRoutineFailureRunSpecs } from './routine-runs-model'
+import { ignoreRepeatClick } from './repeat-click'
 import { sendInboxNote } from './send-note'
 import {
   isInboxItemSessionArchived,
@@ -1496,6 +1497,7 @@ export function InboxMessageView({
       className={embedded ? 'k-ib-dock k-oi-dock' : 'k-ib-dock'}
       data-stuck={embedded && dockStuck ? '' : undefined}
       data-kettu-region="inbox-dock"
+      onClickCapture={ignoreRepeatClick}
     >
       <div className="k-ib-dock__in">
         {chips.length > 0 && (

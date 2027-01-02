@@ -18,55 +18,9 @@ import type {
   BotRequestStart,
   BotWebhookCallRow,
 } from './calls'
+import { BOT_RECORDS_SCHEMA } from './schema'
 
 export const BOT_RECORDS_FILE = 'bots.db'
-export const BOT_RECORDS_VERSION = 1
-
-const SCHEMA = `
-  CREATE TABLE lists (
-    seq INTEGER PRIMARY KEY,
-    kind TEXT NOT NULL,
-    owner TEXT NOT NULL,
-    id TEXT NOT NULL,
-    at INTEGER NOT NULL,
-    json TEXT NOT NULL,
-    UNIQUE (kind, owner, id)
-  );
-  CREATE TABLE requests (
-    id TEXT PRIMARY KEY,
-    bot_id TEXT NOT NULL,
-    host_id TEXT,
-    session_id TEXT,
-    task_id TEXT NOT NULL,
-    open INTEGER NOT NULL,
-    archived INTEGER NOT NULL,
-    created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL,
-    parent_id TEXT,
-    source_session TEXT,
-    thread_id TEXT,
-    outside INTEGER NOT NULL,
-    json TEXT NOT NULL
-  );
-  CREATE INDEX requests_by_bot ON requests (bot_id, created_at, id);
-  CREATE INDEX requests_by_time ON requests (created_at);
-  CREATE INDEX requests_by_session ON requests (session_id) WHERE session_id IS NOT NULL;
-  CREATE INDEX requests_by_task ON requests (task_id);
-  CREATE INDEX requests_open ON requests (id) WHERE open = 1;
-  CREATE INDEX requests_unarchived ON requests (bot_id) WHERE archived = 0;
-  CREATE INDEX requests_by_thread ON requests (bot_id, thread_id)
-    WHERE thread_id IS NOT NULL AND archived = 0;
-  CREATE TABLE webhook_calls (
-    webhook_id TEXT NOT NULL,
-    id TEXT NOT NULL,
-    bot_id TEXT NOT NULL,
-    at INTEGER NOT NULL,
-    json TEXT NOT NULL,
-    PRIMARY KEY (webhook_id, id)
-  ) WITHOUT ROWID;
-  CREATE INDEX webhook_calls_by_time ON webhook_calls (webhook_id, at, id);
-  CREATE INDEX webhook_calls_by_bot ON webhook_calls (bot_id);
-`
 
 const SQLITE_CORRUPT = 11
 const SQLITE_NOTADB = 26
@@ -188,15 +142,17 @@ export class BotRecordsDb {
     const db = new DatabaseSync(this.file)
     try {
       const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0)
-      if (version > BOT_RECORDS_VERSION) {
+      const known = BOT_RECORDS_SCHEMA.length
+      if (version > known) {
         throw new BotRecordsError(
-          `${path.basename(this.file)} has schema version ${version}, newer than this app understands (${BOT_RECORDS_VERSION})`,
+          `${path.basename(this.file)} has schema version ${version}, newer than this app understands (${known})`,
           'unavailable',
         )
       }
       db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000')
-      if (version === 0) {
-        db.exec(`BEGIN; ${SCHEMA} PRAGMA user_version = ${BOT_RECORDS_VERSION}; COMMIT;`)
+      if (version < known) {
+        const steps = BOT_RECORDS_SCHEMA.slice(version).join('')
+        db.exec(`BEGIN; ${steps} PRAGMA user_version = ${known}; COMMIT;`)
       }
       this.sql = prepareAll(db)
       this.db = db

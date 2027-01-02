@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 256 256" fill="none">
+  <rect width="256" height="256" rx="56" fill="#0E100B"/>
+  <rect x="6" y="6" width="244" height="244" rx="50" stroke="#C8FF3D" stroke-width="8" stroke-opacity="0.9"/>
+  <g transform="translate(128 128) rotate(-37) translate(-128 -128)">
+    <path fill="#F4F5EF" d="M132 108h80l24 17-24 24h-20v-15h-16v15h-20v-15h-24Z"/>
+    <path fill="#C8FF3D" fill-rule="evenodd" clip-rule="evenodd" d="M44 66h58l32 32v60l-32 32H44a22 22 0 0 1-22-22V88a22 22 0 0 1 22-22Zm4 28v19h32l-32 25v19h62v-19H78l32-25V94H48Z"/>
+  </g>
+</svg>

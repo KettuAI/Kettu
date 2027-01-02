@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import {
-  HOST_METHODS,
-  REMOVED_PLUGIN_METHODS,
-  THOUGHT_TRANSLATE_MAX_CHARS,
-} from '@shared/agent-host'
+import { HOST_METHODS, THOUGHT_TRANSLATE_MAX_CHARS } from '@shared/agent-host'
+import { REMOVED_PLUGIN_METHODS } from '@shared/removed-methods'
 import { buildSshRevokeLeaseParams } from '@shared/ssh-vault'
 import { AcpMessages, acpModelRequests } from './model-requests/acp-messages'
 import { antigravityModelRequests, parseAgyTranscript } from './model-requests/antigravity'
@@ -2239,7 +2236,12 @@ describe('createValidators', () => {
       projectPath: '/p',
       known: 'ab',
     })
+    expect(posix['files.list']({ projectPath: '/p', background: true })).toEqual({
+      projectPath: '/p',
+      background: true,
+    })
     rejects(() => posix['files.list']({ projectPath: '/p', known: 1 }))
+    rejects(() => posix['files.list']({ projectPath: '/p', background: 'yes' }))
     rejects(() => posix['files.list']({ projectPath: 'p' }))
 
     const listFolder = posix['files.listFolder']
@@ -3218,6 +3220,29 @@ describe('comment and direct edit requests', () => {
     )
   })
 
+  it('keeps a bounded block-relative range with a document quote', () => {
+    const block = {
+      ...anchor,
+      path: 'document.md',
+      page: null,
+      tag: 'p',
+      text: 'Go Go',
+      quote: 'Go',
+    }
+    const comment = (quoteRange: unknown) =>
+      posix['artifacts.comment']({ id, anchor: { ...block, quoteRange }, body: 'Hi' })
+    const range = { from: 3, to: 5, hash: '0123456789abcdef' }
+    expect(comment({ ...range, extra: true }).anchor.quoteRange).toEqual(range)
+    for (const bad of [
+      null,
+      { ...range, from: 6 },
+      { ...range, to: 2 ** 30 },
+      { ...range, hash: 0 },
+    ]) {
+      rejects(() => comment(bad))
+    }
+  })
+
   it('pins a thread again only to an anchor as the page reported it', () => {
     const threadId = 'thr_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'
     expect(posix['artifacts.repin']({ id, threadId, anchor })).toEqual({
@@ -3419,6 +3444,27 @@ describe('comment and direct edit requests', () => {
   })
 
   it('takes a seen version and the versions to compare as version numbers only', () => {
+    const patch = {
+      folders: { f1: { name: ' Designs ', rank: 1 }, f2: null },
+      members: { [id]: 'f1' },
+      pins: { [id]: 2 },
+      ranks: { [id]: null },
+    }
+    expect(posix['artifacts.changeShelf']({ patch: { ...patch, other: 1 } })).toEqual({
+      patch: { ...patch, folders: { f1: { name: 'Designs', rank: 1 }, f2: null } },
+    })
+    for (const wrong of [
+      undefined,
+      { folders: { f1: { name: ' ', rank: 1 } } },
+      { folders: { f1: { name: 'x'.repeat(61), rank: 1 } } },
+      { folders: { __proto__x: null } },
+      { members: { art_x: 'f1' } },
+      { members: { [id]: '../f1' } },
+      { pins: { [id]: Infinity } },
+      { ranks: [1] },
+    ]) {
+      rejects(() => posix['artifacts.changeShelf']({ patch: wrong }))
+    }
     expect(posix['artifacts.seen']({ id, version: 4 })).toEqual({ id, version: 4 })
     rejects(() => posix['artifacts.seen']({ id, version: 0 }))
     rejects(() => posix['artifacts.seen']({ id, version: 1.5 }))
@@ -3714,6 +3760,12 @@ describe('computer use requests', () => {
     expect(posix['git.repositories']({ projectPath: '/p', extra: 1 })).toEqual({
       projectPath: '/p',
     })
+    expect(
+      posix['git.repositories']({ projectPath: '/p', repositories: ['/p/a', '/b', '/b'] }),
+    ).toEqual({ projectPath: '/p', repositories: ['/p/a', '/b'] })
+    for (const repositories of [[], ['a'], [1], '/p/a', Array(129).fill('/p/a')]) {
+      rejects(() => posix['git.repositories']({ projectPath: '/p', repositories }))
+    }
     rejects(() => posix['git.repositories']({ projectPath: 'relative' }))
     rejects(() => posix['git.repositories']({}))
     rejects(() => windows['git.repositories']({ projectPath: '/posix' }))

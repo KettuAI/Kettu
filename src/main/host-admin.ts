@@ -1486,7 +1486,7 @@ export class HostAdmin {
         await this.deps.themes.remove(fields(params).id)
         return null
       case 'themes.path':
-        return this.deps.themes.fileOf(fields(params).id)
+        return this.deps.themes.refresh().then(() => this.deps.themes.fileOf(fields(params).id))
       case 'themes.installMarketplace': {
         const { listingId, update, use } = fields(params)
         return this.answered(

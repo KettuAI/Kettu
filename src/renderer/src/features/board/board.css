@@ -4293,3 +4293,53 @@ mark.kl-hit--cur {
     display: none;
   }
 }
+
+/* ============================================================================
+   The board in a window of its own: its cards fill it, in two columns when it is wide
+   ============================================================================ */
+.kb-floating-rail.kb-window {
+  position: static;
+  flex: 1;
+  width: auto;
+  min-height: 0;
+  background: var(--bg-app);
+  pointer-events: auto;
+}
+.kb-window > .kb-floating-scroll {
+  flex: 1;
+  scrollbar-width: var(--scrollbar-width);
+  pointer-events: auto;
+}
+.kb-window > .kb-floating-scroll > .kb-float-stack {
+  min-height: 100%;
+  padding: 12px;
+  pointer-events: auto;
+}
+.kb-float-sections.kb-two-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: 1px;
+  grid-auto-flow: dense;
+  row-gap: 0;
+  align-items: start;
+}
+/* A card that is dragged floats over the others and has no column. */
+.kb-two-columns > .kb-rail-slot:nth-child(odd of :not([data-dnd-dragging])) {
+  grid-column: 1;
+}
+.kb-two-columns > .kb-rail-slot:nth-child(even of :not([data-dnd-dragging])) {
+  grid-column: 2;
+}
+
+/* The way to that window, on the top card of the column beside the thread. */
+.kb-project-card {
+  position: relative;
+}
+.kb-proj-out {
+  position: absolute;
+  top: 9px;
+  right: 30px;
+}
+.kb-project-card[data-pops-out] .kb-proj__chev {
+  margin-inline-start: 26px;
+}

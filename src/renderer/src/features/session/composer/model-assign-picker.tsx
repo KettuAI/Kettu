@@ -897,20 +897,13 @@ export function ModelAssignPopover({
     ],
   )
 
-  const commitViewed = () => {
-    const targetAgent = viewedAgentId || choice.agentId
-    commitChoice(
-      targetAgent === choice.agentId ? choice : { agentId: targetAgent, model: null, effort: null },
-    )
-  }
-
-  const footerAction = (
+  const renderFooterAction = (confirm: () => void) => (
     <div className="flex shrink-0 items-center gap-1.5">
       <button
         type="button"
         data-model-assign-confirm=""
         disabled={effectiveAgents.length === 0}
-        onClick={commitViewed}
+        onClick={confirm}
         className="kettu-assign-confirm disabled:opacity-45"
       >
         <span>{editing ? t('mentions.modelAssignUpdate') : t('mentions.modelAssignInsert')}</span>
@@ -939,7 +932,6 @@ export function ModelAssignPopover({
       closeOnSelect={false}
       onBackToMenu={onBackToMenu}
       focusOnOpen={focusOnOpen}
-      onRailEnter={commitViewed}
       onViewedAgentChange={(nextAgent) => {
         setViewedAgentId(nextAgent)
         closeFlyoutPanel(false)
@@ -951,7 +943,7 @@ export function ModelAssignPopover({
       onConfirmPick={commitChoice}
       extraSettings={showExtraSettings ? renderExtraSettings : undefined}
       sidePanel={sidePanel}
-      footerAction={footerAction}
+      renderFooterAction={renderFooterAction}
       onFlyOpenChange={handleFlyOpenChange}
       closeFlyToken={closeFlyToken}
       onEscape={handleEscape}

@@ -6,7 +6,7 @@
 
 import { append } from '@shared/append'
 import type { Dirent } from 'node:fs'
-import { readdir, stat } from 'node:fs/promises'
+import { stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
@@ -21,6 +21,7 @@ import {
   TooLargeError,
   unchanged,
 } from '../lines'
+import { readdir } from '../log-folders'
 import { normalizeModel, type LogReader, type ScanContext, type UsageRow } from '../model'
 import { discoverExtraCodexHomes } from './discovery'
 

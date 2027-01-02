@@ -127,6 +127,8 @@ const ROWLESS_TOOLS: ReadonlySet<string> = new Set([
 ])
 
 const CLAUDE_PREFIX = `mcp__${SERVICE_NAME}__`
+const HIDDEN_TOOLS = ROWLESS_TOOLS.difference(MEMORY_WRITE_TOOLS)
+export const CLAUDE_HIDDEN: readonly string[] = [...HIDDEN_TOOLS].map((n) => CLAUDE_PREFIX + n)
 
 /** A call of one of those tools, by Claude Code's name for it. */
 export function isClaudeRowlessCall(name: string): boolean {

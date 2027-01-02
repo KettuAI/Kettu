@@ -171,6 +171,7 @@ export function SurfaceList({ panel, projectPath }: { panel: string; projectPath
               <button
                 type="button"
                 role="menuitem"
+                data-opens="pane:artifact"
                 onClick={() => startArtifact(panel, artifact.id)}
                 className={ROW_ON}
               >

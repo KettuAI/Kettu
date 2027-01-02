@@ -30,6 +30,7 @@ import { isWeb } from '@renderer/lib/platform'
 import { startArtifactPick } from '@renderer/stores/artifact-pick'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { isHostOnline, otherHosts, useHostsStore } from '@renderer/stores/hosts'
+import { isAwayTab } from '@renderer/stores/tab-windows'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { hasSessionSidePanel, openSingleTab } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
@@ -277,8 +278,11 @@ export function usePromptBox({
   attachmentsDisabled?: boolean
   /** Warning shown when the user tries to attach via shortcut, paste, or drop while disabled. */
   attachmentsDisabledReason?: string
-  /** Typing, attaching or focusing the box, as New session's prepared session watches for. */
-  onActivity?: () => void
+  /**
+   * Typing or attaching, as New session's prepared session watches for; also focusing the box,
+   * which only looks at it.
+   */
+  onActivity?: (looksOnly?: boolean) => void
 }) {
   const { t } = useTranslation(['composer', 'common'])
   const [source] = useState(() => {
@@ -1058,12 +1062,12 @@ export function usePromptBox({
     requestAnimationFrame(() => editor.current?.focus())
   })
 
-  // Picked from the side panel's artifact list where the composer has a panel; else a popover.
+  // Picked from the side panel's artifact list where the composer's panel has it; else a popover.
   const openArtifactPicker = useStableCallback(() => {
     if (disabled) return
     onActivity?.()
     const panel = resolvedSidePanel
-    if (!panel || !hasSessionSidePanel(panel)) {
+    if (!panel || !hasSessionSidePanel(panel) || isAwayTab(panel, 'artifacts:')) {
       setArtifactPickerOpen(true)
       return
     }
@@ -1081,8 +1085,8 @@ export function usePromptBox({
     editor.current?.focus()
   }, [])
   const setCaret = useCallback((caret: number | null) => source.set(source.text, caret), [source])
-  const stableActivity = useStableCallback(() => {
-    onActivity?.()
+  const focusActivity = useStableCallback(() => {
+    onActivity?.(true)
   })
   const resolvedArtifactProjectPath =
     artifactProjectPath !== undefined ? artifactProjectPath : projectPath
@@ -1140,7 +1144,7 @@ export function usePromptBox({
       screenshot,
       onPaste,
       pasteAsText: pasteBack,
-      onActivity: onActivity ? stableActivity : undefined,
+      onActivity: onActivity ? focusActivity : undefined,
       limitError,
     }),
     [
@@ -1189,7 +1193,7 @@ export function usePromptBox({
       onPaste,
       pasteBack,
       onActivity,
-      stableActivity,
+      focusActivity,
       limitError,
     ],
   )

@@ -24,7 +24,6 @@ import {
   type FileHandle,
 } from 'node:fs/promises'
 import path from 'node:path'
-import { setImmediate as nextTurn } from 'node:timers/promises'
 import {
   FILE_LIST_LIMIT,
   FILE_MATCH_CHARS,
@@ -47,6 +46,9 @@ import {
 import type { MediaFile, MediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
 import { HostError, invalidParams, notFound } from './errors'
+import { emptyFolders, SKIPPED_DIRECTORIES } from './files/empty-folders'
+import { byCodeUnit, sortedUnique } from './files/order'
+import { inLane, PendingScans, type ExecLane } from './files/pending-scans'
 import { commandFailureText, GIT_TIMEOUT_MS, type Exec, type ExecResult } from './git/exec'
 import { t } from './i18n'
 import { mapLimit } from './map-limit'
@@ -72,7 +74,7 @@ export interface FilesLimits {
   folderScan: number
 }
 
-const DEFAULT_LIMITS: FilesLimits = {
+export const DEFAULT_LIMITS: FilesLimits = {
   list: FILE_LIST_LIMIT,
   read: FILE_READ_LIMIT,
   htmlRead: HTML_PREVIEW_LIMIT,
@@ -90,12 +92,9 @@ const GIT_MAX_BUFFER = 64 * 1024 * 1024
 const BINARY_PROBE_BYTES = 8_000
 const SCAN_BATCH = 16
 const SCAN_BATCH_BYTES = 16 * 1024 * 1024
-const SKIPPED_DIRECTORIES: ReadonlySet<string> = new Set(['.git', 'node_modules'])
 const EMPTY_SEARCH: FileSearch = { matches: [], truncated: false }
 // Copies named after a taken name: `name copy.ext`, then `name copy 2.ext` and on.
 const COPY_NAMES = 1_000
-// Folders one `git check-ignore` is asked about, short of any command line's limit.
-const IGNORE_BATCH = 100
 const NESTED_REPO_CONCURRENCY = 4
 const MAX_NESTED_REPO_DEPTH = 4
 
@@ -119,15 +118,6 @@ export interface FilesServiceDeps {
   macosExtendedAttributes?: MacosExtendedAttributesOps
   /** Overrides `fs.rename` during entry moves/renames, for tests. */
   renameEntry?(from: string, to: string): Promise<void>
-}
-
-function byCodeUnit(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0
-}
-
-function sortedUnique(paths: string[]): string[] {
-  paths.sort(byCodeUnit)
-  return paths.filter((value, index) => index === 0 || value !== paths[index - 1])
 }
 
 function pathDepth(relative: string): number {
@@ -1007,7 +997,7 @@ export class FilesService {
   private readonly limits: FilesLimits
   private readonly paths: path.PlatformPath
   private readonly locks = new KeyLock()
-  private readonly pendingLists = new Map<string, Promise<FileList>>()
+  private readonly lists = new PendingScans<FileList>()
 
   constructor(private readonly deps: FilesServiceDeps) {
     this.limits = { ...DEFAULT_LIMITS, ...deps.limits }
@@ -1063,18 +1053,17 @@ export class FilesService {
     return keys
   }
 
-  /** The files under `root`, relative and sorted. `root` is a canonical project path. */
-  list(root: string): Promise<FileList> {
-    const pending = this.pendingLists.get(root)
-    if (pending) return pending
-    const scan = nextTurn().then(async () => {
-      // Only share a scan before its first read. A refresh during I/O may follow a change.
-      this.pendingLists.delete(root)
-      const git = await this.listGit(root, this.limits.list, 0)
-      return (git ?? (await this.walk(root, this.limits.list))).list
+  /**
+   * The files under `root`, relative and sorted. `root` is a canonical project path. The commands
+   * of a `background` list, which nobody waits for, let the others go first.
+   */
+  list(root: string, background = false): Promise<FileList> {
+    return this.lists.run(root, background, async (lane) => {
+      const git = await this.listGit(root, this.limits.list, 0, lane)
+      // Where git cannot run, the walk makes the first read.
+      lane.begun = true
+      return (git ?? (await this.walk(root, this.limits.list, 0, lane))).list
     })
-    this.pendingLists.set(root, scan)
-    return scan
   }
 
   /**
@@ -1086,22 +1075,20 @@ export class FilesService {
     root: string,
     limit: number,
     depth: number,
+    lane: ExecLane,
   ): Promise<InternalFileList | null> {
     const [staged, others, deleted, untracked, excluded] = await Promise.all([
-      this.git(root, ['ls-files', '-z', '--stage']),
-      this.git(root, ['ls-files', '-z', '--others', '--exclude-standard']),
-      this.git(root, ['ls-files', '-z', '--deleted']),
+      this.git(root, ['ls-files', '-z', '--stage'], lane),
+      this.git(root, ['ls-files', '-z', '--others', '--exclude-standard'], lane),
+      this.git(root, ['ls-files', '-z', '--deleted'], lane),
       // Untracked folders, each once as `name/` however much it holds, where empty ones may be.
-      this.git(root, ['ls-files', '-z', '--others', '--directory', '--exclude-standard']),
+      this.git(root, ['ls-files', '-z', '--others', '--directory', '--exclude-standard'], lane),
       // An ignored folder once as `name/`, which git does not go into.
-      this.git(root, [
-        'ls-files',
-        '-z',
-        '--others',
-        '--ignored',
-        '--directory',
-        '--exclude-standard',
-      ]),
+      this.git(
+        root,
+        ['ls-files', '-z', '--others', '--ignored', '--directory', '--exclude-standard'],
+        lane,
+      ),
     ])
     const cached = gitOutput('git ls-files --stage', staged)
     const extra = gitOutput('git ls-files --others', others)
@@ -1127,6 +1114,8 @@ export class FilesService {
       const filePath = entry.slice(tab + 1)
       if (filePath === '' || missing.has(filePath)) continue
       if (entry.startsWith('160000 ')) {
+        // The folder is itself a submodule, whose own repository is not there.
+        if (filePath === './') return null
         if (filePath !== '.' && !filePath.split('/').includes('..')) {
           nestedRaw.push(filePath)
         }
@@ -1149,9 +1138,16 @@ export class FilesService {
     const nested = sortedUnique(nestedRaw)
     // A folder whose tracked files are all gone from disk is no untracked folder to git.
     const emptied = this.foldersWithout(gone.split('\0'), ownPaths)
-    const empty = await this.emptyFolders(root, [...folders.split('\0'), ...emptied])
-    // Git names the project's own folder when it ignores all of it, so nothing else is listed.
-    if (depth === 0 && ignored.split('\0').includes('./')) {
+    const closed = new Set(this.ignoredEntries(ignored, Infinity).folders)
+    const empty = await emptyFolders(
+      root,
+      [...folders.split('\0'), ...emptied],
+      closed,
+      this.limits,
+      (args) => this.git(root, args, lane),
+    )
+    // Git names the folder itself when it ignores all of it, so nothing else is listed.
+    if (ignored.split('\0').includes('./')) {
       const truncated = ownPaths.length > limit
       const kept = truncated ? ownPaths.slice(0, limit) : ownPaths
       const dropped = truncated ? ownPaths.slice(limit) : []
@@ -1199,10 +1195,12 @@ export class FilesService {
         try {
           const info = await lstat(subRoot)
           if (!info.isDirectory()) return null
-          const sub = (await this.hasGitMarker(subRoot))
-            ? await this.listGit(subRoot, subLimit, depth + 1)
-            : await this.walk(subRoot, subLimit, depth + 1)
-          return sub ? { prefix, sub } : null
+          // Git has no answer in a submodule that was moved without it, or that is broken.
+          const sub =
+            ((await this.hasGitMarker(subRoot)) &&
+              (await this.listGit(subRoot, subLimit, depth + 1, lane))) ||
+            (await this.walk(subRoot, subLimit, depth + 1, lane))
+          return { prefix, sub }
         } catch {
           return null
         }
@@ -1357,7 +1355,9 @@ export class FilesService {
     for (const path of deleted) {
       for (let slash = path.indexOf('/'); slash > 0; slash = path.indexOf('/', slash + 1)) {
         const folder = path.slice(0, slash + 1)
-        if (this.holdsListed(paths, folder)) continue
+        if (this.firstFrom(paths, folder)?.startsWith(folder)) continue
+        // A file or a link has taken its place.
+        if (this.firstFrom(paths, path.slice(0, slash)) === path.slice(0, slash)) break
         folders.add(folder)
         break
       }
@@ -1365,68 +1365,16 @@ export class FilesService {
     return [...folders]
   }
 
-  /** Whether a path of the sorted `paths` starts with `prefix`. */
-  private holdsListed(paths: readonly string[], prefix: string): boolean {
+  /** The first of the sorted `paths` that is `from` or comes after it. */
+  private firstFrom(paths: readonly string[], from: string): string | undefined {
     let low = 0
     let high = paths.length
     while (low < high) {
       const mid = (low + high) >>> 1
-      if (paths[mid]! < prefix) low = mid + 1
+      if (paths[mid]! < from) low = mid + 1
       else high = mid
     }
-    return paths[low]?.startsWith(prefix) ?? false
-  }
-
-  /**
-   * The folders empty on disk under git's untracked `candidates`, leaving out what git ignores
-   * and nested repositories, whose files the list leaves out too.
-   */
-  private async emptyFolders(root: string, candidates: string[]): Promise<string[]> {
-    const found: string[] = []
-    let budget = this.limits.folderScan
-    const full = () => budget <= 0 || found.length >= this.limits.folders
-    const scan = async (folder: string, depth: number): Promise<void> => {
-      let entries
-      try {
-        entries = await readdir(this.paths.join(root, folder), { withFileTypes: true })
-      } catch {
-        return
-      }
-      budget -= entries.length
-      if (entries.length === 0) {
-        found.push(folder)
-        return
-      }
-      if (depth >= this.limits.depth || entries.some((entry) => entry.name === '.git')) return
-      entries.sort((a, b) => byCodeUnit(a.name, b.name))
-      for (const entry of entries) {
-        if (full()) return
-        if (entry.isDirectory() && !SKIPPED_DIRECTORIES.has(entry.name)) {
-          await scan(`${folder}/${entry.name}`, depth + 1)
-        }
-      }
-    }
-    const orderedCandidates = sortedUnique(
-      candidates.flatMap((candidate) =>
-        candidate.endsWith('/') && candidate.length > 1 ? [candidate.slice(0, -1)] : [],
-      ),
-    )
-    for (const folder of orderedCandidates) {
-      if (full()) break
-      await scan(folder, folder.split('/').length)
-    }
-    const ignored = new Set<string>()
-    for (let from = 0; from < found.length; from += IGNORE_BATCH) {
-      const batch = found.slice(from, from + IGNORE_BATCH)
-      // `-z` takes only `--stdin`, so paths come one a line; one git cannot check is left out.
-      const result = await this.git(root, ['check-ignore', '--', ...batch])
-      if (result.failure !== null || (result.code !== 0 && result.code !== 1)) {
-        for (const folder of batch) ignored.add(folder)
-        continue
-      }
-      for (const line of result.stdout.split('\n')) ignored.add(line.replace(/\/$/, ''))
-    }
-    return sortedUnique(found.filter((folder) => !ignored.has(folder)))
+    return paths[low]
   }
 
   /**
@@ -2368,12 +2316,13 @@ export class FilesService {
     return parseGrep(output, query, limit, this.limits.matchChars)
   }
 
-  private git(root: string, args: string[]): Promise<ExecResult> {
+  private git(root: string, args: string[], lane?: ExecLane): Promise<ExecResult> {
     return this.deps.exec('git', ['-c', 'core.quotepath=off', ...args], {
       cwd: root,
       timeoutMs: GIT_TIMEOUT_MS,
       ...(args[0] === 'ls-files' ? { queueTimeoutMs: GIT_TIMEOUT_MS } : {}),
       maxBuffer: GIT_MAX_BUFFER,
+      ...(lane && inLane(lane)),
     })
   }
 
@@ -2394,6 +2343,7 @@ export class FilesService {
     root: string,
     limit: number,
     nestedDepth = 0,
+    lane: ExecLane = { priority: 'normal' },
     maxDepth = this.limits.depth,
   ): Promise<InternalFileList> {
     const top = await this.realRoot(root)
@@ -2531,11 +2481,12 @@ export class FilesService {
           const prefixDepth = prefix.split('/').length
           try {
             const sub =
-              (await this.listGit(subRoot, subLimit, nestedDepth + 1)) ??
+              (await this.listGit(subRoot, subLimit, nestedDepth + 1, lane)) ??
               (await this.walk(
                 subRoot,
                 subLimit,
                 nestedDepth + 1,
+                lane,
                 Math.max(0, maxDepth - prefixDepth),
               ))
             return { prefix, sub }

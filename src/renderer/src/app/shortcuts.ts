@@ -20,11 +20,12 @@ import {
 } from '@shared/shortcuts'
 import { recordAction } from '@renderer/lib/action-log'
 import { deepActiveElement, eventOriginTarget } from '@renderer/lib/affect-popover'
-import { isOutOfReach } from '@renderer/lib/covered'
+import { isOutOfReach, queryShown } from '@renderer/lib/covered'
 import { errorMessage } from '@renderer/lib/host'
 import { isMac, isMod, platform } from '@renderer/lib/platform'
 import { dialogOpen, hasVisibleOverlay, layerOpen, popupOpen } from '@renderer/lib/overlay-layers'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
+import { ownTab } from '@renderer/lib/window-role'
 import { closeBotSwarm, openBotSwarm, useBotPanelStore } from '@renderer/stores/bot-panel'
 import { useProjectsStore } from '@renderer/stores/projects'
 import {
@@ -940,7 +941,7 @@ function focusComposerOfPane(): void {
     const pane = document.querySelector<HTMLElement>(
       `[data-split-pane="${CSS.escape(layout.focus)}"]`,
     )
-    const composer = pane?.querySelector<HTMLElement>('.cm-content, [contenteditable=true]')
+    const composer = pane && queryShown('.cm-content, [contenteditable=true]', pane)
     ;(composer ?? pane)?.focus()
   })
 }
@@ -1029,6 +1030,8 @@ export function activeFilesPanel(
   projects: ReturnType<typeof useProjectsStore.getState>['projects'],
   tasks: ReturnType<typeof useTasksStore.getState>['summaries'],
 ): string | null {
+  const own = ownTab()
+  if (own) return own.kind === 'files' ? own.sessionId : null
   let panel: string | null = null
   if (view.main.kind === 'task') {
     const task = tasks[view.main.taskId]

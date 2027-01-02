@@ -122,6 +122,7 @@ export class PromptChain {
       // In the same step as the empty queue is seen, so a prompt steered later finds it done.
       this.done = true
     }
+    await this.steering // Whoever steered the last one in hears of it before the turn ends.
     // With no failure left, a prompt was answered.
     if (failure) throw failure.error
     return { response: answered!, tokens, models }

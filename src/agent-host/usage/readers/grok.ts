@@ -8,12 +8,13 @@
 // output. `costUsdTicks` (1e-10 USD) is the CLI's own cost and is kept unless marked partial.
 
 import type { Dirent } from 'node:fs'
-import { readdir, readFile, realpath, stat } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
 import { FailedReads } from '../failed-reads'
 import { eachLine, openLog, resumeOffset, tailHash, unchanged } from '../lines'
+import { readdir, realpath } from '../log-folders'
 import {
   normalizeModel,
   type FileCursor,

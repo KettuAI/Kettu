@@ -303,12 +303,14 @@ export class ExternalBrowserManager {
         `Could not start extension IPC server: ${error instanceof Error ? error.message : String(error)}`,
       )
     }
-    await this.registerNativeHostInternal().catch((error) => {
-      this.deps.log(
-        'warn',
-        `Could not register Native Messaging host: ${error instanceof Error ? error.message : String(error)}`,
-      )
-    })
+    const register = (again?: () => void): Promise<void> =>
+      this.registerNativeHostInternal(again).catch((error) => {
+        this.deps.log(
+          'warn',
+          `Could not register Native Messaging host: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      })
+    await register(() => void register())
   }
 
   /** Syncs the native host binary and writes Chrome/Edge/Brave/Arc Native Messaging manifests. */
@@ -2643,7 +2645,7 @@ export class ExternalBrowserManager {
     }
   }
 
-  private async registerNativeHostInternal(): Promise<void> {
+  private async registerNativeHostInternal(again?: () => void): Promise<void> {
     if (this.deps.registerHost) {
       const res = await this.deps.registerHost()
       this.nativeHostPath = res.hostPath
@@ -2655,6 +2657,7 @@ export class ExternalBrowserManager {
     const res = await registerNativeMessagingHosts({
       sourceBinaryPath: this.deps.helperBinaryPath,
       registerAllIfMissing: true,
+      again,
     })
     this.nativeHostPath = res.hostPath
     this.nativeHostBrowsers = res.registeredBrowsers

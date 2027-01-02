@@ -296,6 +296,8 @@
   --color-pressed: var(--pressed);
   --color-pressed-hover: var(--pressed-hover);
   --color-mark: var(--mark);
+  /* What an address seems to carry, marked where the reply asks before it loads it. */
+  --color-risk-mark: color-mix(in srgb, var(--warning) 26%, transparent);
   --color-match: var(--match);
   --color-toast: var(--toast);
   --color-toast-foreground: var(--toast-foreground);

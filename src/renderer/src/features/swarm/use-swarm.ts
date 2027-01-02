@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { SessionSummary } from '@shared/agent-host'
 import type {
   SwarmBadgeSummary,
   SwarmMember,
@@ -14,8 +13,10 @@ import { toast } from '@renderer/components/ui/toast'
 import { openBotChat, selectBotChatSession } from '@renderer/features/bots/open-bot-chat'
 import { readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
 import { appendComposerText } from '@renderer/features/session/composer/use-prompt-box'
+import { useSteadySummary } from '@renderer/features/session/session-head'
 import { closeBotSwarm, openBotSwarm } from '@renderer/stores/bot-panel'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { askAwayPane } from '@renderer/stores/pane-asks'
 import { observeSession, registerLiveViewer, useThreadsStore } from '@renderer/stores/threads'
 import { openSession, toggleSidePane, useViewStore } from '@renderer/stores/view'
 import {
@@ -30,7 +31,6 @@ import { requestSwarmApprovalOpen } from './swarm-store'
 export interface SwarmContextValue {
   sessionId: string | null
   coordinatorSessionId: string | null
-  coordinatorSummary: SessionSummary | null
   snapshot: SwarmSnapshot | null
   badge: SwarmBadgeSummary | null
   hasSwarm: boolean
@@ -100,13 +100,10 @@ export function useSwarmContext(sessionId: string | null | undefined): SwarmCont
     getCoordinatorSessionId,
     getNullCoordinator,
   )
-  const coordinatorSummary = useSessionsStore((s) =>
-    coordinatorSessionId ? (s.byId[coordinatorSessionId] ?? null) : null,
-  )
   const snapshot = useThreadsStore((s) =>
     coordinatorSessionId ? (s.replicas[coordinatorSessionId]?.state?.session.swarm ?? null) : null,
   )
-  const badge = coordinatorSummary?.swarm ?? null
+  const badge = useSteadySummary(coordinatorSessionId)?.swarm ?? null
   const swarmMember = useThreadsStore((s) =>
     sessionId ? (s.replicas[sessionId]?.state?.session.subagent?.swarmMember ?? null) : null,
   )
@@ -151,7 +148,9 @@ export function useSwarmContext(sessionId: string | null | undefined): SwarmCont
     (approval: Pick<SwarmPendingApproval, 'sessionId' | 'entryId'>) => {
       if (!sessionId || !coordinatorSessionId) return
       const swarmId = snapshot?.swarmId ?? coordinatorSessionId
-      requestSwarmApprovalOpen(swarmId, approval.sessionId, approval.entryId)
+      const { sessionId: memberSessionId, entryId } = approval
+      if (askAwayPane(sessionId, { kind: 'swarm', swarmId, memberSessionId, entryId })) return
+      requestSwarmApprovalOpen(swarmId, memberSessionId, entryId)
       openSwarmPane()
     },
     [sessionId, coordinatorSessionId, snapshot?.swarmId, openSwarmPane],
@@ -236,7 +235,6 @@ export function useSwarmContext(sessionId: string | null | undefined): SwarmCont
     () => ({
       sessionId: normalizedSessionId,
       coordinatorSessionId,
-      coordinatorSummary,
       snapshot,
       badge,
       hasSwarm,
@@ -251,7 +249,6 @@ export function useSwarmContext(sessionId: string | null | undefined): SwarmCont
     [
       normalizedSessionId,
       coordinatorSessionId,
-      coordinatorSummary,
       snapshot,
       badge,
       hasSwarm,

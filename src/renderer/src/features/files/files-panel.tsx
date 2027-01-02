@@ -1,4 +1,5 @@
 import {
+  use,
   useDeferredValue,
   useEffect,
   useEffectEvent,
@@ -74,6 +75,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { chooseFiles } from '@renderer/features/session/composer/attachments'
 import { MENTION_LIMIT } from '@renderer/features/session/composer/mentions'
 import { turnChanges } from '@renderer/features/session/turn-work'
+import { PaneTitleContext, type PaneTitle } from '@renderer/features/shell/pane-title'
 import {
   PaneBody,
   PaneContext,
@@ -92,6 +94,7 @@ import {
   useFilesRailWidth,
 } from '@renderer/stores/files-rail-width'
 import {
+  type DiffTarget,
   openDiff,
   openFile,
   setHideIgnored,
@@ -112,6 +115,7 @@ import {
   useViewStore,
 } from '@renderer/stores/view'
 import { ChangeBadge } from './change-badge'
+import { ShownChange } from './shown-change'
 import { useFileChanges } from './changes'
 import { columnOf, saveColumn, type RailScope, type SearchMode } from './column'
 import { finishFileComposerDrag, moveFileComposerDrag, startFileComposerDrag } from './file-drag'
@@ -119,7 +123,7 @@ import { useAnchoredFileHover } from './file-hover-anchor'
 import { AnchoredFileHoverPopover } from './file-hover-popover'
 import { FilePreview, Lines } from './file-preview'
 import { FileReviewDock } from './file-review-dock'
-import { FileTabBar } from './file-tabbar'
+import { FileTabBar, RailToggle } from './file-tabbar'
 import { FileTree, type TreeEdit } from './file-tree'
 import { FileIconProjectContext } from './file-refs'
 import { FileTypeIcon } from './file-type-icon'
@@ -140,6 +144,7 @@ import { TruncatedListNotice } from './truncated-notice'
 import { TruncatedName } from './truncated-name'
 import { uploadInto, useUploadDrop, type Incoming } from './upload'
 import { ReplacePrompt } from './upload-prompt'
+import { useShownFileLists } from './use-shown-file-lists'
 import { VirtualRows } from './virtual-rows'
 
 const SEARCH_DELAY_MS = 250
@@ -236,6 +241,12 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
   const fileTabs = useViewStore(useShallow((s) => fileDocsOf(s, panel)))
   const activeTab = useViewStore((s) => shownFileTab(s, panel))
   const openPath = activeTab?.id
+  const title = use(PaneTitleContext)
+  const [docTools, setDocTools] = useState<HTMLElement | null>(null)
+  const docTitle = useMemo<PaneTitle | null>(
+    () => title && { place: null, tools: docTools },
+    [title, docTools],
+  )
   const reviews = useFileReviews(panel)
   const changes = useFileChanges(projectPath)
   const rawAgentTurnPaths = useAgentTurnPaths(sessionId, projectPath)
@@ -663,12 +674,14 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
     >
       <div className="kp-files-ws__doc">
         {activeTab ? (
-          <ActiveFileDoc
-            key={activeTab.id}
-            projectPath={projectPath}
-            panel={panel}
-            tab={activeTab}
-          />
+          <PaneTitleContext value={docTitle}>
+            <ActiveFileDoc
+              key={activeTab.id}
+              projectPath={projectPath}
+              panel={panel}
+              tab={activeTab}
+            />
+          </PaneTitleContext>
         ) : (
           <div className="kp-files-ws__empty" data-drawer={(!wide && drawerOpen) || undefined}>
             <PaneEmpty
@@ -726,6 +739,18 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
     />
   )
 
+  const tabBar = (
+    <FileTabBar
+      panel={panel}
+      projectPath={projectPath}
+      tabs={fileTabs}
+      activePath={openPath ?? null}
+      railOpen={railOpen}
+      onToggleRail={toggleRail}
+      onSelectTab={dismissNarrowDrawer}
+    />
+  )
+
   return (
     <PaneBody data-files-panel={projectPath}>
       <div
@@ -733,15 +758,20 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
         className="kp-files-ws"
         style={{ '--files-drawer-width': `${renderedRailWidth}px` } as CSSProperties}
       >
-        <FileTabBar
-          panel={panel}
-          projectPath={projectPath}
-          tabs={fileTabs}
-          activePath={openPath ?? null}
-          railOpen={railOpen}
-          onToggleRail={toggleRail}
-          onSelectTab={dismissNarrowDrawer}
-        />
+        {title ? (
+          <PaneContext
+            tools={
+              <>
+                <div ref={setDocTools} className="contents" />
+                <RailToggle open={railOpen} onToggle={toggleRail} />
+              </>
+            }
+          >
+            {tabBar}
+          </PaneContext>
+        ) : (
+          tabBar
+        )}
         <div className="kp-files-ws__body">
           {stage}
           {railOpen && (
@@ -771,7 +801,7 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
                 onDoubleClick={onRailResizeDoubleClick}
                 onKeyDown={onRailResizeKeyDown}
               />
-              {rail}
+              <PaneTitleContext value={null}>{rail}</PaneTitleContext>
             </aside>
           )}
         </div>
@@ -799,6 +829,28 @@ function ActiveFileDoc({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectPath, tab.id])
   const change = tab.agent ? undefined : changes.list?.find((other) => other.path === relPath)
+  const titled = use(PaneTitleContext) !== null
+  const [comparing, setComparing] = useState(false)
+  const target: DiffTarget | null = change
+    ? {
+        path: change.file.path,
+        oldPath: change.file.oldPath,
+        ref: null,
+        projectFile: change.file.status === 'deleted' ? null : change.path,
+        ...(tab.root && tab.root !== projectPath && { repoPath: tab.root }),
+      }
+    : null
+  if (titled && comparing && target) {
+    return (
+      <ShownChange
+        projectPath={projectPath}
+        panel={panel}
+        file={tab}
+        target={target}
+        onLeave={() => setComparing(false)}
+      />
+    )
+  }
 
   return (
     <div className="kp-doc">
@@ -809,19 +861,8 @@ function ActiveFileDoc({
           file={file}
           change={change?.file.status}
           onShowDiff={
-            change
-              ? () =>
-                  openDiff(
-                    projectPath,
-                    {
-                      path: change.file.path,
-                      oldPath: change.file.oldPath,
-                      ref: null,
-                      projectFile: change.file.status === 'deleted' ? null : change.path,
-                      ...(tab.root && tab.root !== projectPath && { repoPath: tab.root }),
-                    },
-                    BESIDE,
-                  )
+            target
+              ? () => (titled ? setComparing(true) : openDiff(projectPath, target, BESIDE))
               : undefined
           }
         />
@@ -889,6 +930,9 @@ function FilesRail({
 }: FilesRailProps) {
   const { t } = useTranslation(['files', 'common'])
   const multiRoot = roots.length > 1
+  // The tree of several folders tells itself which of them are open.
+  const listsAll = searchMode === 'file' && query.trim() !== ''
+  useShownFileLists(multiRoot ? (listsAll ? roots.map((root) => root.path) : []) : [projectPath])
   const hideIgnored = useFilesStore((s) => s.hideIgnored)
   const primaryBare = useFilesStore((s) => {
     const files = s.byProject[projectPath]

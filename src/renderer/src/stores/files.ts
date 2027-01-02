@@ -8,6 +8,7 @@ import {
   isDirectoryReadError,
   isOutsideProjectError,
   isRelativePathWithin,
+  onlyLineCountsChanged,
   pruneClipboardPathsForRemoval,
   remapMovedRelativePath,
   retainLazyFolderReadKeys,
@@ -20,9 +21,9 @@ import {
 import type { FileDiff } from '@shared/git'
 import { mediaUrlVersion, sameMediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
+import type { TabWindowFile } from '@shared/tab-window'
 import type { TextEncoding } from '@shared/text-encoding'
 import {
-  buildNfcPathMap,
   classifyReplyProjectRef,
   lookupReplyPathCheck,
   type ReplyPathCheck,
@@ -34,7 +35,6 @@ import { KeepTrying, timedOut } from '@renderer/lib/keep-trying'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { invalidateFilePreviewCache } from '@renderer/features/files/file-hover-cache'
-import { collectKnownFolders } from '@renderer/features/files/paths'
 import { resolveRootFileRef, rootFileTabId } from '@renderer/features/files/multi-root'
 import {
   FOCUS_MEDIA_INVALIDATE_COOLDOWN_MS,
@@ -62,15 +62,30 @@ import {
   pinFileAcrossPanels,
   pinUnsavedPreviewTab,
   resolvePanelProject,
+  panelIn,
 } from './file-panels'
+import { digestOf, listAfterError, listFromAnswer, samePaths } from './file-list-answer'
+import {
+  endListingPauses,
+  forgetList,
+  isListMarked,
+  isListShown,
+  listingEnded,
+  listingPaused,
+  listingStarted,
+  markList,
+  noteBusy,
+  noteListShown,
+  readMarkedLists,
+} from './file-list-upkeep'
 import { followFileReviewMoves, pruneRemovedFileReviews } from './file-reviews'
 import { useGitStore } from './git'
 import { hostPlatformById, useHostPlatformsStore } from './host-platforms'
 import { explainFolderLink } from './folder-link'
 import { isPathWithinRepo, sameRepoPath } from './project-repos'
 import { forgetOutsideFiles } from './outside-files'
-import { useProjectsStore } from './projects'
 import { useSessionsStore } from './sessions'
+import { openInSessionPanel, showAwayTab } from './tab-windows'
 import { useWebHostStore } from './web-host'
 import {
   changeDocs,
@@ -80,18 +95,13 @@ import {
   openDoc,
   openFileTab,
   openSingleTab,
-  paneProjectPath,
-  panelOf,
   selectFileTab,
   shownDoc,
   shownFileTab,
-  shownPanel,
-  taskPanel,
   useViewStore,
   type DocTab,
   type OpenDocOptions,
 } from './view'
-import { allPanes, focusedPane } from '@renderer/features/split/layout'
 
 export interface ProjectFiles {
   paths: string[]
@@ -405,12 +415,18 @@ function dropBuffer(projectPath: string, path: string): void {
   buffers.delete(bufferKey(projectPath, path))
 }
 
-const inFlight = new Map<string, Promise<void>>()
+interface Listing {
+  done: Promise<void>
+  /** Nobody waits for it, so one that somebody waits for takes its place. */
+  background: boolean
+}
 
-/** Projects that received a refresh signal while a `files.list` call was already in flight. */
-const queuedReloads = new Set<string>()
+const inFlight = new Map<string, Listing>()
 
-/** By project, how many views show its list now: the Files pane and an open `@` mention list. */
+/** Projects to list again after the call in flight, with whether that is in the background. */
+const queuedReloads = new Map<string, boolean>()
+
+/** By project, how many views watch it: the Files pane, a shown file and an open `@` list. */
 const watchers = new Map<string, number>()
 
 /** By project, how many mounted session views render replies referencing its files. */
@@ -419,113 +435,52 @@ const activeSessions = new Map<string, number>()
 const isTrackedRoot = (projectPath: string): boolean =>
   watchers.has(projectPath) || activeSessions.has(projectPath)
 
-/** Projects whose working tree changed since their list was read, while nothing showed it. */
-const staleLists = new Set<string>()
-
-/** The host's digest of each list read from it, which goes with that very snapshot. */
-const listDigests = new WeakMap<ProjectFiles, string>()
-
-const samePaths = (a: readonly string[], b: readonly string[]): boolean =>
-  a.length === b.length && a.every((path, i) => path === b[i])
+readMarkedLists({
+  used: isTrackedRoot,
+  read: (projectPath) => loadFiles(projectPath, { background: true }),
+})
 
 /**
  * Lists the project's files; one request at a time per project. Pass `{ queue: true }` when a
- * disk change or mutation occurred so a concurrent in-flight scan is followed by one fresh pass.
+ * disk change or mutation occurred so a concurrent in-flight scan is followed by one fresh pass,
+ * and `{ background: true }` when nobody waits for the list.
  */
-export function loadFiles(projectPath: string, options: { queue?: boolean } = {}): Promise<void> {
-  const running = inFlight.get(projectPath)
-  if (running) {
-    if (options.queue) {
-      queuedReloads.add(projectPath)
-      return running.then(() => inFlight.get(projectPath))
-    }
-    return running
+export function loadFiles(
+  projectPath: string,
+  { queue = false, background = false }: { queue?: boolean; background?: boolean } = {},
+): Promise<void> {
+  if (background && listingPaused(projectPath)) {
+    markList(projectPath)
+    return Promise.resolve()
   }
-  staleLists.delete(projectPath)
+  const running = inFlight.get(projectPath)
+  if (running && (background || !running.background)) {
+    if (!queue) return running.done
+    queuedReloads.set(projectPath, background && queuedReloads.get(projectPath) !== false)
+    return running.done.then(() => inFlight.get(projectPath)?.done)
+  }
+  listingStarted(projectPath)
+  queuedReloads.delete(projectPath)
   const held = useFilesStore.getState().byProject[projectPath]
-  const known = held && listDigests.get(held)
-  const request = host('files.list', { projectPath, ...(known && { known }) })
-    .then(
-      ({
-        digest,
-        unchanged,
-        paths,
-        folders = [],
-        ignored = [],
-        ignoredFolders = [],
-        partialFolders = [],
-        externalSymlinks = [],
-        truncated,
-      }): ProjectFiles => {
-        // An unchanged list keeps its arrays, so nothing that indexes them works again.
-        if (unchanged && held) return held
-        const before = useFilesStore.getState().byProject[projectPath]
-        if (
-          before &&
-          !before.error &&
-          before.truncated === truncated &&
-          samePaths(before.paths, paths) &&
-          samePaths(before.folders, folders) &&
-          samePaths(before.ignored, ignored) &&
-          samePaths(before.ignoredFolders, ignoredFolders) &&
-          samePaths(before.partialFolders, partialFolders) &&
-          samePaths(before.externalSymlinks, externalSymlinks)
-        ) {
-          if (digest) listDigests.set(before, digest)
-          return before
-        }
-        const knownFolders = collectKnownFolders(
-          paths,
-          folders,
-          ignored,
-          ignoredFolders,
-          externalSymlinks,
-          partialFolders,
-        )
-        const normalizedKnown = buildNfcPathMap(paths)
-        const normalizedIgnored = buildNfcPathMap(ignored)
-        const normalizedFolders = buildNfcPathMap(knownFolders)
-        const files: ProjectFiles = {
-          paths,
-          folders,
-          ignored,
-          ignoredFolders,
-          partialFolders,
-          externalSymlinks,
-          known: new Set(paths),
-          knownFolders,
-          ...(normalizedKnown && { normalizedKnown }),
-          ...(normalizedIgnored && { normalizedIgnored }),
-          ...(normalizedFolders && { normalizedFolders }),
-          truncated,
-          error: null,
-        }
-        if (digest) listDigests.set(files, digest)
-        return files
-      },
-    )
-    .catch((error: unknown) => {
-      // A failed refresh keeps the list it had, reusing the snapshot when the error is unchanged.
-      const before = useFilesStore.getState().byProject[projectPath]
-      const nextError = errorMessage(error)
-      if (before && before.error === nextError) return before
-      return {
-        paths: before?.paths ?? [],
-        folders: before?.folders ?? [],
-        ignored: before?.ignored ?? [],
-        ignoredFolders: before?.ignoredFolders ?? [],
-        partialFolders: before?.partialFolders ?? [],
-        externalSymlinks: before?.externalSymlinks ?? [],
-        known: before?.known ?? new Set<string>(),
-        knownFolders: before?.knownFolders ?? new Set<string>(),
-        ...(before?.normalizedKnown && { normalizedKnown: before.normalizedKnown }),
-        ...(before?.normalizedIgnored && { normalizedIgnored: before.normalizedIgnored }),
-        ...(before?.normalizedFolders && { normalizedFolders: before.normalizedFolders }),
-        truncated: before?.truncated ?? false,
-        error: nextError,
-      }
+  const known = digestOf(held)
+  const listing: Listing = { background, done: Promise.resolve() }
+  const replaced = (): boolean => inFlight.get(projectPath) !== listing
+  listing.done = host('files.list', {
+    projectPath,
+    ...(known && { known }),
+    ...(background && { background }),
+  })
+    .then((answer) => {
+      // An unchanged list keeps its arrays, so nothing that indexes them works again.
+      if (answer.unchanged && held) return held
+      return listFromAnswer(answer, useFilesStore.getState().byProject[projectPath])
     })
+    .catch((error: unknown) =>
+      listAfterError(useFilesStore.getState().byProject[projectPath], errorMessage(error)),
+    )
     .then((files) => {
+      if (replaced()) return undefined
+      listingEnded(projectPath, files.error !== null)
       const prev = useFilesStore.getState().byProject[projectPath]
       if (prev !== files) {
         const limit = isWebClient() ? MAX_CACHED_PROJECTS_WEB : MAX_CACHED_PROJECTS_DESKTOP
@@ -548,7 +503,7 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
               continue
             }
             delete byProject[oldest]
-            staleLists.delete(oldest)
+            forgetList(oldest)
             clearFolderReadTracking(oldest)
             clearPendingLinkCheck(oldest)
             lastLinkCheckAt.delete(oldest)
@@ -575,13 +530,14 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
         : readFoldersAgain(projectPath, files.ignoredFolders, files.partialFolders)
     })
     .finally(() => {
+      if (replaced()) return
       inFlight.delete(projectPath)
-      if (queuedReloads.delete(projectPath)) {
-        void loadFiles(projectPath)
-      }
+      const again = queuedReloads.get(projectPath)
+      queuedReloads.delete(projectPath)
+      if (again !== undefined) void loadFiles(projectPath, { background: again })
     })
-  inFlight.set(projectPath, request)
-  return request
+  inFlight.set(projectPath, listing)
+  return listing.done
 }
 
 const readingFolders = new Map<string, Promise<FolderRead>>()
@@ -599,11 +555,8 @@ function clearFolderReadTracking(projectPath: string): void {
   for (const key of folderReadSeqs.keys()) {
     if (key.startsWith(prefix)) folderReadSeqs.delete(key)
   }
-  const timer = timers.get(projectPath)
-  if (timer !== undefined) {
-    clearTimeout(timer)
-    timers.delete(projectPath)
-  }
+  clearTimeout(timers.get(projectPath)?.id)
+  timers.delete(projectPath)
 }
 
 const sameRead = (read: FolderRead | undefined, list: FolderList): boolean =>
@@ -736,15 +689,19 @@ async function readFoldersAgain(
 /** Lists the project's files unless they are already known without an error. */
 export function ensureFiles(projectPath: string): void {
   const current = useFilesStore.getState().byProject[projectPath]
-  if (!current || current.error !== null) void loadFiles(projectPath)
+  if (!current || current.error !== null) {
+    void loadFiles(projectPath, { background: current !== undefined })
+  }
 }
 
 /** Lists the project's files unless they are known, healthy, and nothing changed on disk since. */
 export function ensureFreshFiles(projectPath: string): void {
   const current = useFilesStore.getState().byProject[projectPath]
-  const stale = staleLists.has(projectPath)
-  if (!current || current.error !== null || stale) {
-    void loadFiles(projectPath, stale ? { queue: true } : undefined)
+  // A refresh about to start reads the list too, as at the end of a turn.
+  if (current && timers.get(projectPath)?.lists) return
+  const queue = isListMarked(projectPath)
+  if (!current || current.error !== null || queue) {
+    void loadFiles(projectPath, { queue, background: current !== undefined })
   }
 }
 
@@ -761,7 +718,7 @@ export function keepFilesFresh(
   if (!options?.deferInitial) {
     const current = useFilesStore.getState().byProject[projectPath]
     if (!current || current.error !== null) void loadFiles(projectPath)
-    else if (staleLists.has(projectPath)) refreshFiles(projectPath)
+    else if (isListMarked(projectPath)) refreshFiles(projectPath)
   }
   return () => {
     const next = (activeSessions.get(projectPath) ?? 1) - 1
@@ -976,7 +933,7 @@ function scheduleLinkListRefresh(projectPath: string, relativePath: string): voi
   if (misses?.has(missKey)) return
   const now = Date.now()
   const elapsed = now - (lastLinkCheckAt.get(projectPath) ?? 0)
-  if (!staleLists.has(projectPath) && elapsed < LINK_CHECK_COOLDOWN_MS) {
+  if (!isListMarked(projectPath) && elapsed < LINK_CHECK_COOLDOWN_MS) {
     let pending = pendingLinkChecks.get(projectPath)
     if (!pending) {
       pending = new Set()
@@ -1014,7 +971,7 @@ function scheduleLinkListRefresh(projectPath: string, relativePath: string): voi
             if (latest.error !== null) recorded.add(ERROR_RETRY_KEY)
             else for (const path of queued) recorded.add(path)
             lastLinkCheckAt.set(projectPath, Date.now())
-            void loadFiles(projectPath, { queue: true })
+            void loadFiles(projectPath, { queue: true, background: true })
           },
           Math.max(0, LINK_CHECK_COOLDOWN_MS - elapsed),
         ),
@@ -1035,7 +992,7 @@ function scheduleLinkListRefresh(projectPath: string, relativePath: string): voi
     clearPendingLinkCheck(projectPath)
   }
   lastLinkCheckAt.set(projectPath, now)
-  void loadFiles(projectPath, { queue: true })
+  void loadFiles(projectPath, { queue: true, background: true })
 }
 
 async function probeViaListFolder(
@@ -1228,7 +1185,7 @@ export function watchFiles(projectPath: string): () => void {
   }
   const current = useFilesStore.getState().byProject[projectPath]
   if (!current || current.error !== null) void loadFiles(projectPath)
-  else if (startedHostWatch || staleLists.has(projectPath)) refreshFiles(projectPath)
+  else if (startedHostWatch || isListMarked(projectPath)) refreshFiles(projectPath)
   return () => {
     const count = (watchers.get(projectPath) ?? 1) - 1
     if (count > 0) {
@@ -1247,6 +1204,23 @@ export function watchFiles(projectPath: string): () => void {
   }
 }
 
+/** Notes that a view shows the project's list, so one that waits to be read again is read now. */
+export function showFileList(projectPath: string): () => void {
+  const stop = noteListShown(projectPath)
+  // Once the other effects of this render ran, as watching it may have read it.
+  queueMicrotask(() => {
+    if (isListShown(projectPath) && isListMarked(projectPath)) {
+      void loadFiles(projectPath, { queue: true })
+    }
+  })
+  return stop
+}
+
+/** Tries folders that could not be listed again without the pause, as when others joined them. */
+export function retryFileLists(projectPaths: readonly string[]): void {
+  endListingPauses((projectPath) => projectPaths.includes(projectPath))
+}
+
 /**
  * Watches again after a host restarts, or a new connection to another host opens: this computer's
  * projects for null, that host's for its id. Also refreshes each watched root for changes missed
@@ -1254,6 +1228,7 @@ export function watchFiles(projectPath: string): () => void {
  */
 export function rewatchFiles(hostId: string | null = null): void {
   unsupportedStatHosts.delete(hostId)
+  endListingPauses((projectPath) => hostOfPath(projectPath) === hostId)
   forgetOutsideFiles(hostId)
   invalidateAllMedia()
   invalidateFilePreviewCache()
@@ -1261,7 +1236,7 @@ export function rewatchFiles(hostId: string | null = null): void {
   for (const projectPath of watchers.keys()) {
     if (hostOfPath(projectPath) === hostId) {
       watchOnHost(projectPath)
-      refreshFiles(projectPath)
+      refreshFiles(projectPath, 'background')
       if (!useFilesStore.getState().byProject[projectPath] && !inFlight.has(projectPath)) {
         void loadFiles(projectPath)
       }
@@ -1270,7 +1245,7 @@ export function rewatchFiles(hostId: string | null = null): void {
   }
   for (const projectPath of activeSessions.keys()) {
     if (!refreshed.has(projectPath) && hostOfPath(projectPath) === hostId) {
-      refreshFiles(projectPath)
+      refreshFiles(projectPath, 'background')
       if (!useFilesStore.getState().byProject[projectPath] && !inFlight.has(projectPath)) {
         void loadFiles(projectPath)
       }
@@ -1279,7 +1254,7 @@ export function rewatchFiles(hostId: string | null = null): void {
   }
   for (const projectPath of Object.keys(useFilesStore.getState().byProject)) {
     if (!refreshed.has(projectPath) && hostOfPath(projectPath) === hostId) {
-      staleLists.add(projectPath)
+      markList(projectPath)
       invalidateLinkChecks(projectPath)
     }
   }
@@ -1290,12 +1265,18 @@ export function rewatchFiles(hostId: string | null = null): void {
   }
 }
 
-/** Refreshes every currently watched or session-active project root on window focus. */
+/**
+ * Refreshes every currently watched or session-active project root on window focus. Of their
+ * lists only those a view shows are read again; the others wait until they are needed.
+ */
 export function refreshWatchedFiles(): void {
+  noteBusy()
   invalidateAllMedia({ minIntervalMs: FOCUS_MEDIA_INVALIDATE_COOLDOWN_MS })
   invalidateFilePreviewCache()
   const targets = new Set<string>([...watchers.keys(), ...activeSessions.keys()])
-  for (const projectPath of targets) refreshFiles(projectPath)
+  for (const projectPath of targets) {
+    refreshFiles(projectPath, isListShown(projectPath) ? 'background' : 'later')
+  }
 }
 
 function fresh(path: string, line: number | null, content: FileContent | null): OpenFile {
@@ -1318,51 +1299,6 @@ function fresh(path: string, line: number | null, content: FileContent | null): 
 }
 
 export { forgetFilePanel, notePanel }
-
-/** The side panel in view, when the target view works in `projectPath`. */
-function panelIn(projectPath: string, fromPanel = false): string | null {
-  const state = useViewStore.getState()
-  const projects = useProjectsStore.getState().projects
-  if (state.main.kind === 'bot') {
-    const panel = shownPanel(state, projects)
-    if (!panel) return null
-    if (panelProjects.get(panel) === projectPath) return panel
-    const summary = useSessionsStore.getState().byId[panel]
-    return summary && sessionFolder(summary) === projectPath ? panel : null
-  }
-  if (state.main.kind === 'task') {
-    const panel = taskPanel(state.main.taskId)
-    return panelProjects.get(panel) === projectPath ? panel : null
-  }
-  if (fromPanel) {
-    // Interactions inside the side panel (such as the file tree or Git pane) target the displayed
-    // side panel, which in split view may belong to an unfocused pane kept open beside the focus.
-    const displayed = shownPanel(state, projects)
-    if (displayed) {
-      if (panelProjects.get(displayed) === projectPath) return displayed
-      const owner = allPanes(state.layout).find(
-        (candidate) => panelOf(candidate.view, state.projectPath, projects) === displayed,
-      )
-      if (owner && paneProjectPath(owner.view, state.projectPath, projects) === projectPath) {
-        return displayed
-      }
-    }
-  }
-  const view = focusedPane(state.layout).view
-  const panel = panelOf(view, state.projectPath, projects)
-  if (!panel) return null
-  if (
-    paneProjectPath(view, state.projectPath, projects) === projectPath ||
-    panelProjects.get(panel) === projectPath
-  ) {
-    return panel
-  }
-  if (view.kind === 'session') {
-    const summary = useSessionsStore.getState().byId[view.sessionId]
-    if (summary && sessionFolder(summary) === projectPath) return panel
-  }
-  return null
-}
 
 const filesOf = (projectPath: string): OpenFile[] =>
   useFilesStore.getState().open[projectPath] ?? NO_FILES
@@ -1620,7 +1556,17 @@ export function openFile(
     sessionId?: string
   } = {},
 ): void {
-  const resolved = !options.agent ? resolveRootFileRef(projectPath, path, options.root) : null
+  const { root } = options
+  const asked: TabWindowFile = {
+    projectPath,
+    path,
+    line,
+    ...(root && { root }),
+    ...(options.preview && { preview: true }),
+    ...(options.agent && { agent: options.agent }),
+  }
+  if (openInSessionPanel({ kind: 'file', ...asked })) return
+  const resolved = !options.agent ? resolveRootFileRef(projectPath, path, root) : null
   const resolvedPath = resolved ? resolved.path : path
   const externalRoot = resolved?.root
   const botId = activeBotPageId(useViewStore.getState().main)
@@ -1636,7 +1582,7 @@ export function openFile(
     return
   }
   const panel = panelIn(projectPath, options.fromPanel === true)
-  if (!panel) return
+  if (!panel || showAwayTab(panel, 'files:', asked)) return
   notePanel(panel, projectPath)
   const { agent, sessionId, preview, fromPanel } = options
   const id = resolved ? resolved.tabId : path
@@ -1691,13 +1637,22 @@ export function revealFolder(
   path: string,
   options: { fromPanel?: boolean; root?: string; sessionId?: string } = {},
 ): void {
+  const { root: folderRoot } = options
+  const asked: TabWindowFile = {
+    projectPath,
+    path,
+    line: null,
+    folder: true,
+    ...(folderRoot && { root: folderRoot }),
+  }
+  if (openInSessionPanel({ kind: 'file', ...asked })) return
   const botId = activeBotPageId(useViewStore.getState().main)
   if (botId) {
     revealFolderOnBotPage(botId, projectPath, path, options, panelProjects)
     return
   }
   const panel = panelIn(projectPath, options.fromPanel === true)
-  if (!panel) return
+  if (!panel || showAwayTab(panel, 'files:', asked)) return
   const normalized = path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
   // An added folder itself has no path of its own.
   if (!normalized && !options.root) return
@@ -2747,8 +2702,14 @@ export async function saveAll(): Promise<boolean> {
   return results.every(Boolean)
 }
 
-/** Lists the files and reads what the shown tab has again, after a change on disk or on focus. */
-export function refreshFiles(projectPath: string): void {
+/**
+ * Reads what the shown tab has again and lists the files, after a change on disk or on focus: now
+ * for the user, in the background, or later, when something needs the list.
+ */
+export function refreshFiles(
+  projectPath: string,
+  list: 'now' | 'background' | 'later' = 'now',
+): void {
   useFilesStore.setState((s) => ({
     refreshTick: { ...s.refreshTick, [projectPath]: (s.refreshTick[projectPath] ?? 0) + 1 },
   }))
@@ -2782,9 +2743,9 @@ export function refreshFiles(projectPath: string): void {
     if (tab.kind === 'diff' && (tab.ref === null || tab.toWorkingTree)) void readDiff(owner, tab)
     else if (tab.kind === 'file') void readOpenFile(owner, tab.id)
   }
-  if (useFilesStore.getState().byProject[projectPath] || inFlight.has(projectPath)) {
-    void loadFiles(projectPath, { queue: true })
-  }
+  if (!useFilesStore.getState().byProject[projectPath] && !inFlight.has(projectPath)) return
+  if (list === 'later') markList(projectPath)
+  else void loadFiles(projectPath, { queue: true, background: list === 'background' })
 }
 
 async function readDiff(projectPath: string, target: DiffTarget): Promise<void> {
@@ -2833,11 +2794,8 @@ export function reloadOpenDiff(projectPath: string, target: DiffTarget): Promise
   return readDiff(projectPath, target)
 }
 
-/**
- * Shows a file's change in a diff tab of the side panel in view: the tab it has, or for a
- * `preview` open the preview tab's place, else a new tab.
- */
-export function openDiff(projectPath: string, target: DiffTarget, options?: OpenDocOptions): void {
+/** The tab that shows the change of `target`. */
+export function diffTab(target: DiffTarget, preview = false): Extract<DocTab, { kind: 'diff' }> {
   const {
     path,
     oldPath,
@@ -2850,7 +2808,7 @@ export function openDiff(projectPath: string, target: DiffTarget, options?: Open
     repoPath,
     toWorkingTree,
   } = target
-  const tab: Extract<DocTab, { kind: 'diff' }> = {
+  return {
     kind: 'diff',
     id: diffId(target),
     path,
@@ -2863,8 +2821,16 @@ export function openDiff(projectPath: string, target: DiffTarget, options?: Open
     ...(prHead && { prHead }),
     projectFile,
     ...(repoPath && { repoPath }),
-    preview: options?.preview ?? false,
+    preview,
   }
+}
+
+/**
+ * Shows a file's change in a diff tab of the side panel in view: the tab it has, or for a
+ * `preview` open the preview tab's place, else a new tab.
+ */
+export function openDiff(projectPath: string, target: DiffTarget, options?: OpenDocOptions): void {
+  const tab = diffTab(target, options?.preview)
   const botId = activeBotPageId(useViewStore.getState().main)
   if (botId) {
     const routed = openDiffOnBotPage(botId, projectPath, tab)
@@ -2888,24 +2854,25 @@ export function openDiff(projectPath: string, target: DiffTarget, options?: Open
 const REFRESH_DELAY_MS = 300
 // The host already waits for a burst on disk to settle.
 const CHANGED_DELAY_MS = 50
-const timers = new Map<string, ReturnType<typeof setTimeout>>()
+const timers = new Map<string, { id: ReturnType<typeof setTimeout>; lists: boolean }>()
 
-function refreshSoon(projectPath: string, delay: number): void {
+/** Refreshes the project after `delay`; without `lists`, the list itself waits until needed. */
+function refreshSoon(projectPath: string, delay: number, lists = true): void {
   if (!isTrackedRoot(projectPath)) {
     if (useFilesStore.getState().byProject[projectPath] || inFlight.has(projectPath)) {
-      staleLists.add(projectPath)
+      markList(projectPath)
     }
     invalidateLinkChecks(projectPath, { keepExisting: true, recheckExisting: true })
     return
   }
-  clearTimeout(timers.get(projectPath))
-  timers.set(
-    projectPath,
-    setTimeout(() => {
-      timers.delete(projectPath)
-      refreshFiles(projectPath)
-    }, delay),
-  )
+  const pending = timers.get(projectPath)
+  clearTimeout(pending?.id)
+  const reads = lists || pending?.lists === true
+  const id = setTimeout(() => {
+    timers.delete(projectPath)
+    refreshFiles(projectPath, reads ? 'background' : 'later')
+  }, delay)
+  timers.set(projectPath, { id, lists: reads })
 }
 
 /**
@@ -2923,21 +2890,24 @@ function projectMediaChanged(projectPath: string): void {
 }
 
 /**
- * A session's turn ended: its folders' lists are read again, and the media its tools may have
- * changed is checked once. `followed` when its thread is loaded here, which has noted those tools;
- * otherwise the turn may have written anything.
+ * A session's turn ended: the lists of the folders it `worked` in and of those a view shows are
+ * read again, the others once they are needed, and the media its tools may have changed is checked
+ * once. `followed` when its thread is loaded here, which has noted those tools; otherwise the turn
+ * may have written anything.
  */
 export function sessionTurnEnded(
   sessionId: string,
   folders: Iterable<string>,
   followed: boolean,
+  worked: ReadonlySet<string> | null = null,
 ): void {
   const paths = [...folders]
   if (!followed) markSessionMediaStale(sessionId, paths)
   for (const projectPath of paths) {
     notifyProjectMediaListeners(projectPath)
     invalidateFilePreviewCache({ projectPath })
-    refreshSoon(projectPath, CHANGED_DELAY_MS)
+    const lists = !worked || worked.has(projectPath) || isListShown(projectPath)
+    refreshSoon(projectPath, CHANGED_DELAY_MS, lists)
   }
   recheckStaleMedia()
 }
@@ -2950,7 +2920,7 @@ export function filesChanged(projectPath: string): void {
 }
 
 /** Refreshes `repoPath` and any cached or watched ancestor folder containing that nested repository. */
-function notifyGitPathChanged(repoPath: string): void {
+function notifyGitPathChanged(repoPath: string, lists: boolean): void {
   const targets = new Set<string>([repoPath])
   for (const watched of watchers.keys()) {
     if (isPathWithinRepo(repoPath, watched)) targets.add(watched)
@@ -2967,17 +2937,19 @@ function notifyGitPathChanged(repoPath: string): void {
   for (const target of targets) {
     projectMediaChanged(target)
     invalidateFilePreviewCache({ projectPath: target })
-    refreshSoon(target, REFRESH_DELAY_MS)
+    refreshSoon(target, REFRESH_DELAY_MS, lists)
   }
 }
 
 // A working-tree git status change means files on disk may have changed after an agent's or
 // user's edit; metadata-only refreshes (timestamps, upstream fetch counts, stale errors) are
-// ignored so idle repositories do not re-scan large remote file trees.
+// ignored so idle repositories do not re-scan large remote file trees. Line counts alone name no
+// new file, but hide one untracked file that took the place of another, so the list is marked.
 useGitStore.subscribe((state, previous) => {
   for (const [projectPath, status] of Object.entries(state.status)) {
-    if (shouldRefreshFilesForGitStatus(previous.status[projectPath], status)) {
-      notifyGitPathChanged(projectPath)
+    const before = previous.status[projectPath]
+    if (shouldRefreshFilesForGitStatus(before, status)) {
+      notifyGitPathChanged(projectPath, !onlyLineCountsChanged(before, status))
     }
   }
 })

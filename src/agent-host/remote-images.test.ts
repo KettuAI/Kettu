@@ -2,7 +2,7 @@ import { mkdtemp, readdir, rm, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mayTrustImageSite, REMOTE_IMAGE_BYTES, remoteImageUrl } from '@shared/remote-images'
+import { REMOTE_IMAGE_BYTES, remoteImageUrl } from '@shared/remote-images'
 import { removeSessionAttachmentCopies } from './file-access/copy'
 import { ResponseTooLarge } from './plugin-runtime/http-open'
 import type { BinaryHttpRequest, BinaryHttpResponse } from './plugin-runtime/network'
@@ -203,31 +203,6 @@ describe('the sites of pictures', () => {
       undefined,
     ]) {
       expect(remoteImageUrl(src), String(src)).toBeNull()
-    }
-  })
-
-  it('never trusts a host where anyone can put files and see who reads them', () => {
-    for (const host of [
-      's3.amazonaws.com',
-      's3.us-east-1.amazonaws.com',
-      's3-eu-west-1.amazonaws.com',
-      's3.dualstack.us-east-1.amazonaws.com',
-      's3.cn-north-1.amazonaws.com.cn',
-      'storage.googleapis.com',
-      'nyc3.digitaloceanspaces.com',
-      'f004.backblazeb2.com',
-      'i0.wp.com',
-      'wsrv.nl',
-    ]) {
-      expect(mayTrustImageSite(host), host).toBe(false)
-    }
-    for (const host of [
-      'raw.githubusercontent.com',
-      'my-bucket.s3.us-east-1.amazonaws.com',
-      'my-bucket.storage.googleapis.com',
-      'my-space.nyc3.digitaloceanspaces.com',
-    ]) {
-      expect(mayTrustImageSite(host), host).toBe(true)
     }
   })
 })

@@ -55,6 +55,7 @@ import {
   type ClaudeConnectionOptions,
 } from './connection'
 import { claudeSdkDriver } from './driver'
+import { ignoreSdkCostOnOpen, isNonClaudeModel } from './result-usage'
 import {
   ANSWER_IN_REPLY,
   CANCELLED,
@@ -1877,6 +1878,7 @@ describe('a turn', () => {
       })
       // The latest request, from when it went out to its end.
       expect(target.thread.session.lastRequest).toEqual({
+        id: expect.any(Number),
         at: 9_000,
         input: null,
         cacheRead: null,
@@ -2128,6 +2130,7 @@ describe('a turn', () => {
     await custom.connection.prompt(localId, [{ type: 'text', text: 'Next' }])
     expect(localTarget.thread.session.usage?.size).toBe(1_000_000)
     expect(localTarget.thread.session.usage?.autoCompactWindow).toBeUndefined()
+    expect(localTarget.thread.session.usage).not.toHaveProperty('autoCompactWindow')
   })
 
   it('retains rawMaxTokens model window when Claude Code clamps modelUsage.contextWindow to autoCompactWindow', async () => {
@@ -2411,6 +2414,216 @@ describe('a turn', () => {
     await s.connection.prompt(sessionId, [{ type: 'text', text: 'real' }])
     expect(target.thread.session.usage?.used).toBe(1520)
     expect(target.thread.session.usage?.pending).toBeUndefined()
+  })
+
+  it('clears an earlier SDK total when a non-Claude model contributes (#13097)', async () => {
+    const usage = {
+      inputTokens: 100,
+      outputTokens: 10,
+      cacheReadInputTokens: 0,
+      cacheCreationInputTokens: 0,
+      contextWindow: 200_000,
+    }
+    const claude = { 'anthropic/Claude-Sonnet-4-6[1m]': usage }
+    s.sdk.script = (query) => {
+      query.running()
+      query.finish({ modelUsage: claude, total_cost_usd: 0.05 })
+    }
+    await s.connection.prompt(sessionId, [{ type: 'text', text: 'one' }])
+    expect(target.thread.session.usage?.cost?.amount).toBe(0.05)
+    s.sdk.script = (query) => {
+      query.running()
+      query.finish({
+        modelUsage: { ...claude, 'deepseek-v4.1-flash': usage },
+        total_cost_usd: 8,
+      })
+    }
+    const result = await s.connection.prompt(sessionId, [{ type: 'text', text: 'two' }])
+    expect(result.models).toMatchObject([{ model: 'deepseek-v4.1-flash', tokens: { total: 110 } }])
+    expect(target.thread.session.usage?.cost).toBeNull()
+    await s.connection.resumeSession(sessionId, '/repo', { stepAllowedPaths: ['docs/'] })
+    s.sdk.script = (query) => {
+      query.running()
+      query.finish({ total_cost_usd: 8, modelUsage: {} })
+    }
+    await s.connection.prompt(sessionId, [{ type: 'text', text: '/compact' }])
+    expect(target.thread.session.usage?.cost).toBeNull()
+  })
+
+  it.each([
+    ['https://relay.example.com', null],
+    ['   ', { amount: 0.05, currency: 'USD' }],
+    ['https://api.anthropic.com', { amount: 0.05, currency: 'USD' }],
+  ] as const)('checks the Claude cost for endpoint %s (#13097)', async (url, cost) => {
+    const env = { ANTHROPIC_BASE_URL: url }
+    const opened = await s.connection.newSession('/repo', {
+      providerLaunch: { env, claudeFlagEnv: env },
+    })
+    const other = new Target()
+    s.connection.register(opened.sessionId, other)
+    s.sdk.script = (query) => {
+      query.running()
+      query.finish({ total_cost_usd: 0.05, modelUsage: {} })
+    }
+    await s.connection.prompt(opened.sessionId, [{ type: 'text', text: '/compact' }])
+    expect(other.thread.session.usage?.cost).toEqual(cost)
+  })
+
+  it('keeps ignoring a gateway total after reopening on the official endpoint (#13097)', async () => {
+    const env = { ANTHROPIC_BASE_URL: 'https://gateway.example' }
+    const { sessionId: id } = await s.connection.newSession('/repo', {
+      providerLaunch: { env, claudeFlagEnv: env },
+    })
+    const other = new Target()
+    s.connection.register(id, other)
+    s.sdk.script = (query) => {
+      query.running()
+      query.finish({ modelUsage: {}, total_cost_usd: 8 })
+    }
+    await s.connection.prompt(id, [{ type: 'text', text: 'start' }])
+    expect(other.thread.session.usage?.cost).toBeNull()
+    const previous = s.sdk.last
+    await s.connection.resumeSession(id, '/repo', { stepAllowedPaths: ['docs/'] })
+    expect(s.sdk.last).not.toBe(previous)
+    await s.connection.prompt(id, [{ type: 'text', text: '/compact' }])
+    expect(other.thread.session.usage?.cost).toBeNull()
+  })
+
+  it('checks inherited model totals before an immediate /compact on resume (#13097)', async () => {
+    const config = await mkdtemp(path.join(os.tmpdir(), 'kettu-resume-cost-'))
+    try {
+      const id = '11111111-2222-4333-8444-555555555555'
+      const folder = path.join(config, 'projects', '-repo')
+      await mkdir(folder, { recursive: true })
+      const modelUsage = { 'deepseek-v4.1-flash': { inputTokens: 100, outputTokens: 10 } }
+      const line = JSON.stringify({ type: 'cost-state', sessionId: id, modelUsage })
+      await writeFile(path.join(folder, `${id}.jsonl`), line + '\n')
+      const t = await setup({ CLAUDE_CONFIG_DIR: config })
+      const resumed = new Target()
+      await t.connection.resumeSession(id, '/repo')
+      t.connection.register(id, resumed)
+      t.sdk.script = (query) => {
+        query.running()
+        query.finish({ modelUsage: {}, total_cost_usd: 8 })
+      }
+      await t.connection.prompt(id, [{ type: 'text', text: '/compact' }])
+      expect(resumed.thread.session.usage?.cost).toBeNull()
+    } finally {
+      await rm(config, { recursive: true, force: true })
+    }
+  })
+
+  it('does not treat a blank base URL as a gateway (#13097)', () => {
+    expect(ignoreSdkCostOnOpen('  ')).toBe(false)
+    expect(ignoreSdkCostOnOpen('  ', true)).toBe(true)
+  })
+
+  it('ignores whitespace and padded synthetic model ids (#13097)', () => {
+    expect(isNonClaudeModel('   ')).toBe(false)
+    expect(isNonClaudeModel(' <synthetic> ')).toBe(false)
+    expect(isNonClaudeModel(' glm-5 ')).toBe(true)
+  })
+
+  it.each([false, true])(
+    'remembers a non-Claude reply omitted from the final breakdown (subagent: %s) (#13097)',
+    async (child) => {
+      s.sdk.script = (query) => {
+        query.running()
+        for (const model of ['glm-5', 'claude-sonnet-4-6']) {
+          const content = [{ type: 'text', text: 'ok' }]
+          query.emit(
+            assistant(query, model, content, {
+              ...(child && model === 'glm-5'
+                ? { parent_tool_use_id: 'toolu_a', agent_id: 'task-1' }
+                : {}),
+              message: { id: model, model, content },
+            }),
+          )
+        }
+        query.finish({
+          modelUsage: {
+            'claude-sonnet-4-6': {
+              inputTokens: 10,
+              outputTokens: 2,
+              cacheReadInputTokens: 0,
+              cacheCreationInputTokens: 0,
+            },
+          },
+          total_cost_usd: 8,
+        })
+      }
+      await s.connection.prompt(sessionId, [{ type: 'text', text: 'start' }])
+      expect(target.thread.session.usage?.cost).toBeNull()
+    },
+  )
+
+  it('keeps official cost when the SDK also counts a synthetic model (#13097)', async () => {
+    const usage = {
+      inputTokens: 10,
+      outputTokens: 1,
+      cacheReadInputTokens: 0,
+      cacheCreationInputTokens: 0,
+    }
+    s.sdk.script = (query) => {
+      query.running()
+      query.finish({
+        modelUsage: { 'claude-sonnet-4-6': usage, '<synthetic>': usage },
+        total_cost_usd: 0.25,
+      })
+    }
+    await s.connection.prompt(sessionId, [{ type: 'text', text: 'start' }])
+    expect(target.thread.session.usage?.cost).toEqual({ amount: 0.25, currency: 'USD' })
+  })
+
+  it.each([false, true])(
+    'checks the observed model even with a Claude breakdown (%s) (#13097)',
+    async (withClaude) => {
+      s.sdk.script = (query) => {
+        query.running()
+        const content = [{ type: 'text', text: 'ok' }]
+        query.emit(
+          assistant(query, 'm', content, { message: { id: 'm', model: 'glm-5', content } }),
+        )
+        const usage = {
+          inputTokens: 10,
+          outputTokens: 1,
+          cacheReadInputTokens: 0,
+          cacheCreationInputTokens: 0,
+        }
+        query.finish({
+          modelUsage: withClaude ? { 'claude-sonnet-4-6': usage } : {},
+          total_cost_usd: 8,
+        })
+      }
+      await s.connection.prompt(sessionId, [{ type: 'text', text: 'start' }])
+      expect(target.thread.session.usage?.cost).toBeNull()
+    },
+  )
+
+  it('retains native Bedrock Claude cost when a later total is missing (#13097)', async () => {
+    const t = await setup({ CLAUDE_CODE_USE_BEDROCK: '1' })
+    const { sessionId: id } = await t.connection.newSession('/repo')
+    const other = new Target()
+    t.connection.register(id, other)
+    const model =
+      'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-sonnet-4-6-v1:0'
+    const usage = {
+      inputTokens: 100,
+      outputTokens: 10,
+      cacheReadInputTokens: 0,
+      cacheCreationInputTokens: 0,
+    }
+    for (const total of [0.25, undefined, null]) {
+      t.sdk.script = (query) => {
+        query.running()
+        query.finish({
+          modelUsage: { [model]: usage },
+          total_cost_usd: total as number | undefined,
+        })
+      }
+      await t.connection.prompt(id, [{ type: 'text', text: 'go' }])
+      expect(other.thread.session.usage?.cost).toEqual({ amount: 0.25, currency: 'USD' })
+    }
   })
 
   it("counts each turn's own spend from the running totals", async () => {
@@ -4334,6 +4547,217 @@ describe('a turn', () => {
     const notices = () => target.entries().filter((entry) => entry.kind === 'notice')
     const model = () => target.thread.session.config.find((option) => option.id === 'model')?.value
 
+    const denial = { tool_name: 'Read', tool_use_id: 't1', auto_mode_unchecked: 'no_verdict' }
+    const unchecked = {
+      is_error: true,
+      result: 'Recovered reply',
+      errors: ['Auto mode could not check Read. [auto_mode_unchecked]'],
+      permission_denials: [denial],
+      terminal_reason: 'completed',
+    }
+    const answer = (query: FakeQuery) =>
+      assistant(query, 'answer', [{ type: 'text', text: unchecked.result }])
+
+    it.each([false, true])(
+      'keeps earlier failures across retries (another failure: %s)',
+      async (again) => {
+        s.sdk.script = (query) => {
+          query.running()
+          const denials = [denial]
+          query.emit(toolResult(query, 't1', 'No check', true), ...retry(query))
+          if (again) {
+            query.emit(
+              toolResult(query, 't2', 'No check', true),
+              toolResult(query, 't3', 'No check', true),
+            )
+            denials.push(
+              { ...denial, tool_use_id: 't2', tool_name: 'Edit' },
+              { ...denial, tool_use_id: 't3' },
+            )
+          }
+          query.emit(...retry(query), answer(query))
+          query.finish({ ...unchecked, permission_denials: denials })
+        }
+        await expect(ask()).resolves.toMatchObject({ stopReason: 'end_turn' })
+        expect(notices().filter((n) => n.severity === 'warning')).toMatchObject([
+          { title: expect.stringContaining(again ? 'Read, Edit' : 'Read') },
+        ])
+        expect(notices().at(-1)?.title?.match(/Read/g)).toHaveLength(1)
+      },
+    )
+
+    it.each(['idle', 'success', 'error'])(
+      'reports skipped tools before a pending steer (%s)',
+      async (next) => {
+        const client = await setup({}, {}, {}, { steerIdleGraceMs: next === 'idle' ? 50 : 5_000 })
+        const view = new Target()
+        const { sessionId: id } = await client.connection.newSession('/repo')
+        client.connection.register(id, view)
+        try {
+          let query!: FakeQuery
+          client.sdk.script = (q) => {
+            query = q
+            if (q.inputs.length === 1) q.running()
+          }
+          const turn = client.connection.prompt(id, [{ type: 'text', text: 'Original task' }])
+          await settle()
+          const first = query.inputs[0]!.uuid
+          expect(await client.connection.steer(id, [{ type: 'text', text: 'Redirect' }])).toBe(
+            'injected',
+          )
+          await settle()
+          const second = query.inputs[1]!.uuid
+          query.emit(toolResult(query, 't1', 'No check', true), ...retry(query), answer(query))
+          query.finish({ ...unchecked, user_message_uuid: first, user_message_uuids: [first] })
+          await settle()
+          if (next !== 'idle') {
+            query.running()
+            const text = next === 'success' ? 'Done' : unchecked.result
+            query.emit(assistant(query, 'next', [{ type: 'text', text }]))
+            query.finish({
+              ...(next === 'error' ? unchecked : { result: text }),
+              user_message_uuid: second,
+              user_message_uuids: [second],
+            })
+          }
+          if (next === 'error') await expect(turn).rejects.toMatchObject({ kind: 'agent_error' })
+          else await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+          expect(
+            view.entries().filter((e) => e.kind === 'notice' && e.severity === 'warning'),
+          ).toMatchObject([{ title: expect.stringContaining('Read') }])
+        } finally {
+          client.connection.close()
+        }
+      },
+    )
+
+    it.each(['hidden', 'collect', 'answer'])(
+      'keeps unchecked errors on a %s request',
+      async (kind) => {
+        s.sdk.script = (query) => {
+          query.running()
+          query.emit(toolResult(query, 't1', 'No check', true), ...retry(query), answer(query))
+          query.finish(unchecked)
+        }
+        const prompt = [{ type: 'text' as const, text: 'Hi' }]
+        if (kind === 'hidden') {
+          const hidden = await s.connection.newSession('/repo', { hidden: 'sample' })
+          await expect(s.connection.prompt(hidden.sessionId, prompt)).rejects.toMatchObject({
+            kind: 'agent_error',
+          })
+        } else if (kind === 'answer') {
+          await expect(
+            s.connection.answerQuestion!('/repo', prompt, () => {}, new AbortController().signal),
+          ).rejects.toMatchObject({ kind: 'agent_error' })
+        } else {
+          await expect(s.connection.collect(sessionId, 'Collect')).rejects.toMatchObject({
+            kind: 'agent_error',
+          })
+        }
+      },
+    )
+
+    it.each([{ isReplay: true }, { agent_id: 'child' }, { parent_tool_use_id: 'parent' }, {}])(
+      'does not count a replay, nested call or successful result as a failed call (%j)',
+      async (fields) => {
+        s.sdk.script = (query) => {
+          query.running()
+          const call = toolResult(query, 't1', 'Result', Object.keys(fields).length > 0)
+          query.emit({ ...call, ...fields } as SdkMessage, ...retry(query), answer(query))
+          query.finish(unchecked)
+        }
+        await expect(ask()).rejects.toMatchObject({ kind: 'agent_error' })
+      },
+    )
+
+    it.each(['no_verdict', 'no_check_in_session'])(
+      'keeps the reply after a retry and warns about the skipped tool (%s)',
+      async (reason) => {
+        s.sdk.script = (query) => {
+          query.running()
+          query.emit(
+            assistant(query, 'blocked', [
+              { type: 'tool_use', id: 't1', name: 'Read', input: { file_path: '/repo/a' } },
+            ]),
+            toolResult(query, 't1', 'No check', true),
+            ...retry(query),
+            answer(query),
+          )
+          query.finish({
+            ...unchecked,
+            permission_denials: [{ ...denial, auto_mode_unchecked: reason }],
+          })
+        }
+        expect(await ask()).toMatchObject({ stopReason: 'end_turn' })
+        expect(target.entries().filter((e) => e.kind === 'agent')).toMatchObject([
+          { markdown: unchecked.result },
+        ])
+        expect(target.entries()).toContainEqual(
+          expect.objectContaining({ kind: 'tool', status: 'failed' }),
+        )
+        expect(notices()).toMatchObject([
+          { severity: 'info' },
+          { severity: 'warning', title: expect.stringContaining('Read') },
+        ])
+      },
+    )
+
+    it.each([
+      ['another error', { errors: [...unchecked.errors, 'Network error'] }],
+      ['an unmarked error', { errors: ['Network error'] }],
+      ['an incomplete turn', { terminal_reason: 'api_error' }],
+      ['different text', { result: 'A real error' }],
+      ['an explicit denial', { permission_denials: [{ tool_name: 'Read', tool_use_id: 't1' }] }],
+      ['an invalid tool name', { permission_denials: [{ ...denial, tool_name: 'Read\nEdit' }] }],
+      ['an unrelated call', { permission_denials: [{ ...denial, tool_use_id: 't2' }] }],
+      [
+        'a mixed denial',
+        { permission_denials: [denial, { ...denial, auto_mode_unchecked: 'nobody_to_ask' }] },
+      ],
+      ['no permission metadata', { permission_denials: [] }],
+      ['a tool stop', { stop_reason: 'tool_use' }],
+      ['an HTTP error', { api_error_status: 503 }],
+    ])('still fails a retry with %s', async (_, change) => {
+      s.sdk.script = (query) => {
+        query.running()
+        query.emit(toolResult(query, 't1', 'No check', true), ...retry(query), answer(query))
+        query.finish({ ...unchecked, ...change })
+      }
+      await expect(ask()).rejects.toMatchObject({ kind: 'agent_error' })
+    })
+
+    it.each(['no retry', 'a later denial', 'no new reply'])(
+      'does not suppress an unchecked call with %s',
+      async (scenario) => {
+        s.sdk.script = (query) => {
+          query.running()
+          const failed = toolResult(query, 't1', 'No check', true)
+          if (scenario === 'no retry') query.emit(failed, answer(query))
+          if (scenario === 'a later denial') query.emit(...retry(query), failed, answer(query))
+          if (scenario === 'no new reply') query.emit(failed, answer(query), ...retry(query))
+          query.finish(unchecked)
+        }
+        await expect(ask()).rejects.toMatchObject({ kind: 'agent_error' })
+      },
+    )
+
+    it.each([{ isReplay: true }, { agent_id: 'child' }, { parent_tool_use_id: 'parent' }])(
+      'ignores a retry marker from another context (%j)',
+      async (fields) => {
+        s.sdk.script = (query) => {
+          query.running()
+          const marker = retry(query).at(-1)!
+          query.emit(
+            toolResult(query, 't1', 'No check', true),
+            { ...marker, ...fields },
+            answer(query),
+          )
+          query.finish(unchecked)
+        }
+        await expect(ask()).rejects.toMatchObject({ kind: 'agent_error' })
+      },
+    )
+
     it('says which model took over and why, and shows it as the session model', async () => {
       s.sdk.script = (query) => {
         query.running()
@@ -5916,6 +6340,35 @@ describe('permissions', () => {
       toolUseID: 'toolu_7',
     })
     expect(target.entry('t:toolu_7')).toMatchObject({ status: 'in_progress' })
+  })
+
+  it('leaves every call auto mode could not check to the user (#13979)', async () => {
+    const kettu = { type: 'http' as const, name: 'kettu', url: 'http://127.0.0.1:9/mcp' }
+    const mcpServers = [{ ...kettu, headers: [], autoAllow: ['set_plan'] }]
+    const { sessionId } = await s.connection.newSession('/repo', { mcpServers, fullAccess: true })
+    const { askWhenAutoModeCannotCheck, canUseTool, permissionMode } = s.sdk.last.options
+    expect(askWhenAutoModeCannotCheck).toBe(true)
+    expect(permissionMode).toBe(process.getuid?.() === 0 ? 'default' : 'bypassPermissions')
+    const child = new Target()
+    s.connection.register(sessionId, target)
+    s.connection.register('child', child)
+    Reflect.get(s.connection, 'children').set('child', sessionId)
+    Reflect.get(s.connection, 'sessions').get(sessionId).stepApprovedTools.add('t1')
+    const suggestions = [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' } as const]
+    const unchecked = { signal: new AbortController().signal, autoModeUnchecked: true, suggestions }
+    const call = (toolUseID: string, name = 'Bash', agentID?: string) =>
+      canUseTool!(name, {}, { ...unchecked, toolUseID, agentID })
+    const calls = [call('t1'), call('t2', 'mcp__kettu__set_plan'), call('t3', 'Bash', 'child')]
+    await settle()
+    expect([target.asked.length, child.asked.length]).toEqual([2, 1])
+    for (const [i, { request, answer }] of [...target.asked, ...child.asked].entries()) {
+      expect(request).toMatchObject({ toolCallId: `t${i + 1}`, mustAsk: true })
+      expect(request.options.map(({ kind }) => kind)).toEqual(['allow_once', 'reject_once'])
+      answer({ optionId: i === 1 ? 'reject' : 'allow-once' })
+    }
+    expect((await Promise.all(calls)).map((r) => r.behavior)).toEqual(['allow', 'deny', 'allow'])
+    await s.connection.newSession('/repo', { hidden: 'side' })
+    expect(s.sdk.last.options.askWhenAutoModeCannotCheck).toBeUndefined()
   })
 
   it('adds the suggested rules for always allow, and denies a rejection or a cancel', async () => {

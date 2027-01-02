@@ -7,6 +7,7 @@ import { SHEET_LIMITS } from '@shared/artifact-sheet'
 import { parseXml, readText } from '@shared/office-xml'
 import type { OfficeLossKind } from '@shared/artifact-office-file'
 import { parseAutoFilter, type FilterLimits } from '@shared/xlsx-read'
+import { sheetMetadata } from './xlsx-cells'
 
 type Counts = Partial<Record<OfficeLossKind, number>>
 
@@ -71,7 +72,7 @@ export async function xlsxLosses(
       const xml = await entry.async('string')
       add('formulas', count(xml, FORMULA))
       // Everything else a sheet has follows its cells, which can be most of the file.
-      const rest = xml.slice(xml.lastIndexOf('sheetData'))
+      const { rest } = sheetMetadata(xml)
       add('links', count(rest, tag('hyperlink')))
       add('validations', count(rest, tag('dataValidation')))
       add('sparklines', count(rest, tag('sparklineGroup')))

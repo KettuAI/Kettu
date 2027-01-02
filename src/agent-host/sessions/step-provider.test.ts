@@ -8,6 +8,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { encodeProviderModelChoice, type AgentProvidersConfig } from '@shared/agent-providers'
+import { harnessOf } from '@shared/agents'
 import { DEFAULT_BOT_LIMITS } from '@shared/bots'
 import type { ModelProvider } from '@shared/providers'
 import type { AgentId, ConfigOption } from '@shared/thread'
@@ -1089,7 +1090,7 @@ describe('Explicit bare model provider resolution and runtime config sync (#6703
     signIn?: 'unknown' | 'signed-in' | 'required'
   }) {
     const agentId: AgentId = params.agentId ?? 'codex'
-    const harnessId = agentId.startsWith('claude-code') ? 'claude-code' : 'codex'
+    const harnessId = harnessOf(agentId)
     const dir = await makeTempDir('kettu-6703-')
     const repoDir = path.join(dir, 'repo')
     await mkdir(repoDir, { recursive: true })
@@ -1183,6 +1184,7 @@ describe('Explicit bare model provider resolution and runtime config sync (#6703
         launches.push(opts ?? {})
         const acpId = `acp-${launches.length}`
         const launchedModel =
+          opts?.providerLaunch?.acpModel ??
           opts?.providerLaunch?.codexThreadConfig?.model ??
           opts?.providerLaunch?.claudeFlagEnv?.ANTHROPIC_MODEL ??
           params.initialModel ??
@@ -1481,6 +1483,45 @@ describe('Explicit bare model provider resolution and runtime config sync (#6703
     })
     expect(official.provider).toBeNull()
     expect(officialHarness.launches[0]?.providerLaunch).toBeUndefined()
+  })
+
+  it('keeps Kimi provider models across agent switches and config pushes (#14890)', async () => {
+    const provider = makeProvider()
+    const model = provider.models[0]!.id
+    const h = await createSyncHarness({
+      agentId: 'kimi',
+      providers: [provider],
+      agentProvidersConfig: {},
+      seedProjectDefaultModel: 'old-model',
+    })
+    const { id } = await h.sessions.create({
+      agentId: 'codex',
+      projectPath: h.repoDir,
+      prompt: [{ type: 'text', text: 'Start' }],
+    })
+    await vi.waitFor(() => expect(h.sessions.summary(id).status).toBe('ready'))
+    await h.sessions.switchAgent({
+      sessionId: id,
+      agentId: 'kimi',
+      provider: { providerId: provider.id, model },
+      options: { effort: 'high' },
+      content: [{ type: 'text', text: 'Continue' }],
+    })
+    await vi.waitFor(() => expect(h.sessions.summary(id).status).toBe('ready'))
+    expect(h.sessions.summary(id).provider?.model).toBe(model)
+    for (const running of [model, 'kettu-model']) {
+      h.targets.get(h.sessions.summary(id).acpSessionId!)!.apply({
+        patches: [{ op: 'session.update', changes: { config: h.makeConfig(running, 'high') } }],
+        effects: [],
+      })
+    }
+    await h.sessions.flush()
+    const saved = (await h.store.load()).sessions.find((s) => s.id === id)!
+    expect(saved).toMatchObject({
+      model,
+      provider: { model },
+      config: { model: 'kettu-model', effort: 'high' },
+    })
   })
 
   it('keeps session.provider.model and session.model synchronized across applyStartOptions, setConfigOption, and agent config updates', async () => {

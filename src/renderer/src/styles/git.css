@@ -110,6 +110,37 @@
   container: kg-head / inline-size;
   height: calc(80px * var(--ui-scale));
 }
+/* In Git's own window the branch and its button stand in the title row. */
+.kg-head[data-titled] {
+  height: calc(40px * var(--ui-scale));
+}
+.kg-head[data-titled] .kg-head__views {
+  align-items: center;
+  height: 100%;
+}
+[data-tab-window='git'] .k-tw-place {
+  gap: calc(8px * var(--spacing-scale));
+}
+[data-tab-window='git'] .k-tw-place > .kg-head__place {
+  max-width: calc(220px * var(--ui-scale));
+}
+[data-tab-window='git'] .k-tw-place .kg-tabs[data-slot] {
+  height: calc(28px * var(--ui-scale));
+  background: var(--git-select-idle);
+}
+.kg-title-tools {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+}
+@media (width < 900px) {
+  .kg-title-tools .kg-tgrp__label {
+    display: none;
+  }
+  .kg-title-tools .kg-tgrp__btn {
+    padding-inline: calc(8px * var(--spacing-scale));
+  }
+}
 .kg-head__top {
   display: flex;
   align-items: center;
@@ -500,12 +531,6 @@
 
 /* Commit author & co-author avatar stack: overlapping circles that spread rightward in 0.22 s
    with 4 px gaps over the name without shifting any sibling layout in the row. */
-@property --kg-au-p {
-  syntax: '<number>';
-  inherits: true;
-  initial-value: 0;
-}
-
 .kg-au {
   --kg-au-p: 0;
   --kg-au-s: calc(18px * var(--ui-scale));

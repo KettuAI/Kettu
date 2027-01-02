@@ -4,6 +4,7 @@
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
 import { pluginCallerId } from '@shared/plugin-caller'
@@ -20,6 +21,10 @@ import type { SessionToolsDeps } from '../session-tools/types'
 import { SessionManager } from '../sessions'
 import type { SessionEvents } from './deps'
 import { returnedFile, sessionsFile } from '../storage'
+import { priceFor } from '../usage/model'
+import { ThreadDb } from '../threads/db'
+import { EMPTY_SESSION, type ThreadWrite } from '../threads/model'
+import type { ThreadStore } from '../threads/store'
 
 interface Deferred<T> {
   promise: Promise<T>
@@ -345,6 +350,7 @@ async function createSwitchToolHarness(options?: {
     promptCalls,
     setConfigCalls,
     emitReply,
+    targets,
   }
 }
 
@@ -367,6 +373,303 @@ async function waitForStatus(
 }
 
 describe('SessionManager.switchAgentFromTool + switch_session_agent integration (#7573)', () => {
+  it.each(['given', 'agent', 'user'] as const)(
+    'preserves %s titles across handover (#14711)',
+    async (kind) => {
+      const h = await createSwitchToolHarness()
+      const parent = await h.sessions.create({
+        agentId: 'claude-code',
+        projectPath: h.repoDir,
+      })
+      const caller = { sessionId: parent.id, project: h.repoDir }
+      const started = await h.tools.call(caller, 'start_session', {
+        prompt: 'Investigate',
+        title: kind === 'agent' ? undefined : 'Worker',
+        agent: 'claude-code',
+      })
+      expect(started.isError).toBeUndefined()
+      const id = started.structuredContent!.id as string
+      await waitForStatus(h.sessions, id, 'ready')
+      const output = (title: string) => ({
+        patches: [{ op: 'session.update' as const, changes: { title } }],
+        effects: [{ kind: 'title' as const, title }],
+      })
+      const target = () => h.targets.get(h.sessions['live'].get(id)!.record.acpSessionId)!
+      if (kind === 'agent') target().apply(output('Worker'))
+      if (kind === 'user') h.sessions.rename(id, 'User title')
+      const expected = kind === 'user' ? 'User title' : 'Worker'
+      expect(h.sessions.sessionInfo(id)?.title).toBe(expected)
+      const switched = await h.tools.call(caller, 'switch_session_agent', {
+        id,
+        agent: 'codex',
+        text: 'Continue',
+      })
+      expect(switched.isError).toBeUndefined()
+      await waitForStatus(h.sessions, id, 'ready')
+      target().apply(output('Automatic title'))
+      expect(h.sessions.sessionInfo(id)?.title).toBe(expected)
+      const renamed = await h.tools.call(caller, 'rename_session', { id, title: 'Renamed' })
+      expect(renamed.isError).toBeUndefined()
+      expect(h.sessions.sessionInfo(id)?.title).toBe(kind === 'user' ? expected : 'Renamed')
+      expect(h.sessions['live'].get(id)!.record.customTitle).toBe(
+        kind === 'user' ? expected : undefined,
+      )
+    },
+  )
+
+  it.each(['notice', 'takeover'] as const)(
+    'persists a cleared legacy cost on reopen after %s (#13097)',
+    async (kind) => {
+      const { sessions, repoDir } = await createSwitchToolHarness()
+      const id = 'legacy'
+      const head = { agentId: 'claude-code', acpSessionId: 'native' } as const
+      const file = path.join(repoDir, 'threads.db')
+      const db = ThreadDb.open(file, () => {})
+      const usage = { used: 42, size: 100_000, tokens: null, cost: { amount: 8, currency: 'USD' } }
+      try {
+        db.write(id, {
+          head,
+          session: { ...EMPTY_SESSION, usage },
+          entries: [
+            {
+              pos: 0,
+              entry: { kind: 'user', id: 'u', content: [{ type: 'text', text: 'Start' }] },
+            },
+            {
+              pos: 1,
+              entry:
+                kind === 'notice'
+                  ? {
+                      kind,
+                      id: 'n',
+                      title: 'Switch',
+                      severity: 'info',
+                      runsOn: { providerId: 'managed' },
+                    }
+                  : {
+                      kind,
+                      id: 't',
+                      agentId: 'claude-code',
+                      turns: 1,
+                      omitted: 0,
+                      carried: '',
+                      after: null,
+                    },
+            },
+          ],
+        })
+        sessions['records'].set(id, {
+          ...head,
+          id,
+          projectPath: repoDir,
+          title: 'History',
+          createdAt: 1,
+          updatedAt: 1,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        })
+        sessions['deps'].threads = {
+          load: async (key: string) => db.load(key),
+          write: async (key: string, change: ThreadWrite) => db.write(key, change),
+        } as unknown as ThreadStore
+        const live = await sessions['revive'](id)
+        expect(live.thread.session.usage?.cost).toBeNull()
+        sessions['checkpoints'].checkpoint(live, { final: true })
+        await live.lastWrite
+      } finally {
+        sessions['deps'].threads = null
+        db.close()
+      }
+      const raw = new DatabaseSync(file)
+      try {
+        const row = raw.prepare('SELECT session_json FROM threads WHERE session_id = ?').get(id)
+        expect(JSON.parse(String(row?.session_json)).usage).toEqual({ ...usage, cost: null })
+      } finally {
+        raw.close()
+      }
+    },
+  )
+
+  it.each([10, null])(
+    'rejects partial totals after putting back a provider switch with used=%s (#13097)',
+    async (used) => {
+      const { sessions, repoDir } = await createUsageHarness()
+      const { id } = await sessions.create({
+        agentId: 'claude-code',
+        projectPath: repoDir,
+        prompt: [{ type: 'text', text: 'first' }],
+      })
+      await waitForStatus(sessions, id, 'ready')
+      const live = sessions['live'].get(id)!
+      const notice = {
+        kind: 'notice' as const,
+        id: 'switch',
+        severity: 'info' as const,
+        title: 'Switch',
+      }
+      sessions['emit'](live, [
+        { op: 'entry.add', entry: notice },
+        { op: 'entry.update', id: notice.id, changes: { runsOn: { providerId: 'managed' } } },
+      ])
+      const usage = { used: 10, size: 100_000, tokens: null, cost: { amount: 2, currency: 'USD' } }
+      const truncate = (entryId: string) =>
+        live.target.apply({
+          patches: [
+            { op: 'thread.truncate', id: entryId },
+            { op: 'session.update', changes: { usage } },
+          ],
+          effects: [],
+        })
+      const first = live.thread.order[0]!
+      live.setAside = live.thread.order.map((key) => ({
+        pos: live.positions.get(key)!,
+        entry: live.thread.byId[key]!,
+      }))
+      live.record.rewound = {
+        entryId: first,
+        turns: 1,
+        draft: [],
+        used,
+        point: { ref: 'first', text: 'first', occurrence: 1 },
+      }
+      truncate(notice.id)
+      expect(live.thread.session.usage?.cost).toBeNull()
+      truncate(first)
+      expect(live.thread.session.usage?.cost).toEqual(usage.cost)
+      const update = vi.spyOn(live.queue, 'push')
+      await sessions.putBack(id)
+      expect(live.thread.byId[notice.id]).toMatchObject({ runsOn: { providerId: 'managed' } })
+      expect(live.thread.session.usage?.cost).toBeNull()
+      expect(update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          op: 'session.update',
+          changes: expect.objectContaining({ usage: expect.objectContaining({ cost: null }) }),
+        }),
+      )
+      update.mockRestore()
+      live.target.apply({ patches: [{ op: 'session.update', changes: { usage } }], effects: [] })
+      expect(live.thread.session.usage?.cost).toBeNull()
+    },
+  )
+
+  it.each([false, true])(
+    'keeps ignoring totals when truncating a takeover (partial: %s) (#13097)',
+    async (partial) => {
+      const { sessions, repoDir } = await createUsageHarness()
+      const { id } = await sessions.create({
+        agentId: 'codex',
+        projectPath: repoDir,
+        prompt: [{ type: 'text', text: 'Start' }],
+      })
+      await waitForStatus(sessions, id, 'ready')
+      await sessions.switchAgentFromTool(id, { agentId: 'claude-code', text: 'Continue' })
+      await waitForStatus(sessions, id, 'ready')
+      const live = sessions['live'].get(id)!
+      const takeover = live.thread.order.find((key) => live.thread.byId[key]?.kind === 'takeover')!
+      const first = live.thread.order[0]!
+      const cost = { amount: 9, currency: 'USD' }
+      const usage = { used: 10, size: 200_000, cost, tokens: null }
+      live.partial = partial
+      sessions['emit'](live, [
+        { op: 'thread.truncate', id: partial ? first : takeover },
+        { op: 'session.update', changes: { usage } },
+      ])
+      expect(live.thread.byId[takeover]).toBeUndefined()
+      expect(live.thread.session.usage?.cost).toBeNull()
+      if (!partial) {
+        sessions['emit'](live, [
+          { op: 'thread.truncate', id: first },
+          { op: 'session.update', changes: { usage } },
+        ])
+        expect(live.thread.session.usage?.cost).toEqual(cost)
+      }
+    },
+  )
+
+  it('ignores an agent total during takeover replay (#13097)', async () => {
+    const h = await createUsageHarness()
+    const { id } = await h.sessions.create({
+      agentId: 'codex',
+      projectPath: h.repoDir,
+      prompt: [{ type: 'text', text: 'Start' }],
+    })
+    await waitForStatus(h.sessions, id, 'ready')
+    await h.sessions.switchAgentFromTool(id, { agentId: 'claude-code', text: 'Continue' })
+    await waitForStatus(h.sessions, id, 'ready')
+    const live = h.sessions['live'].get(id)!
+    const takeover = live.thread.order.find((key) => live.thread.byId[key]?.kind === 'takeover')!
+    expect(takeover).toBeDefined()
+    await h.sessions['replays'].load(live, live.connection!, [], true, async () => {
+      expect(live.target.context().replaying).toBe(true)
+      expect(live.thread.byId[takeover]).toBeUndefined()
+      h.sessions['emit'](live, [
+        { op: 'entry.add', entry: { kind: 'user', id: 'temporary', content: [] } },
+        { op: 'thread.truncate', id: 'temporary' },
+      ])
+      const cost = { amount: 3, currency: 'USD' }
+      const usage = { used: 120, size: 200_000, tokens: null, cost }
+      live.target.apply({ patches: [{ op: 'session.update', changes: { usage } }], effects: [] })
+      expect(live.thread.session.usage?.cost).toBeNull()
+      return { config: live.thread.session.config }
+    })
+    expect(live.thread.byId[takeover]?.kind).toBe('takeover')
+    expect(live.thread.session.usage).toMatchObject({ used: 120, cost: null })
+    const amount = 100 * priceFor('gpt-5.4')!.input + 100 * priceFor('claude-sonnet-4-6')!.input
+    expect((await h.sessions.usages([id]))[0]!.usage?.cost).toEqual({
+      amount,
+      currency: 'USD',
+      source: 'estimated',
+    })
+  })
+
+  async function createUsageHarness() {
+    const h = await createSwitchToolHarness({
+      onPrompt: async (agentId, _id, _text, target) => {
+        h.emitReply(target, 'Done')
+        const claude = agentId === 'claude-code'
+        if (claude) {
+          const cost = { amount: 1, currency: 'USD' }
+          const usage = { used: 100, size: 200_000, cost, tokens: null }
+          target!.apply({ patches: [{ op: 'session.update', changes: { usage } }], effects: [] })
+        }
+        const tokens = {
+          total: 100,
+          input: 100,
+          output: 0,
+          thought: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+        }
+        const model = claude ? 'claude-sonnet-4-6' : 'gpt-5.4'
+        return { stopReason: 'end_turn', tokens, models: [{ model, tokens }] }
+      },
+    })
+    return h
+  }
+
+  it('estimates all turns after switching agents and switching back (#13097)', async () => {
+    const h = await createUsageHarness()
+    const { id } = await h.sessions.create({
+      agentId: 'claude-code',
+      projectPath: h.repoDir,
+      prompt: [{ type: 'text', text: 'Start' }],
+    })
+    await waitForStatus(h.sessions, id, 'ready')
+    const cost = async () => (await h.sessions.usages([id]))[0]!.usage?.cost
+    expect(await cost()).toMatchObject({ amount: 1, source: 'reported' })
+    let expected = 100 * priceFor('claude-sonnet-4-6')!.input
+    for (const agentId of ['codex', 'claude-code'] as const) {
+      await h.sessions.switchAgentFromTool(id, { agentId, text: 'Continue' })
+      await waitForStatus(h.sessions, id, 'ready')
+      expected += 100 * priceFor(agentId === 'codex' ? 'gpt-5.4' : 'claude-sonnet-4-6')!.input
+      expect((await h.sessions.open(id)).session.usage?.cost).toBeNull()
+      expect(await cost()).toEqual({ amount: expected, currency: 'USD', source: 'estimated' })
+    }
+  })
+
   it('switches a child session to another agent with summarize + follow-up text while preserving id, history, worktree, parent link, and turn-end report', async () => {
     const h = await createSwitchToolHarness()
     const parent = await h.sessions.create({

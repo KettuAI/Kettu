@@ -1,13 +1,16 @@
 // Pure policy and anti-loop unit tests for Antigravity idle-boundary proactive `/compact`.
 
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Patch } from '@shared/thread'
 import {
   AGY_AUTO_COMPACT_RETRY_MIN_GROWTH_PERCENT,
   AGY_AUTO_COMPACT_RETRY_MIN_TURNS,
   AGY_AUTO_COMPACT_THRESHOLD_PERCENT,
+  AgyRunningCompacts,
   classifyAgyCompactText,
   compactsAgy,
   createAgyAutoCompactState,
+  createAgyCompactionOutput,
   effectiveAgyContextUsage,
   isAgyContextAboveAutoCompactThreshold,
   observeAgyAutoCompactUsage,
@@ -15,7 +18,141 @@ import {
   sentCompact,
   shouldTriggerAgyAutoCompact,
 } from './agy-compact'
+import type { SessionTarget } from '../connection'
+import { newTurnScope, type MapperContext } from '../session-updates'
 import { isKnownContextUsage } from '../sessions/compact-usage'
+
+describe('AgyRunningCompacts', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  /** A session whose dividers are kept as they show. */
+  function session() {
+    const dividers: { id: string; kind: string; status: string; streaming?: boolean }[] = []
+    const scope = newTurnScope()
+    const context = () => ({
+      thread: {
+        order: dividers.map(({ id }) => id),
+        byId: Object.fromEntries(dividers.map((entry) => [entry.id, entry])),
+        session: {},
+      },
+      scope,
+      now: 0,
+      nextId: () => `${dividers.length}`,
+    })
+    const apply = ({ patches }: { patches: Patch[] }) => {
+      for (const patch of patches) {
+        if (patch.op === 'entry.add') dividers.push(patch.entry as (typeof dividers)[number])
+        else if (patch.op === 'entry.update') {
+          Object.assign(
+            dividers.find(({ id }) => id === patch.id)!,
+            patch.changes,
+          )
+        }
+      }
+    }
+    const target = { context, apply } as unknown as SessionTarget
+    return { target, scope, dividers, shown: () => dividers.map(({ status }) => status) }
+  }
+
+  it('shows one that was sent at once, and a steered one only after this step', () => {
+    const { target, shown } = session()
+    const compacts = new AgyRunningCompacts(new Map([['s', target]]))
+    compacts.start('s')
+    expect(shown()).toEqual(['in_progress'])
+    compacts.end('s')
+    compacts.end('s', 'failed')
+    expect(shown()).toEqual(['completed'])
+
+    compacts.start('s', true)
+    expect(shown()).toEqual(['completed'])
+    vi.runAllTimers()
+    expect(shown()).toEqual(['completed', 'in_progress'])
+    // One steered in while it runs has no divider of its own.
+    compacts.start('s', true)
+    vi.runAllTimers()
+    expect(shown()).toEqual(['completed', 'in_progress'])
+    compacts.end('s', 'failed')
+    expect(shown()).toEqual(['completed', 'failed'])
+  })
+
+  it('keeps to one divider below a thought that is still open', () => {
+    const { target, scope, dividers } = session()
+    dividers.push({ id: 't', kind: 'thought', status: '', streaming: true })
+    scope.thoughts.set('t', 0)
+    const compacts = new AgyRunningCompacts(new Map([['s', target]]))
+    compacts.start('s')
+    compacts.end('s')
+    expect(dividers.slice(1)).toMatchObject([{ kind: 'compaction', status: 'completed' }])
+  })
+
+  it('adds none in place of one that the host ended', () => {
+    const { target, dividers, shown } = session()
+    const compacts = new AgyRunningCompacts(new Map([['s', target]]))
+    compacts.start('s')
+    dividers[0]!.status = 'cancelled'
+    // Another one is sent while the first is still to answer.
+    compacts.start('s')
+    expect(shown()).toEqual(['cancelled', 'in_progress'])
+    dividers[1]!.status = 'cancelled'
+    compacts.end('s')
+    expect(shown()).toEqual(['cancelled', 'cancelled'])
+  })
+
+  it('adds one that ended before it could show', () => {
+    const { target, shown } = session()
+    const targets = new Map<string, SessionTarget>()
+    const compacts = new AgyRunningCompacts(targets)
+    // The session has no target for a moment.
+    compacts.start('s', true)
+    vi.runAllTimers()
+    targets.set('s', target)
+    compacts.end('s')
+    expect(shown()).toEqual(['completed'])
+
+    // It ends in the step it was steered in, and the next one is steered in right then.
+    compacts.start('s', true)
+    compacts.end('s')
+    let between: string[] = []
+    setTimeout(() => (between = shown()), 0)
+    compacts.start('s', true)
+    vi.runAllTimers()
+    // The timer of the first left the second alone, whose message had yet to join the thread.
+    expect(between).toEqual(['completed', 'completed'])
+    expect(shown()).toEqual(['completed', 'completed', 'in_progress'])
+  })
+
+  it('shows none once it is closed', () => {
+    const { target, shown } = session()
+    const compacts = new AgyRunningCompacts(new Map([['s', target]]))
+    compacts.start('s', true)
+    compacts.clear()
+    vi.runAllTimers()
+    compacts.end('s')
+    expect(shown()).toEqual([])
+  })
+})
+
+describe('createAgyCompactionOutput', () => {
+  const patches = (...args: [('in_progress' | 'completed' | 'failed')?, string?]) => {
+    const usage = { used: 9, size: 10, cost: null, tokens: null }
+    const thread = { order: [], byId: {}, session: { usage } }
+    const ctx = { thread, scope: newTurnScope(), now: 0, nextId: () => 'new' }
+    const output = createAgyCompactionOutput(ctx as unknown as MapperContext, ...args)
+    return output.patches.map((patch) => {
+      if (patch.op === 'entry.update') return `${patch.id} ${JSON.stringify(patch.changes)}`
+      if (patch.op === 'entry.add') return `add ${(patch.entry as { status?: string }).status}`
+      return patch.op === 'session.update' && patch.changes.usage?.pending ? 'pending' : patch.op
+    })
+  }
+
+  it('adds a divider or ends the one it is given, and leaves the usage pending once completed', () => {
+    expect(patches()).toEqual(['add completed', 'pending'])
+    expect(patches('in_progress')).toEqual(['add in_progress'])
+    expect(patches('completed', 'c:1')).toEqual(['c:1 {"status":"completed"}', 'pending'])
+    expect(patches('failed', 'c:1')).toEqual(['c:1 {"status":"failed"}'])
+  })
+})
 
 describe('agy-compact helpers', () => {
   it('checks agy version support and /compact prompt prefix', () => {

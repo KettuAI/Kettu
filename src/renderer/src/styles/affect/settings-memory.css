@@ -96,7 +96,7 @@
 :is(.kettu-settings, .kettu-sd) .k-mem__session:hover {
   color: var(--ink);
 }
-:is(.kettu-settings, .kettu-sd) .k-mem__session:hover > span {
+:is(.kettu-settings, .kettu-sd) .k-mem__session:hover > .k-mem__session-title {
   text-decoration: underline;
   text-underline-offset: 3px;
 }

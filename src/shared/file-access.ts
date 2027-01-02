@@ -766,10 +766,12 @@ export function extractEpermPaths(error: string): string[] {
  * ACP shell runners' `Command exited with code N.` preamble before `Command output:`).
  */
 function commandHeaderExitCode(output: string): number | null {
-  const lines = output.split(/\r?\n/)
   let checked = 0
-  for (const raw of lines) {
-    const line = raw.trim()
+  // Line by line, since the output after the header can be megabytes long.
+  for (let start = 0; start <= output.length;) {
+    const end = output.indexOf('\n', start)
+    const line = output.slice(start, end < 0 ? undefined : end).trim()
+    start = end < 0 ? output.length + 1 : end + 1
     if (!line || line.startsWith('```')) continue
     if (/^Command output:/i.test(line)) break
     const match = HEADER_EXIT_CODE_RE.exec(line)

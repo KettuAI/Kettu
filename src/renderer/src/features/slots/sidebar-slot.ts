@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next'
 import type { PluginBadge } from '@shared/plugin-slots'
 import type { SidebarPage } from '@shared/settings'
 import { disambiguateSidebarPluginEntries, type PluginSidebarPage } from '@shared/sidebar-pages'
+import type { PartName } from '@renderer/features/shell/parts'
 import { joinBadges, usePluginBadgesStore } from '@renderer/stores/plugin-badges'
 import { openPluginMain } from '@renderer/stores/plugin-page'
 import type { MainView } from '@renderer/stores/view'
@@ -16,6 +17,8 @@ import { useWindowSources, type PlacedSource } from './use-entries'
 
 export interface SidebarPageEntry extends SlotEntry {
   key: SidebarPage
+  /** What `open` needs the code of. */
+  part: PartName
   /** Whether the main area shows it. */
   shows: (main: MainView) => boolean
   /** What a plugin's script says waits there. */
@@ -41,6 +44,7 @@ function pluginPage(
     ...pluginEntry(first, hostId, locale),
     key,
     open: () => openPluginMain({ hostId, pluginId, viewId }),
+    part: 'plugin-page',
     shows: (main) =>
       main.kind === 'plugin-page' && main.pluginId === pluginId && main.viewId === viewId,
     badge,
@@ -76,6 +80,7 @@ export function useSidebarPages(): SidebarPageEntry[] {
     label: page.label(),
     icon: page.icon,
     open: page.open,
+    part: page.part,
     plugin: null,
     shows: page.shows,
     badge: null,

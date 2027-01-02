@@ -9,7 +9,7 @@ import {
 import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import type { OwnSidebarPage } from '@shared/settings'
-import { PinIcon, SidebarLeftIcon } from '@hugeicons/core-free-icons'
+import { ArrowRight01Icon, PinIcon, SidebarLeftIcon } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { toggleAlwaysOnTop } from '@renderer/app/always-on-top'
@@ -32,7 +32,7 @@ import { toggleSidebar, useViewStore } from '@renderer/stores/view'
 import { pageIcon } from '@renderer/features/sidebar/sidebar-pages'
 import { useCaptioned, useCornered } from './corner'
 import { useNarrowWindow, usePhoneWindow } from './narrow'
-import { SHEET_HEAD } from './sheet'
+import { SHEET_HEAD, sheetHeadRef } from './sheet'
 import { createShellResizeDeferrer } from './shell-resize'
 import { leaveToggle, pointAtToggle } from './sidebar-peek'
 
@@ -60,6 +60,7 @@ export function TopBar({
   const captioned = useCaptioned()
   return (
     <header
+      ref={sheetHeadRef}
       data-kettu-region="topbar"
       data-corner-head={(given ?? true) ? '' : undefined}
       className={cn(
@@ -77,16 +78,20 @@ export function TopBar({
 }
 
 /**
- * The title row over a page without tools of its own there: the page's icon and name, and what the
- * page adds after them. A phone has no such row, and its page starts with its title.
+ * The title row over a page without tools of its own there: the page's icon and name, after the
+ * page it is a part of, and what the page adds after them. A phone has no such row, and its page
+ * starts with its title.
  */
 export function PageHead({
   page,
   icon,
   title,
+  parent,
   children,
 }: {
   title: string
+  /** The page this one is a part of, which its name leads back to. */
+  parent?: { title: string; onOpen: () => void }
   children?: ReactNode
 } & (
   | { page: OwnSidebarPage; icon?: undefined }
@@ -98,6 +103,18 @@ export function PageHead({
     <TopBar>
       <span className="flex min-w-0 items-center gap-2 text-label font-medium text-primary">
         <Icon icon={icon ?? pageIcon(page)} size={16} />
+        {parent && (
+          <>
+            <button
+              type="button"
+              onClick={parent.onOpen}
+              className="-mx-1.5 shrink-0 rounded-md px-1.5 py-0.5 text-secondary outline-none hover:bg-hover hover:text-primary focus-visible:ring-2 focus-visible:ring-control-on"
+            >
+              {parent.title}
+            </button>
+            <Icon icon={ArrowRight01Icon} size={13} color="var(--text-tertiary)" />
+          </>
+        )}
         <h1 className="truncate">{title}</h1>
       </span>
       {children}

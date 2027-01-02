@@ -1,5 +1,5 @@
-// The pictures of a reply that lie on the web. The host gets one only when the user asks for it,
-// or when the user chose to always load those of its site, and keeps it with the session.
+// The pictures of a reply that lie on the web. The host gets them and keeps them with the session;
+// the client asks for one by itself unless its address seems to carry something (`addressRisk`).
 
 import type { MediaImageType } from './media'
 import { classifyHost } from './network-host'
@@ -7,12 +7,18 @@ import { classifyHost } from './network-host'
 export const REMOTE_IMAGE_BYTES = 20 * 1024 * 1024
 export const REMOTE_IMAGE_TIMEOUT_MS = 15_000
 
-/** The most sites whose pictures may load by themselves. */
+/** The most sites the user's list of trusted ones holds. */
 export const MAX_IMAGE_SITES = 500
 
 /**
- * How far the host may go for a picture: `saved` only looks for the kept copy, `trusted` asks the
- * sites of the list and stops at any other, `click` is the user's own click on this picture.
+ * The most pictures of one reply that load by themselves. Many of them can spell a text with what
+ * is asked for, one character each, which no single address shows.
+ */
+export const MAX_IMAGES_PER_REPLY = 20
+
+/**
+ * How far the host may go for a picture: `saved` only looks for the kept copy, and `click` gets
+ * it. `trusted` asks the sites of the list and stops at any other, as clients up to 0.2.4 do.
  */
 export type RemoteImageAsk =
   { how: 'saved' } | { how: 'trusted'; sites: string[] } | { how: 'click' }
@@ -48,43 +54,24 @@ export type RemoteImageResult =
   | { state: 'redirected'; site: string }
   | { state: 'failed'; reason: RemoteImageFailure; status?: number }
 
-/**
- * The address of a picture the host may ask for, or null: http(s) at the default port, by the name
- * of a public host. SVG is left out by its name, since the host refuses it.
- */
-export function remoteImageUrl(src: unknown): URL | null {
-  if (typeof src !== 'string' || src.length > 2048) return null
-  const url = URL.parse(src)
+function publicWebUrl(address: string): URL | null {
+  if (address.length > 2048) return null
+  const url = URL.parse(address)
   if (url === null || (url.protocol !== 'https:' && url.protocol !== 'http:')) return null
   if (url.username !== '' || url.password !== '' || url.port !== '') return null
-  const host = classifyHost(url.hostname)
-  if (host.kind !== 'hostname') return null
-  if (/\.svgz?$/i.test(url.pathname)) return null
-  return url
+  return classifyHost(url.hostname).kind === 'hostname' ? url : null
 }
 
-// Storage where the name of the bucket is in the path, so anyone can put files under the same host
-// and read who asked for them.
-const SHARED_STORAGE = [
-  /^s3(?:[.-][a-z0-9-]+)*\.amazonaws\.com(?:\.cn)?$/,
-  /^s3(?:\.[a-z0-9-]+)?\.(?:wasabisys|backblazeb2)\.com$/,
-  /^f\d+\.backblazeb2\.com$/,
-  /^[a-z]{3}\d\.digitaloceanspaces\.com$/,
-  /^(?:storage|commondatastorage|firebasestorage)\.googleapis\.com$/,
-  /^storage\.cloud\.google\.com$/,
-]
+/** Whether the host may ask for an address: http(s) at the default port, by a host's name. */
+export const isPublicWebUrl = (address: string): boolean => publicWebUrl(address) !== null
 
-// Services that get any address a link names, so trusting one would trust every site.
-const PASSES_ON =
-  /^(?:i[0-3]\.wp\.com|wsrv\.nl|images\.weserv\.nl|res\.cloudinary\.com|external-content\.duckduckgo\.com|web\.archive\.org|cdn\.statically\.io|slack-imgs\.com)$/
-
-/** Whether the pictures of a host may be set to always load. */
-export function mayTrustImageSite(host: string): boolean {
-  return (
-    isImageSite(host) &&
-    !PASSES_ON.test(host) &&
-    !SHARED_STORAGE.some((shared) => shared.test(host))
-  )
+/**
+ * The address of a picture the host may ask for, or null. SVG is left out by its name, since the
+ * host refuses it.
+ */
+export function remoteImageUrl(src: unknown): URL | null {
+  const url = typeof src === 'string' ? publicWebUrl(src) : null
+  return url === null || /\.svgz?$/i.test(url.pathname) ? null : url
 }
 
 const LABELS = /^[a-z0-9_-]+(?:\.[a-z0-9_-]+)+$/

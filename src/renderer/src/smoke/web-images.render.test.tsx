@@ -1,5 +1,5 @@
-// When a picture of a reply that lies on the web is asked for: after a click, or once the user
-// trusts its site, and never because the reply was drawn.
+// When a site is asked for what a reply shows: by itself for a picture or a preview with an
+// ordinary address, and only once the user says so where the address seems to carry something.
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { RemoteImageAsk, RemoteImageResult } from '@shared/remote-images'
@@ -10,20 +10,26 @@ import { EntryIdContext, SessionIdContext } from '@renderer/features/session/med
 import { useWebImagesStore } from '@renderer/features/session/media/web-images'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useSettingsStore } from '@renderer/stores/settings-store'
+import { useWebPreviewsStore } from '@renderer/stores/web-previews'
 import { mountGuard, seedStores, settle } from './fixtures'
 
 const CHART = 'https://pictures.example/chart.png'
+const KEY = `ghp_${'a1B2'.repeat(9)}`
+const LEAK = `https://pictures.example/chart.png?d=${KEY}`
 const observer = Object.getOwnPropertyDescriptor(globalThis, 'IntersectionObserver')
 
 let guard: ReturnType<typeof mountGuard>
 let asked: { url: string; ask: RemoteImageAsk }[] = []
-let answer: RemoteImageResult = { state: 'unloaded' }
+let previewed: string[] = []
+let answer: RemoteImageResult
 
 beforeEach(async () => {
   asked = []
-  answer = { state: 'unloaded' }
+  previewed = []
+  answer = { state: 'failed', reason: 'status', status: 404 }
   applyLanguage('en')
   const request = (method: string, params: unknown): Promise<unknown> => {
+    if (method === 'links.preview') previewed.push((params as { url: string }).url)
     // Nothing else is answered.
     if (method !== 'links.image') return new Promise(() => {})
     const { url, ask } = params as { url: string; ask: RemoteImageAsk }
@@ -42,7 +48,7 @@ beforeEach(async () => {
     value: class {
       constructor(private readonly tell: (entries: unknown[]) => void) {}
       observe(target: Element) {
-        this.tell([{ target, isIntersecting: true }])
+        queueMicrotask(() => this.tell([{ target, isIntersecting: true }]))
       }
       unobserve() {}
       disconnect() {}
@@ -51,7 +57,7 @@ beforeEach(async () => {
     writable: true,
   })
   seedStores()
-  trust([])
+  allow({})
   await settle()
   guard = mountGuard()
 })
@@ -59,26 +65,26 @@ beforeEach(async () => {
 afterEach(() => {
   cleanup()
   useWebImagesStore.setState({ images: {}, replies: {} })
-  trust([])
+  useWebPreviewsStore.setState({ cards: {} })
+  allow({})
   if (observer) Object.defineProperty(globalThis, 'IntersectionObserver', observer)
   guard.restore()
 })
 
-function trust(sites: string[]): void {
+function allow(thread: { loadRiskyLinks?: boolean; autoLoadImagesFrom?: string[] }): void {
   useSettingsStore.setState(({ settings }) => ({
-    settings: {
-      ...settings,
-      thread: { ...DEFAULT_SETTINGS.thread, ...settings.thread, autoLoadImagesFrom: sites },
-    },
+    settings: { ...settings, thread: { ...DEFAULT_SETTINGS.thread, ...thread } },
   }))
 }
 
-async function draw(markdown: string): Promise<HTMLElement> {
+let replies = 0
+
+async function draw(markdown: string, streaming = false): Promise<HTMLElement> {
   const { container } = render(
     <TooltipProvider>
-      <EntryIdContext value="agent-1">
+      <EntryIdContext value={`agent-${++replies}`}>
         <SessionIdContext value="s1">
-          <Markdown markdown={`${markdown}\n\nend`} />
+          <Markdown markdown={streaming ? markdown : `${markdown}\n\nend`} streaming={streaming} />
         </SessionIdContext>
       </EntryIdContext>
     </TooltipProvider>,
@@ -92,38 +98,53 @@ async function draw(markdown: string): Promise<HTMLElement> {
   return container
 }
 
-const hows = (): string[] => asked.map(({ ask }) => ask.how)
+/** The addresses a site was asked for, not only looked for among the kept ones. */
+const loaded = (): string[] => asked.filter(({ ask }) => ask.how === 'click').map(({ url }) => url)
 const button = (root: Element, name: string): HTMLElement =>
   [...root.querySelectorAll('button')].find((el) => el.textContent === name)!
 
 describe('pictures on the web (#9273)', () => {
-  it('asks a site for nothing until the user clicks Load', async () => {
+  it('loads one with an ordinary address by itself, and says why it did not come', async () => {
     const root = await draw(`![Chart](${CHART})`)
-    expect(root.querySelector('img')).toBeNull()
-    expect(root.textContent).toContain('pictures.example')
-    expect(hows()).toEqual(['saved'])
-
-    answer = { state: 'failed', reason: 'status', status: 404 }
-    fireEvent.click(button(root, 'Load'))
-    await settle()
-    expect(asked.at(-1)).toEqual({ url: CHART, ask: { how: 'click' } })
-    expect(root.querySelector('a')?.textContent).toContain('Chart')
+    expect(asked.map(({ ask }) => ask.how)).toEqual(['saved', 'click'])
     expect(root.textContent).toContain('404')
-    expect(button(root, 'Retry')).toBeDefined()
+    fireEvent.click(button(root, 'Retry'))
+    await settle()
+    expect(loaded()).toEqual([CHART, CHART])
   })
 
-  it('loads by itself only what lies on a trusted site itself', async () => {
-    trust(['pictures.example'])
-    answer = { state: 'redirected', site: 'elsewhere.example' }
-    const root = await draw(
-      `![Chart](${CHART})\n\n![Other](https://sub.pictures.example/chart.png)`,
-    )
-    expect(asked.filter(({ ask }) => ask.how !== 'saved')).toEqual([
-      { url: CHART, ask: { how: 'trusted', sites: ['pictures.example'] } },
-    ])
-    // It stopped where the site led on, and waits there.
-    expect(root.textContent).toContain('elsewhere.example')
-    expect(root.querySelectorAll('[data-web-image=idle]')).toHaveLength(2)
+  it('asks for one whose address seems to carry something only after a click', async () => {
+    const root = await draw(`![Chart](${LEAK})`)
+    expect(loaded()).toEqual([])
+    expect(root.textContent).toContain('pictures.example')
+    fireEvent.click(button(root, 'Show this image'))
+    await settle()
+    expect(loaded()).toEqual([LEAK])
+  })
+
+  it.each([
+    ['the user allows all', { loadRiskyLinks: true }],
+    ['the user trusted its site', { autoLoadImagesFrom: ['pictures.example'] }],
+  ])('loads that one too once %s', async (_, thread) => {
+    allow(thread)
+    await draw(`![Chart](${LEAK})`)
+    expect(loaded()).toEqual([LEAK])
+  })
+
+  it('stops after the first many of a reply, until the user wants the rest', async () => {
+    const urls = Array.from({ length: 23 }, (_, n) => `https://pictures.example/${n}.png`)
+    const root = await draw(urls.map((url) => `![p](${url})`).join('\n\n'))
+    await settle()
+    expect(loaded()).toEqual(urls.slice(0, 20))
+    fireEvent.click(button(root, 'Show the other 3'))
+    await settle()
+    expect(loaded().toSorted()).toEqual(urls.toSorted())
+  })
+
+  it('asks for nothing while its text is still being written', async () => {
+    await draw(`![Chart](${CHART})\n\nhttps://pages.example.com/a`, true)
+    expect(asked.filter(({ url }) => url !== CHART)).toEqual([])
+    expect(previewed).toEqual([])
   })
 
   it.each([
@@ -135,5 +156,20 @@ describe('pictures on the web (#9273)', () => {
     expect(root.querySelector('[data-web-image], img')).toBeNull()
     expect(root.querySelector('a')?.textContent).toContain('state')
     expect(asked).toEqual([])
+  })
+})
+
+describe('previews of links', () => {
+  it('asks for a page unless the address seems to carry something', async () => {
+    const page = 'https://pages.example.com/release'
+    await draw(`[notes](${page}) and [more](${page}?d=${KEY})`)
+    expect(previewed).toEqual([page])
+  })
+
+  it('asks for all once the user allows it', async () => {
+    allow({ loadRiskyLinks: true })
+    const page = `https://pages.example.com/release?d=${KEY}`
+    await draw(`[notes](${page})`)
+    expect(previewed).toEqual([page])
   })
 })

@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto'
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { app, BrowserWindow, type NativeImage, type Session, type WebContents } from 'electron'
+import { BrowserWindow, type NativeImage, type Session, type WebContents } from 'electron'
 import {
   fitThumbnail,
   THUMBNAIL_HEIGHT,
@@ -15,6 +15,7 @@ import {
 } from '@shared/artifacts'
 import { canvasPagePath, versionUrlPath, type CanvasPage } from '@shared/artifact-page'
 import { artifactPathProblem, isHtmlPath } from '@shared/artifact-files'
+import { VIEWER_CONFIG_ID } from '@shared/artifact-types'
 import type { ArtifactContentResult, ArtifactEmbeddedDiagramsResult } from '@shared/host-control'
 import { PortRequestError } from '@shared/port-rpc'
 import { t } from '../i18n'
@@ -26,7 +27,7 @@ import { assertPdfPrintable } from './files'
 import { filterArtifactRequests, frameArtifact, mayNavigate } from './guards'
 import { artifactHost } from './origins'
 import { WINDOW_PROXY } from './policy'
-import { CAPTURE_LOOK, partPlan, type Size, type ViewerPart } from './part-thumbnails'
+import { CAPTURE_LOOK, partPlan, VIEWER_LOOK, type Size, type ViewerPart } from './part-thumbnails'
 import { printViewer, viewerResults } from './print'
 import { isStored, REMOTE_CONTENT_WAIT_MS, serveArtifacts, type ArtifactSource } from './protocol'
 
@@ -44,8 +45,8 @@ const MAX_LOAD_WAIT_MS = 30_000
 /** The wait after a load, before the capture. */
 const SETTLE_MS = 400
 /**
- * How long a viewer that draws after its load, a workbook's grid, may take to say it is drawn
- * before the capture takes what it painted by then.
+ * How long a viewer, which draws after its load, may take to say it is drawn before the capture
+ * takes what it painted by then.
  */
 const READY_WAIT_MS = 5_000
 const READY_POLL_MS = 100
@@ -59,6 +60,11 @@ let cdpClipMultipliesDpr: boolean | null = null
 /** 磁盘上保留的缩略图数量上限；超过滞回高水位后一次性批量清理回该上限，避免单张写入就触发全目录 stat。 */
 export const KEPT_THUMBNAILS = 1500
 const PRUNE_HIGH_WATER = KEPT_THUMBNAILS + 100
+/**
+ * A viewer's image this old is drawn again. What it got wrong, such as a picture that came late or
+ * labels in a language since changed, would otherwise stay as long as the content does.
+ */
+const VIEWER_IMAGE_MS = 30 * 24 * 60 * 60_000
 /** Thumbnails rendering at once, each in its own offscreen window. */
 const THUMBNAILS_AT_ONCE = 3
 
@@ -229,6 +235,12 @@ export function outdated(files: { name: string; mtimeMs: number }[], keep: numbe
     .map((file) => file.name)
 }
 
+/** A drawn image, and whether its viewer had drawn all of it; if not, it is shown but not kept. */
+interface Drawn {
+  image: Buffer
+  whole: boolean
+}
+
 export interface ThumbnailDeps {
   content(id: string, version: number): Promise<ArtifactContentResult>
   /** `artifacts/thumbnails/` in the data folder. */
@@ -328,7 +340,9 @@ export class Thumbnails {
       return ''
     }
     const res = await this.deps.embeddedDiagrams(id, version).catch(() => null)
-    return res?.kind === 'resolved' ? res.resolved.digest : ''
+    const digest = res?.kind === 'resolved' ? res.resolved.digest : ''
+    // They are drawn with the diagram viewer's code, so its look counts too.
+    return digest && `${digest}\0${VIEWER_LOOK.diagram}`
   }
 
   private async makePart(id: string, version: number, part: ThumbnailPart): Promise<string | null> {
@@ -344,15 +358,14 @@ export class Thumbnails {
           )
       : undefined
     const embedded = await this.embeddedDigest(id, found.version, found.type)
-    const plan = await partPlan(found, part, app.getVersion(), ready, embedded).catch(
-      (error: unknown) => {
-        log.warn(`Could not plan a part thumbnail of ${id} version ${version}: ${String(error)}`)
-        return null
-      },
-    )
+    const plan = await partPlan(found, part, ready, embedded).catch((error: unknown) => {
+      log.warn(`Could not plan a part thumbnail of ${id} version ${version}: ${String(error)}`)
+      return null
+    })
     if (!plan) return null
+    const byViewer = plan.kind === 'viewer'
     const file = path.join(this.deps.dir, `${plan.name}.jpg`)
-    const cached = await readFile(file).catch(() => null)
+    const cached = await kept(file, byViewer)
     if (cached) return dataUrl('jpeg', cached)
     const origin = this.deps.serve(id)
     const document =
@@ -366,20 +379,15 @@ export class Thumbnails {
             height: Math.min(plan.size.height, plan.size.width * FRAME_ASPECT),
           }
         : { width: THUMBNAIL_WIDTH, height: THUMBNAIL_HEIGHT }
-    // A section is drawn once the viewer has brought it to the top.
-    const late =
-      drawsLate(found) ||
-      embedded !== '' ||
-      (plan.kind === 'viewer' && plan.viewer.section !== undefined)
-    const image = await this.captureJpeg(document, window, 1, late).catch((error: unknown) => {
+    const drawn = await this.captureJpeg(document, window, 1, byViewer).catch((error: unknown) => {
       log.warn(`Could not render a part thumbnail of ${id} version ${version}: ${String(error)}`)
       return null
     })
-    if (!image) return null
-    await this.keep(file, image).catch((error: unknown) => {
+    if (!drawn) return null
+    await this.keep(file, drawn).catch((error: unknown) => {
       log.warn(`Could not keep a thumbnail: ${String(error)}`)
     })
-    return dataUrl('jpeg', image)
+    return dataUrl('jpeg', drawn.image)
   }
 
   /**
@@ -416,9 +424,7 @@ export class Thumbnails {
               `Host did not send files of ${id} version ${found.version} within ${REMOTE_CONTENT_WAIT_MS} ms`,
             )
         : undefined
-      const plan = await partPlan(found, { frame: frameId }, app.getVersion(), ready).catch(
-        () => null,
-      )
+      const plan = await partPlan(found, { frame: frameId }, ready).catch(() => null)
       if (!plan || plan.kind !== 'frame') return null
       const size: Size = {
         width: Math.min(plan.size.width, 1_600),
@@ -449,31 +455,25 @@ export class Thumbnails {
     if (found.kind !== 'found' || !HASH.test(found.key)) return null
     const type = layout ? 'png' : 'jpeg'
     const embedded = await this.embeddedDigest(id, found.version, found.type)
-    // A type's viewer comes with the app, so an update draws its thumbnails again.
-    const name = found.type
-      ? createHash('sha256')
-          .update(`${found.key}\0${embedded ? `${embedded}\0` : ''}${app.getVersion()}`)
-          .digest('hex')
-      : createHash('sha256').update(`${found.key}\0look${CAPTURE_LOOK}`).digest('hex')
+    const look = found.type
+      ? `${embedded ? `${embedded}\0` : ''}${VIEWER_LOOK[found.type.name]}`
+      : `look${CAPTURE_LOOK}`
+    const name = createHash('sha256').update(`${found.key}\0${look}`).digest('hex')
     const file = path.join(this.deps.dir, `${name}.${layout ? 'png' : 'jpg'}`)
-    const cached = await readFile(file).catch(() => null)
+    const cached = await kept(file, Boolean(found.type))
     if (cached) return dataUrl(type, cached)
     const view = found.type ? 'thumbnail' : null
-    const image = await this.render(
-      this.deps.serve(id),
-      version,
-      layout,
-      view,
-      drawsLate(found) || embedded !== '',
-    ).catch((error: unknown) => {
-      log.warn(`Could not render a thumbnail of ${id} version ${version}: ${String(error)}`)
-      return null
-    })
-    if (!image) return null
-    await this.keep(file, image).catch((error: unknown) => {
+    const drawn = await this.render(this.deps.serve(id), version, layout, view).catch(
+      (error: unknown) => {
+        log.warn(`Could not render a thumbnail of ${id} version ${version}: ${String(error)}`)
+        return null
+      },
+    )
+    if (!drawn) return null
+    await this.keep(file, drawn).catch((error: unknown) => {
       log.warn(`Could not keep a thumbnail: ${String(error)}`)
     })
-    return dataUrl(type, image)
+    return dataUrl(type, drawn.image)
   }
 
   private async render(
@@ -481,17 +481,17 @@ export class Thumbnails {
     version: number,
     layout: ThumbnailPage[] | null,
     view: 'thumbnail' | null,
-    ready: boolean,
-  ): Promise<Buffer | null> {
+  ): Promise<Drawn | null> {
     const document = thumbnailDocument(origin, version, layout, view)
     const size = { width: THUMBNAIL_WIDTH, height: THUMBNAIL_HEIGHT }
+    const ready = view !== null
     if (layout === null) {
       return this.captureJpeg(document, size, 1, ready)
     }
     const captured = await this.capture(document, size, true, layout.length, ready)
     if (!captured) return null
     const scaled = captured.resize({ width: OUTPUT_WIDTH, quality: 'good' })
-    return await encodeNativeImageToPng(scaled)
+    return { image: await encodeNativeImageToPng(scaled), whole: true }
   }
 
   /**
@@ -503,7 +503,7 @@ export class Thumbnails {
     transparent: boolean,
     pages: number,
     ready: boolean,
-    read: (contents: WebContents) => Promise<T | null>,
+    read: (contents: WebContents, whole: boolean) => Promise<T | null>,
   ): Promise<T | null> {
     if (!this.session) return null
     const window = new BrowserWindow({
@@ -538,13 +538,13 @@ export class Thumbnails {
         delay(loadWait(pages)).then(() => 'waited' as const),
       ])
       if (loaded === 'failed' || window.isDestroyed()) return null
-      if (loaded === 'loaded' && ready) await viewerReady(contents)
+      const whole = !ready || (loaded === 'loaded' && (await viewerDrew(contents)))
       if (loaded === 'loaded') {
         await hideScrollbars(contents)
         await delay(SETTLE_MS)
       }
       if (window.isDestroyed()) return null
-      return await read(contents)
+      return await read(contents, whole)
     } finally {
       if (!window.isDestroyed()) window.destroy()
     }
@@ -575,19 +575,19 @@ export class Thumbnails {
     document: string,
     size: Size,
     pages: number,
-    ready = false,
-  ): Promise<Buffer | null> {
-    return this.withOffscreenWindow(document, size, false, pages, ready, async (contents) => {
+    ready: boolean,
+  ): Promise<Drawn | null> {
+    const read = async (contents: WebContents, whole: boolean): Promise<Drawn | null> => {
       const cdpJpeg = await captureJpegViaCdp(contents, size)
-      if (cdpJpeg) return cdpJpeg
+      if (cdpJpeg) return { image: cdpJpeg, whole }
       if (contents.isDestroyed()) return null
       const captured = await contents.capturePage()
       if (captured.isEmpty()) return null
       const wide = captured.getSize().width > OUTPUT_WIDTH
-      return (wide ? captured.resize({ width: OUTPUT_WIDTH, quality: 'good' }) : captured).toJPEG(
-        JPEG_QUALITY,
-      )
-    })
+      const fitted = wide ? captured.resize({ width: OUTPUT_WIDTH, quality: 'good' }) : captured
+      return { image: fitted.toJPEG(JPEG_QUALITY), whole }
+    }
+    return this.withOffscreenWindow(document, size, false, pages, ready, read)
   }
 
   /**
@@ -636,7 +636,8 @@ export class Thumbnails {
     return run
   }
 
-  private async keep(file: string, image: Buffer): Promise<void> {
+  private async keep(file: string, { image, whole }: Drawn): Promise<void> {
+    if (!whole) return
     await mkdir(this.deps.dir, { recursive: true })
     const temporary = `${file}.${process.pid}.tmp`
     await writeFile(temporary, image)
@@ -670,28 +671,43 @@ export class Thumbnails {
   }
 }
 
-/** Whether a version's viewer draws after its page loads, so its capture waits for it. */
-function drawsLate(found: { type?: { name: string } | null }): boolean {
-  return found.type?.name === 'sheet'
+/** The image kept in `file`, or null for none or for a viewer's that is due again. */
+async function kept(file: string, byViewer: boolean): Promise<Buffer | null> {
+  if (byViewer) {
+    const stats = await stat(file).catch(() => null)
+    if (!stats || Date.now() - stats.mtimeMs > VIEWER_IMAGE_MS) return null
+  }
+  return readFile(file).catch(() => null)
 }
 
-/** Waits until the viewer's frame marks its document ready, as it does for a print. */
-async function viewerReady(contents: Electron.WebContents): Promise<void> {
+/**
+ * What a viewer's page tells the capture. `drawn`: its content is on the screen, with the Mermaid
+ * pictures in sight, which come after the ready mark. `none`: that will never be, since the page
+ * says why it shows nothing, or has no viewer, such as an answer that the version is not there.
+ */
+const VIEWER_STATE = `(() => {
+  if (!document.getElementById('${VIEWER_CONFIG_ID}')) return 'none'
+  if (document.querySelector('[data-slot="empty"]')) return 'none'
+  const late = [...document.querySelectorAll('[data-state="drawing"]')]
+    .some((picture) => picture.getBoundingClientRect().top < innerHeight)
+  return document.documentElement.dataset.ready === 'true' && !late ? 'drawn' : 'drawing'
+})()`
+
+/** Waits until the viewer has drawn its content; false when it has not in time, or cannot. */
+async function viewerDrew(contents: Electron.WebContents): Promise<boolean> {
   const until = Date.now() + READY_WAIT_MS
   while (Date.now() < until && !contents.isDestroyed()) {
     const frames = contents.mainFrame.framesInSubtree.filter(
       (frame) => frame !== contents.mainFrame,
     )
-    const marked = await Promise.all(
-      frames.map((frame) =>
-        frame
-          .executeJavaScript("document.documentElement.dataset.ready === 'true'")
-          .catch(() => false),
-      ),
+    const states: unknown[] = await Promise.all(
+      frames.map((frame) => frame.executeJavaScript(VIEWER_STATE).catch(() => 'drawing')),
     )
-    if (marked.length > 0 && marked.every(Boolean)) return
+    if (states.includes('none')) return false
+    if (states.length > 0 && states.every((state) => state === 'drawn')) return true
     await delay(READY_POLL_MS)
   }
+  return false
 }
 
 /**

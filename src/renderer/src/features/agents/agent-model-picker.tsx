@@ -230,7 +230,7 @@ import {
 import { agentName as lookupAgentName } from '@renderer/stores/agents'
 import { useBackLayer } from '@renderer/stores/back-layers'
 import { useOverlayPresence } from '@renderer/stores/overlays'
-import { refreshLimits } from '@renderer/stores/usage'
+import { chosenFirst, refreshLimits } from '@renderer/stores/usage'
 import { askForProviderWith } from '@renderer/stores/provider-search-request'
 import { takeModelMenuRequest, useModelMenuRequest } from '@renderer/stores/model-menu-request'
 import { openAgentSettings, openSettingsRow } from '@renderer/stores/view'
@@ -339,14 +339,12 @@ export interface AgentModelPickerProps {
   onBackToMenu?: () => void
   /** Where the focus goes as a parent opens the picker; without it the focus stays where it is. */
   focusOnOpen?: 'rail' | 'list'
-  /** Enter on an agent of the rail, in place of going to its models. */
-  onRailEnter?: () => void
   /** Notified whenever the viewed agent slot in the rail changes. */
   onViewedAgentChange?: (agentId: AgentId) => void
   /** Additional setting rows rendered directly beneath Thinking Level (e.g. Permission mode row). */
   extraSettings?: ReactNode | ((side: 'left' | 'right') => ReactNode)
-  /** Custom footer action (e.g. Insert / Update button). */
-  footerAction?: ReactNode
+  /** Renders the assignment button with the same confirmation as Enter on the agent rail. */
+  renderFooterAction?: (confirm: () => void) => ReactNode
   /** Side-docked panel beside the picker (mutually exclusive with More models). */
   sidePanel?: ReactNode | ((side: 'left' | 'right') => ReactNode)
   /** Notified when More models opens or closes. */
@@ -355,7 +353,7 @@ export interface AgentModelPickerProps {
   closeFlyToken?: number
   /** Intercepts Escape; returning true keeps the picker open. */
   onEscape?: () => boolean
-  /** Double-click or Enter confirm callback when `closeOnSelect` is false. */
+  /** Confirms an assignment from a model row, the agent rail or the footer. */
   onConfirmPick?: (next: BotAgentChoice) => void
   /** Optional footer idle caption override. */
   idleCaptionOverride?: string
@@ -471,10 +469,9 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   closeOnSelect = true,
   onBackToMenu,
   focusOnOpen,
-  onRailEnter,
   onViewedAgentChange,
   extraSettings,
-  footerAction,
+  renderFooterAction,
   sidePanel,
   onFlyOpenChange,
   closeFlyToken,
@@ -532,7 +529,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   const [viewOverrides, setViewOverrides] = useState<
     Partial<Record<AgentId, Record<string, string | boolean>>>
   >({})
-  const [viewBotEffort, setViewBotEffort] = useState<Partial<Record<AgentId, string | null>>>({})
+  const [viewBotEffort, setViewBotEffort] = useState<Record<string, string | null>>({})
   const [viewBotSpeed, setViewBotSpeed] = useState<Partial<Record<AgentId, string | null>>>({})
   const [settledSyncKey, setSettledSyncKey] = useState<string | null>(null)
   const [retryNonce, setRetryNonce] = useState(0)
@@ -678,7 +675,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   // Refresh plan limits for all ready reporting agents when the picker opens.
   useEffect(() => {
     if (!isOpen) return
-    for (const status of agents) {
+    for (const status of chosenFirst(agents, activeAgentId)) {
       if (status.state !== 'ready' || !status.capabilities.reports) continue
       if (
         supportsModelProviders(status.harnessId) &&
@@ -1330,12 +1327,11 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     ? providerById.get(shownActiveProvider.providerId)
     : undefined
   const shownProviderEffortId = shownHarnessId ? providerEffortOptionId(shownHarnessId) : null
+  const previewEffort = shownId ? (viewBotEffort[agentKey(hostId, shownId)] ?? null) : null
   const shownPickedEffort = (() => {
     if (!shownId) return undefined
     if (isBotMode) {
-      return viewingCurrent
-        ? (botChoice.effort ?? undefined)
-        : (viewBotEffort[shownId] ?? undefined)
+      return (viewingCurrent ? botChoice.effort : previewEffort) ?? undefined
     }
     if (!shownProviderEffortId) return undefined
     const over = viewOverrides[shownId]?.[shownProviderEffortId]
@@ -1981,9 +1977,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   const shownEffortValue = (() => {
     if (isRolesView || !shownId) return undefined
     if (isBotMode) {
-      return viewingCurrent
-        ? (botChoice.effort ?? (shownEffortOpt?.value as string | undefined))
-        : (viewBotEffort[shownId] ?? (shownEffortOpt?.value as string | undefined))
+      return shownPickedEffort ?? (shownEffortOpt?.value as string | undefined)
     }
     if (viewingCurrent) return curEffortVal
     return shownEffortOpt ? String(shownEffortOpt.value) : undefined
@@ -2019,7 +2013,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
       const stop = shownDial?.stops.find((s) => s.value === next)
       const effort = !stop || stop.isDefault ? null : next
       if (viewingCurrent) onBotChange?.({ ...botChoice, effort })
-      else setViewBotEffort((all) => ({ ...all, [shownId]: effort }))
+      else setViewBotEffort((all) => ({ ...all, [agentKey(hostId, shownId)]: effort }))
       return
     }
     if (!shownEffortOpt) return
@@ -2163,7 +2157,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
       onBotChange?.({
         agentId: shownId,
         model: null,
-        effort: viewBotEffort[shownId] ?? null,
+        effort: previewEffort,
         ...carryBotServiceTier({
           allowServiceTier,
           wanted: viewBotSpeed[shownId] ?? null,
@@ -2465,7 +2459,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
 
   const resolveBotModePick = (pickedId: string): BotAgentChoice | null => {
     if (!shownId || !isBotMode) return null
-    const wanted = viewingCurrent ? botChoice.effort : (viewBotEffort[shownId] ?? null)
+    const wanted = viewingCurrent ? botChoice.effort : previewEffort
     const wantedSpeed = viewingCurrent
       ? (botChoice.serviceTier ?? null)
       : (viewBotSpeed[shownId] ?? null)
@@ -2515,6 +2509,17 @@ export const AgentModelPicker = memo(function AgentModelPicker({
         isProvider: false,
       }),
     }
+  }
+
+  const confirmViewed = () => {
+    if (!isBotMode || !shownId || !onConfirmPick) return
+    if (viewingCurrent) return onConfirmPick(botChoice)
+
+    // The preview can borrow a provider's dial. Keep the agent's default model and
+    // carry only a level the user picked and that model offers.
+    const effort = previewEffort === shownDial?.shown ? previewEffort : null
+    const supported = rawShownEffortOpt?.choices.some((choice) => choice.value === effort)
+    onConfirmPick({ agentId: shownId, model: null, effort: supported ? effort : null })
   }
 
   // Model / Role selection handler.
@@ -2741,7 +2746,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
 
   return (
     <AgentMarkHost.Provider value={hostId}>
-      <div data-composer-own className={cn('contents', className)}>
+      <div data-composer-own data-opens="model-picker" className={cn('contents', className)}>
         <ModelPicker
           className="kettu-model-picker kettu-agent-picker"
           side={side}
@@ -2786,7 +2791,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
               : undefined
           }
           extraSettings={extraSettings}
-          footerAction={footerAction}
+          footerAction={renderFooterAction?.(confirmViewed)}
           sidePanel={sidePanel}
           onFlyOpenChange={onFlyOpenChange}
           closeFlyToken={closeFlyToken}
@@ -2897,7 +2902,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
               onBackToMenu={onBackToMenu}
               onView={handleViewSlot}
               onFocusList={focusList}
-              onEnter={onRailEnter}
+              onEnter={onConfirmPick && isBotMode ? confirmViewed : undefined}
               onManage={() => {
                 changeOpen(false)
                 if (isRolesView) openHostSettingsItem(hostId, 'roles', null)
