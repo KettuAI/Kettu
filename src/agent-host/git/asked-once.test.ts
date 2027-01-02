@@ -12,7 +12,7 @@ import type { GitServiceApi } from './api'
 import { readChanges, readFileDiff } from './details'
 import { createExec, type Exec } from './exec'
 import { headFileOf } from './parse'
-import { createGitServiceApi } from './service'
+import { createGitService } from './service'
 import { classifySharedChange, watchGitDir, type GitDirChange, type WatchFn } from './watch'
 
 const ENV = {
