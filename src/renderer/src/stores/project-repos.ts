@@ -2,6 +2,7 @@
 // sidebar summaries, session directory tags, and cross-repository GitHub references.
 
 import type { Project, ProjectRepository, SessionSummary } from '@shared/agent-host'
+import { compactHomePath } from '@shared/compact-home-path'
 import {
   changedFileCount,
   type GitHubRepository,
@@ -49,9 +50,13 @@ export function repoPathBasename(value: string): string {
   return slash >= 0 ? trimmed.slice(slash + 1) : trimmed
 }
 
-/** Formats an external absolute path compactly, collapsing standard user home prefixes to `~`. */
-export function compactDisplayPath(value: string): string {
+/** Infer standard homes only when the caller omits the home argument entirely. */
+export function compactDisplayPath(value: string, home?: string): string {
   const raw = hostPath(value)
+  if (arguments.length > 1) {
+    if (!home || hostOfPath(value) !== hostOfPath(home)) return raw
+    return compactHomePath(raw, hostPath(home))
+  }
   const unixHome = /^\/(?:Users|home)\/[^/]+(\/.*)?$/.exec(raw)
   if (unixHome) return `~${unixHome[1] ?? ''}`
   const winHome = /^[A-Za-z]:\\Users\\[^\\]+(\\.*)?$/i.exec(raw)
