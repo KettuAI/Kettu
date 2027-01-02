@@ -63,8 +63,85 @@ function selectMessage(message: HTMLElement): void {
   selection.addRange(range)
 }
 
-describe('ReplyToSelection quote and reply popover timing (#10985)', () => {
-  it('stays open when a late selectionchange reports the same selected text after pointerup', async () => {
+function selectWord(message: HTMLElement): void {
+  const text = message.firstChild!
+  document.getSelection()!.setBaseAndExtent(text, 4, text, 10)
+  document.dispatchEvent(new Event('selectionchange'))
+}
+
+async function nextFrame(): Promise<void> {
+  await act(async () => {
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+  })
+}
+
+describe('ReplyToSelection quote and reply popover timing', () => {
+  it('opens when a double-click selects a word just after pointerup (#13648)', async () => {
+    const { message } = mountSelection()
+    fireEvent.pointerUp(message)
+    act(() => selectWord(message))
+    await nextFrame()
+
+    expect(screen.getByRole('button', { name: 'Quote' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Reply' }))
+    expect(screen.getByLabelText('Quoted text').textContent).toBe('upload')
+  })
+
+  it('re-opens when dblclick settles after the pointerup frame (#13648)', async () => {
+    const { message } = mountSelection()
+    fireEvent.pointerUp(message)
+    await nextFrame()
+    expect(screen.queryByRole('button', { name: 'Reply' })).toBeNull()
+
+    act(() => {
+      selectWord(message)
+      message.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    })
+    await nextFrame()
+
+    expect(screen.getByRole('button', { name: 'Quote' })).toBeTruthy()
+  })
+
+  it('keeps the popover open as a word expands to the whole message (#13648)', async () => {
+    const { message } = mountSelection()
+    selectWord(message)
+    fireEvent.pointerUp(message)
+    const reply = screen.getByRole('button', { name: 'Reply' })
+
+    act(() => {
+      document.getSelection()!.selectAllChildren(message)
+      document.dispatchEvent(new Event('selectionchange'))
+    })
+    expect(reply.closest('[data-slot="popover-content"][data-open]')).toBeTruthy()
+    await nextFrame()
+    expect(screen.getByRole('button', { name: 'Reply' })).toBe(reply)
+    fireEvent.click(reply)
+    expect(screen.getByLabelText('Quoted text').textContent).toBe(message.textContent)
+  })
+
+  it('honors Escape between a late selection change and the pending frame', async () => {
+    const { message } = mountSelection()
+    fireEvent.pointerUp(message)
+    act(() => selectWord(message))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    fireEvent.keyUp(document, { key: 'Escape' })
+    await nextFrame()
+    expect(screen.queryByRole('button', { name: 'Reply' })).toBeNull()
+  })
+
+  it('stays closed when a click collapses the selection after pointerup', async () => {
+    const { message } = mountSelection()
+    selectWord(message)
+    fireEvent.pointerUp(message)
+    act(() => {
+      document.getSelection()!.collapse(message.firstChild, 4)
+      document.dispatchEvent(new Event('selectionchange'))
+    })
+    await nextFrame()
+    expect(screen.queryByRole('button', { name: 'Reply' })).toBeNull()
+  })
+
+  it('stays open on a late same-text selectionchange after pointerup (#10985)', async () => {
     const { message } = mountSelection()
     selectMessage(message)
 
