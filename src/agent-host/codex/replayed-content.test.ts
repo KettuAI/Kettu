@@ -26,6 +26,7 @@ it.each([
   ['[[...slug]].tsx', 'file:///repo/%5B%5B...slug%5D%5D.tsx'],
   ['[draft.txt', 'file:///repo/%5Bdraft.txt'],
   ['draft (final.txt', 'file:///repo/draft%20(final.txt'],
+  ['a((1).txt', 'file:///repo/a((1).txt'],
 ])('replays %s without consuming the next link', (name, uri) => {
   const [input] = userInputs([{ type: 'resource_link', name, uri }])
   if (input?.type !== 'text') throw new Error('Expected a file link')
@@ -116,4 +117,49 @@ it.each([
     { text: after },
   ])
   expect(out.effects).toMatchObject([{ kind: 'replayImage', data: 'AAAA' }])
+})
+
+it('keeps trailing prose that ends with the same filename', () => {
+  const uri = 'file:///repo/guide%20(2).txt'
+  const after = ' (compare with backup/guide (2).txt)'
+  const text = `[@guide (2).txt](${uri})${after}`
+  expect(parseReplayedText(text, 'u', [], { patches: [], effects: [] })).toMatchObject([
+    { ref: { attachment: { uri } } },
+    { text: after },
+  ])
+})
+
+it.each([
+  ['a((1).txt', 'a((1).txt'],
+  ['guide (2).txt', 'dir%20(v1/guide%20(2).txt'],
+  ['alias', 'draft%20(final.txt'],
+  ['alias', 'guide%20(2)'],
+])('keeps the parentheses around %s pointing to %s', (name, path) => {
+  const uri = `file:///repo/${path}`
+  const text = `See ([@${name}](${uri})) now`
+  expect(parseReplayedText(text, 'u', [], { patches: [], effects: [] })).toMatchObject([
+    { text: 'See (' },
+    { ref: { attachment: { name, uri } } },
+    { text: ') now' },
+  ])
+})
+
+it('keeps an unmatched closing parenthesis in an inline filename', () => {
+  const uri = 'file:///repo/1)%20notes.txt'
+  const text = `See [@1) notes.txt](${uri}) here`
+  expect(parseReplayedText(text, 'u', [], { patches: [], effects: [] })).toMatchObject([
+    { text: 'See ' },
+    { ref: { attachment: { uri } } },
+    { text: ' here' },
+  ])
+})
+
+it('keeps a balanced alias target when prose precedes the outer close', () => {
+  const uri = 'file:///repo/guide%20(2)'
+  const text = `See ([@alias](${uri}) and notes) now`
+  expect(parseReplayedText(text, 'u', [], { patches: [], effects: [] })).toMatchObject([
+    { text: 'See (' },
+    { ref: { attachment: { uri } } },
+    { text: ' and notes) now' },
+  ])
 })

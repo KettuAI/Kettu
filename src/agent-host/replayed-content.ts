@@ -40,35 +40,44 @@ function safeDecode(value: string): string {
   }
 }
 
-function pairedUri(rest: string): string | undefined {
-  let depth = 0
-  for (let i = 0; i < rest.length; i++) {
-    const char = rest[i]
-    if (char === '\r' || char === '\n' || rest.startsWith('[@', i)) return
-    if (char === '(') depth++
-    if (char === ')') {
-      if (depth === 0) return rest.slice(0, i)
-      depth--
-    }
-  }
-}
-
-// A matching context identifies the exact URI. In prose, a matching filename also
-// distinguishes an unmatched opening parenthesis from a pair followed by the link end.
-function fileUri(rest: string, atStart: boolean, label: string, first: string): string {
+// A matching context identifies the exact URI. Otherwise check each possible end
+// against the label, decoding only the new segment so long runs of ')' stay linear.
+function fileUri(rest: string, wrapped: boolean, label: string, first: string): string {
   const embedded = EMBEDDED_URI.exec(rest)
   if (embedded) return embedded[1]!
   const name = safeDecode(label)
-  if (fileBaseName(first) === name) return first
-  if (atStart && rest.endsWith(')') && !/[\r\n]|\[@/.test(rest)) {
-    const standalone = rest.slice(0, -1)
-    if (fileBaseName(standalone) === name) return standalone
+  let depth = 0
+  let from = 0
+  let matched = 0
+  let fallback: string | undefined
+  for (let i = 0; i < rest.length; i++) {
+    const char = rest[i]
+    if (char === '\r' || char === '\n' || rest.startsWith('[@', i)) break
+    if (char === '(') depth++
+    if (char !== ')') continue
+
+    const segment = safeDecode(rest.slice(from, i))
+    const slash = segment.lastIndexOf('/')
+    if (slash >= 0) {
+      if (fallback) break
+      matched = 0
+    }
+    const part = segment.slice(slash + 1)
+    matched = matched >= 0 && name.startsWith(part, matched) ? matched + part.length : -1
+    if (matched === name.length && name) return rest.slice(0, i)
+    from = i
+
+    if (!fallback && depth === 0) {
+      // For aliases, keep a surrounding pair outside the link. Raw spaces or
+      // brackets after the first possible end can also introduce prose.
+      const outer = wrapped && rest[i - 1] === ')' && !/^[^\r\n[)]*\)/.test(rest.slice(i + 1))
+      const end = outer ? i - 1 : i
+      fallback = /\s|\[/.test(rest.slice(first.length, end)) ? first : rest.slice(0, end)
+    }
+    if (fallback && (matched < 0 || name[matched] !== ')')) break
+    if (depth > 0) depth--
   }
-  const candidate = pairedUri(rest)
-  if (!candidate) return first
-  // Raw spaces are valid in paths, but after a possible link end they can start prose.
-  if (/\s|\[/.test(candidate.slice(first.length)) && fileBaseName(candidate) !== name) return first
-  return candidate
+  return fallback ?? first
 }
 
 /** A `file:` URI's last path segment, decoded, for a resource that carries no name. */
@@ -152,7 +161,7 @@ export function parseReplayedText(
     const start = match.index
     if (target.startsWith('file:')) {
       const uriStart = FILE_LINK.lastIndex - target.length - 1
-      const uri = fileUri(text.slice(uriStart), start === 0, label, target)
+      const uri = fileUri(text.slice(uriStart), text[start - 1] === '(', label, target)
       const linkEnd = uriStart + uri.length + 1
       const context = CONTEXT_AFTER.exec(text.slice(linkEnd))
       const embedded = context?.[1] === uri
