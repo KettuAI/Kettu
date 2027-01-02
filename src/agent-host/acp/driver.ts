@@ -13,8 +13,10 @@ import type { AgentTransport, DriverContext, HostedDriver, ProcessDriver } from 
 import { deleteEnv, type Env } from '../find-command'
 import { FolderConnections, type ProviderProcessLaunch } from '../folder-connections'
 import { OmpRequestLog } from '../omp/request-log'
+import { scopeAgyProviderLaunch } from '../providers/acp-launch-antigravity'
 import { stopHermesGateway, type ProviderDaemon } from '../providers/hermes-gateway'
 import { createPrivateRun, type PrivateRun } from '../providers/private-run'
+import { resolveAgyAppDataDirInGeminiDir } from './agy-store'
 import type { AcpHooks } from './connection'
 import { createAcpStderrTracker, ensureBinaryDirOnPath } from './crow-mcp'
 import { DualAcpConnection } from './negotiate'
@@ -36,7 +38,7 @@ function mergeEnv(
 function connect(
   transport: AgentTransport,
   context: DriverContext,
-  extraHooks?: Pick<AcpHooks, 'agyGeminiDir' | 'stderr'>,
+  extraHooks?: Pick<AcpHooks, 'agyGeminiDir' | 'agyAppDataDir' | 'stderr'>,
 ): DualAcpConnection {
   const { def, hooks, spec, env, home, platform, process } = context
   const requestLog =
@@ -438,7 +440,6 @@ export const ACP_PROVIDERS_DRIVER: HostedDriver = {
       signal?: AbortSignal
       hooks?: ConnectionHooks
       onSpawn?: (child: ChildProcess) => void
-      agyGeminiDir?: string
     }) => {
       const startedAt = Date.now()
       const args = [
@@ -464,9 +465,8 @@ export const ACP_PROVIDERS_DRIVER: HostedDriver = {
       const stderr = isCrow
         ? createAcpStderrTracker(child.stderr, { platform, env: launchEnv })
         : undefined
-      const effectiveAgyGeminiDir =
-        options.agyGeminiDir ??
-        (harnessOf(context.def.id) === 'antigravity' ? geminiDirFromArgs(args) : undefined)
+      const geminiDir =
+        harnessOf(context.def.id) === 'antigravity' ? geminiDirFromArgs(args) : undefined
       const connection = connect(
         { kind: 'stdio', stdin: child.stdin!, stdout: child.stdout! },
         {
@@ -475,9 +475,15 @@ export const ACP_PROVIDERS_DRIVER: HostedDriver = {
           env: launchEnv,
           ...(child.pid !== undefined ? { process: { pid: child.pid, startedAt } } : {}),
         },
-        effectiveAgyGeminiDir || stderr
+        geminiDir || stderr
           ? {
-              ...(effectiveAgyGeminiDir ? { agyGeminiDir: effectiveAgyGeminiDir } : {}),
+              ...(geminiDir
+                ? {
+                    agyGeminiDir: geminiDir,
+                    agyAppDataDir: (id: string) =>
+                      resolveAgyAppDataDirInGeminiDir(id, geminiDir, options.hooks !== undefined),
+                  }
+                : {}),
               ...(stderr ? { stderr } : {}),
             }
           : undefined,
@@ -494,17 +500,15 @@ export const ACP_PROVIDERS_DRIVER: HostedDriver = {
     return new FolderConnections({
       shared: true,
       make: () => start({ env: context.env }),
-      makeForProvider: (_held, launch, cwd, signal) =>
+      makeForProvider: async (_held, launch, cwd, signal, sessionId) =>
         startOnRun(
           context.providerRuns,
-          launch,
+          sessionId && harnessOf(context.def.id) === 'antigravity'
+            ? await scopeAgyProviderLaunch(launch, sessionId)
+            : launch,
           platform,
-          (resolved, onSpawn) => {
-            const agyGeminiDir =
-              harnessOf(context.def.id) === 'antigravity'
-                ? geminiDirFromArgs(resolved.args)
-                : undefined
-            return start({
+          (resolved, onSpawn) =>
+            start({
               env: context.env,
               overrides: resolved.env,
               argsBefore: resolved.argsBefore,
@@ -513,9 +517,7 @@ export const ACP_PROVIDERS_DRIVER: HostedDriver = {
               signal,
               hooks: providerHooks(context.hooks),
               onSpawn,
-              ...(agyGeminiDir ? { agyGeminiDir } : {}),
-            })
-          },
+            }),
           {
             log: context.hooks.log,
             ...(context.waitForProviderRunsReady

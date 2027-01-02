@@ -1,6 +1,6 @@
 import type { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { lstat, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -41,6 +41,7 @@ import type { HostedContext, HostedDriver, HostedSpawnOptions } from '../driver'
 import { buildAcpProviderLaunch } from '../providers/acp-launch'
 import { buildSessionProviderLaunch } from '../providers/adapters'
 import { createPrivateRun } from '../providers/private-run'
+import { AGY_APP_DATA_DIR_FLAG, SESSION_ARGS_META } from './agy-store'
 import { ACP_FOLDERS_DRIVER, ACP_PROVIDERS_DRIVER, startOnRun } from './driver'
 
 interface Rpc {
@@ -73,6 +74,8 @@ afterEach(async () => {
 function fakeProcess(
   announce: string,
   nextSessionId: () => string,
+  onRequest?: (message: Rpc) => void,
+  sessionArgs?: readonly string[],
 ): { child: ChildProcess; end(): void } {
   const stdin = new PassThrough()
   const stdout = new PassThrough()
@@ -98,6 +101,7 @@ function fakeProcess(
       buffer = buffer.slice(end + 1)
       if (!line.trim()) continue
       const message = JSON.parse(line) as Rpc
+      onRequest?.(message)
       if (message.method === 'initialize') {
         send({
           jsonrpc: '2.0',
@@ -107,6 +111,7 @@ function fakeProcess(
             agentInfo: { name: 'fake', version: '1.0.0' },
             agentCapabilities: {},
             authMethods: [],
+            ...(sessionArgs ? { _meta: { [SESSION_ARGS_META]: sessionArgs } } : {}),
           },
         })
         send({
@@ -115,6 +120,18 @@ function fakeProcess(
           params: { authStatus: { kind: 'api_key', label: announce } },
         })
       } else if (message.method === 'session/new') {
+        send({
+          jsonrpc: '2.0',
+          id: message.id,
+          result: { sessionId: nextSessionId(), configOptions: modelConfig(currentModel) },
+        })
+      } else if (message.method === 'session/load' || message.method === 'session/resume') {
+        send({
+          jsonrpc: '2.0',
+          id: message.id,
+          result: { configOptions: modelConfig(currentModel) },
+        })
+      } else if (message.method === 'session/fork') {
         send({
           jsonrpc: '2.0',
           id: message.id,
@@ -145,6 +162,7 @@ function setup(
     providerRuns?: string
     specEnv?: Record<string, string>
     driver?: HostedDriver
+    onRequest?: (message: Rpc) => void
   } = {},
 ) {
   const spawned: Spawned[] = []
@@ -171,7 +189,12 @@ function setup(
     platform: process.platform === 'win32' ? 'win32' : 'darwin',
     ...(options.providerRuns ? { providerRuns: options.providerRuns } : {}),
     spawn: (spawnOptions) => {
-      const fake = fakeProcess(spawned.length === 0 ? 'official' : 'provider', nextSessionId)
+      const fake = fakeProcess(
+        spawned.length === 0 ? 'official' : 'provider',
+        nextSessionId,
+        options.onRequest,
+        def === ANTIGRAVITY ? [AGY_APP_DATA_DIR_FLAG] : undefined,
+      )
       spawnOptions.signal?.addEventListener('abort', () => fake.end(), { once: true })
       spawned.push({ options: spawnOptions, end: fake.end })
       return fake.child
@@ -608,6 +631,59 @@ describe('a session on a model provider and one off it, per harness', () => {
       persisted.close()
     }
   })
+
+  it.each(['load', 'resume', 'fork'])(
+    'antigravity passes the owning session store on provider %s',
+    async (operation) => {
+      const providerRuns = path.join(await tempDir(), 'runs')
+      const userHome = await tempDir()
+      const requests: Rpc[] = []
+      const { connection, spawned } = setup(ANTIGRAVITY, {
+        providerRuns,
+        onRequest: (request) => requests.push(request),
+      })
+      await connection.initialize('1.0.0')
+      const launch = buildAcpProviderLaunch({
+        harnessId: 'antigravity',
+        protocol: 'chat',
+        baseUrl: 'https://api.example.com/v1',
+        token: 'sk-provider-secret',
+        model: 'example-model',
+        headers: {},
+        modelIds: ['example-model'],
+        maxOutputTokens: null,
+        contextWindow: null,
+        user: { home: userHome, env: {}, platform: process.platform, configDir: null },
+      })!
+      const trajectory = path.join(
+        userHome,
+        '.gemini',
+        'antigravity',
+        'conversations',
+        'saved-session.db',
+      )
+      await mkdir(path.dirname(trajectory), { recursive: true })
+      await writeFile(trajectory, 'original')
+
+      if (operation === 'load') {
+        await connection.loadSession('saved-session', '/work', { providerLaunch: launch })
+      } else if (operation === 'resume') {
+        await connection.resumeSession('saved-session', '/work', { providerLaunch: launch })
+      } else {
+        await connection.forkSession('saved-session', '/work', { providerLaunch: launch })
+      }
+
+      expect(spawned[1]!.options.args).toEqual(
+        expect.arrayContaining([AGY_APP_DATA_DIR_FLAG, 'antigravity']),
+      )
+      expect(
+        requests.find((request) => request.method === 'session/' + operation)?.params,
+      ).toMatchObject({
+        sessionId: 'saved-session',
+        _meta: { [SESSION_ARGS_META]: { [AGY_APP_DATA_DIR_FLAG]: 'antigravity' } },
+      })
+    },
+  )
 })
 
 describe('private run cleanup lifecycle', () => {
