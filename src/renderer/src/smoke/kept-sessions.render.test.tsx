@@ -3,6 +3,7 @@
 
 import type { ReactElement } from 'react'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { undoDepth } from '@codemirror/commands'
 import { EditorView } from '@codemirror/view'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -881,5 +882,198 @@ describe('KeptSessions slot isolation, eviction, and deferred switching', () => 
 
     expect(mountedStandaloneSession).toBe(false)
     expect(useViewStore.getState().main).toEqual({ kind: 'bot', botId: 'bot-direct' })
+  })
+
+  it('recycles evicted ComposerView across same-commit session switches with clean state isolation and destroys unclaimed views', async () => {
+    const ids = ['rc-1', 'rc-2', 'rc-3', 'rc-4']
+    for (const id of ids) seedSession(id, PROJECT)
+    writeDraft('rc-1', 'initial rc-1')
+    writeDraft('rc-4', 'draft for rc-4')
+
+    const destroySpy = vi.spyOn(EditorView.prototype, 'destroy')
+    const tabFocusSpy = vi.spyOn(EditorView.prototype, 'setTabFocusMode')
+    try {
+      act(() => openSession('rc-1', PROJECT))
+      const { container, unmount } = render(
+        <TooltipProvider>
+          <MainArea />
+        </TooltipProvider>,
+      )
+      await settle()
+
+      const activeEditorEl = () =>
+        container.querySelector<HTMLElement>('[data-kept-slot="active"] .cm-editor')!
+      const editor1Dom = activeEditorEl()
+      const editor1View = EditorView.findFromDOM(editor1Dom)!
+      expect(editor1View.state.doc.toString()).toBe('initial rc-1')
+
+      // Make an undoable edit in rc-1 and arm temporary Tab focus mode before eviction.
+      act(() => {
+        editor1View.dispatch({
+          changes: { from: editor1View.state.doc.length, insert: ' edited' },
+          userEvent: 'input.type',
+        })
+      })
+      expect(undoDepth(editor1View.state)).toBeGreaterThan(0)
+      fireEvent.keyDown(editor1View.contentDOM, { key: 'Escape', keyCode: 27 })
+
+      // Visit rc-2 and rc-3 to fill both desktop hidden slots, then rc-4 to evict rc-1.
+      act(() => openSession('rc-2', PROJECT))
+      await settle()
+      const editor2View = EditorView.findFromDOM(activeEditorEl())!
+      act(() => openSession('rc-3', PROJECT))
+      await settle()
+      const editor3View = EditorView.findFromDOM(activeEditorEl())!
+      const captured = new Set<unknown>([editor1View, editor2View, editor3View])
+      const destroyedCaptured = () =>
+        destroySpy.mock.instances.filter((inst) => captured.has(inst)).length
+      expect(destroyedCaptured()).toBe(0)
+
+      tabFocusSpy.mockClear()
+      act(() => openSession('rc-4', PROJECT))
+      await settle()
+
+      const editor4Dom = activeEditorEl()
+      const editor4View = EditorView.findFromDOM(editor4Dom)!
+      // Evicted rc-1's EditorView was recycled into rc-4 in the same commit without destroy().
+      expect(editor4Dom).toBe(editor1Dom)
+      expect(editor4View).toBe(editor1View)
+      expect(destroyedCaptured()).toBe(0)
+      expect(tabFocusSpy).toHaveBeenCalledWith(false)
+      expect(editor4View.state.doc.toString()).toBe('draft for rc-4')
+      expect(undoDepth(editor4View.state)).toBe(0)
+
+      // Unmounting destroys the active visible view synchronously and defers the 2 resting hidden views.
+      unmount()
+      expect(destroyedCaptured()).toBe(1)
+      await Promise.resolve()
+      expect(destroyedCaptured()).toBe(3)
+    } finally {
+      destroySpy.mockRestore()
+      tabFocusSpy.mockRestore()
+      for (const id of ids) clearDraft(id)
+    }
+  })
+
+  it('declines recycling and destroys immediately when a composer has active pointer selection or nonzero scroll', async () => {
+    const ids = ['nr-1', 'nr-2', 'nr-3', 'nr-4', 'nr-5']
+    for (const id of ids) seedSession(id, PROJECT)
+
+    const destroySpy = vi.spyOn(EditorView.prototype, 'destroy')
+    try {
+      act(() => openSession('nr-1', PROJECT))
+      const { container, unmount } = render(
+        <TooltipProvider>
+          <MainArea />
+        </TooltipProvider>,
+      )
+      await settle()
+
+      const activeEditorEl = () =>
+        container.querySelector<HTMLElement>('[data-kept-slot="active"] .cm-editor')!
+
+      // Case 1: Active mousedown without mouseup on nr-1 must destroy on eviction.
+      const nr1View = EditorView.findFromDOM(activeEditorEl())!
+      fireEvent.mouseDown(nr1View.contentDOM, { button: 0, buttons: 1 })
+
+      // Case 2: Nonzero scroll offset on nr-2 must destroy on eviction.
+      act(() => openSession('nr-2', PROJECT))
+      await settle()
+      const nr2View = EditorView.findFromDOM(activeEditorEl())!
+      nr2View.scrollDOM.scrollTop = 120
+      fireEvent.scroll(nr2View.scrollDOM)
+
+      act(() => openSession('nr-3', PROJECT))
+      await settle()
+
+      // Evict nr-1 -> nr-1 must be destroyed synchronously before microtasks run, and nr-4 gets a fresh view.
+      act(() => openSession('nr-4', PROJECT))
+      expect(destroySpy.mock.instances).toContain(nr1View)
+      await settle()
+      const nr4View = EditorView.findFromDOM(activeEditorEl())!
+      expect(nr4View).not.toBe(nr1View)
+
+      // Evict nr-2 -> nr-2 must be destroyed synchronously before microtasks run, and nr-5 gets a fresh view.
+      act(() => openSession('nr-5', PROJECT))
+      expect(destroySpy.mock.instances).toContain(nr2View)
+      await settle()
+      const nr5View = EditorView.findFromDOM(activeEditorEl())!
+      expect(nr5View).not.toBe(nr2View)
+
+      unmount()
+      await Promise.resolve()
+    } finally {
+      destroySpy.mockRestore()
+      for (const id of ids) clearDraft(id)
+    }
+  })
+
+  it('declines visible-to-visible recycling and preserves markdown focus updates after settled eviction', async () => {
+    const ids = ['fg-1', 'fg-2', 'fg-3', 'fg-bold']
+    for (const id of ids) seedSession(id, PROJECT)
+    writeDraft('fg-bold', '**bold**')
+    const hasFocusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const destroySpy = vi.spyOn(EditorView.prototype, 'destroy')
+    try {
+      // Visible New session -> non-kept session must destroy immediately (no visible->visible recycle).
+      act(() => openNewSession(PROJECT, 'claude-code'))
+      const { container, unmount } = render(
+        <TooltipProvider>
+          <MainArea />
+        </TooltipProvider>,
+      )
+      await settle()
+
+      const newSessionDom = container.querySelector<HTMLElement>('.cm-editor')!
+      const newSessionView = EditorView.findFromDOM(newSessionDom)!
+      act(() => {
+        newSessionView.focus()
+        fireEvent.focus(newSessionView.contentDOM)
+      })
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      expect(newSessionView.hasFocus).toBe(true)
+
+      act(() => openSession('fg-1', PROJECT))
+      expect(destroySpy.mock.instances).toContain(newSessionView)
+      await settle()
+
+      const activeEditorEl = () =>
+        container.querySelector<HTMLElement>('[data-kept-slot="active"] .cm-editor')!
+      const fg1View = EditorView.findFromDOM(activeEditorEl())!
+      expect(fg1View).not.toBe(newSessionView)
+      act(() => {
+        fg1View.focus()
+        fireEvent.focus(fg1View.contentDOM)
+      })
+      await new Promise((resolve) => setTimeout(resolve, 25))
+
+      // Hide fg-1 behind fg-2 and fg-3 so it settles, then evict it into fg-bold (**bold**).
+      act(() => openSession('fg-2', PROJECT))
+      await settle()
+      act(() => openSession('fg-3', PROJECT))
+      await settle()
+      act(() => openSession('fg-bold', PROJECT))
+      await settle()
+
+      const recycledDom = activeEditorEl()
+      const recycledView = EditorView.findFromDOM(recycledDom)!
+      expect(recycledView).toBe(fg1View)
+      expect(recycledView.state.doc.toString()).toBe('**bold**')
+
+      act(() => {
+        recycledView.focus()
+        fireEvent.focus(recycledView.contentDOM)
+      })
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      expect(recycledView.hasFocus).toBe(true)
+      expect(recycledDom.querySelectorAll('.cm-md-mark').length).toBeGreaterThanOrEqual(2)
+
+      unmount()
+      await Promise.resolve()
+    } finally {
+      hasFocusSpy.mockRestore()
+      destroySpy.mockRestore()
+      for (const id of ids) clearDraft(id)
+    }
   })
 })

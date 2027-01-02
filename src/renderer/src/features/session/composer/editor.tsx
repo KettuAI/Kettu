@@ -33,6 +33,7 @@ import {
 import { EditorView, keymap, placeholder as placeholderText } from '@codemirror/view'
 import { COMPOSER_PLACEHOLDER_THEME } from '@shared/composer-placeholder-style'
 import { useSideChat } from '@renderer/features/side-window/side-context'
+import { isWeb } from '@renderer/lib/platform'
 import { composerBoxHeightStyle, useComposerHeight } from '@renderer/stores/composer-height'
 import { cjkWordKeymap, cjkWordMouseSelection } from './cjk-words'
 import { PICTURE_DRAG_TYPE } from '../media/picture-source'
@@ -269,6 +270,37 @@ const theme = EditorView.theme({
  */
 class ComposerView extends EditorView {
   private resting = false
+  private disposed = false
+  private settled = false
+  private hideRaf = 0
+  private readonly live = { mouse: false, drag: false, scrolled: false }
+  private readonly listeners = new AbortController()
+
+  constructor(config: ConstructorParameters<typeof EditorView>[0]) {
+    super(config)
+    if (isWeb) return
+    const opts = { signal: this.listeners.signal, passive: true } as const
+    const onEvent = ({ type, buttons }: Event & { buttons?: number }): void => {
+      if (type === 'mousedown') this.live.mouse = true
+      else if (type === 'mouseup' || (type === 'mousemove' && buttons === 0))
+        this.live.mouse = false
+      else if (type === 'dragstart') this.live.drag = true
+      else if (type === 'dragend' || type === 'drop') this.live.drag = false
+      else if (type === 'scroll')
+        this.live.scrolled = this.scrollDOM.scrollTop !== 0 || this.scrollDOM.scrollLeft !== 0
+    }
+    for (const t of ['mousedown', 'dragstart', 'dragend', 'drop'])
+      this.contentDOM.addEventListener(t, onEvent, opts)
+    this.scrollDOM.addEventListener('scroll', onEvent, opts)
+    for (const t of ['mouseup', 'mousemove'])
+      this.dom.ownerDocument.defaultView?.addEventListener(t, onEvent, opts)
+  }
+
+  private clearHide(): void {
+    if (this.hideRaf) this.dom.ownerDocument.defaultView?.cancelAnimationFrame(this.hideRaf)
+    this.hideRaf = 0
+    this.settled = false
+  }
 
   get isResting(): boolean {
     return this.resting
@@ -277,6 +309,16 @@ class ComposerView extends EditorView {
   rest(): void {
     // Defer blur past React's `resetAfterCommit` so selection restoration never runs on it.
     this.resting = true
+    const win = !isWeb ? this.dom.ownerDocument.defaultView : null
+    if (win && !this.hideRaf && !this.settled) {
+      const done = (): void => {
+        this.hideRaf = 0
+        if (this.resting) this.settled = true
+      }
+      this.hideRaf = win.requestAnimationFrame(() => {
+        this.hideRaf = win.requestAnimationFrame(done)
+      })
+    }
   }
 
   blurIfResting(): void {
@@ -285,12 +327,62 @@ class ComposerView extends EditorView {
 
   wake(): void {
     this.resting = false
+    this.clearHide()
     this.requestMeasure()
+  }
+
+  /** Hands a settled hidden view to the per-root microtask pool for same-commit eviction reuse. */
+  release(): void {
+    if (this.disposed) return
+    const { root, live } = this
+    const busy =
+      this.composing || this.compositionStarted || live.mouse || live.drag || live.scrolled
+    if (!this.resting || !this.settled || busy || !(root instanceof Node) || !root.isConnected) {
+      return this.destroy()
+    }
+    this.dom.remove()
+    const bucket = recycledViews.get(root) ?? []
+    bucket.push(this)
+    if (bucket.length > 1) return
+    recycledViews.set(root, bucket)
+    queueMicrotask(() => {
+      if (recycledViews.get(root) === bucket) recycledViews.delete(root)
+      for (const unused of bucket) unused.destroy()
+      bucket.length = 0
+    })
+  }
+
+  override destroy(): void {
+    this.clearHide()
+    this.listeners.abort()
+    this.disposed = true
+    super.destroy()
   }
 
   override requestMeasure(...request: Parameters<EditorView['requestMeasure']>): void {
     if (!this.resting) super.requestMeasure(...request)
   }
+}
+
+const recycledViews = new WeakMap<Node, ComposerView[]>()
+
+function mountComposerView(host: HTMLElement, state: EditorState): ComposerView {
+  const root = host.getRootNode()
+  const bucket = recycledViews.get(root)
+  const recycled = bucket?.pop()
+  if (bucket?.length === 0) recycledViews.delete(root)
+  if (!recycled) return new ComposerView({ parent: host, state })
+  try {
+    recycled.setState(state)
+    recycled.update([]) // Flush cached focus while detached so refocus emits focusChanged.
+    recycled.setTabFocusMode(false)
+  } catch (error) {
+    recycled.destroy()
+    throw error
+  }
+  host.appendChild(recycled.dom)
+  recycled.wake()
+  return recycled
 }
 
 export function ComposerEditor({
@@ -505,7 +597,7 @@ export function ComposerEditor({
       ],
     })
     if (kept) kept.setState(state)
-    else view.current = new ComposerView({ parent: host.current!, state })
+    else view.current = mountComposerView(host.current!, state)
     applied.current = {
       placeholder: first.placeholder,
       suggestion: first.suggestion,
@@ -521,8 +613,9 @@ export function ComposerEditor({
   // Only an insertion effect outlasts the time the session is out of view, and ends with the box.
   useInsertionEffect(
     () => () => {
-      view.current?.destroy()
+      const leaving = view.current
       view.current = null
+      leaving?.release()
     },
     [],
   )
