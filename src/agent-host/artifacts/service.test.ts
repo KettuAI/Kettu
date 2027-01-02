@@ -2259,6 +2259,11 @@ describe('workflow step report_step exposure across FolderGrant, gateway/tiered,
       // 混合目录的 tools/list 同时暴露普通工作流工具与步骤工具。
       const mixedNames = (await client.listTools()).tools.map((t) => t.name)
       expect(mixedNames).toContain('report_step')
+      expect(service.sessionToolStatus('step-1')).toMatchObject({
+        connected: true,
+        shared: true,
+        listedTools: mixedNames,
+      })
       expect(mixedNames).toContain('pick_step_agents')
       expect(mixedNames).toContain('list_workflows')
 
@@ -2490,7 +2495,15 @@ describe('workflow step report_step exposure across FolderGrant, gateway/tiered,
     })
     await client.connect(transport)
     try {
-      expect((await client.listTools()).tools.map((t) => t.name)).not.toContain('report_step')
+      await service.directToolsForSession('codex-step')
+      expect(service.sessionToolStatus('codex-step')).toMatchObject({
+        connected: true,
+        shared: false,
+        listedTools: null,
+      })
+      const before = (await client.listTools()).tools.map((t) => t.name)
+      expect(before).not.toContain('report_step')
+      expect(service.sessionToolStatus('codex-step')?.listedTools).toEqual(before)
 
       // 绑定为工作流步骤会话并推送单会话刷新通知。
       stepIds.add('codex-step')
@@ -2504,7 +2517,9 @@ describe('workflow step report_step exposure across FolderGrant, gateway/tiered,
         }
         check()
       })
-      expect((await client.listTools()).tools.map((t) => t.name)).toContain('report_step')
+      const after = (await client.listTools()).tools.map((t) => t.name)
+      expect(after).toContain('report_step')
+      expect(service.sessionToolStatus('codex-step')?.listedTools).toEqual(after)
     } finally {
       await client.close()
     }
@@ -2515,6 +2530,10 @@ describe('workflow step report_step exposure across FolderGrant, gateway/tiered,
     if (!reconnectedSrv || reconnectedSrv.type !== 'http') throw new Error('Expected HTTP server')
     const reHeaders = Object.fromEntries(reconnectedSrv.headers.map((h) => [h.name, h.value]))
     expect(reHeaders.Authorization).not.toBe(firstHeaders.Authorization)
+    expect(service.sessionToolStatus('codex-step')).toMatchObject({
+      connected: false,
+      listedTools: null,
+    })
 
     const listed = await postJsonRpc<{ tools: Tool[] }>(reconnectedSrv.url, reHeaders, 'tools/list')
     const names = listed.result!.tools.map((t) => t.name)

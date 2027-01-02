@@ -98,7 +98,7 @@ import type { WorktreeManager } from '../worktrees/manager'
 import type { JsonFile, ReturnedFile, SessionRecord, SessionsFile } from '../storage'
 import type { RunningSessionsFile } from './running-file'
 import type { SessionToolSets } from './session-tool-sets'
-import type { ServiceSuggestMode } from '../artifacts/service'
+import type { ServiceSuggestMode, SessionToolStatus } from '../artifacts/service'
 import type { MapperEffect } from '../session-updates'
 import type { TurnUsage } from '@shared/turn-usage'
 import type { ThreadStore } from '../threads/store'
@@ -336,6 +336,7 @@ export interface SessionMcp {
    * request from its agent; `null` when the session has no active own-server grant.
    */
   hasConnected?(sessionId: string): boolean | null
+  sessionToolStatus?(sessionId: string): SessionToolStatus | null
   /** Kettu's tools as the session's agent has them now; null for one that was given none. */
   given?(sessionId: string): GivenTools | null
   toolsChanged?(sessionId: string): void

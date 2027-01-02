@@ -609,6 +609,7 @@ export interface TaskSessionHooks {
       error?: string | null
       /** True when the step session finished a turn without connecting to Kettu MCP and fell back to stdio. */
       mcpDisconnected?: boolean
+      stepToolError?: string
       limit?: StepLimit | null
       output?: string | null
       structuredReport?: boolean
@@ -4134,6 +4135,7 @@ export class TaskEngine implements TaskSessionHooks {
       userText?: string | null
       error?: string | null
       mcpDisconnected?: boolean
+      stepToolError?: string
       limit?: StepLimit | null
       output?: string | null
       structuredReport?: boolean

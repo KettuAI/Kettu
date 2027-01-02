@@ -3935,6 +3935,7 @@ export class AgentHost {
           this.browserAskAnsweredPending.delete(sessionId)
         },
         hasConnected: (sessionId) => this.artifactService.hasSessionConnected(sessionId),
+        sessionToolStatus: (sessionId) => this.artifactService.sessionToolStatus(sessionId),
         given: (id) => givenTools(this.artifactService, this.sshVault, this, id),
         toolsChanged: (sessionId) => {
           void this.artifactService.notifySessionToolsChanged(sessionId)

@@ -98,6 +98,7 @@ export interface UserTurnEndInput {
   userText?: string | null
   error?: string | null
   mcpDisconnected?: boolean
+  stepToolError?: string
   output?: string | null
   structuredReport?: boolean
 }
@@ -344,6 +345,10 @@ export function settleOwnTurnEnd(
     host.holdByUser(round, heldByUserForText(joinedText))
     host.save(task)
     host.pump()
+    return
+  }
+  if (turn.stepToolError && round.state === 'working' && !round.awaitingUser) {
+    host.stickMcpDisconnected(task, round, turn.stepToolError)
     return
   }
   host.finishUnreportedTurn(task, round, sessionId)
