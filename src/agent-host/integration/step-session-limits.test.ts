@@ -133,7 +133,7 @@ async function startHost(userDataPath?: string) {
     expect(answer.isError).toBeFalsy()
     return answer.content.map((part) => part.text ?? '').join('\n')
   }
-  return { host, window, readLimits, inside, server }
+  return { host, window, readLimits, inside }
 }
 
 const readGrant = (host: TestHost): BotGrant => ({
@@ -255,37 +255,6 @@ it('shows plan limits to a step of a workflow started in a session of the owner'
   const answer = await h.readLimits(await stepFrom(h.host, h.window, id))
   expect(answer).not.toContain(REFUSED)
   expect(answer).toContain('63% left')
-})
-
-it('stops a Codex step after one turn without Kettu MCP and logs only discovery data', async () => {
-  const { window, server, host } = await startHost()
-  const { entry } = await window.request('workflows.save', { text: WORKFLOW, approve: true })
-  const task = await window.request('tasks.start', {
-    projectPath: host.project,
-    workflowId: entry.id,
-    text: 'Fix the login bug',
-    title: 'Login bug',
-    agentId: 'codex',
-    options: {},
-    worktree: false,
-  })
-  const step = await stepOf(window, null)
-  await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(1))
-  const { threadId } = server.sent('turn/start')[0]!
-  server.notify('turn/completed', { threadId, turn: turn('turn-1', 'completed') })
-  await vi.waitFor(async () => {
-    const view = await window.request('tasks.get', { taskId: task.id })
-    expect(view.rounds[0]?.stuck).toMatchObject({
-      reason: 'start_failed',
-      detail: expect.stringContaining('did not connect to Kettu MCP'),
-    })
-    expect(view.rounds[0]?.stuck?.detail).not.toContain('stdio')
-  })
-  expect(server.sent('turn/start')).toHaveLength(1)
-  const log = host.host.diagnostics
-    .logEntries()
-    .find((entry) => entry.message === `Session ${step}: workflow step MCP tools`)
-  expect(log?.data).toEqual({ connected: false, listed: false, tools: [] })
 })
 
 it('shows plan limits to a step of a workflow no session started', async () => {

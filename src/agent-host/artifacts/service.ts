@@ -1834,7 +1834,8 @@ export class ArtifactService {
       reportViaGateway:
         (grant.gateway || grant.tiered) &&
         listedTools?.includes(GATEWAY_TOOL) === true &&
-        this.workflowTools?.isStep(sessionId) === true,
+        this.workflowTools?.isStep(sessionId) === true &&
+        this.offersTool(sessionId, WORKFLOW_REPORT_TOOL),
     }
   }
 

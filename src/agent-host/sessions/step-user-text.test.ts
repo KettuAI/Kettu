@@ -52,6 +52,36 @@ describe('step-user-text helpers', () => {
     expect(isPreemptedCancelledStep('end_turn', true, false, 1, 0, true)).toBe(true)
   })
 
+  it.each([
+    [true, false, null, { mcpDisconnected: true, error: 'fallback' }],
+    [false, true, null, { cancelled: true }],
+    [false, false, 'turn failed', { error: 'turn failed' }],
+  ] as const)(
+    'prioritizes fallback=%s, cancelled=%s and error=%s over missing tools',
+    (fallback, cancelled, error, expected) => {
+      const payload = buildStepTurnEndedPayload(
+        { id: 's1', userTurn: false, record: { agentId: 'codex' } },
+        {},
+        cancelled,
+        error,
+        false,
+        {
+          stepTools: {
+            connected: false,
+            shared: false,
+            listedTools: null,
+            reportViaGateway: false,
+          },
+          didMcpFallback: () => fallback,
+          fallbackDescription: () => 'fallback',
+          limit: null,
+          output: null,
+        },
+      )
+      expect(payload).toEqual({ byUser: false, limit: null, ...expected })
+    },
+  )
+
   it('propagates cancelledByUser and userText into turnEnded payload', () => {
     const deps = {
       didMcpFallback: () => false,

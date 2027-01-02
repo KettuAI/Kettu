@@ -326,6 +326,10 @@ export function settleOwnTurnEnd(
     host.settleLocalStructuredTurn(task.id, round.id, sessionId, turn.output ?? '')
     return
   }
+  if (turn.stepToolError && !structured && round.state === 'working') {
+    host.stickMcpDisconnected(task, round, turn.stepToolError)
+    return
+  }
   if (turn.output && turn.output.trim().length >= 12) {
     host.maybeGenerateStepTitle(task, round, turn.output)
   }
@@ -345,10 +349,6 @@ export function settleOwnTurnEnd(
     host.holdByUser(round, heldByUserForText(joinedText))
     host.save(task)
     host.pump()
-    return
-  }
-  if (turn.stepToolError && round.state === 'working' && !round.awaitingUser) {
-    host.stickMcpDisconnected(task, round, turn.stepToolError)
     return
   }
   host.finishUnreportedTurn(task, round, sessionId)

@@ -13,6 +13,7 @@ import { isThreadEntry } from '@shared/thread'
 import type { MarketTools } from '../marketplace/publish-tools'
 import type { PluginTools } from '../plugin-runtime/tools'
 import { SUGGEST_MARKER_PROMPT, SUGGEST_PROMPT, SUGGEST_TOOL } from '../next-message'
+import { WorkflowTools } from '../workflow/tools'
 import { PLAN_PROMPT, PLAN_TOOL } from '../plan-tool'
 import {
   CORE_TOOLS,
@@ -2475,6 +2476,37 @@ describe('workflow step report_step exposure across FolderGrant, gateway/tiered,
     }
     expect(sessB.headers[0]?.value).toBe(sessA.headers[0]?.value)
   })
+
+  it.each(['core', 'tiered'] as const)(
+    'checks the current %s gateway catalog for report_step',
+    async (listing) => {
+      const stepIds = new Set(['s1'])
+      const { service } = makeWorkflowService({ stepIds })
+      await service.start()
+      const status = () => service.sessionToolStatus('s1')
+      const describeReport = async () => {
+        const params = { name: GATEWAY_TOOL, arguments: { tool: 'report_step' } }
+        return (await answer<CallToolResult>(service, 'tools/call', params, listing)).result!
+      }
+      service.servers('s1', '/repo', listing)
+      expect(status()?.reportViaGateway).toBe(false)
+      await answer(service, 'tools/list', {}, listing)
+      expect(status()?.listedTools).toContain(GATEWAY_TOOL)
+      expect(status()?.reportViaGateway).toBe(true)
+      expect(texts(await describeReport())).toContain('Arguments of report_step')
+
+      const listed = vi.spyOn(WorkflowTools.prototype, 'listed').mockReturnValue([])
+      try {
+        expect(status()?.reportViaGateway).toBe(false)
+        expect((await describeReport()).isError).toBe(true)
+      } finally {
+        listed.mockRestore()
+      }
+      stepIds.clear()
+      expect(status()?.reportViaGateway).toBe(false)
+      expect((await describeReport()).isError).toBe(true)
+    },
+  )
 
   it('SessionGrant（Codex all 模式）在动态绑定通知与 release 重连后均正确暴露并执行 report_step', async () => {
     const stepIds = new Set<string>()

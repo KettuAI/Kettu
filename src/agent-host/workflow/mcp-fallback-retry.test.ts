@@ -260,7 +260,7 @@ function qwenRawConfig(): SessionConfigOption[] {
   ]
 }
 
-describe('first-turn step tool discovery without bridge fallback (#14371)', () => {
+describe('step tool discovery without bridge fallback (#14371)', () => {
   function endTurn(id: string, tools: SessionToolStatus, structured = false) {
     return buildStepTurnEndedPayload(
       { id, userTurn: false, stepStructuredReport: structured, record: { agentId: 'codex' } },
@@ -294,6 +294,31 @@ describe('first-turn step tool discovery without bridge fallback (#14371)', () =
   const offline = { connected: false, shared: false, listedTools: null, reportViaGateway: false }
   const missing = { ...offline, connected: true, listedTools: ['set_plan'] }
   const ready = { ...missing, listedTools: ['report_step'] }
+
+  it('fails an interactive step without waiting for user input', async () => {
+    const h = await start(INTERACTIVE_STEP)
+    h.engine.turnEnded('step-s1', endTurn('step-s1', missing))
+    await settle()
+    const round = h.engine.get(h.task.id).rounds[0]!
+    expect(round.stuck?.reason).toBe('start_failed')
+    expect(round.awaitingUser).toBeFalsy()
+    expect(h.sent).toHaveLength(0)
+  })
+
+  it('does not use a missing-tool error as the step title source', async () => {
+    const h = await start()
+    const title = vi.spyOn(
+      h.engine as unknown as { maybeGenerateStepTitle(): void },
+      'maybeGenerateStepTitle',
+    )
+    h.engine.turnEnded('step-s1', {
+      ...endTurn('step-s1', offline),
+      output: 'I cannot call report_step in this session.',
+    })
+    await settle()
+    expect(h.engine.get(h.task.id).rounds[0]?.stuck?.reason).toBe('start_failed')
+    expect(title).not.toHaveBeenCalled()
+  })
 
   it.each([
     [offline, 'did not connect to Kettu MCP'],
