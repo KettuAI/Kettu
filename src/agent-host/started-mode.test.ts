@@ -491,6 +491,28 @@ describe('the mode of a started session', () => {
       { id: 'plan', name: 'Plan' },
     ]
     expect(matchUnrankedMode(readOnlyOnly, 'full-access', 'opencode')).toBeUndefined()
+
+    // Negative fail-closed cases: never mis-map non-full-access modes when full-access is absent.
+    const kimiWithoutAuto = [
+      { id: 'default', name: 'Default' },
+      { id: 'yolo', name: 'Ask When Needed' },
+      { id: 'plan', name: 'Plan' },
+    ]
+    expect(matchUnrankedMode(kimiWithoutAuto, 'full-access', 'kimi')).toBeUndefined()
+
+    const geminiWithoutYolo = [
+      { id: 'default', name: 'Default' },
+      { id: 'autoEdit', name: 'Auto edit' },
+      { id: 'plan', name: 'Plan' },
+    ]
+    expect(matchUnrankedMode(geminiWithoutYolo, 'full-access', 'gemini')).toBeUndefined()
+
+    const unknownHarnessModes = [
+      { id: 'default', name: 'Default' },
+      { id: 'custom-write', name: 'Custom Write' },
+      { id: 'plan', name: 'Plan' },
+    ]
+    expect(matchUnrankedMode(unknownHarnessModes, 'full-access', 'qwen')).toBeUndefined()
   })
 
   it('ranks Factory Droid autonomy_level modes without offering spec as startable or Full access (#12895)', () => {

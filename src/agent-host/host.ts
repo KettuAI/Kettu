@@ -3148,7 +3148,7 @@ export class AgentHost {
         botFolderWorkLevel: (sessionId, botId) => this.bots.folderWorkLevel(sessionId, botId),
         botCanElevateWork: (callerId, targetHostId, sessionId) =>
           this.bots.canElevateWorkPermission(callerId, targetHostId, sessionId),
-        elevateBotWorkPermission: (params) => this.bots.elevateWorkPermission(params),
+        elevateBotWorkPermission: (params) => this.bots.beginElevateWorkPermission(params),
         botUserSessionLevel: (callerId, target) => {
           const botId =
             this.bots.botIdOfMainSession(callerId) ?? this.sessions.botIdOfSession(callerId)

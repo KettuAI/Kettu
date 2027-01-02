@@ -5,7 +5,9 @@
 import { grantLevelForTarget } from '@shared/bot-grants'
 import {
   BOT_TERMINAL_STATUSES,
+  inferBotFolderPlatform,
   type Bot,
+  type BotHostTarget,
   type BotRemoteAnswer,
   type BotRemoteCall,
   type BotRequest,
@@ -14,9 +16,25 @@ import {
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
 import type { RemoteStops } from '../sessions/remote-cascade'
+import { resolveUserSessionGrantLevel } from './grants'
 import type { BotManagerDeps } from './manager-deps'
 import { queuedBotIds } from './queue-drainer'
 import { elevateWorkPermission } from './request-worker'
+
+export interface ElevateWorkOrderParams {
+  callerSessionId: string
+  targetHostId: string | null
+  sessionId: string
+  agentId: AgentId
+  mode: string
+}
+
+export interface BotWorkElevationHandle {
+  ok: boolean
+  changed: boolean
+  rollback?: () => Promise<void>
+  finalize?: () => Promise<void>
+}
 
 /** Clears any lingering waiting/escalation pointers on a Bot work request; true if anything changed. */
 export function clearWorkEscalationState(request: BotRequest): boolean {
@@ -94,28 +112,51 @@ export function canElevateBotWorkRequest(params: {
   isOwnerDirectChat: boolean
   isFromOutside: boolean
   isIdle?: boolean
+  deps?: Pick<BotManagerDeps, 'hostName' | 'platform' | 'projects'>
+  remoteTargets?: readonly BotHostTarget[]
 }): boolean {
-  const { bot, request, temporaryGrants, platform, isOwnerDirectChat, isFromOutside, isIdle } =
-    params
+  const {
+    bot,
+    request,
+    temporaryGrants,
+    platform,
+    isOwnerDirectChat,
+    isFromOutside,
+    isIdle,
+    deps,
+    remoteTargets,
+  } = params
   if (!isOwnerDirectChat || isFromOutside) return false
   if (request.botId !== bot.id) return false
   if (request.archivedAt !== null) return false
   if (BOT_TERMINAL_STATUSES.has(request.status)) {
-    if (request.status !== 'delivered' || isIdle === false) return false
+    if (request.status !== 'delivered' || isIdle !== true) return false
   }
   if (request.source.kind === 'routine' || request.handoffOrigin === 'routine') return false
   if (request.handoffOrigin === 'outside') return false
   if (request.workspace) return false
-  const grant = grantLevelForTarget(
-    bot.grants,
-    temporaryGrants,
-    {
-      hostId: request.targetHostId,
-      path: request.projectPath,
-      source: request.extraFolder ? 'extra_folder' : 'project',
-    },
-    platform,
-  )
+  const grant = deps
+    ? resolveUserSessionGrantLevel(
+        bot,
+        temporaryGrants,
+        {
+          hostId: request.targetHostId,
+          projectPath: request.projectPath,
+          platform,
+        },
+        deps,
+        remoteTargets ?? [],
+      )
+    : grantLevelForTarget(
+        bot.grants,
+        temporaryGrants,
+        {
+          hostId: request.targetHostId,
+          path: request.projectPath,
+          source: request.extraFolder ? 'extra_folder' : 'project',
+        },
+        platform,
+      )
   return grant === 'full'
 }
 
@@ -146,7 +187,7 @@ export interface WorkLifecycleHost {
   isOutsideChat(bot: Bot, sessionId: string): boolean
   isNarrowTurn(sessionId: string): boolean
   isRequestFromOutside(request: BotRequest): boolean
-  platformForTarget(targetHostId: string | null, fallback?: Platform | null): Platform
+  readonly remoteTargets: readonly BotHostTarget[]
   temporaryGrantsFor(botId: string, sessionId: string): readonly BotTemporaryGrant[]
   chatSessionOfRequest(bot: Bot, request: BotRequest): string | null
   releaseStopGuard(stopId: string | undefined): void
@@ -189,46 +230,58 @@ export function canElevateWorkOrder(
 ): boolean {
   const request = host.findLatestRequestForSession(targetHostId, sessionId)
   const bot = request ? host.bots.get(request.botId) : undefined
-  if (!request || !bot) return false
+  if (!request || !bot || !request.sessionId) return false
   const callerBotId = host.botIdOfChat(callerSessionId) ?? host.botIdOfMainSession(callerSessionId)
   const isOwnerDirectChat =
     callerBotId === bot.id &&
     !host.isOutsideChat(bot, callerSessionId) &&
     !host.isNarrowTurn(callerSessionId)
   const isIdle =
-    request.targetHostId !== null || !request.sessionId
+    request.targetHostId !== null
       ? true
       : !host.deps.sessions.isSessionRunning(request.sessionId) &&
         host.deps.sessions.isSessionWaiting?.(request.sessionId) !== true
+  const platform =
+    request.targetHostId === null
+      ? host.deps.platform
+      : (host.remoteTargets.find((h) => h.hostId === request.targetHostId)?.platform ??
+        request.targetPlatform ??
+        inferBotFolderPlatform(request.projectPath, 'linux'))
   return canElevateBotWorkRequest({
     bot,
     request,
     temporaryGrants: host.temporaryGrantsFor(bot.id, callerSessionId),
-    platform: host.platformForTarget(request.targetHostId, request.targetPlatform),
+    platform,
     isOwnerDirectChat,
     isFromOutside: host.isRequestFromOutside(request),
     isIdle,
+    deps: host.deps,
+    remoteTargets: host.remoteTargets,
   })
 }
 
-/** Elevates an in-flight read-only work order in place after `switch_session_agent` switches its mode. */
-export async function elevateWorkOrder(
+/**
+ * Elevates an eligible Bot work order's ledger ceiling before `switch_session_agent` switches the
+ * session or launches `followUpText`, returning `rollback` (if the switch fails) and `finalize`
+ * (to clear stale local session scope once the switched mode is active).
+ */
+export async function beginElevateWorkOrder(
   host: WorkLifecycleHost,
-  params: {
-    callerSessionId: string
-    targetHostId: string | null
-    sessionId: string
-    agentId: AgentId
-    mode: string
-  },
-): Promise<boolean> {
+  params: ElevateWorkOrderParams,
+): Promise<BotWorkElevationHandle> {
   await host.load()
   if (!canElevateWorkOrder(host, params.callerSessionId, params.targetHostId, params.sessionId)) {
-    return false
+    return { ok: false, changed: false }
   }
   const request = host.findLatestRequestForSession(params.targetHostId, params.sessionId)
   const bot = request ? host.bots.get(request.botId) : undefined
-  if (!request || !bot) return false
+  if (!request || !bot) return { ok: false, changed: false }
+
+  const prevLevel = request.level
+  const prevScope = { ...request.scope }
+  const prevRequestedMode = request.requestedMode
+  const prevUpdatedAt = request.updatedAt
+
   if (
     !elevateWorkPermission(request, {
       agentId: params.agentId,
@@ -236,16 +289,63 @@ export async function elevateWorkOrder(
       maxLevel: 'full',
     })
   ) {
-    return false
+    return { ok: true, changed: false }
   }
+
+  const elevatedLevel = request.level
+  const elevatedScopeLevel = request.scope.level
+  const elevatedRequestedMode = request.requestedMode
   request.updatedAt = host.now()
-  if (request.targetHostId === null && request.sessionId && request.level === 'full') {
-    await host.deps.sessions.lowerBotWork?.(request.sessionId, 'full').catch(() => {})
-  }
   await host.persistRequests()
   host.syncMainDispatchCard(bot, request)
   host.emitRequest(request)
   await host.emitBotChanged(bot)
+
+  let rolledBack = false
+  let finalized = false
+  return {
+    ok: true,
+    changed: true,
+    rollback: async () => {
+      if (rolledBack || finalized || host.disposed()) return
+      rolledBack = true
+      if (
+        request.level !== elevatedLevel ||
+        request.scope.level !== elevatedScopeLevel ||
+        request.requestedMode !== elevatedRequestedMode
+      ) {
+        return
+      }
+      if (prevLevel === undefined) delete request.level
+      else request.level = prevLevel
+      request.scope = { ...prevScope }
+      if (prevRequestedMode === undefined) delete request.requestedMode
+      else request.requestedMode = prevRequestedMode
+      request.updatedAt = prevUpdatedAt
+      await host.persistRequests()
+      const latestBot = host.bots.get(request.botId) ?? bot
+      host.syncMainDispatchCard(latestBot, request)
+      host.emitRequest(request)
+      await host.emitBotChanged(latestBot)
+    },
+    finalize: async () => {
+      if (finalized || rolledBack || host.disposed()) return
+      finalized = true
+      if (request.targetHostId === null && request.sessionId && request.level === 'full') {
+        await host.deps.sessions.lowerBotWork?.(request.sessionId, 'full').catch(() => {})
+      }
+    },
+  }
+}
+
+/** Elevates an in-flight read-only work order in place after `switch_session_agent` switches its mode. */
+export async function elevateWorkOrder(
+  host: WorkLifecycleHost,
+  params: ElevateWorkOrderParams,
+): Promise<boolean> {
+  const handle = await beginElevateWorkOrder(host, params)
+  if (!handle.ok || !handle.changed) return false
+  await handle.finalize?.()
   return true
 }
 

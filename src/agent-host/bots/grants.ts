@@ -6,8 +6,12 @@ import {
   checkBotExtraFolderSafety,
   sameBotGrantRef,
   deriveLegacyTargetsFromAuthorizedHosts,
+  inferBotFolderPlatform,
+  isBotPathEqualOrInside,
   isBotPlaceGrant,
+  normalizeBotProjectPath,
   resolveAuthorizedTarget,
+  type AuthorizedBotTargetResult,
   type Bot,
   type BotGrant,
   type BotGrantLevel,
@@ -25,6 +29,7 @@ import {
 } from '@shared/bot-grants'
 import type { Platform } from '@shared/platform'
 import type { PermissionScope } from '@shared/routines'
+import { realpathWithMissingTailSync } from '../canonical-path'
 import type { BotManagerDeps } from './manager-deps'
 import { projectListToTargetProjects } from './target-cache'
 
@@ -124,9 +129,59 @@ export function normalizeScopeBasename(scope: string): string {
   return part.trim().toLowerCase()
 }
 
+function localExtraFolderAuthorizingRootsForVerdict(
+  bot: Bot,
+  verdict: Extract<AuthorizedBotTargetResult, { ok: true }>,
+  temporary: readonly BotTemporaryGrant[],
+  platform: Platform,
+): string[] {
+  const roots: string[] = []
+  if (verdict.inheritedProjectPath) {
+    roots.push(verdict.inheritedProjectPath)
+  }
+  if (verdict.folderAccess !== undefined || !verdict.inheritedProjectPath) {
+    for (const grant of bot.grants) {
+      if (
+        grant.kind === 'folder' &&
+        grant.hostId === null &&
+        isBotPathEqualOrInside(verdict.project.path, grant.path, platform)
+      ) {
+        roots.push(grant.path)
+      }
+    }
+    for (const once of temporary) {
+      if (once.hostId !== null || !once.folderPaths?.length) continue
+      for (const folderPath of once.folderPaths) {
+        if (isBotPathEqualOrInside(verdict.project.path, folderPath, platform)) {
+          roots.push(folderPath)
+        }
+      }
+    }
+  }
+  return roots
+}
+
+function isCanonicalPathContainedInRootsSync(
+  canonicalTargetPath: string,
+  roots: readonly string[],
+  platform: Platform,
+): boolean {
+  for (const root of roots) {
+    const canonicalRoot = realpathWithMissingTailSync(root, platform)
+    if (
+      canonicalRoot !== null &&
+      isBotPathEqualOrInside(canonicalTargetPath, canonicalRoot, platform)
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
 /**
  * Resolves a Bot's raw grant level for `(hostId, projectPath)` using the target's real source
- * (`project` vs `extra_folder`) via `resolveAuthorizedTarget`, without widening existing grants.
+ * (`project` vs `extra_folder`) via `resolveAuthorizedTarget`, enforcing canonical symlink
+ * containment for local extra folders without widening existing grants.
  */
 export function resolveUserSessionGrantLevel(
   bot: Bot,
@@ -139,7 +194,10 @@ export function resolveUserSessionGrantLevel(
   if (!cleanPath) return null
   const cachedRemote =
     target.hostId === null ? undefined : remoteTargets.find((host) => host.hostId === target.hostId)
-  const platform = target.platform ?? cachedRemote?.platform ?? deps.platform
+  const platform =
+    target.hostId === null
+      ? deps.platform
+      : (target.platform ?? cachedRemote?.platform ?? inferBotFolderPlatform(cleanPath, 'linux'))
   const localProjects: readonly Project[] = target.hostId === null ? deps.projects() : []
   const hostTarget: BotHostTarget =
     target.hostId === null
@@ -165,15 +223,13 @@ export function resolveUserSessionGrantLevel(
             agents: [],
             load: { cpuPct: null, memPct: null, workingSessions: 0 },
           }
-  const verdict = resolveAuthorizedTarget(
-    targetPolicy(bot),
-    target.hostId,
-    cleanPath,
-    [hostTarget],
-    temporary,
-  )
-  if (verdict.ok) {
-    return grantLevelForTarget(
+  const policy = targetPolicy(bot)
+  const rawHasTraversal = /(?:^|[\\/])\.\.(?:$|[\\/])/.test(cleanPath)
+
+  const grantForVerdict = (
+    verdict: Extract<AuthorizedBotTargetResult, { ok: true }>,
+  ): BotGrantLevel | null =>
+    grantLevelForTarget(
       bot.grants,
       temporary,
       {
@@ -186,14 +242,70 @@ export function resolveUserSessionGrantLevel(
       },
       platform,
     )
+
+  if (target.hostId === null) {
+    const canonicalTarget = realpathWithMissingTailSync(cleanPath, platform)
+    if (canonicalTarget === null) return null
+    const candidates = canonicalTarget === cleanPath ? [cleanPath] : [canonicalTarget, cleanPath]
+    const evaluateLocalCandidate = (
+      candidate: string,
+    ): Extract<AuthorizedBotTargetResult, { ok: true }> | 'traversal' | null => {
+      const verdict = resolveAuthorizedTarget(policy, null, candidate, [hostTarget], temporary)
+      if (!verdict.ok) return null
+      if (rawHasTraversal && verdict.source === 'extra_folder') return 'traversal'
+      if (verdict.source === 'extra_folder') {
+        const roots = localExtraFolderAuthorizingRootsForVerdict(bot, verdict, temporary, platform)
+        if (!isCanonicalPathContainedInRootsSync(canonicalTarget, roots, platform)) {
+          return null
+        }
+      }
+      return verdict
+    }
+    for (const candidate of candidates) {
+      const checked = evaluateLocalCandidate(candidate)
+      if (checked === 'traversal') return null
+      if (checked !== null) return grantForVerdict(checked)
+    }
+    if (!rawHasTraversal) {
+      const candidateRoots = new Set<string>()
+      for (const proj of hostTarget.projects) candidateRoots.add(proj.path)
+      for (const grant of bot.grants) {
+        if ((grant.kind === 'project' || grant.kind === 'folder') && grant.hostId === null) {
+          candidateRoots.add(grant.path)
+        }
+      }
+      for (const once of temporary) {
+        if (once.hostId !== null) continue
+        for (const p of once.projectPaths) candidateRoots.add(p)
+        for (const p of once.folderPaths ?? []) candidateRoots.add(p)
+      }
+      const canonicalNorm = normalizeBotProjectPath(canonicalTarget, platform)
+      for (const rawRoot of candidateRoots) {
+        const canonicalRoot = realpathWithMissingTailSync(rawRoot, platform)
+        if (canonicalRoot === null) continue
+        const canonicalRootNorm = normalizeBotProjectPath(canonicalRoot, platform)
+        const rawRootNorm = normalizeBotProjectPath(rawRoot, platform)
+        if (!canonicalRootNorm || canonicalRootNorm === rawRootNorm) continue
+        if (!isBotPathEqualOrInside(canonicalTarget, canonicalRoot, platform)) continue
+        const suffix = canonicalNorm.slice(canonicalRootNorm.length)
+        const remapped = suffix ? `${rawRoot.replace(/[\\/]+$/, '')}${suffix}` : rawRoot
+        const checked = evaluateLocalCandidate(remapped)
+        if (checked !== null && checked !== 'traversal') return grantForVerdict(checked)
+      }
+    }
+    return null
+  }
+
+  const verdict = resolveAuthorizedTarget(policy, target.hostId, cleanPath, [hostTarget], temporary)
+  if (verdict.ok) {
+    return grantForVerdict(verdict)
   }
   // Cold remote cache fallback: allow an existing computer grant on a non-traversal safe path
   // until that paired host's registered project list has been cached.
   if (
-    target.hostId !== null &&
     !cachedRemote &&
     verdict.code === 'host_offline_unknown' &&
-    !/(?:^|[\\/])\.\.(?:$|[\\/])/.test(cleanPath) &&
+    !rawHasTraversal &&
     checkBotExtraFolderSafety(cleanPath, platform).ok
   ) {
     return grantLevelForTarget(

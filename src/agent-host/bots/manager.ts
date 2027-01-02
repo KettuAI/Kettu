@@ -499,12 +499,15 @@ import type { TurnSender } from '../sessions/outside-turns'
 import { readNotHeld } from '../sessions/read-hold'
 import { RequestWorkers, workPermissionCeiling } from './request-worker'
 import {
+  beginElevateWorkOrder,
   canElevateWorkOrder,
   clearWorkEscalationState,
   elevateWorkOrder,
   finalizeStoppedWork,
   settleClosedOrArchivedWaitingState,
   settleDetachedWork,
+  type BotWorkElevationHandle,
+  type ElevateWorkOrderParams,
   type WorkLifecycleHost,
 } from './work-lifecycle'
 import { WorkLevels } from './work-levels'
@@ -3382,12 +3385,7 @@ export class BotManager {
       isOutsideChat: (bot, sessionId) => this.outsideChatOf(bot, sessionId) !== null,
       isNarrowTurn: (sessionId) => this.narrowTurn(sessionId) !== null,
       isRequestFromOutside: (request) => this.isRequestFromOutside(request),
-      platformForTarget: (hostId, fallback) =>
-        hostId === null
-          ? this.deps.platform
-          : (this.targets.remoteTargetsCache.find((h) => h.hostId === hostId)?.platform ??
-            fallback ??
-            this.deps.platform),
+      remoteTargets: this.targets.remoteTargetsCache,
       temporaryGrantsFor: (botId, sessionId) => this.getTemporaryGrants(botId, sessionId),
       chatSessionOfRequest: (bot, request) => this.chatSessionOfRequest(bot, request),
       releaseStopGuard: (stopId) => void this.releaseStopGuard(stopId),
@@ -3430,14 +3428,13 @@ export class BotManager {
   }
 
   /** Elevates an in-flight read-only work order's permission ceiling in place under an existing `full` grant. */
-  elevateWorkPermission(params: {
-    callerSessionId: string
-    targetHostId: string | null
-    sessionId: string
-    agentId: AgentId
-    mode: string
-  }): Promise<boolean> {
+  elevateWorkPermission(params: ElevateWorkOrderParams): Promise<boolean> {
     return elevateWorkOrder(this.workLifecycleHost(), params)
+  }
+
+  /** Elevates a work order before switching/resuming, returning rollback and session-sync handles. */
+  beginElevateWorkPermission(params: ElevateWorkOrderParams): Promise<BotWorkElevationHandle> {
+    return beginElevateWorkOrder(this.workLifecycleHost(), params)
   }
 
   /**

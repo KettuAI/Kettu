@@ -356,8 +356,9 @@ export interface SessionToolsDeps {
     sessionId: string,
   ): boolean
   /**
-   * Elevates an in-flight Bot work order's recorded permission ceiling in place after
-   * `switch_session_agent` switches its session mode under an existing `full` grant.
+   * Elevates an eligible Bot work order's recorded permission ceiling in place under an existing
+   * `full` grant. May return a handle with `rollback` (if switching fails) and `finalize` (to sync
+   * local session scope once switched), or a boolean for simple mocks.
    */
   elevateBotWorkPermission?(params: {
     callerSessionId: string
@@ -365,7 +366,7 @@ export interface SessionToolsDeps {
     sessionId: string
     agentId: AgentId
     mode: string
-  }): Promise<boolean> | boolean
+  }): Promise<boolean | BotWorkElevationResult> | boolean | BotWorkElevationResult
   /**
    * The level a Bot's session reaches the user's own sessions in a project at, from the Bot's
    * grants and where the caller's work came from; null when no grant covers the project.
@@ -532,6 +533,14 @@ export interface ToolSwitchAgentParams {
   text?: string
   from?: FromSession
   botUserSession?: boolean
+}
+
+/** Result handle from `elevateBotWorkPermission` supporting pre-switch rollback and post-switch sync. */
+export interface BotWorkElevationResult {
+  ok: boolean
+  changed?: boolean
+  rollback?: () => Promise<void>
+  finalize?: () => Promise<void>
 }
 
 /** Result of switching an existing session's agent or options in place via `switch_session_agent`. */

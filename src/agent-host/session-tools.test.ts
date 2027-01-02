@@ -14180,4 +14180,496 @@ describe('pending waiting requests and active work visibility (#8042)', () => {
       maxRank: 4,
     })
   })
+
+  it('prevents silent elevation on unranked and remote cross-harness switches without mode and avoids false mode_lowered on unchanged default', async () => {
+    const botMain: ToolSession = {
+      ...session('bot-main', null),
+      origin: 'bot_main',
+      botId: 'bot-1',
+    }
+    const botWork: ToolSession = {
+      ...session('bot-work', 'bot-main'),
+      agentId: 'claude-code',
+      origin: 'bot_work',
+      botId: 'bot-1',
+      status: 'ready',
+      projectPath: '/repo/.worktrees',
+    }
+    const opencodeOptions: AgentOptions = {
+      agentId: 'opencode',
+      config: [
+        {
+          id: 'mode',
+          name: 'Mode',
+          type: 'select',
+          category: 'mode',
+          value: 'build',
+          choices: [
+            { value: 'build', name: 'Build' },
+            { value: 'plan', name: 'Plan' },
+          ],
+        },
+      ],
+      levels: {},
+      remembered: {},
+      observedAt: 1,
+    }
+    const kimiOptions: AgentOptions = {
+      agentId: 'kimi',
+      config: [
+        {
+          id: 'mode',
+          name: 'Mode',
+          type: 'select',
+          category: 'mode',
+          value: 'default',
+          choices: [
+            { value: 'default', name: 'Default' },
+            { value: 'yolo', name: 'Ask When Needed' },
+            { value: 'auto', name: 'Auto' },
+            { value: 'plan', name: 'Plan' },
+          ],
+        },
+      ],
+      levels: {},
+      remembered: {},
+      observedAt: 1,
+    }
+
+    const callOrder: string[] = []
+    let workAgent: AgentId = 'claude-code'
+    let workMode: ToolMode = { id: 'plan', name: 'Plan' }
+    let workRank: ModeRank | null = 1
+    let switchShouldFail = false
+    let elevationResult:
+      | boolean
+      | {
+          ok: boolean
+          changed?: boolean
+          rollback?: () => Promise<void>
+          finalize?: () => Promise<void>
+        } = true
+    let localSwitchSwitched = true
+    const localSwitchCalls: ToolSwitchAgentParams[] = []
+    const remoteSwitchCalls: Record<string, unknown>[] = []
+    const elevationRollbacks: string[] = []
+    const elevationFinalizes: string[] = []
+    const rearmRollbacks: string[] = []
+    let remoteInspectedAgent: AgentId = 'opencode'
+    let remoteInspectedMode: ToolMode = { id: 'plan', name: 'Plan' }
+
+    const remoteHost = {
+      hostId: 'host-linux',
+      name: 'Linux Box',
+      platform: 'linux' as const,
+      online: true,
+    }
+    const dispatcher = {
+      resolveTarget: async () => remoteHost,
+      resolveHost: async () => remoteHost,
+      resolveRemoteSessionId: async () => 'rem-work',
+      inspectRemoteSession: async () => ({
+        summary: {
+          id: 'rem-work',
+          agentId: remoteInspectedAgent,
+          title: 'Remote work',
+          projectPath: '/srv/app/.worktrees',
+          status: 'ready',
+          createdAt: 1,
+          updatedAt: 2,
+          archivedAt: null,
+          origin: 'bot_work',
+          bot: { botId: 'bot-1', role: 'work' },
+        },
+        mode: remoteInspectedMode,
+        choices: { model: null, effort: null },
+      }),
+      listRemoteAgents: async () => ({
+        agents: [
+          {
+            id: 'claude-code',
+            name: 'Claude Code',
+            harnessId: 'claude-code',
+            status: 'ready',
+            offersFullAccess: true,
+            models: null,
+            modes: [],
+          },
+          {
+            id: 'opencode',
+            name: 'OpenCode',
+            harnessId: 'opencode',
+            status: 'ready',
+            offersFullAccess: true,
+            models: null,
+            modes: [
+              { id: 'build', name: 'Build', description: '' },
+              { id: 'plan', name: 'Plan', description: '' },
+            ],
+          },
+        ],
+      }),
+      switchRemoteSessionAgentFromTool: async (params: Record<string, unknown>) => {
+        callOrder.push('remoteSwitch')
+        remoteSwitchCalls.push(params)
+        if (switchShouldFail) throw new Error('remote switch failed')
+        const agentId = params.agentId as AgentId
+        const maxRank = (params.maxRank as number | undefined) ?? 4
+        const modeId =
+          agentId === 'opencode'
+            ? typeof (params.options as Record<string, unknown> | undefined)?.mode === 'string'
+              ? ((params.options as Record<string, unknown>).mode as string)
+              : maxRank < 4
+                ? 'plan'
+                : 'build'
+            : ((params.mode as string | undefined) ?? 'default')
+        return {
+          summary: {
+            id: 'rem-work',
+            agentId,
+            title: 'Remote work',
+            projectPath: '/srv/app/.worktrees',
+            status: 'ready',
+            createdAt: 1,
+            updatedAt: 2,
+            archivedAt: null,
+            origin: 'bot_work',
+            bot: { botId: 'bot-1', role: 'work' },
+          },
+          previousAgentId: remoteInspectedAgent,
+          switched: true,
+          mode: { id: modeId, name: modeId },
+          choices: { model: null, effort: null },
+          ...(params.text ? { delivery: { delivered: 'sent' as const } } : {}),
+        }
+      },
+      isRemoteStartedBy: () => true,
+    } as unknown as SessionDispatcher
+
+    const t = new SessionTools({
+      info: (sid: string) =>
+        sid === 'bot-main'
+          ? botMain
+          : sid === 'bot-work'
+            ? { ...botWork, agentId: workAgent }
+            : null,
+      list: () => [botMain, { ...botWork, agentId: workAgent }],
+      lastReply: async () => null,
+      history: async () => ({ turns: [], total: 0 }),
+      rename: () => {},
+      work: () => [],
+      archiveAfterTurn: () => {},
+      archiveNow: async () => {},
+      unarchive: async () => {},
+      markRead: () => ({ cleared: false, attention: 'none' }),
+      start: async () => 'new',
+      carried: () => ({}),
+      agentOptions: (agentId: AgentId) =>
+        agentId === 'opencode' ? opencodeOptions : agentId === 'kimi' ? kimiOptions : null,
+      readOptions: async () => {},
+      choices: async () => ({ model: null, effort: null }),
+      held: () => false,
+      send: async () => ({ delivered: 'sent' }),
+      switchAgent: async (_sid: string, params: ToolSwitchAgentParams) => {
+        callOrder.push('localSwitch')
+        localSwitchCalls.push(params)
+        if (switchShouldFail) throw new Error('local switch failed')
+        const resolvedMode =
+          params.agentId === 'opencode'
+            ? typeof params.options?.mode === 'string'
+              ? params.options.mode
+              : (params.maxRank ?? 4) < 4
+                ? 'plan'
+                : 'build'
+            : params.agentId === 'gemini'
+              ? workMode.id
+              : (params.mode ?? 'default')
+        return {
+          summary: {
+            id: 'bot-work',
+            agentId: params.agentId,
+            title: 'Work',
+            projectPath: '/repo/.worktrees',
+            status: 'ready',
+            createdAt: 1,
+            updatedAt: 2,
+            archivedAt: null,
+            origin: 'bot_work',
+            bot: { botId: 'bot-1', role: 'work' },
+          } as unknown as SessionSummary,
+          previousAgentId: workAgent,
+          switched: localSwitchSwitched,
+          mode: { id: resolvedMode, name: resolvedMode },
+          choices: { model: null, effort: null },
+          ...(params.text ? { delivery: { delivered: 'sent' as const } } : {}),
+        }
+      },
+      stop: async () => ({
+        stoppedTurn: false,
+        clearedQueue: 0,
+        stoppedSubagents: [],
+        stoppedSessions: [],
+        stoppedTasks: [],
+        alreadyIdle: true,
+      }),
+      started: () => [{ ...botWork, agentId: workAgent }],
+      limits: () => ({ maxWorking: 8, maxUnarchived: 24 }),
+      name: () => 'Bot',
+      agentName: (id: AgentId) => id,
+      agentLabel: (id: AgentId) => id,
+      agents: () => [
+        {
+          id: 'claude-code',
+          name: 'Claude Code',
+          harnessId: 'claude-code',
+          harnessName: 'Claude Code',
+          state: 'ready',
+          signIn: 'signed-in',
+        } as unknown as AgentStatus,
+        {
+          id: 'opencode',
+          name: 'OpenCode',
+          harnessId: 'opencode',
+          harnessName: 'OpenCode',
+          state: 'ready',
+          signIn: 'signed-in',
+        } as unknown as AgentStatus,
+        {
+          id: 'gemini',
+          name: 'Gemini',
+          harnessId: 'gemini',
+          harnessName: 'Gemini',
+          state: 'ready',
+          signIn: 'signed-in',
+        } as unknown as AgentStatus,
+        {
+          id: 'kimi',
+          name: 'Kimi',
+          harnessId: 'kimi',
+          harnessName: 'Kimi',
+          state: 'ready',
+          signIn: 'signed-in',
+        } as unknown as AgentStatus,
+      ],
+      roles: async () => [],
+      role: async () => null,
+      mode: async () => workMode,
+      starterRank: (sid: string) => (sid === 'bot-main' ? 3 : workRank),
+      inheritanceScope: () => 'same-scope',
+      offersFullAccess: () => true,
+      startMode: () => undefined,
+      dispatcher,
+      botIdOfSession: () => 'bot-1',
+      isOwnerDirectBot: (sid: string) => sid === 'bot-main',
+      botUserSessionLevel: () => 'full',
+      botCanElevateWork: () => true,
+      rearmBotWork: async () => {
+        callOrder.push('rearm')
+        return {
+          rollback: async () => {
+            rearmRollbacks.push('rearmed')
+          },
+        }
+      },
+      elevateBotWorkPermission: async () => {
+        callOrder.push('elevate')
+        return elevationResult
+      },
+    } as unknown as SessionToolsDeps)
+
+    const botCaller = { sessionId: 'bot-main', project: '/repo/.worktrees' }
+
+    // 1. Narrower read-only session -> OpenCode without mode MUST NOT silently elevate even with full grant.
+    workAgent = 'claude-code'
+    workMode = { id: 'plan', name: 'Plan' }
+    workRank = 1
+    localSwitchCalls.length = 0
+    callOrder.length = 0
+    const noSilentFromRead = await t.call(botCaller, 'switch_session_agent', {
+      id: 'bot-work',
+      agent: 'opencode',
+    })
+    expect(noSilentFromRead.isError).toBeUndefined()
+    expect(localSwitchCalls[0]?.maxRank).toBe(1)
+    expect(noSilentFromRead.structuredContent).toMatchObject({ mode: { id: 'plan', name: 'plan' } })
+    expect(
+      (noSilentFromRead.structuredContent as Record<string, unknown>).mode_lowered,
+    ).toBeUndefined()
+    expect(callOrder).toEqual(['localSwitch'])
+
+    // Rank 3 (auto) -> OpenCode without mode stays capped at maxRank 3 (plan) and reports mode_lowered.
+    workMode = { id: 'auto', name: 'Auto' }
+    workRank = 3
+    localSwitchCalls.length = 0
+    const noSilentFromAuto = await t.call(botCaller, 'switch_session_agent', {
+      id: 'bot-work',
+      agent: 'opencode',
+    })
+    expect(noSilentFromAuto.isError).toBeUndefined()
+    expect(localSwitchCalls[0]?.maxRank).toBe(3)
+    expect(noSilentFromAuto.structuredContent).toMatchObject({
+      mode: { id: 'plan', name: 'plan' },
+      mode_lowered: true,
+    })
+
+    // 2. Remote unranked read-only (`opencode` `plan`) -> `claude-code` without mode stays at rank 1 (`default`).
+    remoteInspectedAgent = 'opencode'
+    remoteInspectedMode = { id: 'plan', name: 'Plan' }
+    remoteSwitchCalls.length = 0
+    const remotePlanToClaude = await t.call(botCaller, 'switch_session_agent', {
+      host: 'host-linux',
+      id: 'rem-work',
+      agent: 'claude-code',
+    })
+    expect(remotePlanToClaude.isError).toBeUndefined()
+    expect(remoteSwitchCalls[0]).toMatchObject({ agentId: 'claude-code', mode: 'default' })
+
+    // 3. Elevating delivered work with followUpText runs elevation BEFORE rearm and switch, rolls back
+    //    both on switch failure, and fails closed if elevateBotWorkPermission returns false.
+    workAgent = 'claude-code'
+    workMode = { id: 'plan', name: 'Plan' }
+    workRank = 1
+    callOrder.length = 0
+    elevationRollbacks.length = 0
+    elevationFinalizes.length = 0
+    rearmRollbacks.length = 0
+    elevationResult = {
+      ok: true,
+      changed: true,
+      rollback: async () => {
+        elevationRollbacks.push('elevated')
+      },
+      finalize: async () => {
+        elevationFinalizes.push('finalized')
+      },
+    }
+    const elevatedWithFollowUp = await t.call(botCaller, 'switch_session_agent', {
+      id: 'bot-work',
+      agent: 'opencode',
+      mode: 'full-access',
+      text: 'Apply the fix now',
+    })
+    expect(elevatedWithFollowUp.isError).toBeUndefined()
+    expect(callOrder).toEqual(['elevate', 'rearm', 'localSwitch'])
+    expect(elevationFinalizes).toEqual(['finalized'])
+    expect(elevationRollbacks).toEqual([])
+
+    // Rollback on switch failure restores both elevation and rearm.
+    callOrder.length = 0
+    elevationRollbacks.length = 0
+    elevationFinalizes.length = 0
+    rearmRollbacks.length = 0
+    switchShouldFail = true
+    await expect(
+      t.call(botCaller, 'switch_session_agent', {
+        id: 'bot-work',
+        agent: 'opencode',
+        mode: 'full-access',
+        text: 'Apply the fix now',
+      }),
+    ).rejects.toThrow('local switch failed')
+    expect(rearmRollbacks).toEqual(['rearmed'])
+    expect(elevationRollbacks).toEqual(['elevated'])
+    expect(elevationFinalizes).toEqual([])
+
+    // Remote switch failure also rolls back both elevation and rearm; false elevation aborts remote switch.
+    callOrder.length = 0
+    elevationRollbacks.length = 0
+    elevationFinalizes.length = 0
+    rearmRollbacks.length = 0
+    await expect(
+      t.call(botCaller, 'switch_session_agent', {
+        host: 'host-linux',
+        id: 'rem-work',
+        agent: 'opencode',
+        mode: 'full-access',
+        text: 'Apply remote fix',
+      }),
+    ).rejects.toThrow('remote switch failed')
+    expect(callOrder).toEqual(['elevate', 'rearm', 'remoteSwitch'])
+    expect(rearmRollbacks).toEqual(['rearmed'])
+    expect(elevationRollbacks).toEqual(['elevated'])
+    expect(elevationFinalizes).toEqual([])
+    switchShouldFail = false
+
+    // False return from elevateBotWorkPermission is NOT silently discarded; switch is aborted.
+    callOrder.length = 0
+    elevationResult = false
+    const rejectedElevation = await t.call(botCaller, 'switch_session_agent', {
+      id: 'bot-work',
+      agent: 'opencode',
+      mode: 'full-access',
+      text: 'Should not launch',
+    })
+    expect(rejectedElevation.isError).toBe(true)
+    expect(rejectedElevation.structuredContent).toMatchObject({ code: 'not_allowed' })
+    expect(callOrder).toEqual(['elevate'])
+
+    // Remote false elevation is also refused before rearm/switch.
+    callOrder.length = 0
+    const rejectedRemoteElevation = await t.call(botCaller, 'switch_session_agent', {
+      host: 'host-linux',
+      id: 'rem-work',
+      agent: 'opencode',
+      mode: 'full-access',
+      text: 'Should not launch remote',
+    })
+    expect(rejectedRemoteElevation.isError).toBe(true)
+    expect(rejectedRemoteElevation.structuredContent).toMatchObject({ code: 'not_allowed' })
+    expect(callOrder).toEqual(['elevate'])
+    elevationResult = true
+
+    // Remote narrower session (`claude-code` `plan`) -> `opencode` without mode stays capped at maxRank 1.
+    remoteInspectedAgent = 'claude-code'
+    remoteInspectedMode = { id: 'plan', name: 'Plan' }
+    remoteSwitchCalls.length = 0
+    const remoteReadToOpencode = await t.call(botCaller, 'switch_session_agent', {
+      host: 'host-linux',
+      id: 'rem-work',
+      agent: 'opencode',
+    })
+    expect(remoteReadToOpencode.isError).toBeUndefined()
+    expect(remoteSwitchCalls[0]).toMatchObject({ agentId: 'opencode', maxRank: 1 })
+    expect(
+      (remoteReadToOpencode.structuredContent as Record<string, unknown>).mode_lowered,
+    ).toBeUndefined()
+
+    // 4. Unranked bot_work session in `default` with policy rank 3 switching same-agent with
+    //    `switched: false` must NOT falsely report `mode_lowered: true`, while Build -> Plan still does.
+    workAgent = 'gemini'
+    workMode = { id: 'default', name: 'Default' }
+    workRank = 3
+    localSwitchSwitched = false
+    const unchangedDefault = await t.call(botCaller, 'switch_session_agent', {
+      id: 'bot-work',
+      agent: 'gemini',
+    })
+    expect(unchangedDefault.isError).toBeUndefined()
+    expect(
+      (unchangedDefault.structuredContent as Record<string, unknown>).mode_lowered,
+    ).toBeUndefined()
+    localSwitchSwitched = true
+
+    workAgent = 'opencode'
+    workMode = { id: 'build', name: 'Build' }
+    workRank = 3
+    const buildToPlan = await t.call(botCaller, 'switch_session_agent', {
+      id: 'bot-work',
+      agent: 'opencode',
+    })
+    expect(buildToPlan.isError).toBeUndefined()
+    expect(buildToPlan.structuredContent).toMatchObject({
+      mode: { id: 'plan', name: 'plan' },
+      mode_lowered: true,
+    })
+
+    // 5. `list_agents` passes agentId to `unrankedModeAllowed` (Kimi below full ceiling excludes auto/yolo).
+    const listed = await t.call(botCaller, 'list_agents', {})
+    expect(listed.isError).toBeUndefined()
+    const agentsList = (
+      listed.structuredContent as { agents: { id: string; modes: { id: string }[] }[] }
+    ).agents
+    const kimiEntry = agentsList.find((a) => a.id === 'kimi')
+    expect(kimiEntry?.modes.map((m) => m.id)).toEqual(['default', 'plan'])
+  })
 })

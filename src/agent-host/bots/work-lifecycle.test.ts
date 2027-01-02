@@ -5,7 +5,7 @@
 // - Resumable paused state on stop_session(cascade: false) and in-place permission elevation
 //   under an existing full Bot grant (#12653)
 
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -16,6 +16,7 @@ import type { AgentId } from '@shared/thread'
 import type { BotWorkPermissionSnapshot } from '../sessions/deps'
 import { BotManager } from './manager'
 import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
+import { canElevateBotWorkRequest } from './work-lifecycle'
 
 let tmpDir: string
 let workspaceDir: string
@@ -670,6 +671,115 @@ describe('Extra-folder userSessionLevel and delivered work elevation boundaries 
         platform: 'linux',
       }),
     ).toBeNull()
+
+    // Cold remote computer cache without explicit target.platform infers platform from path
+    // instead of reusing local deps.platform (macOS host still blocks Windows system paths).
+    expect(
+      manager.userSessionLevel(remoteComputerBot.id, remoteCompMainId, null, {
+        hostId: 'host-win',
+        projectPath: 'C:\\Windows\\System32',
+      }),
+    ).toBeNull()
+    const remoteWinBot = await manager.create({
+      name: 'RemoteWinBot',
+      handle: 'remotewinbot',
+      agentId: 'codex',
+      grants: [{ kind: 'computer', hostId: 'host-win', level: 'full' }],
+    })
+    const { sessionId: remoteWinMainId } = await manager.sendMain({
+      botId: remoteWinBot.id,
+      text: 'Check remote windows path inference',
+    })
+    expect(
+      manager.userSessionLevel(remoteWinBot.id, remoteWinMainId, null, {
+        hostId: 'host-win',
+        projectPath: 'C:\\Windows\\System32',
+      }),
+    ).toBeNull()
+    expect(
+      manager.userSessionLevel(remoteWinBot.id, remoteWinMainId, null, {
+        hostId: 'host-win',
+        projectPath: 'C:\\Users\\dev\\repo',
+      }),
+    ).toBe('full')
+  })
+
+  it('enforces canonical symlink containment in resolveUserSessionGrantLevel for local folder grants', async () => {
+    const grantedDir = path.join(workspaceDir, 'granted-full')
+    const grantedReadDir = path.join(workspaceDir, 'granted-read')
+    const outsideDir = path.join(workspaceDir, 'outside-secret')
+    const realRootDir = path.join(workspaceDir, 'real-linked-root')
+    const realRootSubDir = path.join(realRootDir, 'sub')
+    const linkedRootDir = path.join(workspaceDir, 'linked-root')
+    await mkdir(path.join(grantedDir, 'inside'), { recursive: true })
+    await mkdir(path.join(grantedReadDir, 'sub'), { recursive: true })
+    await mkdir(outsideDir, { recursive: true })
+    await mkdir(realRootSubDir, { recursive: true })
+    await symlink(outsideDir, path.join(grantedDir, 'escape-link'))
+    await symlink(path.join(workspaceDir, 'does-not-exist'), path.join(grantedDir, 'dangling-link'))
+    await symlink(path.join(grantedReadDir, 'sub'), path.join(grantedDir, 'to-read-link'))
+    await symlink(realRootDir, linkedRootDir)
+
+    const bot = await manager.create({
+      name: 'SymlinkBot',
+      handle: 'symlinkbot',
+      agentId: 'codex',
+      grants: [
+        { kind: 'folder', hostId: null, path: grantedDir, level: 'full' },
+        { kind: 'folder', hostId: null, path: grantedReadDir, level: 'read' },
+        { kind: 'folder', hostId: null, path: linkedRootDir, level: 'full' },
+      ],
+    })
+    const { sessionId: mainId } = await manager.sendMain({
+      botId: bot.id,
+      text: 'Check symlink boundaries',
+    })
+
+    // Real subdirectory inside granted folder keeps its level.
+    expect(
+      manager.userSessionLevel(bot.id, mainId, null, {
+        hostId: null,
+        projectPath: path.join(grantedDir, 'inside'),
+      }),
+    ).toBe('full')
+
+    // Symlink escaping outside all granted roots receives no level.
+    expect(
+      manager.userSessionLevel(bot.id, mainId, null, {
+        hostId: null,
+        projectPath: path.join(grantedDir, 'escape-link'),
+      }),
+    ).toBeNull()
+
+    // Dangling symlink fails closed with no level.
+    expect(
+      manager.userSessionLevel(bot.id, mainId, null, {
+        hostId: null,
+        projectPath: path.join(grantedDir, 'dangling-link'),
+      }),
+    ).toBeNull()
+
+    // Symlink from a full folder into a read folder resolves the canonical target's read level.
+    expect(
+      manager.userSessionLevel(bot.id, mainId, null, {
+        hostId: null,
+        projectPath: path.join(grantedDir, 'to-read-link'),
+      }),
+    ).toBe('read')
+
+    // Legitimate symlinked root retains its level via both symlinked and canonical paths.
+    expect(
+      manager.userSessionLevel(bot.id, mainId, null, {
+        hostId: null,
+        projectPath: path.join(linkedRootDir, 'sub'),
+      }),
+    ).toBe('full')
+    expect(
+      manager.userSessionLevel(bot.id, mainId, null, {
+        hostId: null,
+        projectPath: realRootSubDir,
+      }),
+    ).toBe('full')
   })
 
   it('allows owner-direct Bot with full grant to elevate idle unarchived delivered work while rejecting restricted states and origins', async () => {
@@ -845,5 +955,167 @@ describe('Extra-folder userSessionLevel and delivered work elevation boundaries 
       lastTurnReason: 'end_turn',
     })
     expect(manager.canElevateWorkPermission(mainId, null, outsideReq.sessionId!)).toBe(false)
+  })
+
+  it('respects inherited child project grants, computer-full subdirs, fail-closed isIdle, and pre-switch elevation rollback', async () => {
+    const parentDir = path.join(workspaceDir, 'nested-parent')
+    const childDir = path.join(parentDir, 'child')
+    const childSrcDir = path.join(childDir, 'src')
+    const compRepoDir = path.join(workspaceDir, 'comp-repo')
+    const compSubDir = path.join(compRepoDir, 'packages', 'api')
+    await mkdir(childSrcDir, { recursive: true })
+    await mkdir(compSubDir, { recursive: true })
+    registeredProjects.push(
+      {
+        path: parentDir,
+        name: 'nested-parent',
+        missing: false,
+        lastOpenedAt: 1,
+        pinnedAt: null,
+        archivedAt: null,
+        order: null,
+      },
+      {
+        path: childDir,
+        name: 'child',
+        missing: false,
+        lastOpenedAt: 1,
+        pinnedAt: null,
+        archivedAt: null,
+        order: null,
+      },
+      {
+        path: compRepoDir,
+        name: 'comp-repo',
+        missing: false,
+        lastOpenedAt: 1,
+        pinnedAt: null,
+        archivedAt: null,
+        order: null,
+      },
+    )
+
+    // 1. Parent project full grant MUST NOT override child project read grant on delivered work.
+    const nestedBot = await manager.create({
+      name: 'NestedBot',
+      handle: 'nestedbot',
+      agentId: 'codex',
+      grants: [
+        { kind: 'project', hostId: null, path: parentDir, level: 'full' },
+        { kind: 'project', hostId: null, path: childDir, level: 'read' },
+      ],
+    })
+    const { sessionId: nestedMainId } = await manager.sendMain({
+      botId: nestedBot.id,
+      text: 'Dispatch nested work',
+    })
+    const childReq = await manager.dispatch({
+      botId: nestedBot.id,
+      targetHostId: null,
+      projectPath: childSrcDir,
+      title: 'Child read-only work',
+      prompt: 'Inspect child src',
+      mode: 'read-only',
+      source: { kind: 'main', sessionId: nestedMainId, hostId: null },
+    })
+    clock += 1_000
+    await manager.onLocalSessionUpdate({
+      sessionId: childReq.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn',
+    })
+    expect((await manager.workOf(nestedBot.id, childReq.id))[0]?.status).toBe('delivered')
+    expect(manager.canElevateWorkPermission(nestedMainId, null, childReq.sessionId!)).toBe(false)
+    expect(
+      await manager.beginElevateWorkPermission({
+        callerSessionId: nestedMainId,
+        targetHostId: null,
+        sessionId: childReq.sessionId!,
+        agentId: 'codex',
+        mode: 'agent-full-access',
+      }),
+    ).toEqual({ ok: false, changed: false })
+
+    // 2. Valid computer-full grant allows elevating delivered work in a registered project subdir,
+    //    and supports atomic rollback when switch fails plus finalize when switch succeeds.
+    const compBot = await manager.create({
+      name: 'CompSubdirBot',
+      handle: 'compsubdirbot',
+      agentId: 'codex',
+      grants: [{ kind: 'computer', hostId: null, level: 'full' }],
+    })
+    const { sessionId: compMainId } = await manager.sendMain({
+      botId: compBot.id,
+      text: 'Dispatch computer subdir work',
+    })
+    const compReq = await manager.dispatch({
+      botId: compBot.id,
+      targetHostId: null,
+      projectPath: compSubDir,
+      title: 'Computer subdir work',
+      prompt: 'Inspect api',
+      mode: 'read-only',
+      source: { kind: 'main', sessionId: compMainId, hostId: null },
+    })
+    clock += 1_000
+    await manager.onLocalSessionUpdate({
+      sessionId: compReq.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn',
+    })
+    const deliveredCompReq = (await manager.workOf(compBot.id, compReq.id))[0]!
+    expect(deliveredCompReq.status).toBe('delivered')
+    expect(manager.canElevateWorkPermission(compMainId, null, compReq.sessionId!)).toBe(true)
+
+    // Direct helper check: isIdle must be explicitly true for delivered status (fail-closed).
+    expect(
+      canElevateBotWorkRequest({
+        bot: compBot,
+        request: deliveredCompReq,
+        temporaryGrants: [],
+        platform: 'darwin',
+        isOwnerDirectChat: true,
+        isFromOutside: false,
+      }),
+    ).toBe(false)
+
+    // Pre-switch elevation raises ledger immediately; rollback restores prior read ceiling cleanly.
+    const firstHandle = await manager.beginElevateWorkPermission({
+      callerSessionId: compMainId,
+      targetHostId: null,
+      sessionId: compReq.sessionId!,
+      agentId: 'codex',
+      mode: 'agent-full-access',
+    })
+    expect(firstHandle.ok).toBe(true)
+    expect(firstHandle.changed).toBe(true)
+    expect(effectiveBotRequestLevel((await manager.workOf(compBot.id, compReq.id))[0]!)).toBe(
+      'full',
+    )
+    await firstHandle.rollback?.()
+    const afterRollback = (await manager.workOf(compBot.id, compReq.id))[0]!
+    expect(effectiveBotRequestLevel(afterRollback)).toBe('read')
+    expect(afterRollback.requestedMode).toBe('read-only')
+
+    // Re-elevating and finalizing applies lowerBotWork once the switch succeeds.
+    loweredWorkCalls.length = 0
+    const secondHandle = await manager.beginElevateWorkPermission({
+      callerSessionId: compMainId,
+      targetHostId: null,
+      sessionId: compReq.sessionId!,
+      agentId: 'opencode',
+      mode: 'full-access',
+    })
+    expect(secondHandle.ok).toBe(true)
+    expect(secondHandle.changed).toBe(true)
+    await secondHandle.finalize?.()
+    expect(loweredWorkCalls).toContainEqual({ sessionId: compReq.sessionId!, level: 'full' })
+    expect(effectiveBotRequestLevel((await manager.workOf(compBot.id, compReq.id))[0]!)).toBe(
+      'full',
+    )
   })
 })

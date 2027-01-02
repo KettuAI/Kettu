@@ -221,9 +221,9 @@ export function safeUnrankedModeFrom(choices: readonly string[]): string | null 
 /**
  * Matches a caller-supplied mode string against an unranked harness's offered modes. Supports
  * exact id, case-insensitive id/name, and cross-harness Full access aliases such as
- * `"full-access"` (mapping to an explicit full-access mode, default execution mode such as
- * OpenCode `build` or Cline `act`, or a single unambiguous non-read-only mode). Callers must still
- * enforce `unrankedModeAllowed(matched.id, ceiling, agent)`.
+ * `"full-access"` (mapping to an explicit full-access mode or explicit harness execution mode such
+ * as OpenCode `build` or Cline `act`, failing closed otherwise). Callers must still enforce
+ * `unrankedModeAllowed(matched.id, ceiling, agent)`.
  */
 export function matchUnrankedMode<T extends { id: string; name: string }>(
   modes: readonly T[],
@@ -248,8 +248,7 @@ export function matchUnrankedMode<T extends { id: string; name: string }>(
     const act = modes.find((m) => m.id.toLowerCase() === 'act')
     if (act) return act
   }
-  const nonSafe = modes.filter((m) => !isSafeUnrankedMode(m.id))
-  return nonSafe.length === 1 ? nonSafe[0] : undefined
+  return undefined
 }
 
 /** A mode's rank, or null for one Kettu does not know. */
