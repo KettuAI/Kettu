@@ -2,8 +2,9 @@
 // folders, project activity timestamps, pull-request lookups, live activity cards, and idle
 // archive candidates.
 
+import path from 'node:path'
 import type { Platform } from '@shared/platform'
-import { pathKey } from '../paths'
+import { absoluteKey, isAbsolutePath, pathKey } from '../paths'
 import type { SessionRecord } from '../storage'
 
 export interface SessionIndexState {
@@ -26,7 +27,10 @@ export interface ProjectActivityLookup {
 
 interface IndexedSession {
   folders: string[]
+  projectPath: string
   projectPathKey: string | null
+  wtExact: string[]
+  wtPrefix: string[]
   listedProjectKey: string | null
   prUrls: string[]
   branchKey: { projectKey: string; branch: string } | null
@@ -80,6 +84,42 @@ function recordFolderEntries(
   return { keys: [...paths.keys()], paths }
 }
 
+type WtMap = Map<string, Map<string, string>>
+
+function worktreeKeys(record: SessionRecord, platform: Platform): [string[], string[]] {
+  const wt = record.worktree
+  if (!wt || wt.path === '') return [[], []]
+  const root = pathKey(wt.path, platform)
+  const exact = new Set(wt.cwd ? [root, pathKey(wt.cwd, platform)] : [root])
+  const prefix = new Set<string>()
+  if (wt.repositories?.length) {
+    prefix.add(root)
+    for (const { path: p } of wt.repositories) {
+      if (!p) continue
+      const key = pathKey(p, platform)
+      exact.add(key)
+      prefix.add(key)
+    }
+  }
+  return [[...exact], [...prefix]]
+}
+
+function syncWt(map: WtMap, prev: string[], next: string[], id: string, proj: string, f = false) {
+  if (sameStrings(prev, next)) {
+    if (f) for (const key of next) map.get(key)?.set(id, proj)
+    return
+  }
+  for (const key of prev) {
+    const e = map.get(key)
+    if (e && e.delete(id) && e.size === 0) map.delete(key)
+  }
+  for (const key of next) {
+    const e = map.get(key) ?? new Map<string, string>()
+    e.set(id, proj)
+    map.set(key, e)
+  }
+}
+
 function rootStructuralKey(record: SessionRecord): string {
   return `${record.origin}\0${record.side ? '1' : '0'}\0${record.scratch ? '1' : '0'}\0${record.projectPath}\0${record.projectOwner ?? ''}\0${record.bot?.botId ?? ''}\0${record.bot?.visibility ?? ''}`
 }
@@ -88,6 +128,8 @@ export class SessionIndexes {
   private readonly indexed = new Map<string, IndexedSession>()
   private readonly folderCounts = new Map<string, { path: string; count: number }>()
   private readonly projectPathCounts = new Map<string, number>()
+  private readonly worktreeExact: WtMap = new Map()
+  private readonly worktreePrefix: WtMap = new Map()
   private readonly unarchivedListed = new Set<string>()
   /** `unarchivedListed` in order, null once a session joined or left. */
   private unarchivedListedOrdered: readonly string[] | null = null
@@ -209,12 +251,21 @@ export class SessionIndexes {
       }
     }
 
-    // 7. Mark this single session dirty for incremental project activity
+    // 7. Worktree reverse indexes (includes removed worktrees for usage attribution)
+    const [wtExact, wtPrefix] = worktreeKeys(record, this.platform)
+    const moved = prev?.projectPath !== record.projectPath
+    syncWt(this.worktreeExact, prev?.wtExact ?? [], wtExact, id, record.projectPath, moved)
+    syncWt(this.worktreePrefix, prev?.wtPrefix ?? [], wtPrefix, id, record.projectPath, moved)
+
+    // 8. Mark this single session dirty for incremental project activity
     const nextRootKey = rootStructuralKey(record)
     const rootStructChanged = prev !== undefined && prev.rootStructKey !== nextRootKey
     this.indexed.set(id, {
       folders: nextFolderKeys,
+      projectPath: record.projectPath,
       projectPathKey: nextProjectPathKey,
+      wtExact,
+      wtPrefix,
       listedProjectKey: nextListedProjectKey,
       prUrls: nextPrUrls,
       branchKey: nextBranch,
@@ -232,6 +283,8 @@ export class SessionIndexes {
       this.indexed.delete(sessionId)
       for (const key of prev.folders) this.decrementFolder(key)
       if (prev.projectPathKey) this.decrementProjectPath(prev.projectPathKey)
+      syncWt(this.worktreeExact, prev.wtExact, [], sessionId, '')
+      syncWt(this.worktreePrefix, prev.wtPrefix, [], sessionId, '')
       if (prev.listedProjectKey !== null) {
         removeMember(this.listedByProject, prev.listedProjectKey, sessionId)
       }
@@ -271,6 +324,21 @@ export class SessionIndexes {
 
   isSessionProjectPath(canonical: string): boolean {
     return (this.projectPathCounts.get(pathKey(canonical, this.platform)) ?? 0) > 0
+  }
+
+  worktreeProject(folder: string): string | null {
+    const exact = this.worktreeExact.get(pathKey(folder, this.platform))?.values().next().value
+    if (exact !== undefined) return exact
+    if (!isAbsolutePath(folder, this.platform) || this.worktreePrefix.size === 0) return null
+    const p = this.platform === 'win32' ? path.win32 : path.posix
+    let cur = absoluteKey(folder, this.platform)
+    for (;;) {
+      const parent = p.dirname(cur)
+      if (parent === cur) return null
+      const hit = this.worktreePrefix.get(pathKey(parent, this.platform))?.values().next().value
+      if (hit !== undefined) return hit
+      cur = parent
+    }
   }
 
   /** In order, and one list until a session joins or leaves. */

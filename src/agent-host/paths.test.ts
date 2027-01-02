@@ -1,8 +1,9 @@
 import { mkdtemp, mkdir, realpath, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import {
+  absoluteKey,
   canonicalizePath,
   folderName,
   isAbsolutePath,
@@ -251,5 +252,35 @@ describe('isInside', () => {
     expect(isInside('/', '/repo', 'linux')).toBe(false)
     expect(isInside('C:\\Repo\\.claude\\x', 'c:\\repo', 'win32')).toBe(true)
     expect(isInside('C:\\Repo2\\x', 'c:\\repo', 'win32')).toBe(false)
+  })
+})
+
+describe('absoluteKey and remembered eviction', () => {
+  it('exports absoluteKey normalized by each platform rules', () => {
+    expect(absoluteKey('/home/me/a/../b/', 'linux')).toBe('/home/me/b')
+    expect(absoluteKey('sub/dir', 'linux')).toBe(path.posix.resolve('sub/dir'))
+    expect(absoluteKey('C:\\Repo\\A\\..\\B\\', 'win32')).toBe('c:\\repo\\b')
+    expect(absoluteKey('\\\\Server\\Share\\Dir\\', 'win32')).toBe('\\\\server\\share\\dir')
+  })
+
+  it('evicts only the oldest entry at capacity instead of clearing all 4096 keys', () => {
+    const oldPrefix = '/kettu-evict-old/'
+    const newPrefix = '/kettu-evict-new/'
+    for (let i = 0; i < 10; i++) pathKey(`${oldPrefix}${i}`, 'linux')
+    // Inserting 4096 fresh keys must keep all 4096 in cache while pushing the older 10 out.
+    for (let i = 0; i < 4096; i++) pathKey(`${newPrefix}${i}`, 'linux')
+
+    const spy = vi.spyOn(path.posix, 'normalize')
+    try {
+      expect(pathKey(`${newPrefix}0`, 'linux')).toBe(`${newPrefix}0`)
+      expect(pathKey(`${newPrefix}2048`, 'linux')).toBe(`${newPrefix}2048`)
+      expect(pathKey(`${newPrefix}4095`, 'linux')).toBe(`${newPrefix}4095`)
+      expect(spy).not.toHaveBeenCalled()
+
+      expect(pathKey(`${oldPrefix}0`, 'linux')).toBe(`${oldPrefix}0`)
+      expect(spy).toHaveBeenCalledTimes(1)
+    } finally {
+      spy.mockRestore()
+    }
   })
 })
