@@ -23,9 +23,10 @@ it('replays embedded and linked files with delimiters in their names', () => {
 })
 
 it.each([
+  ['[[...slug]].tsx', 'file:///repo/%5B%5B...slug%5D%5D.tsx'],
   ['[draft.txt', 'file:///repo/%5Bdraft.txt'],
   ['draft (final.txt', 'file:///repo/draft%20(final.txt'],
-])('replays a file with an unmatched opening delimiter in %s', (name, uri) => {
+])('replays %s without consuming the next link', (name, uri) => {
   const [input] = userInputs([{ type: 'resource_link', name, uri }])
   if (input?.type !== 'text') throw new Error('Expected a file link')
   const text = `See ${input.text} and [@next](file:///repo/next) now`
