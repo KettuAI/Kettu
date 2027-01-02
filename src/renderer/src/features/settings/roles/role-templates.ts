@@ -1,4 +1,6 @@
-// Starter role templates shared between the empty-state picker and Settings › Roles.
+// Starter role templates shared between the empty-state picker, Settings › Roles, and New role.
+
+import { isRoleDraftDirty, uniqueRoleSlug, type RoleDraftFields } from '@shared/role-editor-draft'
 
 export type RoleStarterTemplateKey = 'reviewer' | 'architect' | 'translator'
 
@@ -9,6 +11,13 @@ export interface RoleStarterTemplate {
   descriptionKey: `roles.templates.${RoleStarterTemplateKey}.description`
   instructionsKey: `roles.templates.${RoleStarterTemplateKey}.instructions`
 }
+
+export type RoleTemplateTranslate = (
+  key:
+    | RoleStarterTemplate['titleKey']
+    | RoleStarterTemplate['descriptionKey']
+    | RoleStarterTemplate['instructionsKey'],
+) => string
 
 export const ROLE_STARTER_TEMPLATES: readonly RoleStarterTemplate[] = [
   {
@@ -49,4 +58,36 @@ export function roleEditItem(slug: string): string {
 
 export function roleCopyItem(ref: string): string {
   return `${ROLE_EDITOR_ITEM_COPY_PREFIX}${ref}`
+}
+
+/** Builds the complete editor draft for a starter role template with a conflict-free slug. */
+export function starterRoleTemplateDraft(
+  template: RoleStarterTemplate,
+  existingUserSlugs: ReadonlySet<string>,
+  translate: RoleTemplateTranslate,
+): RoleDraftFields {
+  return {
+    title: translate(template.titleKey),
+    slug: uniqueRoleSlug(template.slug, existingUserSlugs),
+    description: translate(template.descriptionKey),
+    agent: '',
+    model: '',
+    effort: '',
+    skills: '',
+    mcp: '',
+    instructions: translate(template.instructionsKey),
+  }
+}
+
+/** Returns the starter template key whose normalized fields match `draft`, or `null`. */
+export function matchingRoleTemplateKey(
+  draft: RoleDraftFields,
+  existingUserSlugs: ReadonlySet<string>,
+  translate: RoleTemplateTranslate,
+): RoleStarterTemplateKey | null {
+  for (const tpl of ROLE_STARTER_TEMPLATES) {
+    const candidate = starterRoleTemplateDraft(tpl, existingUserSlugs, translate)
+    if (!isRoleDraftDirty(draft, candidate)) return tpl.key
+  }
+  return null
 }

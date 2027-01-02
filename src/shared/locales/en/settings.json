@@ -7360,6 +7360,17 @@
       "deleted": "Role deleted",
       "uninstalled": "Role uninstalled"
     },
+    "templatesSection": {
+      "heading": "Start from a template",
+      "fillHint": "Fills in the name, slug, description and instructions below. Nothing is created until you save.",
+      "use": "Use",
+      "selected": "Applied",
+      "collapse": "Hide",
+      "expand": "Show",
+      "appliedToast": "Applied “{{name}}”",
+      "undo": "Undo",
+      "fill": "Fill from {{name}}"
+    },
     "templates": {
       "reviewer": {
         "title": "Code Reviewer",

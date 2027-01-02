@@ -29,7 +29,7 @@ import {
   roleMarkdownBytes,
   roleSaveParams,
   roleSlugError,
-  validRoleSlug,
+  uniqueRoleSlug,
   validateRoleDraft,
   type RoleDraftFields,
 } from '@shared/role-editor-draft'
@@ -57,7 +57,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
-import { toast } from '@renderer/components/ui/toast'
+import { dismissToast, toast, undoToast } from '@renderer/components/ui/toast'
 import { SheetTextarea } from '@renderer/components/ui/themed-field'
 import { UnsavedDot } from '@renderer/components/unsaved-prompt'
 import { namedModelText, originText } from '@renderer/features/agents/model-origins'
@@ -88,30 +88,31 @@ import {
 import { modelGroups, modelName, rowValue } from '../model-picker-options'
 import { ModelRadioGroups } from '../model-radio-groups'
 import { Group, ItemPageHeader } from '../rows'
+import { NewRoleTemplates } from './role-template-cards'
 import {
   ROLE_EDITOR_ITEM_COPY_PREFIX,
   ROLE_EDITOR_ITEM_EDIT_PREFIX,
   ROLE_EDITOR_ITEM_TEMPLATE_PREFIX,
   ROLE_STARTER_TEMPLATES,
+  matchingRoleTemplateKey,
   roleEditItem,
+  starterRoleTemplateDraft,
   type RoleStarterTemplateKey,
 } from './role-templates'
 
 const FALLBACK_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 const SLOT = '\uE001'
-
-function pickUniqueCopySlug(base: string, taken: ReadonlySet<string>): string {
-  const cleaned = validRoleSlug(base) ? base : 'custom-role'
-  if (!hasRoleSlugConflict(cleaned, taken, null)) return cleaned
-  const withCustom = `${cleaned}-custom`.slice(0, 64)
-  if (validRoleSlug(withCustom) && !hasRoleSlugConflict(withCustom, taken, null)) {
-    return withCustom
-  }
-  for (let i = 2; i < 100; i++) {
-    const candidate = `${cleaned}-${i}`.slice(0, 64)
-    if (validRoleSlug(candidate) && !hasRoleSlugConflict(candidate, taken, null)) return candidate
-  }
-  return cleaned
+const ROLE_TEMPLATE_UNDO_TOAST_ID = 'role-template-undo'
+const EMPTY_ROLE_DRAFT: RoleDraftFields = {
+  title: '',
+  slug: '',
+  description: '',
+  agent: '',
+  model: '',
+  effort: '',
+  skills: '',
+  mcp: '',
+  instructions: '',
 }
 
 function toRoleDraftFields(draft: {
@@ -144,6 +145,18 @@ interface InitialDraft extends RoleDraftFields {
   slugTouched: boolean
   /** What a copy was made from: a plugin, or one of the user's own roles. */
   source?: { kind: 'plugin' | 'user'; title: string }
+}
+
+interface AppliedRoleTemplate {
+  key: RoleStarterTemplateKey
+  draft: RoleDraftFields
+}
+
+function resolveInitialTemplate(item: string, initial: InitialDraft): AppliedRoleTemplate | null {
+  if (!item.startsWith(ROLE_EDITOR_ITEM_TEMPLATE_PREFIX)) return null
+  const key = item.slice(ROLE_EDITOR_ITEM_TEMPLATE_PREFIX.length) as RoleStarterTemplateKey
+  const tpl = ROLE_STARTER_TEMPLATES.find((entry) => entry.key === key)
+  return tpl ? { key: tpl.key, draft: toRoleDraftFields(initial) } : null
 }
 
 export function RoleEditorPage({
@@ -211,16 +224,8 @@ export function RoleEditorPage({
         return {
           mode: 'create',
           previousSlug: null,
-          title: t(tpl.titleKey),
-          slug: pickUniqueCopySlug(tpl.slug, existingUserSlugs),
           slugTouched: true,
-          description: t(tpl.descriptionKey),
-          agent: '',
-          model: '',
-          effort: '',
-          skills: '',
-          mcp: '',
-          instructions: t(tpl.instructionsKey),
+          ...starterRoleTemplateDraft(tpl, existingUserSlugs, t),
         }
       }
     }
@@ -255,6 +260,10 @@ export function RoleEditorPage({
   const [skillsText, setSkillsText] = useState(initial.skills)
   const [mcpText, setMcpText] = useState(initial.mcp)
   const [instructions, setInstructions] = useState(initial.instructions)
+  const [fromCopySource, setFromCopySource] = useState(initial.mode === 'copy')
+  const [appliedTemplate, setAppliedTemplate] = useState<AppliedRoleTemplate | null>(() =>
+    resolveInitialTemplate(item, initial),
+  )
   const [saving, setSaving] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -262,7 +271,30 @@ export function RoleEditorPage({
 
   const itemChanged = itemKey !== item
   const currentKey = `${item}:${initial.previousSlug ?? ''}:${initial.mode}`
-  if (itemChanged || (persistedSlug === null && draftKey !== currentKey)) {
+  const keyChanged = persistedSlug === null && draftKey !== currentKey
+  const preserveDraftOnLateCopy =
+    !itemChanged &&
+    keyChanged &&
+    item.startsWith(ROLE_EDITOR_ITEM_COPY_PREFIX) &&
+    (appliedTemplate !== null ||
+      isRoleDraftDirty(
+        {
+          title,
+          slug,
+          description,
+          agent,
+          model,
+          effort,
+          skills: skillsText,
+          mcp: mcpText,
+          instructions,
+        },
+        baseline,
+      ))
+  const resettingDraft = itemChanged || (keyChanged && !preserveDraftOnLateCopy)
+  if (preserveDraftOnLateCopy) {
+    setDraftKey(currentKey)
+  } else if (resettingDraft) {
     if (itemChanged) {
       setItemKey(item)
       setPersistedSlug(null)
@@ -279,11 +311,15 @@ export function RoleEditorPage({
     setSkillsText(initial.skills)
     setMcpText(initial.mcp)
     setInstructions(initial.instructions)
+    setFromCopySource(initial.mode === 'copy')
+    setAppliedTemplate(resolveInitialTemplate(item, initial))
     setError(null)
   }
   const effectivePreviousSlug = persistedSlug ?? initial.previousSlug
   // Once saved it is a role being edited, though `item` may still name what it was before.
   const mode = persistedSlug === null ? initial.mode : 'edit'
+  const isEdit = mode === 'edit' || item.startsWith(ROLE_EDITOR_ITEM_EDIT_PREFIX)
+  const isCopy = !isEdit && (mode === 'copy' || item.startsWith(ROLE_EDITOR_ITEM_COPY_PREFIX))
 
   const agents = scope.useAgentsStore(
     useShallow((s) => menuAgents(usableAgents(s.order, s.byId), true)),
@@ -465,11 +501,58 @@ export function RoleEditorPage({
     }),
     [title, slug, description, agent, model, effort, skillsText, mcpText, instructions],
   )
+  if (
+    !resettingDraft &&
+    !preserveDraftOnLateCopy &&
+    !isEdit &&
+    !saving &&
+    !deleting &&
+    appliedTemplate !== null &&
+    !isRoleDraftDirty(currentDraft, appliedTemplate.draft) &&
+    hasRoleSlugConflict(appliedTemplate.draft.slug, existingUserSlugs, effectivePreviousSlug)
+  ) {
+    const tpl = ROLE_STARTER_TEMPLATES.find((entry) => entry.key === appliedTemplate.key)
+    if (tpl) {
+      const resolvedSlug = uniqueRoleSlug(tpl.slug, existingUserSlugs)
+      if (resolvedSlug !== appliedTemplate.draft.slug) {
+        const updatedDraft = { ...appliedTemplate.draft, slug: resolvedSlug }
+        const wasClean = !isRoleDraftDirty(currentDraft, baseline)
+        setSlug(resolvedSlug)
+        setAppliedTemplate({ key: appliedTemplate.key, draft: updatedDraft })
+        if (wasClean) {
+          setBaseline(updatedDraft)
+        }
+      }
+    }
+  }
+
   const draftRef = useRef<RoleDraftFields>(currentDraft)
   const baselineRef = useRef<RoleDraftFields>(baseline)
   const mountedRef = useRef(true)
   const savingRef = useRef(false)
   const savedRef = useRef<{ item: string; slug: string } | null>(null)
+  const undoToastSeqRef = useRef(0)
+  const undoSnapshotRef = useRef<{
+    draft: RoleDraftFields
+    baseline: RoleDraftFields
+    appliedTemplate: AppliedRoleTemplate | null
+    slugTouched: boolean
+    fromCopySource: boolean
+    wasDirty: boolean
+  } | null>(null)
+
+  const clearUndoToast = useCallback(() => {
+    undoToastSeqRef.current += 1
+    undoSnapshotRef.current = null
+    dismissToast(ROLE_TEMPLATE_UNDO_TOAST_ID)
+  }, [])
+
+  const activeTemplateKey = useMemo(
+    () => (isEdit ? null : matchingRoleTemplateKey(currentDraft, existingUserSlugs, t)),
+    [isEdit, currentDraft, existingUserSlugs, t],
+  )
+  const hasDraftProblem = Boolean(titleError || descriptionError || slugError || tooLarge)
+  const shownActiveTemplateKey = hasDraftProblem ? null : activeTemplateKey
 
   useEffect(() => {
     mountedRef.current = true
@@ -477,6 +560,8 @@ export function RoleEditorPage({
       mountedRef.current = false
     }
   }, [])
+
+  useEffect(() => () => clearUndoToast(), [item, clearUndoToast])
 
   // Settings keeps its place when it closes. The page is keyed by that place, so it can take the
   // saved slug only once the editor is gone, or what was typed since the save would be lost.
@@ -502,9 +587,15 @@ export function RoleEditorPage({
     baselineRef.current = baseline
   }, [baseline])
 
-  const patchDraftRef = useCallback((patch: Partial<RoleDraftFields>) => {
-    draftRef.current = { ...draftRef.current, ...patch }
-  }, [])
+  const patchDraftRef = useCallback(
+    (patch: Partial<RoleDraftFields>) => {
+      draftRef.current = { ...draftRef.current, ...patch }
+      if (undoSnapshotRef.current !== null) {
+        clearUndoToast()
+      }
+    },
+    [clearUndoToast],
+  )
 
   const isLiveDirty = useCallback(() => isRoleDraftDirty(draftRef.current, baselineRef.current), [])
   const dirty = useMemo(() => isRoleDraftDirty(currentDraft, baseline), [currentDraft, baseline])
@@ -520,6 +611,7 @@ export function RoleEditorPage({
   const saveDraft = useCallback(
     async ({ exitOnSuccess }: { exitOnSuccess: boolean }): Promise<boolean> => {
       if (savingRef.current || !canSubmit) return false
+      clearUndoToast()
       savingRef.current = true
       setSaving(true)
       setError(null)
@@ -563,6 +655,7 @@ export function RoleEditorPage({
     },
     [
       canSubmit,
+      clearUndoToast,
       currentDraft,
       effectivePreviousSlug,
       item,
@@ -574,12 +667,102 @@ export function RoleEditorPage({
     ],
   )
 
+  const applyTemplate = (key: RoleStarterTemplateKey) => {
+    if (isEdit || saving || deleting || savingRef.current || key === shownActiveTemplateKey) {
+      return
+    }
+    const tpl = ROLE_STARTER_TEMPLATES.find((entry) => entry.key === key)
+    if (!tpl) return
+    const nextDraft = starterRoleTemplateDraft(tpl, existingUserSlugs, t)
+    const hasAnyContent = isRoleDraftDirty(currentDraft, EMPTY_ROLE_DRAFT)
+    const onUneditedTemplate =
+      activeTemplateKey !== null ||
+      (appliedTemplate !== null && !isRoleDraftDirty(currentDraft, appliedTemplate.draft))
+    const hadCustomDraft = !onUneditedTemplate && hasAnyContent
+    const snapshot = hadCustomDraft
+      ? {
+          draft: { ...currentDraft },
+          baseline: { ...baseline },
+          appliedTemplate,
+          slugTouched,
+          fromCopySource,
+          wasDirty: dirty,
+        }
+      : undoSnapshotRef.current
+    undoSnapshotRef.current = snapshot
+
+    const keepDirty = dirty || Boolean(snapshot?.wasDirty)
+    const nextBaseline = keepDirty ? EMPTY_ROLE_DRAFT : nextDraft
+
+    setAppliedTemplate({ key, draft: nextDraft })
+    setBaseline(nextBaseline)
+    baselineRef.current = nextBaseline
+    setTitle(nextDraft.title)
+    setSlug(nextDraft.slug)
+    setSlugTouched(true)
+    setDescription(nextDraft.description)
+    setAgent(nextDraft.agent)
+    setModel(nextDraft.model)
+    setEffort(nextDraft.effort)
+    setSkillsText(nextDraft.skills)
+    setMcpText(nextDraft.mcp)
+    setInstructions(nextDraft.instructions)
+    setFromCopySource(false)
+    setError(null)
+    draftRef.current = nextDraft
+
+    if (snapshot) {
+      const toastSeq = ++undoToastSeqRef.current
+      undoToast(
+        { title: t('roles.templatesSection.appliedToast', { name: nextDraft.title }) },
+        {
+          label: t('roles.templatesSection.undo'),
+          onClick: () => {
+            if (!mountedRef.current || savingRef.current || undoToastSeqRef.current !== toastSeq) {
+              return
+            }
+            undoToastSeqRef.current += 1
+            undoSnapshotRef.current = null
+            const restored = { ...snapshot.draft }
+            const restoredBaseline = { ...snapshot.baseline }
+            setAppliedTemplate(snapshot.appliedTemplate)
+            setBaseline(restoredBaseline)
+            baselineRef.current = restoredBaseline
+            setTitle(restored.title)
+            setSlug(restored.slug)
+            setSlugTouched(snapshot.slugTouched)
+            setDescription(restored.description)
+            setAgent(restored.agent)
+            setModel(restored.model)
+            setEffort(restored.effort)
+            setSkillsText(restored.skills)
+            setMcpText(restored.mcp)
+            setInstructions(restored.instructions)
+            setFromCopySource(snapshot.fromCopySource)
+            setError(null)
+            draftRef.current = restored
+          },
+        },
+        {
+          id: ROLE_TEMPLATE_UNDO_TOAST_ID,
+          onDismiss: () => {
+            if (undoToastSeqRef.current === toastSeq) {
+              undoToastSeqRef.current += 1
+              undoSnapshotRef.current = null
+            }
+          },
+        },
+      )
+    }
+  }
+
   const handleSave = () => {
     void saveDraft({ exitOnSuccess: true })
   }
 
   const handleDelete = async () => {
     if (!effectivePreviousSlug || deleting) return
+    clearUndoToast()
     setDeleting(true)
     setError(null)
     try {
@@ -596,17 +779,18 @@ export function RoleEditorPage({
     }
   }
 
+  const showingCopySource = mode === 'copy' && fromCopySource
   const pageTitle =
     mode === 'edit'
       ? t('roles.editor.editTitle')
-      : mode === 'copy'
+      : showingCopySource
         ? initial.source?.kind === 'user'
           ? t('roles.editor.duplicateTitle')
           : t('roles.editor.copyTitle')
         : t('roles.editor.newTitle')
 
   const pageSubtitle =
-    mode !== 'copy' || !initial.source
+    !showingCopySource || !initial.source
       ? t('roles.editor.subtitle')
       : initial.source.kind === 'plugin'
         ? t('roles.editor.copySubtitle', { plugin: initial.source.title })
@@ -655,6 +839,16 @@ export function RoleEditorPage({
         }
         subtitle={pageSubtitle}
       />
+
+      {!isEdit && (
+        <NewRoleTemplates
+          key={item}
+          activeKey={shownActiveTemplateKey}
+          isCopy={isCopy}
+          disabled={saving || deleting}
+          onSelect={applyTemplate}
+        />
+      )}
 
       <Group>
         <div className="kro-form">
