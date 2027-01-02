@@ -2321,6 +2321,7 @@ export interface BotRequest {
   cutAt?: number
   /** When its work session plans to continue after a plan usage limit resets; set while waiting. */
   continuesAt?: number
+  limitNoticeKey?: string
   /** When its computer came back after `cutAt`; a failure soon after still counts as the cut. */
   reconnectedAt?: number
   /** How many times in a row its computer cut it off before it got any further. */
@@ -3062,11 +3063,9 @@ export type BotRemoteEvent =
       archivedAt?: number | null
       /** Its own turn ended but its sub-sessions, subagents or reports owed to it still run. */
       workPending?: boolean
-      /** When its last turn ended, null for none; tells a turn cut off from one that finished. */
       lastTurnEndedAt?: number | null
-      /** Terminal reason of the last turn, distinguishing stopped/cancelled turns from completed ones. */
       lastTurnReason?: StopReason | 'failed' | 'limit' | null
-      /** Planned automatic continuation time (ms) when `lastTurnReason === 'limit'`. */
+      limitWindow?: string
       lastTurnContinuesAt?: number | null
       /** Persisted host-restart interruption marker on the session, when unresolved. */
       interrupted?: SessionInterrupted | null
@@ -3101,6 +3100,7 @@ export interface BotWorkSessionState extends BotWorker {
   lastTurnEndedAt: number | null
   lastTurnReason?: StopReason | 'failed' | 'limit' | null
   lastTurnContinuesAt?: number | null
+  limitWindow?: string
   workPending: boolean
   archivedAt?: number | null
   pinnedAt?: number | null

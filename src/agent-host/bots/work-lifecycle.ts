@@ -78,6 +78,7 @@ export function remoteEventWorkState(
     error: event.error ?? null,
     lastTurnEndedAt: event.lastTurnEndedAt ?? null,
     ...(event.lastTurnReason !== undefined ? { lastTurnReason: event.lastTurnReason } : {}),
+    limitWindow: event.limitWindow,
     ...(event.lastTurnContinuesAt !== undefined
       ? { lastTurnContinuesAt: event.lastTurnContinuesAt }
       : {}),
@@ -454,6 +455,7 @@ export async function finalizeStoppedWork(
         unReportedChild
 
     if (!shouldStop) continue
+    delete request.continuesAt
 
     const now = host.now()
     host.heldAnswers.delete(request.id)

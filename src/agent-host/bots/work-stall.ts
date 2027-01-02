@@ -3,6 +3,7 @@ import {
   isBotRequestWaitingLimit,
   type Bot,
   type BotRequest,
+  type BotWorkSessionState as State,
 } from '@shared/bots'
 import type { RoutineReportPolicy } from '@shared/routines'
 import type { FromSession } from '@shared/thread'
@@ -11,6 +12,7 @@ import type { WatchedMap, WorkStallMonitor } from './manager-state'
 import type { TrackedWorkPermission } from './work-permissions'
 import type { BotManagerDeps } from './manager-deps'
 import { DEFAULT_WORK_STALL_NOTICE_MS } from './manager-timings'
+import { WorkReports } from '../sessions/work-reports'
 import {
   type RedirectedChatNote,
   workStallNoticeText,
@@ -367,6 +369,23 @@ export class WorkStall {
     )
   }
 
+  private readonly sending = new WeakMap<BotRequest, string>()
+  async notice(bot: Bot, r: BotRequest, s: Partial<State>, end = 0, save: () => Promise<void>) {
+    const [agentId, at] = [r.agentId, s.lastTurnContinuesAt] as const
+    const key = `${end}:${at}`
+    const same = (k?: string) => k === key || k === `0:${at}` || (!end && k?.endsWith(`:${at}`))
+    if (same(r.limitNoticeKey) || same(this.sending.get(r))) return
+    const replyPreview = s.limitWindow?.trim() || s.error || null
+    const data = { silentMs: 0, signal: 'reply' as const, replyPreview, lingeringTasks: [] }
+    const valid = () => r.status === 'running' && r.agentId === agentId && r.continuesAt === at
+    const sent = await this.deliverWorkStallNotice(bot, r, data, { valid, key }).catch(() => false)
+    if (this.sending.get(r) !== key) return
+    this.sending.delete(r)
+    if (!sent && r.agentId === agentId) return
+    if (r.status !== 'running' || this.host.requests.get(r.id) !== r) return
+    r.limitNoticeKey = key
+    if (!this.host.disposed()) await save().catch(() => {})
+  }
   /** Delivers a non-destructive stall notice for a still-running Bot work sub-session to its parent. */
   private async deliverWorkStallNotice(
     bot: Bot,
@@ -377,8 +396,15 @@ export class WorkStall {
       replyPreview: string | null
       lingeringTasks: readonly string[]
     },
+    wait?: { valid(): boolean; key: string },
   ): Promise<boolean> {
     if (this.host.disposed()) return false
+    const h = this.host
+    const ok = (r = request) => !r.supersededBy && !r.archivedAt && h.requests.get(r.id) === r
+    const up = (r = request) => !!r.sessionId && !h.isStoppingSession(r.targetHostId, r.sessionId)
+    const due = () => !h.disposed() && (wait?.valid() ?? h.workStalls.get(request.id)?.stallNoticed)
+    const live = (r = request) => ok(r) && up(r) && !!due() && h.bots.get(bot.id)?.paused === false
+    if (!live() || request.status !== 'running') return false
     const from: FromSession = {
       sessionId: request.sessionId ?? request.id,
       title: request.title,
@@ -389,6 +415,7 @@ export class WorkStall {
       event: { kind: 'work_stall', minutes: Math.max(1, Math.round(details.silentMs / 60_000)) },
       ...this.host.outsideMark(request),
     }
+    if (wait) delete from.event
 
     if (request.parentRequestId) {
       const parent = this.host.requests.get(request.parentRequestId)
@@ -397,6 +424,7 @@ export class WorkStall {
         !parent ||
         BOT_TERMINAL_STATUSES.has(parent.status) ||
         !parent.sessionId ||
+        !live(parent) ||
         parent.archivedAt !== null ||
         !deliver
       ) {
@@ -404,6 +432,9 @@ export class WorkStall {
       }
       const text = workStallNoticeText(request, details)
       try {
+        if (wait) this.sending.set(request, wait.key)
+        const check = () => live() && live(parent) && !BOT_TERMINAL_STATUSES.has(parent.status)
+        WorkReports.guards.set(from, check)
         return (await deliver(parent.sessionId, text, from)) !== false
       } catch (error: unknown) {
         this.host.deps.log(
@@ -421,7 +452,8 @@ export class WorkStall {
     const currentBot = this.host.bots.get(bot.id)
     if (!currentBot || currentBot.paused) return false
 
-    const requestedChat = this.host.chatSessionOfRequest(currentBot, request)
+    const source = request.source.kind === 'main' && request.source.sessionId
+    const requestedChat = source || this.host.chatSessionOfRequest(currentBot, request)
     if (!requestedChat) return false
 
     const isSibling = requestedChat !== currentBot.mainSessionId
@@ -446,6 +478,7 @@ export class WorkStall {
       currentBot.limits.maxUnattendedRounds !== null &&
       rounds >= currentBot.limits.maxUnattendedRounds
     ) {
+      if (wait) return false
       this.host.deps.log(
         'warn',
         `Bot ${currentBot.id} reached unattended report limit (${currentBot.limits.maxUnattendedRounds}); skipping stall notice for ${request.id}.`,
@@ -453,6 +486,8 @@ export class WorkStall {
       return false
     }
 
+    if (h.isStoppingSession(null, targetSessionId)) return false
+    if (wait) this.sending.set(request, wait.key)
     const resetGen = this.host.unattendedRoundsResetGen.get(currentBot.id) ?? 0
     this.host.unattendedRounds.set(currentBot.id, rounds + 1)
 
@@ -460,6 +495,8 @@ export class WorkStall {
       sessionId: string,
       redirectNote?: RedirectedChatNote,
     ): Promise<void> => {
+      const activeChat = () => h.isChatSessionActive(h.bots.get(bot.id)!, sessionId)
+      const isStillValid = () => live() && !h.isStoppingSession(null, sessionId) && activeChat()
       const text = workStallNoticeText(request, {
         ...details,
         ...(redirectNote ? { redirected: redirectNote } : {}),
@@ -468,6 +505,7 @@ export class WorkStall {
       const pushedOther = isMain ? this.host.mainTurns.enqueue(sessionId, { kind: 'other' }) : false
       if (isMain) this.host.mainTurns.arm(sessionId)
       try {
+        WorkReports.guards.set(from, isStillValid)
         await this.host.deps.sessions.sendMessage(sessionId, [{ type: 'text', text }], {
           kettu: true,
           from,

@@ -65,6 +65,8 @@ export function workStallNoticeText(
     redirected?: RedirectedChatNote
   },
 ): string {
+  if (request.continuesAt && request.continuesAt > 0 && request.continuesAt <= 8.64e15)
+    return `[Bot work limit notice — sub-session waiting for quota reset]\n${options.redirected ? formatRedirectedChatNote(options.redirected).replace('this completion report was redirected', 'this notice was redirected') + '\n' : ''}[${request.id}] "${request.title}" on ${request.targetHostName} / ${request.projectName} (sessionId=${request.sessionId}, agentId=${request.agentId})\nThe ${options.replyPreview?.match(/\b(5[- ]hour|7[- ]day|weekly|daily|monthly)\b/i)?.[0].concat(' ') ?? ''}usage limit was reached. Work is paused and will resume automatically at ${new Date(request.continuesAt).toISOString()}. Use switch_session_agent with another account to continue now, stop_session to cancel, or wait.`
   const duration = formatStallDuration(options.silentMs)
   const signalText =
     options.signal === 'reply_and_delivery'

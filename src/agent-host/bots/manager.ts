@@ -2132,6 +2132,7 @@ export class BotManager {
 
   /** Whether `sessionId` is still an open, unarchived chat session belonging to `bot`. */
   private isChatSessionActive(bot: Bot, sessionId: string): boolean {
+    if (this.retiringMainSessions.has(sessionId)) return false
     if (!this.openChatOf(bot, sessionId)) return false
     const state = this.deps.sessions.chatSessionState?.(sessionId, bot.id)
     if (state !== undefined) return state === 'active'
@@ -11482,7 +11483,6 @@ export class BotManager {
           message: `Invalid request session lookup response from ${request.targetHostName}.`,
         }
   }
-
   /** Applies a reconciled remote session state, settling terminal status before applying `archivedAt`. */
   private async applyAdoptedSessionState(
     request: BotRequest,
@@ -11500,6 +11500,7 @@ export class BotManager {
     },
   ): Promise<void> {
     if (update.archivedAt != null && !BOT_TERMINAL_STATUSES.has(request.status)) {
+      if (plannedLimitContinueAt(update) !== null) return this.applySessionState(request, update)
       await this.applySessionState(request, tagVis({ ...update, archivedAt: null }, update))
       if (!this.disposed && request.archivedAt === null) {
         await this.applySessionState(request, update)
@@ -11508,7 +11509,6 @@ export class BotManager {
     }
     await this.applySessionState(request, update)
   }
-
   /** Adopts an already-created remote session for a request whose dispatch timed out or dropped. */
   private async adoptRemoteSession(
     bot: Bot,
@@ -17113,6 +17113,7 @@ export class BotManager {
           )) ||
           update.interrupted != null ||
           update.lastTurnEndedAt === null)
+      const pausedWait = prevStatus === 'paused' && plannedContinueAt !== null
       if (!interruptedIdle) {
         if (update.status === 'awaiting_permission' || update.permissionCount > 0) {
           delete request.continuesAt
@@ -17201,7 +17202,7 @@ export class BotManager {
             request.status = 'running'
             if (prevStatus === 'waiting_user') request.error = null
           }
-        } else if (update.status === 'failed') {
+        } else if (update.status === 'failed' && !pausedWait) {
           if (request.sessionId)
             this.clearTrackedWorkPermissionsSync(request.sessionId, 'cancelled')
           request.waitingTitle = null
@@ -17315,7 +17316,8 @@ export class BotManager {
         }
       }
     }
-
+    const end = update.lastTurnEndedAt ?? this.lastWorkTurnEndedAt.get(request.id)
+    const go = () => this.workStall.notice(bot, request, update, end, () => this.persistRequests())
     if (
       request.status === prevStatus &&
       request.branch === prevBranch &&
@@ -17324,6 +17326,7 @@ export class BotManager {
       request.continuesAt === prevContinuesAt &&
       !clearedStaleEscalation
     ) {
+      if (plannedContinueAt !== null) await go()
       return
     }
     request.updatedAt = this.now()
@@ -17389,6 +17392,7 @@ export class BotManager {
     if (releasedStartupSlot && this.hasQueuedResumeWork()) {
       void this.drainQueuedResumes()
     }
+    if (plannedContinueAt !== null) await go()
   }
 
   private wakeAfter(request: BotRequest): void {

@@ -2,6 +2,7 @@
 // and for a look at the session later.
 
 import type { SessionSummary } from '@shared/agent-host'
+import { isQuotaLimitLastTurn, isValidContinueAt, limitLabel } from '@shared/at-limit'
 import { lastTurnError, type BotRequest } from '@shared/bots'
 import type { StopReason } from '@shared/thread'
 
@@ -15,9 +16,9 @@ export function plannedLimitContinueAt(
     | null
     | undefined,
 ): number | null {
-  if (!state || state.lastTurnReason !== 'limit') return null
+  if (state?.lastTurnReason !== 'limit' && state?.lastTurnReason !== 'failed') return null
   const at = state.lastTurnContinuesAt
-  return typeof at === 'number' && Number.isFinite(at) ? at : null
+  return isValidContinueAt(at) ? at : null
 }
 
 /** Records a work request as paused waiting for a planned plan-limit automatic continuation. */
@@ -35,9 +36,7 @@ export function markRequestWaitingLimit(
 
 export function workStateOf(summary: SessionSummary) {
   const continuesAt =
-    summary.lastTurn?.reason === 'limit' &&
-    typeof summary.lastTurn.continuesAt === 'number' &&
-    Number.isFinite(summary.lastTurn.continuesAt)
+    isQuotaLimitLastTurn(summary.lastTurn) && isValidContinueAt(summary.lastTurn.continuesAt)
       ? summary.lastTurn.continuesAt
       : null
   return {
@@ -47,6 +46,7 @@ export function workStateOf(summary: SessionSummary) {
     lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
     lastTurnReason: summary.lastTurn?.reason ?? null,
     ...(continuesAt !== null ? { lastTurnContinuesAt: continuesAt } : {}),
+    limitWindow: continuesAt ? limitLabel(summary.lastTurn?.limit?.label) : undefined,
     workPending: summary.workPending === true,
     outsideTurns: true as const,
     ...(summary.botDroppedCalls ? { droppedCalls: summary.botDroppedCalls } : {}),

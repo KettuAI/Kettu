@@ -31,6 +31,8 @@ import { SessionTools } from '../session-tools'
 import { combineReportTexts } from '../session-tools/reports'
 import type { SessionToolsDeps } from '../session-tools/types'
 import { SessionManager } from '../sessions'
+import { botSessions, type BotSessionsDeps } from '../host/bot-sessions'
+import { WorkReports } from './work-reports'
 import { shouldDisableDefaultModeRequestUserInput } from './default-mode-questions'
 import type { SessionEvents } from './deps'
 import type { Live } from './live'
@@ -1224,6 +1226,98 @@ describe('independent inter-session communication channel', () => {
       fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
     })
   })
+
+  async function channelWorker(sessions: SessionManager) {
+    const { sessionId } = await sessions.createBotWorkSession({
+      projectPath: dir,
+      agentId: 'codex',
+      model: null,
+      prompt: 'Check',
+      title: 'Worker',
+      level: 'read',
+      worktree: false,
+      bot: {
+        botId: 'b',
+        role: 'work',
+        homeHostId: null,
+        requestId: 'request',
+        sourceKind: 'channel',
+      },
+      from: { sessionId: 'sender', title: 'Channel', outside: true },
+    })
+    const from = { sessionId, title: 'Worker' }
+    const marked = sessions['withOrigin'](from)
+    expect(marked).not.toBe(from)
+    expect(marked.outside).toBe(true)
+    return from
+  }
+
+  it.each([true, false])('drops a stale Bot notice after revival (busy=%s)', async (busy) => {
+    const { sessions, fake } = setup(true)
+    await sessions.load()
+    const { id } = await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+    if (busy) {
+      await sessions.prompt(id, [{ type: 'text', text: 'First' }])
+      await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+    }
+    const bridge = botSessions({ sessions } as BotSessionsDeps)
+    const host = sessions as unknown as { reviveForSend(id: string): Promise<Live> }
+    const revive = host.reviveForSend.bind(host)
+    const from = await channelWorker(sessions)
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(busy ? 2 : 1))
+    const autoSwitch = vi.spyOn(sessions['atLimit'], 'tryPreSendAutoSwitch')
+    let valid = true
+    vi.spyOn(host, 'reviveForSend').mockImplementationOnce(async (sessionId) => {
+      const live = await revive(sessionId)
+      valid = false
+      return live
+    })
+    WorkReports.guards.set(from, () => valid)
+    await expect(
+      bridge.sendMessage(id, [{ type: 'text', text: 'Notice' }], { kettu: true, from }),
+    ).rejects.toThrow('Notice no longer valid')
+    expect((await sessions.open(id)).session.queue).toEqual([])
+    expect(fake.prompts).toHaveLength(busy ? 2 : 1)
+    expect(autoSwitch).not.toHaveBeenCalled()
+  })
+
+  it.each(['prepare', 'fallback'])(
+    'drops stale Bot notices during auto-steer %s',
+    async (stage) => {
+      const { sessions, fake } = setup(true)
+      await sessions.load()
+      const { id } = await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+      await sessions.prompt(id, [{ type: 'text', text: 'Start' }])
+      await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+      fake.targets.get(fake.prompts[0]!.acpSessionId)!.apply({
+        patches: [],
+        effects: [{ kind: 'waitingBackground', waiting: true }],
+      })
+      const from = await channelWorker(sessions)
+      await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+      const live = sessions['live'].get(id)!
+      let valid = true
+      const steer = vi.spyOn(live.connection!, 'steer').mockImplementationOnce(async () => {
+        valid = false
+        return 'promptRequired' as const
+      })
+      const end = vi.spyOn(sessions['backgroundWaits'], 'emitWaitingTurnEnd')
+      const join = vi.spyOn(sessions['outsideTurns'], 'join').mockImplementationOnce(async () => {
+        valid = stage === 'fallback'
+        return true
+      })
+      const bridge = botSessions({ sessions } as BotSessionsDeps)
+      WorkReports.guards.set(from, () => valid)
+      await expect(
+        bridge.sendMessage(id, [{ type: 'text', text: 'Notice' }], { kettu: true, from }),
+      ).rejects.toThrow('Notice no longer valid')
+      expect(join).toHaveBeenCalledOnce()
+      expect(steer).toHaveBeenCalledTimes(stage === 'fallback' ? 1 : 0)
+      if (stage === 'prepare') expect(end).not.toHaveBeenCalled()
+      expect((await sessions.open(id)).session.queue).toEqual([])
+      fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+    },
+  )
 
   it('never marks human user prompts or user steers as interSession', async () => {
     const { sessions, fake } = setup(true)

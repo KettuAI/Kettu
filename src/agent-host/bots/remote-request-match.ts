@@ -2,6 +2,7 @@
 
 import type { BotRemoteRequestSessionMatch, BotWorkSessionState } from '@shared/bots'
 import { isBotWorkVisibility } from '@shared/bots'
+import { isValidContinueAt, limitLabel } from '@shared/at-limit'
 
 export function parseRemoteRequestMatch(
   raw: unknown,
@@ -15,6 +16,7 @@ export function parseRemoteRequestMatch(
     record.state && typeof record.state === 'object'
       ? (record.state as Partial<BotWorkSessionState>)
       : null
+  const { lastTurnContinuesAt, limitWindow } = rawState ?? {}
   const state: BotWorkSessionState = {
     status: typeof rawState?.status === 'string' ? rawState.status : 'running',
     permissionCount: typeof rawState?.permissionCount === 'number' ? rawState.permissionCount : 0,
@@ -22,6 +24,8 @@ export function parseRemoteRequestMatch(
     lastTurnEndedAt:
       typeof rawState?.lastTurnEndedAt === 'number' ? rawState.lastTurnEndedAt : null,
     ...(rawState?.lastTurnReason !== undefined ? { lastTurnReason: rawState.lastTurnReason } : {}),
+    ...(isValidContinueAt(lastTurnContinuesAt) && { lastTurnContinuesAt }),
+    limitWindow: limitLabel(limitWindow),
     workPending: rawState?.workPending === true,
     ...(rawState?.archivedAt !== undefined ? { archivedAt: rawState.archivedAt } : {}),
     ...(rawState?.pinnedAt !== undefined ? { pinnedAt: rawState.pinnedAt } : {}),

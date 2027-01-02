@@ -18813,6 +18813,8 @@ export class SessionManager {
       allowRecoverGoneWorktree: isOwnPrompt(options),
     })
     const kettu = options?.kettu === true ? (true as const) : undefined
+    const guard = options?.from && WorkReports.guards.get(options.from)
+    if (guard) WorkReports.guards.delete(options!.from!)
     const from = options?.from && this.withOrigin(options.from)
     const language = options?.language
     const channel = options?.channel
@@ -18851,6 +18853,7 @@ export class SessionManager {
         await revived.applyingPendingSwitch.catch(() => {})
       }
       const isAutoReportPre = kettu === true && from?.ended !== undefined
+      if (guard && !guard()) throw new Error('Notice no longer valid')
       const preState = revived.thread.session
       if (
         (canSend(preState.status) ||
@@ -18908,6 +18911,7 @@ export class SessionManager {
       const { status, queue, queuePaused } = live.thread.session
       // A prompt queued in a session being archived, closed or deleted would be lost with it.
       this.refuseIfClosing(sessionId)
+      if (guard && !guard()) throw new Error('Notice no longer valid')
       if (
         canSend(status) &&
         !this.restarts.restartHoldsTurns(live) &&
@@ -18977,7 +18981,7 @@ export class SessionManager {
       // While the agent is idle waiting on background work, steer the follow-up straight in instead
       // of flashing it in the queue bar or trapping it behind a prompt held open by background tasks.
       if (!stepStop && queue.length === 0 && !queuePaused && this.canAutoSteer(live)) {
-        return await this.tryAutoSteer(live, item, portId, language)
+        return await this.tryAutoSteer(live, item, portId, language, guard)
       }
       return await enqueueQueuedPrompt(this.stepStopQueueHost(), live, item, {
         kettu,
@@ -19012,8 +19016,10 @@ export class SessionManager {
     item: QueuedPrompt,
     portId?: string,
     language?: string,
+    guard?: () => boolean,
   ): Promise<{ itemId: string | null }> {
     const queueAtFront = (tryDrain = true): { itemId: string | null } => {
+      if (guard && !guard()) throw new Error('Notice no longer valid')
       // Archived or deleted while the message was being steered: it is refused, not lost.
       this.refuseIfClosing(live.id)
       if (!this.has(live.id) || this.isArchived(live.record)) {
@@ -19081,6 +19087,7 @@ export class SessionManager {
           : null
       if (!live.turn || live.turn.ended || !live.connection) return queueAtFront()
       if (!(await this.outsideTurns.join(live, item))) return queueAtFront()
+      if (guard && !guard()) throw new Error('Notice no longer valid')
       if (!live.turn || live.turn.ended || !live.connection) return queueAtFront()
       if (isAutomatic(item) && this.blocksSteer(live, item)) return queueAtFront()
       // Ensure the prior reply segment is closed before starting the new user turn.

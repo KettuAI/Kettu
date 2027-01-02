@@ -50,6 +50,7 @@ export interface WorkReportsHost {
 
 /** Tells the asking session how a turn ended. */
 export class WorkReports {
+  static readonly guards = new WeakMap<FromSession, () => boolean>()
   constructor(private readonly host: WorkReportsHost) {}
 
   /**
@@ -274,6 +275,8 @@ export class WorkReports {
       releaseOwed?.()
       this.notifyDroppedRoutineReport(sessionId)
     }
+    isStillValid ??= WorkReports.guards.get(from)
+    WorkReports.guards.delete(from)
     const valid = isStillValid
     isStillValid = () => this.host.acceptsReports(sessionId) && (!valid || valid())
     if (isStillValid && !isStillValid()) {

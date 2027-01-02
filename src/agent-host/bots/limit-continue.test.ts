@@ -35,7 +35,74 @@ import { createWorktreeGit } from '../worktrees/git'
 import { WorktreeManager } from '../worktrees/manager'
 import { BotManager } from './manager'
 import type { BotSessionBridge } from './manager-deps'
-import { workStateOf } from './work-state'
+import { plannedLimitContinueAt, workStateOf } from './work-state'
+import { parseRemoteRequestMatch } from './remote-request-match'
+import { WorkReports } from '../sessions/work-reports'
+
+it.each([-1, 0, NaN, Infinity, 8.64e15 + 1, '123'])(
+  'rejects an invalid reset %s on every path',
+  async (continuesAt) => {
+    const summary = {
+      id: 'far',
+      status: 'failed',
+      lastTurn: { reason: 'limit', continuesAt, limit: { label: 'daily' } },
+    } as unknown as SessionSummary
+    const probe = await readRemoteBotSessionState({
+      call: { kind: 'session_state', hostId: 'far', sessionId: 'far' },
+      callHost: async () => [summary],
+    })
+    if (!probe.ok) throw new Error(probe.message)
+    const state = { lastTurnReason: 'limit' as const, lastTurnContinuesAt: continuesAt }
+    const adopted = parseRemoteRequestMatch({ sessionId: 'far', state })!
+    for (const s of [
+      workStateOf(summary),
+      botRemoteSessionUpdateEvent('far', summary),
+      probe.data as BotWorkSessionState,
+      adopted.state!,
+    ]) {
+      expect(s.lastTurnContinuesAt).toBeUndefined()
+      expect(s.limitWindow).toBeUndefined()
+    }
+    expect(plannedLimitContinueAt(state as BotWorkSessionState)).toBeNull()
+  },
+)
+
+it.each([
+  {},
+  { label: '   ' },
+  { label: null },
+  { label: 42 },
+  { label: { trim: true } },
+  { label: 'daily' },
+])(
+  'ignores a scheduled non-quota failure and invalid window %j on all summary paths',
+  async (limit) => {
+    const summary = {
+      id: 'far-1',
+      status: 'failed',
+      lastTurn: {
+        reason: 'failed',
+        failureReason: 'auth_required',
+        continuesAt: 123456,
+        limit,
+      },
+    } as unknown as SessionSummary
+    const probed = await readRemoteBotSessionState({
+      call: { kind: 'session_state', hostId: 'far', sessionId: 'far-1' },
+      callHost: async () => [summary],
+    })
+    if (!probed.ok) throw new Error(probed.message)
+    for (const state of [
+      workStateOf(summary),
+      botRemoteSessionUpdateEvent('far', summary),
+      probed.data as BotWorkSessionState,
+    ]) {
+      expect(state.lastTurnContinuesAt).toBeUndefined()
+      expect(state.limitWindow).toBeUndefined()
+      expect(plannedLimitContinueAt(state)).toBeNull()
+    }
+  },
+)
 
 const PLATFORM = process.platform as Platform
 const GIT_ENV = {
@@ -227,10 +294,15 @@ async function startHost(dir: string, repo: string, opts: HostOptions = {}) {
   } as ConstructorParameters<typeof SessionManager>[0])
 
   const remoteCalls: BotRemoteCall[] = []
+  const notices: { to: string; hostId?: string | null; text: string }[] = []
   const bridge = {
     createMainSession: async () => ({ sessionId: 'main-1' }),
     createWorkSession: (params) => sessions.createBotWorkSession(params),
     sendMessage: async (id, content, options) => {
+      const first = content[0]
+      if (first?.type === 'text' && first.text.startsWith('[Bot work limit notice')) {
+        notices.push({ to: id, hostId: options?.from?.hostId, text: first.text })
+      }
       if (sessions.has(id)) {
         await sessions.queue(id, content, undefined, undefined, undefined, { from: options?.from })
       }
@@ -339,6 +411,7 @@ async function startHost(dir: string, repo: string, opts: HostOptions = {}) {
     bots,
     worktrees,
     pendingTurns,
+    notices,
     remoteCalls,
     getPromptCount: () => promptCount,
     setLimits: (next: PlanLimit[]) => {
@@ -409,6 +482,13 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
       title: 'Revision',
       ended: { agent: 'Codex', stopReason: 'end_turn' as const, completedAt: clock },
     }
+    // The second validity check runs after revive, just before queueing.
+    const valid = vi.fn().mockReturnValueOnce(true).mockReturnValue(false)
+    WorkReports.guards.set(from, valid)
+    expect(await h.sessions.deliverBotReport(id, 'Stopped child', from)).toBe(false)
+    WorkReports.guards.delete(from)
+    expect(valid).toHaveBeenCalledTimes(2)
+    expect(h.sessions.pendingInterSessionOf(id)).toEqual([])
     expect(await h.sessions.deliverBotReport(id, 'Revision done', from)).toBe(true)
     const { live } = h.sessions as unknown as { live: Map<string, { interSessionTimer: unknown }> }
     await vi.waitFor(() => expect(live.get(id)?.interSessionTimer).toBeNull())
@@ -501,6 +581,7 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
       expect((await h.requestOf(bot.id, independent.id)).status).toBe('running')
     })
     const firstWhileWaiting = await h.requestOf(bot.id, first.id)
+    expect(h.notices).toMatchObject([{ to: 'main-1' }])
     const depWhileWaiting = await h.requestOf(bot.id, dependent.id)
     expect(firstWhileWaiting.status).toBe('running')
     expect(firstWhileWaiting.endedAt).toBeNull()
@@ -552,6 +633,7 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
     await vi.waitFor(async () => {
       expect((await h.requestOf(bot.id, dependent.id)).status).toBe('running')
     })
+    expect(h.notices).toHaveLength(1)
   })
 
   it('marks request failed, removes clean worktree, and fails after-waiter once user cancels continue', async () => {
@@ -743,6 +825,14 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
     const superseded = await h.requestOf(bot.id, first.id)
     expect(superseded.supersededBy).toBe(replacement.id)
     expect(superseded.continuesAt).toBeUndefined()
+    await h.bots.onLocalSessionUpdate({
+      sessionId: first.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnReason: 'limit',
+      lastTurnContinuesAt: resetsAt + 60_000,
+    })
+    expect(h.notices).toHaveLength(1)
     expect(h.sessions.summary(first.sessionId!).lastTurn?.continuesAt).toBeNull()
     expect((await h.requestOf(bot.id, dependent.id)).status).toBe('queued')
   })
@@ -823,20 +913,12 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
     })
   })
 
-  it('handles remote host limit continuation, reconnect, cancel, and older peers without continuesAt', async () => {
+  it.each(['limit', 'failed'] as const)('remote quota waits (%s) #14894', async (reason) => {
     const { dir, repo } = await makeRepo()
-    const clock = 1_800_000_000_000
+    let clock = 1_800_000_000_000
     const resetsAt = clock + 2 * 3_600_000
     let remoteSessionNum = 0
-    let remoteState: BotWorkSessionState = {
-      status: 'ready',
-      permissionCount: 0,
-      error: 'Rate limit reached.',
-      lastTurnEndedAt: clock + 100,
-      lastTurnReason: 'limit',
-      lastTurnContinuesAt: resetsAt,
-      workPending: false,
-    }
+    let remoteState: BotWorkSessionState
     const cleanCalls: string[] = []
 
     const h = await startHost(dir, repo, {
@@ -896,9 +978,11 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
       createdAt: clock,
       updatedAt: clock + 100,
       lastTurn: {
-        reason: 'limit',
+        reason,
+        failureReason: 'usage_limit',
         endedAt: clock + 100,
         error: 'Rate limit reached.',
+        limit: { window: 'five_hour', label: '5-hour', account: 'private-account', resetsAt },
         continuesAt: resetsAt,
       },
     } as unknown as SessionSummary
@@ -908,10 +992,9 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
       call: { kind: 'session_state', hostId: 'far', sessionId: 'far-1' },
       callHost: async () => [remoteSummary],
     })
-    expect(probed.ok).toBe(true)
-    expect((probed.ok ? (probed.data as BotWorkSessionState) : null)?.lastTurnContinuesAt).toBe(
-      resetsAt,
-    )
+    if (!probed.ok) throw new Error(probed.message)
+    remoteState = probed.data as BotWorkSessionState
+    expect(remoteState.lastTurnContinuesAt).toBe(resetsAt)
 
     // 1. Remote work with planned continue stays non-terminal, keeps worktree & after-waiter.
     const remoteWork = await h.bots.dispatch({
@@ -932,6 +1015,15 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
       after: remoteWork.id,
     })
 
+    // Recover a missed update by probing, then replay the push for the same wait.
+    clock += 20_000
+    await h.bots.onRemoteEvent({ kind: 'host_online', hostId: 'far', hostName: 'Far' })
+    expect(h.notices).toMatchObject([{ to: 'main-1', hostId: 'far' }])
+    expect(workStateOf(remoteSummary)).toMatchObject({
+      lastTurnReason: reason,
+      lastTurnContinuesAt: resetsAt,
+      limitWindow: '5-hour',
+    })
     await h.bots.onRemoteEvent(updateEvent)
     const waitingRemote = await h.requestOf(bot.id, remoteWork.id)
     expect(waitingRemote.status).toBe('running')
@@ -944,6 +1036,15 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
     expect((await h.requestOf(bot.id, remoteWork.id)).cutAt).toBeUndefined()
     await h.bots.onRemoteEvent({ kind: 'host_online', hostId: 'far', hostName: 'Far' })
     expect((await h.requestOf(bot.id, remoteWork.id)).continuesAt).toBe(resetsAt)
+    expect(h.notices).toHaveLength(1)
+    expect(h.notices[0]!.text).toContain('Far / api')
+    expect(h.notices[0]!.text).toContain('sessionId=far-1')
+    expect(h.notices[0]!.text).toContain('5-hour')
+    expect(h.notices[0]!.text).not.toContain('private-account')
+    const later = { ...updateEvent, lastTurnContinuesAt: resetsAt + 60_000 }
+    await h.bots.onRemoteEvent(later)
+    await h.bots.onRemoteEvent(later)
+    expect(h.notices).toHaveLength(2)
     expect(cleanCalls).toEqual([])
 
     // Remote user cancels continue -> reconnect/update drops continuesAt -> fails & cleans up.
@@ -991,5 +1092,6 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
       expect((await h.requestOf(bot.id, legacyWork.id)).status).toBe('failed')
     })
     await vi.waitFor(() => expect(cleanCalls).toContain(legacyWork.sessionId!))
+    expect(h.notices).toHaveLength(2)
   })
 })
