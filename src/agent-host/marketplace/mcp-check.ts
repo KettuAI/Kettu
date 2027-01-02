@@ -15,11 +15,20 @@ import type { McpCheck } from '@shared/mcp-discovery'
 import { createRedactor, REDACTED } from '@shared/log/redact'
 import type { Platform } from '@shared/platform'
 import type { NodeRuntime } from '@shared/host-control'
+import { isRecord } from '../mcp-router/jsonrpc'
 import { collectPaginatedItems } from '../mcp-router/pagination'
+import { failureDetail } from '../download-failure'
 import { hostFetch } from '../network'
 import { findCommand, isExecutableFile, type Env } from '../find-command'
 import type { LogFn } from '../storage'
-import { allowsLocalMcpFetch, assertMcpUrl, createPublicFetch } from './mcp-fetch'
+import {
+  allowsLocalMcpFetch,
+  assertMcpUrl,
+  createPublicFetch,
+  isPrivateDnsError,
+  McpEndpointError,
+  REDIRECT_STATUSES,
+} from './mcp-fetch'
 
 import { resolveMcpValue } from './servers'
 
@@ -43,7 +52,31 @@ function resultError(
   reason: Extract<McpCheck, { state: 'error' }>['reason'],
   detail?: string,
 ): McpCheck {
-  return { state: 'error', reason, detail }
+  return detail !== undefined ? { state: 'error', reason, detail } : { state: 'error', reason }
+}
+
+// Normalizes JSON Schema 2020-12 boolean property sub-schemas on a shallow copy for SDK parsing.
+function forToolsParse(answer: Record<string, unknown>): Record<string, unknown> {
+  if (!Array.isArray(answer.tools)) return answer
+  const toObj = (v: unknown) => (v === true ? {} : v === false ? { not: {} } : v)
+  const norm = (s: unknown) => {
+    if (!isRecord(s) || !isRecord(s.properties)) return s
+    const entries = Object.entries(s.properties)
+    if (!entries.some(([, v]) => typeof v === 'boolean')) return s
+    return { ...s, properties: Object.fromEntries(entries.map(([k, v]) => [k, toObj(v)])) }
+  }
+  const fix = (t: unknown) =>
+    isRecord(t) ? { ...t, inputSchema: norm(t.inputSchema), outputSchema: norm(t.outputSchema) } : t
+  return { ...answer, tools: answer.tools.map(fix) }
+}
+
+function zodSummary(err: unknown): string | null {
+  const list =
+    err instanceof Error && err.name === 'ZodError' ? (err as { issues?: unknown }).issues : null
+  if (!Array.isArray(list) || !list.length) return null
+  const { path: p, message } = list[0] as { path?: unknown[]; message?: unknown }
+  const where = Array.isArray(p) && p.length ? `${p.map(String).join('.')}: ` : ''
+  return `${where}${typeof message === 'string' ? message : 'invalid schema'}`
 }
 
 export async function checkMcp(
@@ -54,6 +87,7 @@ export async function checkMcp(
   const { spec } = server
   const values: Record<string, string> = Object.create(null)
   const sensitive = new Set<string>()
+  const fixedValues: string[] = []
   for (const item of spec.type === 'stdio' ? spec.env : spec.headers) {
     if ('input' in item) {
       const value = keys.get(item.name)
@@ -68,15 +102,19 @@ export async function checkMcp(
       if (resolved.missingSecret) return resultError('missing-variable', resolved.missingSecret)
       if (resolved.missing) return resultError('missing-variable', resolved.missing)
       if (resolved.value !== item.value) sensitive.add(resolved.value)
+      else fixedValues.push(resolved.value)
       values[item.name] = resolved.value
     }
   }
 
   for (const value of keys.values()) sensitive.add(value)
+  if (options.bearer) sensitive.add(options.bearer)
 
   let stderr = ''
   let httpStatus: number | undefined
   let stdio: StdioClientTransport | undefined
+  let allowLocalFetch = false
+  let endpointBlocked = false
   const abort = new AbortController()
   const seconds = runOf(server).startSeconds
   const timeout = seconds * 1000
@@ -121,14 +159,18 @@ export async function checkMcp(
       const address = new URL(spec.url)
       if (options.bearer) values.Authorization = 'Bearer ' + options.bearer
       const requestInit = { headers: values }
-      const allowLocalFetch = allowsLocalMcpFetch(server, options.declaredLocal)
+      allowLocalFetch = allowsLocalMcpFetch(server, options.declaredLocal)
+      assertMcpUrl(address, allowLocalFetch, 'MCP endpoint')
       const localFetch = options.fetch ?? hostFetch
       const publicFetch =
         options.publicFetch ??
         createPublicFetch({ env: () => options.env, platform: options.platform })
-      const fetcher = async (target: string | URL, init: RequestInit = {}): Promise<Response> => {
+      const bgGet = (init?: RequestInit) =>
+        spec.transport !== 'sse' && (init?.method ?? 'GET').toUpperCase() === 'GET'
+      const runFetch = async (target: string | URL, init: RequestInit = {}): Promise<Response> => {
         const url = new URL(target)
-        if (url.origin !== address.origin) throw new Error('MCP endpoint changed origin.')
+        if (url.origin !== address.origin)
+          throw new McpEndpointError('MCP endpoint changed origin.')
         assertMcpUrl(url, allowLocalFetch, 'MCP endpoint')
         const request = {
           ...init,
@@ -138,9 +180,21 @@ export async function checkMcp(
         const response = allowLocalFetch
           ? await localFetch(url, request)
           : await publicFetch(url, request)
-        httpStatus = response.ok ? undefined : response.status
+        if (REDIRECT_STATUSES.has(response.status)) {
+          void response.body?.cancel()
+          throw new McpEndpointError('MCP endpoint redirects are not allowed.')
+        }
+        if (!bgGet(init)) httpStatus = response.ok ? undefined : response.status
         return response
       }
+      const fetcher = (target: string | URL, init?: RequestInit): Promise<Response> =>
+        runFetch(target, init).catch((err: unknown) => {
+          if (err instanceof McpEndpointError || (!allowLocalFetch && isPrivateDnsError(err))) {
+            if (!bgGet(init)) endpointBlocked = true
+            throw err instanceof McpEndpointError ? err : new McpEndpointError(failureDetail(err))
+          }
+          throw err
+        })
       transport =
         spec.transport === 'sse'
           ? new SSEClientTransport(address, {
@@ -202,7 +256,7 @@ export async function checkMcp(
               ResultSchema,
               { timeout: timeout + 1000, signal },
             )
-            const page = ListToolsResultSchema.parse(answer)
+            const page = ListToolsResultSchema.parse(forToolsParse(answer))
             // As the server wrote them, which is what the router compares and hands to agents: the
             // parsed ones lack a parameter named `__proto__`.
             return {
@@ -223,24 +277,33 @@ export async function checkMcp(
       toolsMs: Math.round(performance.now() - toolsStart),
     }
   } catch (error) {
+    const { home, platform } = options
+    const clean = (s: string) => s.replace(/[\r\n\p{Cc}]+/gu, ' ').trim()
+    const fixed = [...fixedValues].sort((a, b) => b.length - a.length)
+    const redact = createRedactor({ home, platform, secrets: () => fixed })
+    const scrub = (raw: string): string => {
+      for (const s of [...sensitive].sort((a, b) => b.length - a.length))
+        if (s) raw = raw.split(s).join(REDACTED)
+      return clean(redact(raw)).slice(0, 240)
+    }
+    const zodText = zodSummary(error)
+    const detail = scrub(zodText ?? failureDetail(error))
+    const who = clean(server.name) || '(unnamed)'
+    options.log?.('warn', `MCP check failed for ${who} at ${step}: ${detail || 'unknown error'}`)
     if (timedOut || (error instanceof McpError && error.code === ErrorCode.RequestTimeout))
       return { state: 'error', reason: 'timeout', step, seconds }
-    const status = httpStatus
+    if (endpointBlocked || error instanceof McpEndpointError) return resultError('cannot-connect')
+    const code = !(error instanceof McpError) ? (error as { code?: unknown })?.code : undefined
+    const httpCode = typeof code === 'number' && code >= 400 && code < 600 ? code : undefined
+    const status = httpCode ?? (!zodText && !(error instanceof McpError) ? httpStatus : undefined)
     if (status === 401) return { state: 'needs-sign-in' }
     if (status !== undefined) return { state: 'error', reason: 'http', status }
     if (stdio) {
       if ((error as NodeJS.ErrnoException)?.code === 'ENOENT')
         return resultError('command-not-found')
-      let line = stderr.trimEnd().split(/\r?\n/).at(-1) ?? ''
-      for (const secret of [...sensitive].sort((a, b) => b.length - a.length)) {
-        if (secret) line = line.split(secret).join(REDACTED)
-      }
-      line = createRedactor({ home: options.home })(line)
-        .replace(/\p{Cc}/gu, '')
-        .slice(0, 240)
-      return resultError('exited', line || undefined)
+      return resultError('exited', scrub(stderr.trimEnd().split(/\r?\n/).at(-1) ?? '') || undefined)
     }
-    return resultError('cannot-connect')
+    return resultError('cannot-connect', detail || undefined)
   } finally {
     abort.abort()
     await client.close().catch(() => {})
