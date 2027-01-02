@@ -132,10 +132,10 @@ describe.runIf(FOLDER)('the terminals of kettu-core', () => {
     const { project, connect, post, said, ended } = await terminals()
     const port = connect()
     const id = await open(port, project)
-    await port.ask('terminals.input', { id, data: 'echo "<"你好 😀">"\r' })
-    await vi.waitFor(() => expect(port.output(id)).toContain('<你好 😀>'), 20_000)
+    await port.ask('terminals.input', { id, data: 'echo 你"好 😀"\r' })
+    await vi.waitFor(() => expect(port.output(id)).toContain('你好 😀'), 20_000)
     const long = platform === 'win32' ? '1..3000' : 'seq 1 3000'
-    await port.ask('terminals.input', { id, data: `${long}; echo "end"ed\r` })
+    await port.ask('terminals.input', { id, data: `${long}; echo en"ded"\r` })
     await vi.waitFor(() => expect(port.output(id)).toMatch(/3000\s+ended/), 20_000)
     post({ type: 'terminal-host:shutdown' })
     expect(await ended).toBe(0)

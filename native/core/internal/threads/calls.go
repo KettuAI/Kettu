@@ -78,8 +78,8 @@ func writesArtifact(title string) bool {
 	return false
 }
 
-// isWorkflowCall tells whether a call is drawn as a workflow's card.
-func isWorkflowCall(title, input string) bool {
+// IsWorkflowCall tells whether a call is drawn as a workflow's card.
+func IsWorkflowCall(title, input string) bool {
 	name := js.Trim(title)
 	if titleIsWorkflow(name) {
 		return true
