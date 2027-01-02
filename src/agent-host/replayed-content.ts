@@ -23,9 +23,9 @@ export function appendContent(
 }
 
 // Codex leaves delimiters unescaped. Start with the first closing parenthesis.
-// A file target ends the label even if later prose could balance its opening brackets.
+// An attachment target ends the label even if later prose could balance its opening brackets.
 const LINK_LABEL =
-  /(?:[^[\]\r\n]|\[(?:[^[\]\r\n]|\[[^[\]\r\n]*\](?!\(file:))*\](?!\(file:))*|[^\]\r\n]*/
+  /(?:[^[\]\r\n]|\[(?:[^[\]\r\n]|\[[^[\]\r\n]*\](?!\((?:file|data):))*\](?!\((?:file|data):))*|[^\]\r\n]*/
 const FILE_LINK = new RegExp(String.raw`\[@(${LINK_LABEL.source})\]\(([^)\r\n]+)\)`, 'g')
 const EMBEDDED_URI = /^((?:(?!\[@)[^\r\n])+?)\)(?=\s*<context ref="\1">)/
 const CONTEXT_AFTER = /^\s*<context ref="([^"]*)">[\s\S]*?<\/context>/

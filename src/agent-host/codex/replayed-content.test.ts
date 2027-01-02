@@ -104,3 +104,16 @@ it('keeps prose after a link with unmatched opening brackets', () => {
     { text: after },
   ])
 })
+
+it.each([
+  ['[draft.png', ' prose ](file:///other)'],
+  ['[[draft.png', ' prose ]](file:///other)'],
+])('keeps the image and prose after %s', (name, after) => {
+  const text = `[@${name}](data:image/png;base64,AAAA)${after}`
+  const out = { patches: [], effects: [] }
+  expect(parseReplayedText(text, 'u', [], out)).toMatchObject([
+    { ref: { attachment: { type: 'image', name, mimeType: 'image/png' } } },
+    { text: after },
+  ])
+  expect(out.effects).toMatchObject([{ kind: 'replayImage', data: 'AAAA' }])
+})
