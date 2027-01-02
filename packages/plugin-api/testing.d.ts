@@ -32,6 +32,7 @@ import type {
   RemoteStreamSendInput,
   SessionInfo,
   SessionLimits,
+  SessionUsageReading,
   SessionQueueItem,
   SessionsListOptions,
   SessionsReadOptions,
@@ -249,6 +250,8 @@ export interface PluginHarnessOptions {
    * them only with the permission they need, as in Kettu.
    */
   sessions?: TestSession[]
+  /** The latest readings of a session, by its id. */
+  sessionUsage?: Record<string, SessionUsageReading>
   /** Dynamic handler for `sessions.list`. */
   sessionsList?: (
     options: SessionsListOptions,

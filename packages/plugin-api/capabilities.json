@@ -765,6 +765,7 @@
     "sessions.start": "sessions.start",
     "sessions.stop": "sessions.control",
     "sessions.unarchive": "sessions.control",
+    "sessions.usage": "usage.read",
     "settings.get": null,
     "settings.secret": null,
     "status.set": null,

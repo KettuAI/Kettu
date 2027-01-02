@@ -1,5 +1,4 @@
-// What two real plugins learn of the same sessions: one that may see what sessions are about, and
-// one that may read them, know where projects are and see what they used.
+// What real plugins with different permissions learn of the same sessions.
 
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -21,7 +20,7 @@ const EVENTS = [
 ]
 
 // Lines of the log are cut, so what is long goes in parts.
-const SCRIPT = `
+const REPORT = `
   let line = 0
   const tell = (name, value) => {
     const text = JSON.stringify(value)
@@ -38,11 +37,15 @@ const SCRIPT = `
       tell(name, { refused: String(error.message) })
     }
   }
+`
+
+const SCRIPT = `${REPORT}
   kettu.on('action.run', async () => {
     const { sessions } = await kettu.call('sessions.list')
     tell('sessions.list', { sessions })
     const id = sessions[0].id
     await ask('sessions.get', id)
+    await ask('sessions.usage', id)
     await ask('sessions.read', { id, tools: true })
     await ask('sessions.search', { id, text: 'secret word' })
     await ask('usage.buckets.list', { from: 0, to: Date.now() + 3600000 })
@@ -61,7 +64,12 @@ describe('plugin-session-data', () => {
     for (const host of hosts.splice(0)) await host.stop()
   })
 
-  async function install(host: TestHost, name: string, permissions: string[]): Promise<string> {
+  async function install(
+    host: TestHost,
+    name: string,
+    permissions: string[],
+    script = SCRIPT,
+  ): Promise<string> {
     const folder = path.join(await tempFolder('kettu-plugin-data-'), name)
     await mkdir(path.join(folder, 'sh.kettu'), { recursive: true })
     await writeFile(
@@ -82,7 +90,7 @@ describe('plugin-session-data', () => {
         },
       }),
     )
-    await writeFile(path.join(folder, 'sh.kettu', 'main.js'), SCRIPT)
+    await writeFile(path.join(folder, 'sh.kettu', 'main.js'), script)
     const window = host.connect()
     const plan = await window.request('plugins.inspect', {
       source: { kind: 'local', path: folder },
@@ -124,6 +132,28 @@ describe('plugin-session-data', () => {
       await change()
       await vi.waitFor(() => expect(told()).toBe(before + 1), { timeout: 10_000, interval: 100 })
     }
+  })
+
+  it('requires sessions.summary even when the plugin knows the id and has usage.read', async () => {
+    const host = await startTestHost({ pluginHost: true })
+    hosts.push(host)
+    const window = host.connect()
+    const { id } = await window.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: host.project,
+    })
+    const pluginId = await install(
+      host,
+      'usage-only',
+      ['usage.read'],
+      `${REPORT}
+        kettu.on('action.run', () => ask('sessions.usage', ${JSON.stringify(id)}))`,
+    )
+    await window.request('plugins.actionRun', { pluginId, actionId: 'look' })
+    await vi.waitFor(() => {
+      const result = seenBy(host, pluginId).find((item) => item.name === 'sessions.usage')
+      expect(result?.value.refused).toContain('permission "sessions.summary"')
+    })
   })
 
   it('shows each plugin what its permissions say and nothing more', async () => {
@@ -212,7 +242,12 @@ describe('plugin-session-data', () => {
 
     // The one that may not read sessions was sent nothing that was written, run or printed.
     expect(of(seenLittle, 'session.output')).toEqual([])
-    for (const name of ['sessions.read', 'sessions.search', 'usage.buckets.list']) {
+    for (const name of [
+      'sessions.read',
+      'sessions.search',
+      'sessions.usage',
+      'usage.buckets.list',
+    ]) {
       expect(of(seenLittle, name)[0]!.refused, name).toMatch(/permission/)
     }
     const activities = of(seenLittle, 'session.activityChanged').flatMap((value) =>
@@ -258,6 +293,12 @@ describe('plugin-session-data', () => {
       more: false,
     })
     expect(of(seenAll, 'sessions.get')[0]).toMatchObject({ projectPath: host.project })
+    expect(Object.keys(of(seenAll, 'sessions.usage')[0]!).sort()).toEqual([
+      'context',
+      'lastRequest',
+      'speed',
+      'tokens',
+    ])
     expect(of(seenAll, 'usage.buckets.list')[0]).toMatchObject({ buckets: expect.any(Array) })
     expect(of(seenAll, 'session.turnEnded')[0]).toHaveProperty('usage')
   })

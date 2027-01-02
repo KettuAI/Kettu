@@ -1242,6 +1242,8 @@ export interface KettuCalls {
    * session that does not exist or that plugins do not see.
    */
   'sessions.get': { args: [id: string]; result: SessionInfo }
+  /** Needs both `usage.read` and `sessions.summary`. Same visible sessions as `sessions.get`. */
+  'sessions.usage': { args: [id: string]; result: SessionUsageReading }
   /**
    * Needs `sessions.content`: the messages of one session that hold every word of `text`, whatever
    * their case, the latest first. It searches what the user and the agent wrote, not the output of
@@ -2159,6 +2161,27 @@ export interface UiMessage {
   message: unknown
 }
 
+export type PageModelPart = 'model' | 'effort' | 'source'
+
+/** This window's model line, usage display and conversation expansion defaults. */
+export interface PageComposer {
+  readonly modelLine: {
+    readonly order: readonly PageModelPart[]
+    readonly hidden: readonly PageModelPart[]
+    readonly source: 'nearest' | 'full'
+  }
+  readonly indicators: readonly ('context' | 'quota' | 'reset' | 'cacheHit')[]
+  readonly tokenUnit: 'locale' | 'kmb'
+  /** Whether the quota percentage shows the share used or the share left. */
+  readonly limits: 'used' | 'left'
+  /** Initial disclosure state for thoughts, tool groups and tool details. */
+  readonly thread: {
+    readonly thoughtExpand: 'collapsed' | 'expanded'
+    readonly autoExpandTools: 'none' | 'failed' | 'all'
+    readonly autoExpandDepth: 'groups' | 'details' | 'full'
+  }
+}
+
 /** The theme as a page of a `custom` view has it. */
 export interface PageTheme {
   mode: 'light' | 'dark'
@@ -2177,6 +2200,8 @@ export interface KettuPage {
   readonly params: Readonly<Record<string, string>>
   readonly locale: PluginLocale
   readonly theme: PageTheme
+  readonly composer: PageComposer
+  onComposer(listener: (composer: PageComposer) => void): () => void
   /** Tells the plugin's script something, as `ui.message`: any JSON, of at most 1 MB. */
   postMessage(message: unknown): void
   /**
@@ -4032,6 +4057,35 @@ export interface UsageBucketsListResult {
   hostId: string
   buckets: UsageBucket[]
   nextCursor: string | null
+}
+
+export interface SessionTokenReading {
+  /** Input other than cache reads and writes. */
+  input: number | null
+  output: number | null
+  cacheRead: number | null
+  cacheWrite: number | null
+}
+
+/** Latest readings, including after a session closes. Null means unknown. */
+export interface SessionUsageReading {
+  /** `size` uses the auto-compact threshold when it is below the model window. */
+  context: { used: number; size: number | null } | null
+  tokens: (SessionTokenReading & { total: number | null }) | null
+  lastRequest: SessionTokenReading | null
+  speed: {
+    /** Output tokens per second, as shown on the composer. */
+    rate: number
+    approx: boolean
+    scope: 'turn' | 'last'
+    requests: number
+    tokens: number
+    /** Up to twelve readings in time order. */
+    recent: { rate: number; tokens: number | null }[]
+    last: { tokens: number; ms: number; firstTokenMs: number | null; generationRate: number | null }
+    /** Total time waiting for a first token and how many requests reported it. */
+    firstToken: { ms: number; requests: number } | null
+  } | null
 }
 
 /** What a turn took, in numbers alone. */

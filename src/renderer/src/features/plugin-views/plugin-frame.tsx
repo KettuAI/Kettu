@@ -1,7 +1,7 @@
 // A plugin's own page in the window: a frame on an origin of its own, with no network and nothing
 // of the window in reach, whose one way out is messages with the plugin's script.
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Alert02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { SANDBOX_FRAME_PATHS } from '@shared/artifact-policy'
@@ -17,6 +17,7 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from '@renderer/components/ui/empty'
+import { useThreadExpandPrefs } from '@renderer/features/session/entries/use-opened'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { readFrameTheme, THEME_COLOR_TOKENS } from '@renderer/lib/frame-theme'
 import { watchFrameTheme } from '@renderer/lib/watch-frame-theme'
@@ -27,6 +28,7 @@ import { frameDocument } from '@renderer/lib/plugin-frame/document'
 import { keepFocus } from '@renderer/lib/plugin-frame/keep-focus'
 import { onFrameTold } from '@renderer/lib/plugin-frame/told'
 import { usePluginSurfaces } from '@renderer/stores/plugin-surfaces'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { languageText, surfaceTitle } from './plugin-text'
 import { PluginTile } from './plugin-tile'
 import type { ViewEntry } from './use-plugin-view'
@@ -170,12 +172,32 @@ function OpenFrame({
     [id],
   )
 
+  const modelLine = useSettingsStore((s) => s.settings.appearance.modelLine)
+  const indicators = useSettingsStore((s) => s.settings.usage.indicators)
+  const tokenUnit = useSettingsStore((s) => s.settings.usage.tokenUnit)
+  const limits = useSettingsStore((s) => s.settings.usage.limits)
+  const { thoughtExpand, autoExpandTools, autoExpandDepth } = useThreadExpandPrefs()
+  const composer = useMemo(
+    () => ({
+      modelLine: {
+        order: [...modelLine.order],
+        hidden: [...modelLine.hidden],
+        source: modelLine.source,
+      },
+      indicators: [...indicators],
+      tokenUnit,
+      limits,
+      thread: { thoughtExpand, autoExpandTools, autoExpandDepth },
+    }),
+    [modelLine, indicators, tokenUnit, limits, thoughtExpand, autoExpandTools, autoExpandDepth],
+  )
   const [theme] = useState(frameTheme)
   const [html] = useState(() =>
     frameDocument(page, {
       view: entry.view,
       params: entry.params,
       locale: language,
+      composer,
       theme,
       fit,
     }),
@@ -278,6 +300,14 @@ function OpenFrame({
       stopTheme()
     }
   }, [bridge, src, html, theme, id, open])
+
+  const composerKey = useMemo(() => JSON.stringify(composer), [composer])
+  const sent = useRef(composerKey)
+  useEffect(() => {
+    if (!live || sent.current === composerKey) return
+    sent.current = composerKey
+    link.current?.tell({ t: 'composer', composer })
+  }, [live, composer, composerKey])
 
   const told = useRef(language)
   useEffect(() => {

@@ -12,6 +12,7 @@ import type { AgentManager } from '../agents'
 import { contentText, type RenderedTurn } from '../carried-context'
 import { pathKey } from '../paths'
 import { agentAccountKey } from '../plugin-runtime/usage-api'
+import { pluginUsage } from '../plugin-runtime/session-usage'
 import { snippetOf } from '../search/snippet'
 import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
@@ -194,6 +195,16 @@ export class PluginSessions {
   get(sessionId: string): SessionSummary | null {
     const record = this.recordOf(sessionId)
     return record && this.shown(record) ? this.host.summary(sessionId) : null
+  }
+
+  /** Read just the thread head after release. A live thread owns even its missing readings. */
+  async usage(sessionId: string) {
+    if (!this.knows(sessionId)) throw new Error(`No session ${sessionId}`)
+    const live = this.host.live.get(sessionId)
+    const stored = live ? null : await this.host.deps.threads?.head(sessionId)
+    if (!this.knows(sessionId)) throw new Error(`No session ${sessionId}`)
+    const session = this.host.live.get(sessionId)?.thread.session ?? stored?.session
+    return pluginUsage(session)
   }
 
   /** The sessions of the filter, the latest changed first; only theirs are worked out. */

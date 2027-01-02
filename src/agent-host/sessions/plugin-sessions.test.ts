@@ -108,6 +108,139 @@ describe('the sessions plugins may know of', () => {
     }
   })
 
+  it('keeps usage private for hidden sessions and reads only numeric fields of a visible one', async () => {
+    const { sessions, run, host } = setup()
+    const head = vi.fn(async () => ({ session: { usage: { used: 7, size: 12 } } }))
+    Object.assign(host.deps, { threads: { head } })
+    for (const id of [...HIDDEN, 'missing']) {
+      await expect(sessions.usage(id)).rejects.toThrow(`No session ${id}`)
+    }
+    const extra = { secret: 'private' }
+    const live = run('mine', {
+      thread: {
+        session: {
+          title: 'private',
+          usage: { used: 0, size: 20, tokens: { total: 19, input: 15, output: 4, ...extra } },
+          lastRequest: { input: 10, output: null, cacheRead: 9, cacheWrite: 1, ...extra },
+          speed: {
+            basis: 'overall',
+            last: { tokens: 55, ms: 500, firstTokenMs: null, ...extra },
+            turn: { requests: 2, tokens: 200, ms: 2000 },
+            firstToken: { ms: 90, requests: 1, ...extra },
+            recent: Array.from({ length: 13 }, (_, rate) => ({ rate, ...extra })),
+          },
+        },
+      },
+    })
+    const usage = await sessions.usage('mine')
+    expect(usage).toMatchObject({
+      context: { used: 0, size: 20 },
+      tokens: { total: 19, input: 15, cacheRead: null },
+      lastRequest: { output: null, cacheRead: 9 },
+      speed: { rate: 100, scope: 'turn', last: { ms: 500 }, firstToken: { requests: 1 } },
+    })
+    expect(usage.speed?.recent).toHaveLength(12)
+    expect(JSON.stringify(usage)).not.toContain('private')
+    live.thread.session.usage!.pending = true
+    expect((await sessions.usage('mine')).context).toBeNull()
+    expect(head).not.toHaveBeenCalled()
+    expect((await sessions.usage('mine-old')).context).toEqual({ used: 7, size: 12 })
+    expect(head).toHaveBeenCalledWith('mine-old')
+  })
+
+  it('checks visibility again if a Bot makes its work private during a stored lookup', async () => {
+    const { sessions, host, records } = setup()
+    const head = vi.fn(async () => ({ session: { usage: { used: 7, size: 12 } } }))
+    Object.assign(host.deps, { threads: { head } })
+    const pending = sessions.usage('bot-shown')
+    expect(head).toHaveBeenCalledWith('bot-shown')
+    records.set('bot-shown', record('bot-shown', { origin: 'bot_work', bot: bot('bot_private') }))
+    await expect(pending).rejects.toThrow('No session bot-shown')
+  })
+
+  it('counts the first-token wait once when reading old and current request timings', async () => {
+    const { sessions, host } = setup()
+    const last = { tokens: 120, ms: 1000, firstTokenMs: 250, streamedTokens: 120, approx: false }
+    const turn = { requests: 0, ms: 0, tokens: 0 }
+    const read = async (speed: unknown) => {
+      Object.assign(host.deps, { threads: { head: async () => ({ session: { speed } }) } })
+      return (await sessions.usage('mine-old')).speed
+    }
+    const expected = { tokens: 120, ms: 1250, firstTokenMs: 250, generationRate: 120 }
+    expect(await read({ last, turn })).toMatchObject({
+      scope: 'last',
+      rate: 120,
+      recent: [],
+      last: expected,
+    })
+    const overall = { ...last, ms: 1250 }
+    expect(await read({ last: { ...overall, approx: true }, turn, recent: {} })).toMatchObject({
+      approx: true,
+      rate: 96,
+      recent: [],
+      last: expected,
+    })
+    expect(await read({ basis: 'overall', last: overall, turn, recent: [] })).toMatchObject({
+      approx: false,
+      rate: 96,
+      last: expected,
+    })
+  })
+
+  it('keeps valid usage when optional readings are malformed', async () => {
+    const { sessions, run } = setup()
+    const speed = {
+      basis: 'overall',
+      last: { tokens: 60, ms: 1000, firstTokenMs: -1, streamedTokens: 60 },
+      turn: { requests: 1, tokens: 60, ms: 1000 },
+      firstToken: { ms: 0, requests: 0 },
+      recent: [null, { rate: -1 }, { rate: Infinity }, { rate: 0, tokens: -2 }, { rate: 60 }],
+    }
+    const usage = { used: 0, size: Infinity, autoCompactWindow: -2 }
+    run('mine', { thread: { session: { speed, usage } } })
+    expect(await sessions.usage('mine')).toMatchObject({
+      context: { used: 0, size: null },
+      speed: {
+        rate: 60,
+        recent: [
+          { rate: 0, tokens: null },
+          { rate: 60, tokens: null },
+        ],
+        last: { firstTokenMs: null, generationRate: null },
+        firstToken: null,
+      },
+    })
+    speed.firstToken = { ms: NaN, requests: 1 }
+    speed.last.firstTokenMs = 100
+    speed.last.streamedTokens = Infinity
+    expect((await sessions.usage('mine')).speed).toMatchObject({
+      firstToken: null,
+      last: { generationRate: null },
+    })
+  })
+
+  it('omits unusable speed without losing the rest of the session readings', async () => {
+    const { sessions, run } = setup()
+    const last = { tokens: 60, ms: 1000, firstTokenMs: null }
+    const turn = { tokens: 60, ms: 1000, requests: 1 }
+    const usage = { used: 7, size: 12, autoCompactWindow: 10 }
+    for (const speed of [
+      { turn },
+      { last },
+      { last: { ...last, tokens: NaN }, turn },
+      { last: { ...last, ms: -1 }, turn },
+      { last, turn: { ...turn, tokens: -1 } },
+      { last, turn: { ...turn, ms: Infinity } },
+      { last, turn: { ...turn, requests: Infinity } },
+    ]) {
+      run('mine', { thread: { session: { speed: { recent: [], ...speed }, usage } } })
+      expect(await sessions.usage('mine')).toMatchObject({
+        context: { used: 7, size: 10 },
+        speed: null,
+      })
+    }
+  })
+
   it('are filtered before any is worked out', () => {
     const { sessions, summary } = setup()
     const ids = (filter: Partial<PluginSessionFilter>) => {

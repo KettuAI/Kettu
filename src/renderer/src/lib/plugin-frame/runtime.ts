@@ -7,6 +7,7 @@ import {
   FRAME_PORT,
   FRAME_READY,
   type FrameSaid,
+  type FrameComposer,
   type FrameTheme,
   type FrameTold,
   type PluginFrameConfig,
@@ -99,6 +100,7 @@ export function start(config: PluginFrameConfig): void {
 
   const listeners = {
     message: new Set<(message: unknown) => void>(),
+    composer: new Set<(value: FrameComposer) => void>(),
     theme: new Set<(theme: FrameTheme) => void>(),
     locale: new Set<(locale: string) => void>(),
   }
@@ -118,7 +120,7 @@ export function start(config: PluginFrameConfig): void {
     return () => void those.delete(listener)
   }
 
-  let { theme, locale } = config
+  let { theme, locale, composer } = config
   const params = Object.freeze({ ...config.params })
   let named: string[] = []
   const dress = (): void => {
@@ -134,6 +136,9 @@ export function start(config: PluginFrameConfig): void {
   const kettu = Object.freeze({
     view: config.view,
     params,
+    get composer() {
+      return composer
+    },
     get theme() {
       return theme
     },
@@ -153,6 +158,7 @@ export function start(config: PluginFrameConfig): void {
       if (kept.length > 0) queueMicrotask(() => kept.forEach((one) => tell(listeners.message, one)))
       return off
     },
+    onComposer: (listener: (value: FrameComposer) => void) => on(listeners.composer, listener),
     onTheme: (listener: (theme: FrameTheme) => void) => on(listeners.theme, listener),
     onLocale: (listener: (locale: string) => void) => on(listeners.locale, listener),
   })
@@ -164,6 +170,9 @@ export function start(config: PluginFrameConfig): void {
     switch (told.t) {
       case 'ping':
         return say({ t: 'pong' })
+      case 'composer':
+        composer = told.composer
+        return tell(listeners.composer, composer)
       case 'theme':
         theme = told.theme
         dress()

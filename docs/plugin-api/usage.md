@@ -8,6 +8,16 @@ What the user's agents used, in numbers, and how much of each subscription is le
 
 Accounts and this computer are named by keys made with a one-way hash: `accountKey` and `hostId` are the same each time and say nothing by themselves. A project is named by `projectKey`, the same key as in [sessions](./sessions.md#projects-are-named-by-a-key).
 
+## `sessions.usage(id)`
+
+Requires both `usage.read` and `sessions.summary`. Pass a session id as for `sessions.get`. The same sessions are visible. The call reads the latest numbers Kettu has, even after the session closes. It never starts the agent or reads the conversation.
+
+- `context` gives `used` and `size` in tokens. While a fresh count is pending after compaction, `context` is null.
+- `tokens` gives session totals and `lastRequest` gives the latest request. Count `input`, `cacheRead` and `cacheWrite` once each for all input. `output` can still be null during a request.
+- `speed` gives the composer's `rate` in output tokens per second, its `scope` (turn or latest request), `approx`, `requests`, `tokens` and up to twelve `recent` readings. `last.ms` includes the wait for the first token. `last.generationRate` measures output tokens per second after the first token, or is null when Kettu cannot measure that interval. When `firstToken` is present, divide `firstToken.ms` by `firstToken.requests` for the mean wait.
+
+Missing readings are null. In custom views, `kettu.composer.indicators` tells which indicators the user wants to see.
+
 ## `usage.buckets.list(options)`
 
 What was used in each quarter of an hour, by agent, model and project, oldest first.
