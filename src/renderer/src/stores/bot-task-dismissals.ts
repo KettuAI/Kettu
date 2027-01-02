@@ -14,8 +14,19 @@ interface BotDismissals {
   interruptions: BotInterruptions
 }
 
-const readDismissals = () => readJson<Record<string, BotDismissals>>(KEY, {})
-export const useBotTaskDismissals = create<{ byBot: Record<string, BotDismissals> }>(() => ({
+type DismissalsByBot = Record<string, BotDismissals>
+
+// Replay unsaved updates over storage so they coexist with changes from other windows.
+const pendingChanges: ((byBot: DismissalsByBot, today: number) => void)[] = []
+
+function readDismissals(): DismissalsByBot {
+  const byBot = readJson<DismissalsByBot>(KEY, {})
+  const today = localStartOfDay(Date.now())
+  for (const apply of pendingChanges) apply(byBot, today)
+  return byBot
+}
+
+export const useBotTaskDismissals = create<{ byBot: DismissalsByBot }>(() => ({
   byBot: readDismissals(),
 }))
 
@@ -55,7 +66,7 @@ export function unacknowledgedBotInterruptions(
   return interruptions
 }
 
-// 中断按会话和发生时间确认。同一会话再次中断时，仍会显示新提醒。
+// Acknowledgments are scoped to a session and interruption time so later interruptions still show.
 export function setBotTasksDismissed(
   botId: string,
   dayStart: number,
@@ -65,22 +76,23 @@ export function setBotTasksDismissed(
 ): void {
   const interruptEntries = Object.entries(interrupted)
   if (handoffIds.length === 0 && interruptEntries.length === 0) return
-  const byBot = readDismissals()
-  const previous = byBot[botId]
-  const today = localStartOfDay(Date.now())
-  const handoffs = new Set(previous?.dayStart === today ? previous.handoffs : [])
-  if (dayStart === today) {
-    for (const id of handoffIds) {
-      if (dismissed) handoffs.add(id)
-      else handoffs.delete(id)
+  pendingChanges.push((byBot, today) => {
+    const previous = byBot[botId]
+    const handoffs = new Set(previous?.dayStart === today ? previous.handoffs : [])
+    if (dayStart === today) {
+      for (const id of handoffIds) {
+        if (dismissed) handoffs.add(id)
+        else handoffs.delete(id)
+      }
     }
-  }
-  const interruptions = { ...previous?.interruptions }
-  for (const [id, at] of interruptEntries) {
-    if (dismissed) interruptions[id] = at
-    else if (interruptions[id] === at) delete interruptions[id]
-  }
-  byBot[botId] = { dayStart: today, handoffs: [...handoffs], interruptions }
-  writeJson(KEY, byBot)
+    const interruptions = { ...previous?.interruptions }
+    for (const [id, at] of interruptEntries) {
+      if (dismissed) interruptions[id] = at
+      else if (interruptions[id] === at) delete interruptions[id]
+    }
+    byBot[botId] = { dayStart: today, handoffs: [...handoffs], interruptions }
+  })
+  const byBot = readDismissals()
+  if (writeJson(KEY, byBot)) pendingChanges.length = 0
   useBotTaskDismissals.setState({ byBot })
 }
