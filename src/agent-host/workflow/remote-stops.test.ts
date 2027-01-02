@@ -515,8 +515,7 @@ describe('deferred remote stop retry on reconnect and restart (#11114)', () => {
     ])
 
     // Without any host_online event, backoff timers retry (25ms -> failed, 40ms -> ok) and clear it.
-    await new Promise((resolve) => setTimeout(resolve, 140))
-    expect(stopAttempts).toBe(3)
+    await expect.poll(() => stopAttempts).toBe(3)
     expect(retryTimestamps[1]! - retryTimestamps[0]!).toBeGreaterThanOrEqual(15)
     expect(retryTimestamps[2]! - retryTimestamps[1]!).toBeGreaterThanOrEqual(25)
     expect(h.engine.get(task.id).pendingRemoteStops).toBeUndefined()
@@ -567,8 +566,9 @@ describe('deferred remote stop retry on reconnect and restart (#11114)', () => {
     })
     await exhausted.settle()
     await exhausted.engine.cancel(task2.id)
-    await new Promise((resolve) => setTimeout(resolve, 120))
-    // 1 initial attempt + 2 timed retries = 3 total, then stops polling.
+    await expect.poll(() => stopAttempts).toBe(3)
+    // Wait beyond both retry delays to catch a fourth attempt before host_online.
+    await exhausted.settle()
     expect(stopAttempts).toBe(3)
     expect(exhausted.engine.get(task2.id).pendingRemoteStops?.[0]?.reason).toBe('failed')
 

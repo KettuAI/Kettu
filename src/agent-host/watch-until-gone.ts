@@ -1,8 +1,8 @@
 // Every folder the app watches is watched through here, so one that is deleted ends its watch on
 // each system, and a watch that ended that way can wait for its folder to come back.
 
-import { statSync, watch, type FSWatcher, type Stats } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import fs, { constants, statSync, watch, type FSWatcher, type Stats } from 'node:fs'
+import { stat, watch as watchParent } from 'node:fs/promises'
 import path from 'node:path'
 
 /** What a watch fails with once its folder was deleted. */
@@ -157,6 +157,30 @@ export function watchUntilGone(
   })
 
   origClose = watcher.close.bind(watcher)
+  // Pin the directory so Linux cannot reuse its inode in the same clock tick. An open
+  // directory delays IN_DELETE_SELF, and Node can miss a recursive root event, so check
+  // the entry on parent renames (which can also mean a harmless chmod).
+  if (process.platform === 'linux' && baseName) {
+    const controller = new AbortController()
+    watcher.once('close', () => controller.abort())
+    const parent = path.dirname(path.resolve(target))
+    void (async () => {
+      let fd: number | undefined
+      try {
+        fd = fs.openSync(target, constants.O_DIRECTORY | constants.O_NOFOLLOW)
+        const events = watchParent(parent, { persistent: false, signal: controller.signal })
+        // Recheck setup-time replacements after the first next() arms the parent watch.
+        scheduleCheck()
+        for await (const { eventType, filename } of events) {
+          if (eventType === 'rename' && filename === baseName) scheduleCheck()
+        }
+      } catch {
+        // Closing aborts the watch. Files and unreadable parents keep the original watch.
+      } finally {
+        if (fd !== undefined) fs.closeSync(fd)
+      }
+    })()
+  }
   watcher.close = () => {
     closed = true
     return origClose()

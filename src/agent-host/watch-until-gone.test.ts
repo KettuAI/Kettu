@@ -1,7 +1,7 @@
 // Stands in for how Windows watches folders: once one is deleted, its watch reports a rename under
 // the full path again and again until it is closed.
 import { EventEmitter } from 'node:events'
-import { existsSync, type FSWatcher } from 'node:fs'
+import { existsSync, mkdirSync, rmdirSync, type FSWatcher } from 'node:fs'
 import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -51,6 +51,7 @@ vi.mock('node:fs/promises', async (original) => {
   const fs = await original<typeof import('node:fs/promises')>()
   return {
     ...fs,
+    watch: (...args: Parameters<typeof fs.watch>) => (fakeWatch.useReal ? fs.watch(...args) : []),
     stat: async (target: string, ...rest: unknown[]) =>
       fakeStat.override?.(target) ??
       (fs.stat as (...args: unknown[]) => Promise<unknown>)(target, ...rest),
@@ -222,8 +223,7 @@ describe('watchUntilGone', () => {
       for (const recursive of [true, false]) {
         const dir = path.join(root, `real-recreate-${recursive ? 'rec' : 'flat'}`)
         await mkdir(dir)
-        // Let the filesystem settle before attaching so FSEvents/inotify starts cleanly.
-        await pause(40)
+        if (process.platform !== 'linux') await pause(40)
         fakeWatch.useReal = true
         const watcher = watchUntilGone(dir, { recursive, persistent: false }, () => {})
         try {
@@ -242,9 +242,10 @@ describe('watchUntilGone', () => {
               resolve(error)
             })
           })
-          await pause(40)
-          await rm(dir, { recursive: true })
-          await mkdir(dir)
+          if (process.platform !== 'linux') await pause(40)
+          // Replace the folder before the event loop can report its absence.
+          rmdirSync(dir)
+          mkdirSync(dir)
           const error = await goneError
           expect(error).toBeInstanceOf(WatchedFolderGoneError)
         } finally {
