@@ -23,7 +23,7 @@ import {
   ThreadBlobStore,
   writeExternalBlobFile,
 } from './blob-store'
-import { schemaAt, SCHEMA_VERSION } from './db'
+import { schemaAt, SCHEMA_VERSION } from './schema'
 
 const dirs: string[] = []
 

@@ -1,7 +1,7 @@
 // Builds kettu-core, the native program that reads usage logs, into a folder.
 // Usage:
 //   node native/core/build.mjs <folder> [--os <darwin|linux|win32>] [--arch <arm64|x64|universal>] [--tests]
-// `--tests` adds the program `pnpm test:core` runs the readers with. A universal build is macOS's.
+// `--tests` adds the programs `pnpm test:core` runs the readers and the thread database with. A universal build is macOS's.
 
 import { spawnSync } from 'node:child_process'
 import console from 'node:console'
@@ -81,4 +81,7 @@ const folder = path.resolve(/** @type {string} */ (positionals[0]))
 mkdirSync(folder, { recursive: true })
 const system = /** @type {keyof typeof SYSTEMS} */ (os)
 build('.', 'kettu-core', folder, system, arch)
-if (values.tests) build('./internal/readtest', 'readtest', folder, system, arch)
+if (values.tests) {
+  build('./internal/readtest', 'readtest', folder, system, arch)
+  build('./internal/storetest', 'storetest', folder, system, arch)
+}

@@ -189,7 +189,7 @@ func userText(content []*part) string {
 			continue
 		}
 		written := text(p.Text)
-		without := withoutBotContext(written)
+		without := WithoutBotContext(written)
 		if without != "" || written == "" {
 			all = append(all, without)
 		}
@@ -197,7 +197,8 @@ func userText(content []*part) string {
 	return js.Trim(strings.Join(all, "\n"))
 }
 
-func withoutBotContext(written string) string {
+// WithoutBotContext takes off what earlier versions of the app put ahead of a message for a Bot.
+func WithoutBotContext(written string) string {
 	const begin, end = "<kettu-bot-context>", "</kettu-bot-context>"
 	rest := written
 	for {
@@ -481,7 +482,7 @@ func (e *entry) toolText() (found string, card bool) {
 			f := field.Object()
 			c.add(f["title"], f["value"])
 		}
-	case isWorkflowCall(title, input):
+	case IsWorkflowCall(title, input):
 		c = collect(mostOfWorkflow)
 		c.structured(e.Structured, 0)
 		c.content(e.Content, true)

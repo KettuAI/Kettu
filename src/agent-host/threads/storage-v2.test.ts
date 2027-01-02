@@ -11,7 +11,8 @@ import { INDEX_FILE, SearchIndex } from '../search/index'
 import { IndexReads } from '../search/reads'
 import { inThreadWorker } from '../testing/thread-worker'
 import { blobFilePath, blobHash, blobsDirForDb, writeExternalBlobFile } from './blob-store'
-import { schemaAt, SCHEMA_VERSION, ThreadDb, type ThreadStorageOptions } from './db'
+import { ThreadDb, type ThreadStorageOptions } from './db'
+import { schemaAt, SCHEMA_VERSION } from './schema'
 import {
   DIFF_COMPACTION_STATE_KEY,
   DiffCompactor,

@@ -14,8 +14,8 @@ import (
 	"github.com/kettuai/kettu/native/core/internal/sqlite"
 )
 
-// schema is the version of the database this program knows: SCHEMA_VERSION in db.ts.
-const schema = 20
+// Schema is the version of the database this program knows: SCHEMA_VERSION in schema.ts.
+const Schema = 20
 
 // packed is what an entry begins with that is stored as gzip in base64, as earlier versions did.
 var packed = []byte("KTGZ:")
@@ -43,8 +43,8 @@ func Open(file string) (*DB, error) {
 		return nil, err
 	}
 	version, err := db.Pragma("user_version")
-	if err == nil && version != schema {
-		err = fmt.Errorf("the thread database is at version %d, not %d", version, schema)
+	if err == nil && version != Schema {
+		err = fmt.Errorf("the thread database is at version %d, not %d", version, Schema)
 	}
 	if err == nil {
 		err = db.Script("PRAGMA cache_size = -2000")

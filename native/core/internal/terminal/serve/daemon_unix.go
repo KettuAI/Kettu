@@ -18,6 +18,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/kettuai/kettu/native/core/internal/js"
+	"github.com/kettuai/kettu/native/core/internal/pipe"
 	"github.com/kettuai/kettu/native/core/internal/terminal"
 	"github.com/kettuai/kettu/native/core/internal/terminal/queue"
 )
@@ -34,15 +35,6 @@ func widen(file *os.File) {
 	unix.SetsockoptInt(int(file.Fd()), unix.SOL_SOCKET, unix.SO_SNDBUF, mostWaiting)
 }
 
-// readable opens a stream it reads from without holding a thread, which the runtime would keep an eye
-// on all the time.
-func readable(number int, name string) *os.File {
-	unix.SetNonblock(number, true)
-	return os.NewFile(uintptr(number), name)
-}
-
-func stdin() *os.File { return readable(0, "stdin") }
-
 // daemon talks to Kettu's daemon over the channel Node gives a process it forks, one JSON object per
 // line. Each client comes by itself, with a connection to a socket only this user can open: its
 // messages are four bytes of length, most significant first, and that much JSON.
@@ -54,7 +46,7 @@ type daemon struct {
 }
 
 func serveDaemon(number int) error {
-	channel := readable(number, "channel")
+	channel := pipe.Readable(number, "channel")
 	widen(channel)
 	return run(channel, &daemon{channel: channel, clients: map[int]*queue.Writer{}})
 }

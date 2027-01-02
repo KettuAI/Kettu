@@ -37,7 +37,7 @@
   "src/agent-host/ssh/client-pool.ts": 2100,
   "src/agent-host/ssh/tools.ts": 2800,
   "src/agent-host/storage.ts": 3050,
-  "src/agent-host/threads/db.ts": 4150,
+  "src/agent-host/threads/db.ts": 3800,
   "src/agent-host/workflow/engine.ts": 8950,
   "src/agent-host/worktrees/git.ts": 2750,
   "src/daemon/daemon.ts": 2100,

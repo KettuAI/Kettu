@@ -1,9 +1,9 @@
 package threads
 
 import (
-	"slices"
 	"strings"
 
+	"github.com/kettuai/kettu/native/core/internal/diff"
 	"github.com/kettuai/kettu/native/core/internal/js"
 )
 
@@ -63,74 +63,25 @@ func linesOf(s string) []string {
 
 // withoutEnds leaves out the lines that both begin and end with.
 func withoutEnds(a, b []string) ([]string, []string) {
-	for len(a) > 0 && len(b) > 0 && a[0] == b[0] {
-		a, b = a[1:], b[1:]
-	}
-	for len(a) > 0 && len(b) > 0 && a[len(a)-1] == b[len(b)-1] {
-		a, b = a[:len(a)-1], b[:len(b)-1]
-	}
-	return a, b
+	start, end := diff.Ends(a, b)
+	return a[start : len(a)-end], b[start : len(b)-end]
 }
 
-// shortest finds the fewest lines to take out of `a` and put in to make `b`, by Myers' algorithm;
-// ok is false when they are more than `most`.
+// shortest finds the fewest lines to take out of `a` and put in to make `b`; ok is false when they
+// are more than `most`.
 func shortest(a, b []string, most int) (removed, added []string, ok bool) {
-	n, m := len(a), len(b)
-	if n == 0 || m == 0 {
-		return a, b, true
-	}
-	most = min(most, n+m)
-	v := make([]int32, 2*most+2)
-	at := func(k int) *int32 { return &v[most+k] }
-	// trace holds for each step what the one before it reached, from diagonal -d to d.
-	var trace [][]int32
-	found := -1
-search:
-	for d := 0; d <= most; d++ {
-		trace = append(trace, slices.Clone(v[most-d:min(most+d+1, len(v))]))
-		for k := -d; k <= d; k += 2 {
-			x := 0
-			if d > 0 {
-				if k == -d || k != d && *at(k - 1) < *at(k + 1) {
-					x = int(*at(k + 1))
-				} else {
-					x = int(*at(k - 1)) + 1
-				}
-			}
-			y := x - k
-			for x < n && y < m && a[x] == b[y] {
-				x++
-				y++
-			}
-			*at(k) = int32(x)
-			if x >= n && y >= m {
-				found = d
-				break search
-			}
+	steps, ok := diff.Lines(a, b, most)
+	for _, step := range steps {
+		switch step {
+		case diff.Remove:
+			removed, a = append(removed, a[0]), a[1:]
+		case diff.Add:
+			added, b = append(added, b[0]), b[1:]
+		default:
+			a, b = a[1:], b[1:]
 		}
 	}
-	if found < 0 {
-		return nil, nil, false
-	}
-	x, y := n, m
-	for d := found; d > 0; d-- {
-		before := trace[d]
-		k := x - y
-		from := k - 1
-		if k == -d || k != d && before[k-1+d] < before[k+1+d] {
-			from = k + 1
-		}
-		fromX := int(before[from+d])
-		if from == k-1 {
-			removed = append(removed, a[fromX])
-		} else {
-			added = append(added, b[fromX-from])
-		}
-		x, y = fromX, fromX-from
-	}
-	slices.Reverse(removed)
-	slices.Reverse(added)
-	return removed, added, true
+	return removed, added, ok
 }
 
 // byCount leaves out as many of each line as both have, for changes too many to compare.

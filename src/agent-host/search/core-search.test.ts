@@ -128,7 +128,10 @@ it('tells of entries once they have settled, and of the mark the index has to be
 it.skipIf(process.platform === 'win32')(
   'has the workers search once the program fails',
   async () => {
-    const file = await answeringCore(`if (message.op === 'search') process.exit(5)`)
+    const file = await answeringCore(`
+      const { service, op } = message
+      if (op === 'search') process.exit(5)
+      if (service.startsWith('threads:')) say({ service, type: 'ready', status: 'unavailable' })`)
     const store = await open(
       await tempFolder('kettu-core-search-'),
       new CoreProgram(file, () => {}),

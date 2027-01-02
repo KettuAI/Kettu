@@ -66,7 +66,7 @@ jobs:
           else
             echo "bridge=false" >> "$GITHUB_OUTPUT"
           fi
-          if grep -qE '^(native/core/|src/agent-host/(usage|acp|pi|core|files)/|src/agent-host/files[.-]|src/agent-host/testing/(usage|files-core|core-script)|tools/testing/core)' <<< "$changed"; then
+          if grep -qE '^(native/core/|src/agent-host/(usage|acp|pi|core|files|threads|artifacts|bots/records)/|src/agent-host/files[.-]|src/agent-host/testing/(usage|files-core|threads-core|core-script)|tools/testing/core)' <<< "$changed"; then
             echo "core=true" >> "$GITHUB_OUTPUT"
           else
             echo "core=false" >> "$GITHUB_OUTPUT"
@@ -230,8 +230,9 @@ jobs:
         working-directory: native/bridge
         run: go test -race ./...
 
-  # The log readers and file lists are written twice while kettu-core is tried out, so what one
-  # learns the other must too: the tests of the TypeScript ones run against the program as well.
+  # The log readers, the file lists and the thread database are written twice while kettu-core is
+  # tried out, so what one learns the other must too: the tests of the TypeScript ones run against
+  # the program as well.
   core:
     name: Core program
     needs: prepare
@@ -250,6 +251,7 @@ jobs:
           go vet ./...
           GOOS=windows go vet ./...
           GOOS=darwin go vet ./...
+          go test ./...
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:

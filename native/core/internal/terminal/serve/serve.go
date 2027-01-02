@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/kettuai/kettu/native/core/internal/js"
+	"github.com/kettuai/kettu/native/core/internal/pipe"
 	"github.com/kettuai/kettu/native/core/internal/terminal"
 )
 
@@ -45,7 +46,7 @@ func Run() error {
 		return serveDaemon(number)
 	}
 	widen(os.Stdout)
-	return run(stdin(), &desktop{out: os.Stdout})
+	return run(pipe.Stdin(), &desktop{out: pipe.Stdout})
 }
 
 func run(in io.Reader, to app) error {

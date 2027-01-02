@@ -19,8 +19,9 @@ import (
 // MaxSafe is the largest integer a JavaScript number holds exactly.
 const MaxSafe = 1<<53 - 1
 
-// Lenient accepts what JSON.parse does: names given twice and text that is not valid UTF-8.
-var Lenient = json.JoinOptions(jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+// Lenient accepts what JSON.parse does: names given twice and text that is not valid UTF-8. A Value is
+// written as it was read, also half a character like `\ud83d`.
+var Lenient = json.JoinOptions(jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true), jsontext.PreserveRawStrings(true))
 
 // Value is one JSON value, still in its written form. The zero Value stands for a missing one.
 type Value []byte
@@ -40,14 +41,20 @@ func Parse(text []byte) (Value, error) {
 	if len(v) == 0 {
 		return nil, errors.New("unexpected end of JSON input")
 	}
-	if !jsontext.Value(v).IsValid(Lenient) {
+	if (&reader{text: v}).endOf(0, 0) != len(v) {
 		return nil, errors.New("invalid JSON")
 	}
 	return v, nil
 }
 
-// ParseObject reads a whole JSON text that holds an object; nil when it is none.
-func ParseObject(text []byte) Object { return Value(text).Object() }
+// ParseObject reads a whole JSON text that holds an object; nil when it is none. The text may be
+// written over afterwards.
+func ParseObject(text []byte) Object {
+	if Value(text).first() != '{' {
+		return nil
+	}
+	return Value(bytes.Clone(text)).Object()
+}
 
 func (v Value) first() byte {
 	for _, c := range v {
@@ -77,13 +84,10 @@ func (v Value) IsNumber() bool {
 	return c == '-' || (c >= '0' && c <= '9')
 }
 
-// Object is the value's members, or nil when it is no object.
+// Object is the value's members, or nil when it is no object. They share the value's bytes.
 func (v Value) Object() Object {
-	if v.first() != '{' {
-		return nil
-	}
-	var o Object
-	if json.Unmarshal(v, &o, Lenient) != nil {
+	o := Object{}
+	if !(&reader{text: v}).parts('{', func(name, value []byte) { o[unquoted(name)] = value }) {
 		return nil
 	}
 	return o
@@ -104,47 +108,37 @@ func (v Value) MarshalJSONTo(e *jsontext.Encoder) error {
 	return e.WriteValue(jsontext.Value(v))
 }
 
-// Array is the value's items, or nil when it is no array.
+// Array is the value's items, or nil when it is no array. They share the value's bytes.
 func (v Value) Array() []Value {
-	if v.first() != '[' {
+	items := []Value{}
+	if !(&reader{text: v}).parts('[', func(_, value []byte) { items = append(items, value) }) {
 		return nil
 	}
-	var a []Value
-	if json.Unmarshal(v, &a, Lenient) != nil {
-		return nil
-	}
-	return a
+	return items
 }
 
 // Members lists an object in JavaScript's order: names that are array indexes first and
-// ascending, then the others as they were first written.
+// ascending, then the others as they were first written. They share the value's bytes.
 func (v Value) Members() []Member {
-	if v.first() != '{' {
-		return nil
-	}
-	d := jsontext.NewDecoder(bytes.NewReader(v), Lenient)
-	if _, err := d.ReadToken(); err != nil {
-		return nil
-	}
-	var members []Member
-	at := map[string]int{}
-	for d.PeekKind() == '"' {
-		token, err := d.ReadToken()
-		if err != nil {
-			return nil
+	members, _, _ := v.Noting()
+	return members
+}
+
+// Noting lists an object's members as Members does, and tells whether a member of one of these names
+// is anywhere in it; ok is false for any other value.
+func (v Value) Noting(names ...string) (members []Member, met, ok bool) {
+	r := reader{text: v, names: names}
+	if !r.parts('{', func(written, value []byte) {
+		name := unquoted(written)
+		for i := range members {
+			if members[i].Name == name {
+				members[i].Value = value
+				return
+			}
 		}
-		name := token.String()
-		raw, err := d.ReadValue()
-		if err != nil {
-			return nil
-		}
-		value := Value(bytes.Clone(raw))
-		if i, ok := at[name]; ok {
-			members[i].Value = value
-			continue
-		}
-		at[name] = len(members)
 		members = append(members, Member{name, value})
+	}) {
+		return nil, false, false
 	}
 	slices.SortStableFunc(members, func(a, b Member) int {
 		x, isX := index(a.Name)
@@ -159,7 +153,7 @@ func (v Value) Members() []Member {
 		}
 		return 0
 	})
-	return members
+	return members, r.met, true
 }
 
 func index(name string) (uint32, bool) {
@@ -183,6 +177,40 @@ func (v Value) String() (text string, ok bool) {
 		return "", false
 	}
 	return text, true
+}
+
+// Size is how many bytes and lines a string's text has, a line break at its end ending the last line;
+// ok is false for any other value.
+func (v Value) Size() (size, lines int, ok bool) {
+	if v.first() != '"' {
+		return 0, 0, false
+	}
+	raw := bytes.TrimSpace(v)
+	raw = raw[1 : len(raw)-1]
+	if !utf8.Valid(raw) || bytes.Contains(raw, []byte(`\u`)) {
+		text, ok := v.String()
+		return len(text), linesIn(strings.Count(text, "\n"), strings.HasSuffix(text, "\n"), text == ""), ok
+	}
+	size = len(raw)
+	broken := false // Whether the text ends with a line break.
+	for at := 0; ; at += 2 {
+		next := bytes.IndexByte(raw[at:], '\\')
+		if next < 0 {
+			return size, linesIn(lines, broken && at == len(raw), size == 0), true
+		}
+		at += next
+		size--
+		if broken = raw[at+1] == 'n'; broken {
+			lines++
+		}
+	}
+}
+
+func linesIn(breaks int, broken, empty bool) int {
+	if broken || empty {
+		return breaks
+	}
+	return breaks + 1
 }
 
 // Text is a string that is not empty, or nil.

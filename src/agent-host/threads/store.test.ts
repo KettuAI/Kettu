@@ -15,7 +15,7 @@ import { detachableBuffer, prepareTransferable, TRANSFER_THRESHOLD_BYTES } from 
 
 const dirs: string[] = []
 const stores: ThreadStore[] = []
-/** `pnpm test:core` leaves the searches to the program, so the workers do not divide them. */
+/** `pnpm test:core` leaves the database and the searches to the program, which has no workers. */
 const inCore = Boolean(process.env.KETTU_TEST_CORE)
 
 afterEach(async () => {
@@ -262,7 +262,10 @@ it('reads stored usages after pending writes for those sessions settle', async (
   expect(await store.usages([])).toEqual({})
 })
 
-it('closes reader and writer workers in parallel and rejects new requests during close', async () => {
+it('closes reader and writer workers in parallel and rejects new requests during close', async ({
+  skip,
+}) => {
+  skip(inCore)
   holdTimeouts()
   const closeOrder: ('reader' | 'writer')[] = []
   let releaseReaderClose = (): void => {}
@@ -428,6 +431,31 @@ it('terminates a fast reader while waiting on a hung writer and bounds double ha
   expect(bothTerminated).toHaveLength(2)
 })
 
+it.skipIf(inCore)(
+  'is closed only once a reader that was still starting has ended too',
+  async () => {
+    const ended: string[] = []
+    const store = open((data) => {
+      const inner = inThreadWorker(data)
+      if (!data.reader) return inner
+      return {
+        ...inner,
+        onMessage: () => {}, // Never ready.
+        terminate: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 20))
+          await inner.terminate()
+          ended.push('reader')
+        },
+      }
+    })
+    await store.ready
+    await store.page('s1', null, null, 'refs', true) // By now the reader starts.
+
+    await store.close()
+    expect(ended).toEqual(['reader'])
+  },
+)
+
 describe('Transferable 零拷贝辅助与大线程/Blob 回传', () => {
   it('detachableBuffer 与 prepareTransferable 避开小于 16KB 及共享底层缓冲（含 Node Buffer 切片）', () => {
     const small = new Uint8Array(TRANSFER_THRESHOLD_BYTES - 1)
@@ -463,7 +491,10 @@ describe('Transferable 零拷贝辅助与大线程/Blob 回传', () => {
     expect(fromSab.view[1]).toBe(0x77)
   })
 
-  it('op: blob（>=16KB）与大线程 op: load 均走 Transferable 零拷贝且结果与 ThreadDb.load 100% 一致', async () => {
+  it('op: blob（>=16KB）与大线程 op: load 均走 Transferable 零拷贝且结果与 ThreadDb.load 100% 一致', async ({
+    skip,
+  }) => {
+    skip(inCore)
     const file = tempFile()
     const observedTransfers: { op: string; encoding?: string; count: number }[] = []
 
@@ -899,7 +930,10 @@ describe('Transferable 零拷贝辅助与大线程/Blob 回传', () => {
     expect(byId!.older).toBe(80)
   })
 
-  it('preserves search exclusions across rebuilds and writer restarts, supports find fallback, and reclaims freed space', async () => {
+  it('preserves search exclusions across rebuilds and writer restarts, supports find fallback, and reclaims freed space', async ({
+    skip,
+  }) => {
+    skip(inCore)
     const writerExit: { fn: ((error: Error | null) => void) | null } = { fn: null }
     let writerSpawns = 0
     const file = tempFile()
@@ -1077,7 +1111,10 @@ describe('Transferable 零拷贝辅助与大线程/Blob 回传', () => {
     expect(events).toContain('reader:resumeSearchReader')
   })
 
-  it('shrinks SQLite page caches on writer and reader workers and ignores closed handles safely', async () => {
+  it('shrinks SQLite page caches on writer and reader workers and ignores closed handles safely', async ({
+    skip,
+  }) => {
+    skip(inCore)
     const ops: string[] = []
     const store = open((data) => {
       const inner = inThreadWorker(data)
@@ -1109,7 +1146,8 @@ describe('Transferable 零拷贝辅助与大线程/Blob 回传', () => {
     await expect(store.shrinkMemory()).resolves.toBeUndefined()
   })
 
-  it('lets a worker drop its page caches half a minute after its last request', () => {
+  it('lets a worker drop its page caches half a minute after its last request', ({ skip }) => {
+    skip(inCore)
     holdTimeouts()
     const shrink = vi.spyOn(ThreadDb.prototype, 'shrinkMemory')
     const handle = startThreadService({ file: tempFile(), contentDir: null }, () => {})
