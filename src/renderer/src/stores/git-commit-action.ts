@@ -39,16 +39,14 @@ export function clearCommitBoxProblem(projectPath: string): void {
 
 /** Records a manual commit message edit and clears any stale draft or commit error. */
 export function editCommitBoxMessage(projectPath: string, message: string): void {
-  // Typing with another action makes the text a new commit's own.
-  const own = getCommitAction(projectPath) === 'amend' ? {} : { amendHead: null, aside: null }
-  updateCommitBox(projectPath, { message, edited: message.trim() !== '', problem: null, ...own })
+  updateCommitBox(projectPath, { message, edited: message.trim() !== '', problem: null })
 }
 
-/** Takes Amend's unedited message out of the box and puts back what it was loaded over. */
+/** Ends Amend: a message the user edited stays, else what Amend was loaded over comes back. */
 export function leaveAmend(projectPath: string, change: Partial<CommitBox> = {}): void {
   const box = useGitStore.getState().box[projectPath]
   if (!box || box.amendHead === null) return
-  const message = box.aside ?? ''
+  const message = box.edited ? box.message : (box.aside ?? '')
   const edited = message.trim() !== ''
   updateCommitBox(projectPath, { message, edited, amendHead: null, aside: null, ...change })
 }
@@ -194,6 +192,7 @@ export async function generateCommitMessage(
       message: written,
       edited: false,
       amendHead: null,
+      aside: null,
       writing: false,
       problem: null,
     })
@@ -254,7 +253,7 @@ export async function loadAmendMessage(
       message: fullMessage,
       edited: false,
       amendHead: headOid,
-      ...(latestBox.amendHead === null && latestBox.message ? { aside: latestBox.message } : {}),
+      aside: latestBox.amendHead === null ? latestBox.message : latestBox.aside,
       writing: false,
       problem: null,
     })

@@ -6,6 +6,7 @@ import type { BranchGraphCommit, ChangedFile, GitStatus } from '@shared/git'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import GitPane from '@renderer/features/git/pane/git-pane'
 import { setGitPaneTab, useGitStore } from '@renderer/stores/git'
+import * as git from '@renderer/stores/git'
 import {
   toggleDiffChange,
   useGitPartialSelectionStore,
@@ -466,4 +467,23 @@ it('does not trap vertical wheel scrolling on an expanded inline diff (#11312)',
   } finally {
     guard.restore()
   }
+})
+
+it('ends Amend once HEAD is pushed, and puts back what it loaded over', async () => {
+  seedStores()
+  extraRequestHandler = (m) => (m === 'git.commit' ? Promise.resolve({ subject: 'a' }) : undefined)
+  render(<GitPane projectPath={APP} panel="panel" />, { wrapper: TooltipProvider })
+  const after = async (step: () => unknown, pushed = false) => {
+    const head = { ...status(APP).head, pushed }
+    act(() => useGitStore.setState({ status: { [APP]: { ...status(APP), head } } }))
+    act(() => void step())
+    await settle()
+    return useGitStore.getState().box[APP]
+  }
+  const load = () => git.loadAmendMessage(APP, 'a'.repeat(40), { force: true })
+  await after(() => git.setCommitAction(APP, 'amend'))
+  await after(() => git.editCommitBoxMessage(APP, 'x\n\ny'))
+  expect(await after(() => {}, true)).toMatchObject({ message: 'x\n\ny', amendHead: null })
+  expect(await after(load)).toMatchObject({ message: 'a', aside: 'x\n\ny' })
+  expect(await after(() => {}, true)).toMatchObject({ message: 'x\n\ny', amendHead: null })
 })

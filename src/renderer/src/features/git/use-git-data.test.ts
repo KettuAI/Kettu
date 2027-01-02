@@ -323,8 +323,6 @@ import {
   EMPTY_PULL_REQUEST_FORM,
   forgetHostGit,
   generateCommitMessage,
-  leaveAmend,
-  loadAmendMessage,
   pullRequestDraftBranch,
   pullRequestDraftTarget,
   pullRequestFormKey,
@@ -332,7 +330,6 @@ import {
   receiveGitStatus,
   requestPullRequestDraft,
   runGitOperation,
-  setCommitAction,
   setLeftOut,
   updateCommitBox,
   updatePullRequestForm,
@@ -2409,6 +2406,7 @@ describe('generateCommitMessage with existing or cleared text (#11317)', () => {
 
     // 3. Text is still present in the box when AI write is triggered.
     editCommitBoxMessage(repo, 'manual wip note')
+    updateCommitBox(repo, { aside: 'old draft' })
     expect(useGitStore.getState().box[repo]?.edited).toBe(true)
 
     generated = 'fix: replace existing text'
@@ -2417,6 +2415,7 @@ describe('generateCommitMessage with existing or cleared text (#11317)', () => {
       message: 'fix: replace existing text',
       edited: false,
       amendHead: null,
+      aside: null,
       writing: false,
       problem: null,
     })
@@ -2477,26 +2476,6 @@ describe('generateCommitMessage with existing or cleared text (#11317)', () => {
     expect(await run).toBe(false)
     expect(useGitStore.getState().box[repo]?.message).toBe('')
   })
-})
-
-it('gives the typed message back when Amend is left unedited (#14309)', async () => {
-  const repo = '/workspace/amend-repo'
-  hostMock.mockReset()
-  hostMock.mockResolvedValue({ subject: 'last commit', body: '' })
-  useGitStore.setState({ status: {}, box: {} })
-  editCommitBoxMessage(repo, 'typed')
-  setCommitAction(repo, 'amend')
-  await loadAmendMessage(repo, 'a', { force: true })
-  await loadAmendMessage(repo, 'a', { force: true })
-  expect(useGitStore.getState().box[repo]?.message).toBe('last commit')
-  leaveAmend(repo)
-  leaveAmend(repo)
-  expect(useGitStore.getState().box[repo]).toMatchObject({ message: 'typed', amendHead: null })
-  await loadAmendMessage(repo, 'a', { force: true })
-  editCommitBoxMessage(repo, 'edited')
-  setCommitAction(repo, 'commit')
-  editCommitBoxMessage(repo, '')
-  expect(useGitStore.getState().box[repo]).toMatchObject({ amendHead: null, aside: null })
 })
 
 describe('useBranches cross-repository isolation (#10131)', () => {
