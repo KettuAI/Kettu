@@ -104,7 +104,9 @@ export function isStopIntent(text: string | null | undefined): boolean {
     .filter(Boolean)
   if (parts.length < 2 || parts.length > 3) return false
   if (isSingleStopClause(parts[parts.length - 1]!)) {
-    return parts.slice(0, -1).every(isReasonOrComplaintClause)
+    return parts
+      .slice(0, -1)
+      .every((part) => isReasonOrComplaintClause(part) || [part, `${part} stop`].some(isStopIntent))
   }
   return isSingleStopClause(parts[0]!) && parts.slice(1).every(isReasonOrComplaintClause)
 }
