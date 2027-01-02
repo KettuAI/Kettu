@@ -969,23 +969,24 @@ export class ExtensionTools {
     ])
 
     const plugins = rawPlugins.map((p) => {
-      const needsSetup = missingSettings(p).map((s) => s.key)
-      const source =
-        p.source.kind === 'kettu'
-          ? `kettu:${p.source.id}`
-          : p.source.kind === 'github'
-            ? p.source.url
-            : p.source.path
+      const { source } = p
       return {
         id: p.id,
         name: p.contents.name,
         title: p.contents.title,
         enabled: p.enabled,
         runtimeTier: pluginRuntimeTier(p.contents),
-        source,
+        source:
+          source.kind === 'git'
+            ? 'git'
+            : source.kind === 'kettu'
+              ? `kettu:${source.id}`
+              : source.kind === 'github'
+                ? source.url
+                : source.path,
         origin: p.origin,
         status: pluginState(p),
-        needsSetup,
+        needsSetup: missingSettings(p).map((s) => s.key),
         toolAgents: p.toolAgents ?? 'all',
         counts: {
           skills: p.contents.skills.length,
@@ -1355,6 +1356,7 @@ export class ExtensionTools {
       apply: async (asked) => {
         consumed = true
         const installed = await this.deps.installPlugin(plan.token)
+        const canUndo = !again && !installed.recovered
         const workflowIds = installed.kept.workflows
         const { approved: approvedWorkflows, held } =
           workflowIds.length > 0
@@ -1386,7 +1388,7 @@ export class ExtensionTools {
         const text =
           (again
             ? `Loaded plugin "${installed.contents.title}" (id ${installed.id}) from its folder again. ${RELOAD_PLUGIN} does so without a card while it asks for nothing more and adds or changes no skill, command, role or workflow.`
-            : asked
+            : asked || !canUndo
               ? `Installed plugin "${installed.contents.title}" (id ${installed.id}).`
               : `Installed plugin "${installed.contents.title}" (id ${installed.id}); the user can undo this from the thread.`) +
           workflowNote +
@@ -1404,15 +1406,15 @@ export class ExtensionTools {
           },
           outcome: { kind: 'done', ...(needsSetup.length > 0 ? { needsSetup } : {}) },
           // Undo takes away what an install brought; a plugin that was here before stays.
-          restore: again
-            ? []
-            : [
+          restore: canUndo
+            ? [
                 {
                   kind: 'uninstall_plugin',
                   pluginId: installed.id,
                   installedAt: installed.updatedAt,
                 },
-              ],
+              ]
+            : [],
           install: settledPreview,
         }
       },

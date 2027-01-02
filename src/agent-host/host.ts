@@ -69,7 +69,8 @@ import {
   type AgentToPluginHost,
   type PluginDeadline,
 } from '@shared/plugin-host'
-import type { InstalledKettuPlugin } from '@shared/plugins'
+import { recallText } from '@shared/plugin-recalls'
+import { pluginItem, type InstalledKettuPlugin } from '@shared/plugins'
 import { authorOfCaller, pluginOfCaller } from '@shared/plugin-caller'
 import { createRedactor, type Redactor } from '@shared/log/redact'
 import { writeReport } from '@shared/log/report-bundle'
@@ -351,6 +352,8 @@ import { RolesService } from './roles/service'
 import { PluginRecalls, recallsFile } from './plugins/recalls'
 import { pluginReportCall } from './plugins/report'
 import { PluginsService } from './plugins/service'
+import { pluginMarketplace } from './plugins/marketplace'
+import { MissingGitPlugins } from './plugins/git-recovery'
 import { PluginThemeIndex } from './plugins/theme-index'
 import { pluginsFile as kettuPluginsFile } from './plugins/store'
 import { PublishDrafts } from './marketplace/publish-drafts'
@@ -1041,6 +1044,7 @@ export class AgentHost {
   })
   private readonly marketBundles: MarketBundlesService
   private readonly plugins: PluginsService
+  private readonly missingGit = new MissingGitPlugins()
   private readonly pluginRecalls: PluginRecalls
   /** Kettu's own slash commands: the plugins' and the user's own. */
   private readonly commands: CommandsService
@@ -1965,7 +1969,8 @@ export class AgentHost {
         await this.pluginScripts.whenReady()
         // A script stopped for crashing runs again once its folder is loaded again.
         if (plugin.contents.script) await this.pluginHost.enable(plugin.id)
-        return this.plugins.view(plugin.id)
+        const view = await this.plugins.view(plugin.id)
+        return plugin.recovered ? { ...view, recovered: true as const } : view
       },
       startPlugin: async (id) => {
         const script = this.plugins.scripts().find((item) => item.id === id)
@@ -2658,34 +2663,18 @@ export class AgentHost {
       log: (level, message) => writeLog(level, 'plugins', message),
     })
     this.plugins = new PluginsService({
+      exec: this.execRunner.exec,
       userDataPath: options.userDataPath,
       file: kettuPluginsFile(options.userDataPath, log),
       unpacked: this.marketSkills.unpacked,
       log,
       appVersion: options.appVersion,
       platform,
-      settings: async () => {
-        const { marketplace } = (await this.settingsCall({ kind: 'read' })).file
-        return { skills: marketplace.skills, servers: marketplace.mcp }
-      },
-      editSettings: async ({ skills, servers }) => {
-        await this.settingsCall({
-          kind: 'change',
-          plugins: true,
-          patch: {
-            marketplace: {
-              ...(skills ? { skillsEdit: skills } : {}),
-              ...(servers ? { mcpEdit: servers } : {}),
-            },
-          },
-        })
-      },
-      keepSkill: (id, name, files) => this.marketSkills.keepFiles(id, name, files),
-      workflows: {
-        install: (text, origin) => this.workflowLibrary.installPlugin(text, origin),
-        remove: (pluginId, keep) => this.workflowLibrary.removePlugin(pluginId, keep),
-        changed: () => this.workflowLibrary.pluginChanged(),
-      },
+      ...pluginMarketplace(
+        (call) => this.settingsCall(call),
+        this.marketSkills,
+        this.workflowLibrary,
+      ),
       kettu: (id) => this.marketCommunity.downloadPlugin(id, (e) => this.hub.broadcast(e)),
       listing: (id) => this.marketCommunity.listing(id, true),
       listingNamed: (publisher, name) =>
@@ -2698,11 +2687,10 @@ export class AgentHost {
       },
       count: (id, version, reason) => void this.marketCommunity.count(id, version, reason),
       page: (pluginId) => this.pluginDomains.page(pluginId),
-      scriptState: (pluginId) =>
-        this.pluginHost.status().find((plugin) => plugin.id === pluginId)?.state ?? 'idle',
+      scriptState: (id) => this.pluginHost.status().find((p) => p.id === id)?.state ?? 'idle',
       desktop: options.isDesktopApp === true,
       program: (pluginId) => this.pluginNative.programs.status(pluginId),
-      secretsSet: (pluginId) => Object.keys(this.pluginSecrets[pluginId] ?? {}),
+      secretsSet: (id) => Object.keys(this.pluginSecrets[this.plugins.secretId(id)] ?? {}),
       removed: (pluginId, options) => this.pluginRemoved(pluginId, options?.keepSecrets === true),
       purged: (pluginId) => {
         this.heldRouting.delete(pluginId)
@@ -2720,7 +2708,11 @@ export class AgentHost {
         void this.bots.syncChannels()
       },
       fetch: net,
-      recalls: { list: () => this.pluginRecalls.list(), fresh: () => this.pluginRecalls.fresh() },
+      recalls: {
+        read: () => this.pluginRecalls.read(),
+        list: () => this.pluginRecalls.list(),
+        fresh: () => this.pluginRecalls.fresh(),
+      },
     })
     this.pluginRecalls = new PluginRecalls({
       file: recallsFile(options.userDataPath, log),
@@ -5169,6 +5161,8 @@ export class AgentHost {
         agentProviders: () => host.agentProvidersStore.load(),
         agentInbox: () => host.agentInbox.load(),
       })
+    await host.missingGit.load(host.plugins, host.settings)
+    host.settings = host.missingGit.protect(host.settings)
     host.sessionsLoaded = true
     const { userDataPath, platform } = options
     await startup.run(
@@ -5858,6 +5852,7 @@ export class AgentHost {
 
   /** `host:settings`: binary overrides, the proxy and background fetch, applied live. */
   async updateSettings(next: HostSettings): Promise<void> {
+    next = this.missingGit.protect(next)
     const previous = this.settings
     const previousHostName = this.localHostName()
     if (JSON.stringify(previous.marketplace.mcp) !== JSON.stringify(next.marketplace.mcp)) {
@@ -7497,19 +7492,25 @@ export class AgentHost {
     keys: ReadonlyMap<string, string>,
     project?: string,
   ): Promise<McpCheck> {
-    const going = this.mcpChecking.get(server.id)
-    if (going) return going
     const changed = (check: McpCheck): McpCheck => {
       this.mcpCheckStates.set(server.id, check)
       this.hub.broadcast({ type: 'market.mcpCheckChanged', serverId: server.id, check })
       if (check.state === 'connected') this.namedCounts.answered(server.id)
       return check
     }
+    const owner = pluginItem(server.id)
+    const recall = owner && this.plugins.heldRecall(owner.pluginId)
+    if (recall || this.missingGit.blocks(server.id)) {
+      const detail = recall
+        ? t('plugins.recalled', { reason: recallText(recall.reason, this.settings.locale) })
+        : t('plugins.gitRecovery')
+      return Promise.resolve(changed({ state: 'error', reason: 'cannot-connect', detail }))
+    }
+    const going = this.mcpChecking.get(server.id)
+    if (going) return going
     changed({ state: 'checking' })
-    const token =
-      server.spec.type === 'http' && server.spec.oauth
-        ? this.marketConnections.token(server.id)
-        : null
+    const oauth = server.spec.type === 'http' && server.spec.oauth
+    const token = oauth ? this.marketConnections.token(server.id) : null
     const checked = Promise.all([token, import('./marketplace/mcp-check'), this.env.ready()])
       .then(([bearer, { checkMcp }]) =>
         checkMcp(server, keys, {
@@ -7700,7 +7701,8 @@ export class AgentHost {
           this.memory.invalidateOverviewCache()
           this.hub.broadcast({ type: 'plugins.changed' })
         } else if (external.length > 0) {
-          for (const id of external) {
+          for (const storageId of external) {
+            const id = storageId.replace(/^git:/, '')
             void this.pluginDomains.changed(id, 'settings')
             void this.plugins.secretChanged(id)
           }
@@ -8030,7 +8032,7 @@ export class AgentHost {
     const before = this.marketKeys
     const now = this.settings.marketplace.mcp
     const next = withPluginSecrets(this.marketInputs, now, (pluginId, key) =>
-      this.plugins.usesSecret(pluginId, key) ? (this.pluginSecrets[pluginId]?.[key] ?? null) : null,
+      this.plugins.usesSecret(pluginId, key) ? this.pluginSecret(pluginId, key) : null,
     )
     const values = (held: MarketKeys) => JSON.stringify([...held].map(([id, of]) => [id, ...of]))
     if (servers === now && values(before) === values(next)) return
@@ -8298,7 +8300,7 @@ export class AgentHost {
     if (!this.plugins.declaresSecret(pluginId, key)) {
       throw new Error(t('plugins.noSecret', { key: key.slice(0, 100) }))
     }
-    return this.pluginSecrets[pluginId]?.[key] ?? null
+    return this.pluginSecrets[this.plugins.secretId(pluginId)]?.[key] ?? null
   }
 
   /**
@@ -8306,6 +8308,8 @@ export class AgentHost {
    * when plugin tools changed so clients never hit an unload/register race window.
    */
   private syncPluginsChanged(): void {
+    const restored = this.missingGit.restored(this.plugins)
+    if (restored) void this.updateSettings(restored)
     // 若有插件被禁用或卸载，立即通知远端宿主清理其归属的活跃端口隧道
     const currentEnabled = new Set(Object.keys(this.plugins.pluginPermissionSnapshot().permissions))
     for (const prevId of this.enabledPluginIds) {
@@ -8353,17 +8357,19 @@ export class AgentHost {
     key: string,
     value: string | null,
   ): Promise<InstalledKettuPlugin> {
+    this.plugins.requireWritable()
     if (!this.plugins.declaresSecret(pluginId, key)) {
       throw new HostError('invalid_params', t('plugins.noSecret', { key }))
     }
-    const before = this.pluginSecrets[pluginId]?.[key] ?? null
-    this.pendingPluginSecrets.set(pluginId, (this.pendingPluginSecrets.get(pluginId) ?? 0) + 1)
+    const id = this.plugins.secretId(pluginId)
+    const before = this.pluginSecrets[id]?.[key] ?? null
+    this.pendingPluginSecrets.set(id, (this.pendingPluginSecrets.get(id) ?? 0) + 1)
     try {
-      await this.askPluginSecret(pluginId, key, value)
+      await this.askPluginSecret(id, key, value)
     } finally {
-      const left = (this.pendingPluginSecrets.get(pluginId) ?? 1) - 1
-      if (left <= 0) this.pendingPluginSecrets.delete(pluginId)
-      else this.pendingPluginSecrets.set(pluginId, left)
+      const left = (this.pendingPluginSecrets.get(id) ?? 1) - 1
+      if (left <= 0) this.pendingPluginSecrets.delete(id)
+      else this.pendingPluginSecrets.set(id, left)
     }
     if (before !== value) {
       await this.pluginSettingEvent(pluginId, key, true)
@@ -8447,8 +8453,9 @@ export class AgentHost {
 
   /** Clears an uninstalled plugin's secrets from the key store. */
   private clearPluginSecrets(pluginId: string): void {
-    if (this.pluginSecrets[pluginId] === undefined) return
-    this.askPluginSecret(pluginId, null, null).catch((error: unknown) =>
+    const id = this.pluginSecrets[`git:${pluginId}`] ? `git:${pluginId}` : pluginId
+    if (this.pluginSecrets[id] === undefined) return
+    this.askPluginSecret(id, null, null).catch((error: unknown) =>
       writeLog(
         'warn',
         'plugins',
@@ -12112,8 +12119,8 @@ export class AgentHost {
         return plugin
       },
       'plugins.discard': ({ token }) => this.plugins.discard(token),
-      'plugins.uninstall': async ({ pluginId, undoable }) => {
-        await this.plugins.uninstall(pluginId, { undoable: undoable === true })
+      'plugins.uninstall': async ({ pluginId, ...options }) => {
+        await this.plugins.uninstall(pluginId, options)
         await this.pluginScripts.whenReady()
       },
       'plugins.restore': async ({ pluginId }) => {
@@ -12142,15 +12149,15 @@ export class AgentHost {
         await this.pluginScripts.whenReady()
         return { plugins }
       },
-      'plugins.applyUpdate': async ({ pluginId }) => {
-        const plugin = await this.plugins.applyUpdate(pluginId)
+      'plugins.applyUpdate': async ({ pluginId, revision }) => {
+        const plugin = await this.plugins.applyUpdate(pluginId, revision)
         await this.pluginScripts.whenReady()
         return plugin
       },
       'plugins.declineUpdate': ({ pluginId }) => this.plugins.declineUpdate(pluginId),
       'plugins.restoreUpdate': ({ pluginId }) => this.plugins.restoreUpdate(pluginId),
-      'plugins.rollBack': async ({ pluginId }) => {
-        const plugin = await this.plugins.rollBack(pluginId)
+      'plugins.rollBack': async ({ pluginId, undoInstall }) => {
+        const plugin = await this.plugins.rollBack(pluginId, undoInstall)
         await this.pluginScripts.whenReady()
         return plugin
       },

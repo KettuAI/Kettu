@@ -68,7 +68,7 @@ import { SyncBackendError } from './cloud-backend'
 import { InMemorySyncKeyStore } from './crypto'
 import { DesktopLocalSyncAdapter } from './local-adapter'
 import { ConfigSyncManager, SyncRollbackError, type SyncApplyBatch } from './manager'
-import type { ExportedSyncItems } from './provider'
+import { exportPortableWorkspace, type ExportedSyncItems } from './provider'
 import { ConfigSyncService } from './service'
 
 const SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
@@ -785,6 +785,96 @@ async function createDesktopDevice(params: {
     },
   }
 }
+
+it('protects only missing plugin records from a sync deletion after inventory damage', async () => {
+  const vault = new FakeSyncVaultServer()
+  const device = await createDesktopDevice({
+    deviceId: 'recovery',
+    deviceName: 'Recovery',
+    vault,
+    marketPackages: makeStandardPackages(),
+  })
+  try {
+    const { plugins, adapter, userDataPath, keyStore } = device
+    const manager = new ConfigSyncManager({
+      accountId: 'recovery',
+      deviceId: 'recovery',
+      dataDir: path.join(userDataPath, 'sync-test'),
+      keyStore,
+      backend: vault,
+      adapter,
+      enabledDomains: ['plugins'],
+      requireExecutableGate: false,
+    })
+    await manager.initializeNewKey()
+    const install = async (id: string) =>
+      plugins.install((await plugins.inspect({ kind: 'kettu', id })).token)
+    const missing = await install('pkg-plain')
+    const removed = await install('pkg-script')
+    expect((await manager.sync()).status).toBe('ok')
+    const entry = (id: string) => vault.store.get(`plugins\0${encodeSyncItemId(`kettu:${id}`)}`)
+    expect(entry('pkg-plain')?.deleted).toBe(false)
+    expect(entry('pkg-script')?.deleted).toBe(false)
+    const file = await plugins.load()
+    delete file.plugins[missing.id]
+    file.recovering = [missing.id]
+    await plugins.uninstall(removed.id)
+    const before = (await manager.getStatus()).cursor
+    expect((await manager.sync()).status).toBe('ok')
+    expect((await manager.getStatus()).cursor).toBeGreaterThan(before)
+    expect(entry('pkg-plain')?.deleted).toBe(false)
+    expect(entry('pkg-script')?.deleted).toBe(true)
+    expect(await install('pkg-plain')).toMatchObject({ recovered: true })
+    await manager.sync()
+    expect(entry('pkg-plain')?.deleted).toBe(false)
+    await plugins.uninstall(missing.id)
+    await manager.sync()
+    expect(entry('pkg-plain')?.deleted).toBe(true)
+  } finally {
+    await device.dispose()
+  }
+})
+
+it('protects recovered plugins on backup restore and delete retries without retaining unrelated installs', async () => {
+  const device = await createDesktopDevice({
+    deviceId: 'restore',
+    deviceName: 'Restore',
+    vault: new FakeSyncVaultServer(),
+    marketPackages: makeStandardPackages(),
+  })
+  try {
+    const { plugins, adapter } = device
+    const install = async (id: string) =>
+      plugins.install((await plugins.inspect({ kind: 'kettu', id })).token)
+    const { id } = await install('pkg-plain')
+    const file = await plugins.load()
+    delete file.plugins[id]
+    file.recovering = [id]
+    const snapshot = exportPortableWorkspace(await adapter.readLocalInput(), {
+      enabledDomains: ['plugins'],
+    })
+    expect(snapshot.recoveringPluginIds).toEqual([id])
+    const retry = {
+      operation: 'delete',
+      domain: 'plugins',
+      itemId: encodeSyncItemId('kettu:pkg-plain'),
+    } as const
+    const apply = vi.spyOn(adapter, 'applyRemoteChanges')
+    await adapter.restoreBackupState(
+      { ...snapshot, recoveringPluginIds: [] },
+      { domains: ['plugins'], retryItems: [retry] },
+    )
+    expect(apply).not.toHaveBeenCalled()
+    await install('pkg-plain')
+    await install('pkg-script')
+    await adapter.restoreBackupState(snapshot, { domains: ['plugins'] })
+    expect((await plugins.list()).map((p) => p.id)).toEqual([id])
+    await adapter.restoreBackupState(snapshot, { domains: ['plugins'], retryItems: [retry] })
+    expect(apply).toHaveBeenCalledTimes(1)
+  } finally {
+    await device.dispose()
+  }
+})
 
 function makeStandardPackages(): Record<string, MarketPackageSpec> {
   return {
@@ -4828,6 +4918,9 @@ describe('DesktopLocalSyncAdapter secret apply failure reporting (#7672)', () =>
     // Seed Device A with marketKeys, multi-ID ownRelayKeys, and cloudflareToken.
     await marketKeysA.setProviderKey('deepseek', 'sk-deepseek-keep-7672')
     await marketKeysA.setPluginSecret('p0123456789ab', 'apiToken', 'pl-secret-keep-7672')
+    await marketKeysA.setPluginSecret('git:p123456789abc', 'apiToken', 'local-only')
+    await marketKeysA.setBotChannelSecrets('bcc_git_0123456789abcdef', { token: 'local-only' })
+    await marketKeysA.setBotChannelSecrets('bcc_git_0123456789ab', { token: 'portable' })
     await marketKeysA.setBotWebhookSecret('Wh0123456789abcdefABCD', 'whsec-keep-7672')
 
     const relayKeysA: Record<string, string> = {
@@ -4940,6 +5033,7 @@ describe('DesktopLocalSyncAdapter secret apply failure reporting (#7672)', () =>
       })
       expect(marketKeysA.contentsForHost().pluginSecrets).toEqual({
         p0123456789ab: { apiToken: 'pl-secret-keep-7672' },
+        'git:p123456789abc': { apiToken: 'local-only' },
       })
       expect(marketKeysA.contentsForHost().botWebhookSecrets).toEqual({
         Wh0123456789abcdefABCD: 'whsec-keep-7672',
@@ -4975,6 +5069,9 @@ describe('DesktopLocalSyncAdapter secret apply failure reporting (#7672)', () =>
         })
         expect(marketKeysB.contentsForHost().pluginSecrets).toEqual({
           p0123456789ab: { apiToken: 'pl-secret-keep-7672' },
+        })
+        expect(marketKeysB.contentsForHost().botChannelSecrets).toEqual({
+          bcc_git_0123456789ab: { token: 'portable' },
         })
         expect(marketKeysB.contentsForHost().botWebhookSecrets).toEqual({
           Wh0123456789abcdefABCD: 'whsec-keep-7672',

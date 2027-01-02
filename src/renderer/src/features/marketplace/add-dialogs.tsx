@@ -21,6 +21,8 @@ import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isMac, isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { gitPluginSource } from '@shared/plugin-git'
+import { usePluginInstall } from './plugin-hooks'
 import { releaseLocalItems } from './actions'
 import { FoundItems } from './market-add-found'
 import { useServerForm } from './market-add-server'
@@ -187,7 +189,23 @@ function AddBody({
   onPickWebWorkflow,
 }: SmartAddDialogProps) {
   const { t } = useTranslation('marketplace')
-  const [tab, setTab] = useState<SmartAddTab>(initialTab ?? defaultSmartAddTab(initialKind))
+  const [tab, setTab] = useState<SmartAddTab | 'git'>(initialTab ?? defaultSmartAddTab(initialKind))
+  const [git, setGit] = useState({ url: '', ref: '', path: '' })
+  const [gitError, setGitError] = useState<string | null>(null)
+  const [looking, setLooking] = useState(false)
+  const asked = useRef(0)
+  useEffect(
+    () => () => {
+      asked.current++
+    },
+    [],
+  )
+  const resetPreview = () => {
+    asked.current++
+    setGitError(null)
+    setLooking(false)
+  }
+  const plugin = usePluginInstall()
   const close = () => onOpenChange(false)
   const repository = useRepository(initialKind)
   const folder = useFolder(initialKind)
@@ -240,7 +258,26 @@ function AddBody({
           // Nothing to look at yet: the button shows where to write it.
           if (field?.value.trim() === '') field.focus()
           else if (tab === 'github') void repository.look()
-          else if (tab === 'mcp') void server.add()
+          else if (tab === 'git') {
+            const source = gitPluginSource({
+              url: git.url.trim(),
+              ref: git.ref.trim(),
+              path: git.path.trim(),
+            })
+            if (!source) return setGitError(t('market.add.gitInvalid'))
+            if (looking) return
+            const at = ++asked.current
+            const isCurrent = () => at === asked.current
+            setLooking(true)
+            setGitError(null)
+            void plugin
+              .start(source, { isCurrent, onError: (error) => setGitError(errorMessage(error)) })
+              .then((ok) => {
+                if (!isCurrent()) return
+                setLooking(false)
+                if (ok) close()
+              })
+          } else if (tab === 'mcp') void server.add()
         }}
       >
         <MarketDialogBody>
@@ -248,14 +285,53 @@ function AddBody({
             aria-label={t('market.nav.add')}
             variant="tray"
             value={tab}
-            onChange={setTab}
+            onChange={(next) => {
+              resetPreview()
+              setTab(next)
+            }}
             options={[
               { value: 'github', label: t('market.add.github') },
+              { value: 'git', label: t('market.add.git') },
               { value: 'local', label: t('market.add.folder') },
               { value: 'mcp', label: t('market.add.server') },
             ]}
           />
           {tab === 'github' && <Repository of={repository} />}
+          {tab === 'git' && (
+            <>
+              <ValueField
+                autoFocus
+                label={t('market.add.repository')}
+                placeholder={t('market.add.gitAddress')}
+                value={git.url}
+                onChange={(event) => {
+                  resetPreview()
+                  setGit({ ...git, url: event.target.value })
+                }}
+              />
+              <div className="mkt-2">
+                <ValueField
+                  optional
+                  label={t('market.add.gitRef')}
+                  value={git.ref}
+                  onChange={(event) => {
+                    resetPreview()
+                    setGit({ ...git, ref: event.target.value })
+                  }}
+                />
+                <ValueField
+                  optional
+                  label={t('market.add.gitFolder')}
+                  value={git.path}
+                  onChange={(event) => {
+                    resetPreview()
+                    setGit({ ...git, path: event.target.value })
+                  }}
+                />
+              </div>
+              <MarketDialogError>{gitError}</MarketDialogError>
+            </>
+          )}
           {tab === 'local' && (
             <Folder
               of={folder}
@@ -266,6 +342,14 @@ function AddBody({
           )}
           {tab === 'mcp' && <Server of={server} />}
         </MarketDialogBody>
+        {tab === 'git' && (
+          <MarketDialogFoot>
+            {cancel}
+            <MarketButton look="main" type="submit" busy={looking} disabled={!git.url.trim()}>
+              {t('market.add.gitPreview')}
+            </MarketButton>
+          </MarketDialogFoot>
+        )}
         {tab === 'github' && (
           <MarketDialogFoot start={repository.result && <em>{t('market.add.unchecked')}</em>}>
             {cancel}

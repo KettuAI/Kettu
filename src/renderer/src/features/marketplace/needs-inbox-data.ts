@@ -2,6 +2,7 @@
 // working, the reminders put off, and what was settled in the last seven days.
 
 import { installedTextOf } from './installed-text'
+import { pluginKeyOf } from './computer-things'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { type ComputerFacts } from '@shared/marketplace-computers'
 import {
@@ -178,10 +179,7 @@ function readCachedBlockingAndWaiting(
 
       const cachedPlugins = Array.isArray(market.plugins) ? market.plugins : []
       for (const plugin of cachedPlugins) {
-        const key =
-          plugin.source.kind === 'kettu'
-            ? `plugins:${plugin.source.id}`
-            : `plugins:${plugin.source.kind}:${plugin.source.kind === 'github' ? plugin.source.url : plugin.source.path}`
+        const key = pluginKeyOf(plugin.source)
         here.add(key)
         const name = texts.plugin(plugin).name
         const pState = pluginState(plugin)

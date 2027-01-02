@@ -48,7 +48,7 @@ async function packageDirHasNativeBinary(dir: string, depth = 0): Promise<boolea
 
 /** 计算与主进程 `provider.ts` 对齐的非开发插件稳定同步标识。 */
 function stablePluginSyncId(source: PluginSource): string | null {
-  if (source.kind === 'local') return null
+  if (source.kind === 'local' || source.kind === 'git') return null
   if (source.kind === 'kettu') return `kettu:${source.id}`
   try {
     const parsed = new URL(source.url)
@@ -87,13 +87,15 @@ export class PluginSync<Fetched extends { pkg: PluginPackage }> {
   ) {}
 
   /** 导出供配置 E2EE 云同步使用的已安装插件快照，并附带原生能力/原生二进制/本地命令特征标记。 */
-  async list(): Promise<HostSyncInstalledPlugin[]> {
+  async list(missing?: string[]): Promise<HostSyncInstalledPlugin[]> {
     const file = await this.host.load()
+    if (file.recovering) missing?.push(...file.recovering)
     const records = Object.values(file.plugins).sort((a, b) =>
       a.contents.title.localeCompare(b.contents.title),
     )
     const out: HostSyncInstalledPlugin[] = []
     for (const record of records) {
+      if (record.source.kind === 'git') continue
       // A recall is this host's own to act on, so what syncs is what the user chose.
       const enabled = record.recall?.wasEnabled ?? record.enabled
       // What a script added here comes back from the script, not from another computer.
@@ -128,6 +130,9 @@ export class PluginSync<Fetched extends { pkg: PluginPackage }> {
     }
     const file = await this.host.load()
     const targetId = this.host.idOf(source)
+    if (file.recovering?.includes(targetId)) {
+      return { status: 'skipped', warning: `Restore or reinstall plugin ${targetId} first` }
+    }
     let record =
       file.plugins[targetId] ??
       Object.values(file.plugins).find(

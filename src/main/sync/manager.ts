@@ -4266,7 +4266,12 @@ export class ConfigSyncManager {
       (!domains.includes('optional') || sameValue(last.optionalDomains, this.optionalDomains))
     ) {
       const stored = await this.backupStore.readBackup(last.id)
-      if (stored && domains.every((domain) => sameValue(stored.state[domain], state[domain]))) {
+      if (
+        stored &&
+        (!domains.includes('plugins') ||
+          sameValue(stored.state.recoveringPluginIds, state.recoveringPluginIds)) &&
+        domains.every((domain) => sameValue(stored.state[domain], state[domain]))
+      ) {
         return last
       }
     }

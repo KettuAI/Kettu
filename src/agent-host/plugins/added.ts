@@ -27,6 +27,7 @@ import {
   type PluginPackage,
 } from './package'
 import type { PluginRecord } from './store'
+import { registered, registrationAccess, rememberRemoval, serverSwitch } from './install-undo'
 
 export const EXTENSION_PERMISSION = 'extensions.register'
 export const EXTENSION_KINDS = ['mcp', 'skill', 'command'] as const
@@ -162,6 +163,7 @@ function checkTexts(what: string, files: readonly { path: string; data: Buffer }
 export interface ExtensionsHome {
   /** Runs one change of the installed plugins at a time. */
   queued<T>(run: () => Promise<T>): Promise<T>
+  readRecord(pluginId: string): Promise<PluginRecord>
   record(pluginId: string): Promise<PluginRecord>
   /** The plugin's own folder, and in it the package in place and where the plugin keeps files. */
   folderOf(pluginId: string): string
@@ -217,9 +219,7 @@ export class PluginExtensions {
       const id = pluginItemId(pluginId, name)
       const kept = servers.find((item) => item.id === id)
       const item: MarketServer = {
-        agents: 'all',
-        on: true,
-        ...kept,
+        ...(kept ?? registrationAccess(record, 'servers', id)),
         id,
         name: kept?.name ?? serverName(name, servers),
         title: name,
@@ -235,7 +235,7 @@ export class PluginExtensions {
         await this.deps.editSettings({ servers: { put: [item] } })
       }
       put(this.added(record).servers, { name, entry })
-      keep(record.kept.servers, id)
+      registered(record, 'servers', id)
       this.home.save()
       return serverView(portable, item)
     })
@@ -268,9 +268,7 @@ export class PluginExtensions {
         await this.deps.keepSkill(id, name, files)
       }
       const item: MarketSkill = {
-        agents: 'all',
-        on: true,
-        ...kept,
+        ...(kept ?? registrationAccess(record, 'skills', id)),
         id,
         name,
         description,
@@ -282,7 +280,7 @@ export class PluginExtensions {
         await this.deps.editSettings({ skills: { put: [item] } })
       }
       put(this.added(record).skills, { name, description })
-      keep(record.kept.skills, id)
+      registered(record, 'skills', id)
       this.home.save()
       return { kind: 'skill', name, description, on: item.on, agents: item.agents }
     })
@@ -313,17 +311,20 @@ export class PluginExtensions {
       const at = list.findIndex((item) => item.name === name)
       if (at < 0) return false
       const id = pluginItemId(pluginId, name)
-      if (kind === 'mcp') {
-        await this.deps.editSettings({ servers: { remove: [id] } })
-        drop(record.kept.servers, id)
-      } else if (kind === 'skill') {
-        await this.deps.editSettings({ skills: { remove: [id] } })
-        drop(record.kept.skills, id)
-        await removeFolder(this.dir(pluginId, 'skills', name))
-      } else {
+      if (kind === 'command') {
         await rm(this.dir(pluginId, 'commands', `${name}.md`), { force: true })
+      } else {
+        const group = LISTS[kind]
+        const git = record.source.kind === 'git'
+        const item = git
+          ? (await this.deps.settings())[group].find((row) => row.id === id)
+          : undefined
+        await this.deps.editSettings({ [group]: { remove: [id] } })
+        if (git) rememberRemoval(record, group, id, item)
+        drop(record.kept[group], id)
+        drop(record.wasOn, kind === 'mcp' ? serverSwitch(record, id) : id)
+        if (kind === 'skill') await removeFolder(this.dir(pluginId, 'skills', name))
       }
-      drop(record.wasOn, id)
       list.splice(at, 1)
       if (empty(this.added(record))) delete record.added
       this.home.save()
@@ -333,7 +334,7 @@ export class PluginExtensions {
 
   /** What the script added and has not taken back. */
   async list(pluginId: string): Promise<AddedItem[]> {
-    const record = await this.home.record(pluginId)
+    const record = await this.home.readRecord(pluginId)
     if (!record.added) return []
     const { skills, servers } = await this.deps.settings()
     const root = this.home.packageDir(record)
@@ -462,10 +463,6 @@ function put<T extends { name: string }>(list: T[], item: T): void {
   const at = list.findIndex((other) => other.name === item.name)
   if (at < 0) list.push(item)
   else list[at] = item
-}
-
-function keep(ids: string[], id: string): void {
-  if (!ids.includes(id)) ids.push(id)
 }
 
 function drop(ids: string[], id: string): void {

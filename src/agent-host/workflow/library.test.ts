@@ -10,7 +10,8 @@ import {
 } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { WORKFLOW_FILE_BYTES } from '@shared/workflow'
 import {
   emptyWorkflowsFile,
   migrateWorkflowsV1ToV2,
@@ -344,6 +345,68 @@ describe('WorkflowLibrary new versions wait for approval beside the approved one
         : {}),
     })
   }
+
+  it('restores approved, pending and replaced workflows and removes new ones on failed recovery', async () => {
+    const root = tempDir()
+    const library = makeLibrary(root)
+    await library.load()
+    const origin = { kind: 'plugin', pluginId: 'p0123456789ab', name: 'flow', plugin: 'P' } as const
+    const id = await library.installPlugin(PROMPTED('Approved.'), origin)
+    await library.approve(id, (await library.read(id)).entry.hash)
+    await library.installPlugin(PROMPTED('Pending.'), origin)
+    const other = { ...origin, name: 'other' }
+    const second = await library.installPlugin(PROMPTED('Previous.'), other)
+    const before = (await library.read(id)).entry
+    const previous = (await library.read(second)).entry.hash
+    await expect(
+      library.recoverPlugin(origin.pluginId, [
+        { text: PROMPTED('Replacement.'), origin: other },
+        { text: PROMPTED('New pending.'), origin },
+        { text: PROMPTED('New workflow.'), origin: { ...origin, name: 'new' } },
+        { text: 'x'.repeat(WORKFLOW_FILE_BYTES + 1), origin: { ...origin, name: 'last' } },
+      ]),
+    ).rejects.toThrow()
+    await library.flush()
+    const reopened = makeLibrary(root)
+    await reopened.load()
+    expect(await reopened.list()).toHaveLength(2)
+    expect((await reopened.read(second)).entry.hash).toBe(previous)
+    expect((await reopened.read(id)).entry).toMatchObject({
+      approval: 'approved',
+      hash: before.hash,
+      pending: before.pending,
+    })
+    await reopened.approve(id, before.pending!.hash)
+    expect((await reopened.resolve(id)).workflow.steps[0]!.prompt).toBe('Pending.')
+    await reopened.flush()
+  })
+
+  it('keeps an undeletable recovery file out of custom workflow sync across restarts', async () => {
+    const root = tempDir()
+    const library = makeLibrary(root)
+    await library.load()
+    const origin = { kind: 'plugin', pluginId: 'p0123456789ab', name: 'flow', plugin: 'P' } as const
+    vi.spyOn(
+      library as unknown as { removeWorkflowFiles(id: string): Promise<void> },
+      'removeWorkflowFiles',
+    ).mockRejectedValueOnce(Object.assign(new Error('locked'), { code: 'EPERM' }))
+    await expect(
+      library.recoverPlugin(origin.pluginId, [
+        { text: PROMPTED('New workflow.'), origin },
+        { text: 'x'.repeat(WORKFLOW_FILE_BYTES + 1), origin: { ...origin, name: 'last' } },
+      ]),
+    ).rejects.toThrow()
+    expect(library.pluginWorkflowIds()).toHaveLength(1)
+    await library.flush()
+    const reopened = makeLibrary(root)
+    await reopened.load()
+    const [id] = reopened.pluginWorkflowIds()
+    expect(id).toBeDefined()
+    expect(existsSync(path.join(root, 'workflows', `${id}.yaml`))).toBe(true)
+    await reopened.removePlugin(origin.pluginId)
+    expect(reopened.pluginWorkflowIds()).toEqual([])
+    await reopened.flush()
+  })
 
   it('keeps a plugin update waiting and the approved file running until approved', async () => {
     const root = tempDir()

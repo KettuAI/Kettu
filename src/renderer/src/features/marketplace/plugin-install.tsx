@@ -26,6 +26,7 @@ import { resolveHostLabel } from '@renderer/stores/hosts'
 import { useNamesHosts } from '@renderer/stores/window-host'
 import { useInstallFailures } from './computer-failures'
 import { pluginKeyOf } from './computer-things'
+import { gitPluginLabel } from '@shared/plugin-git'
 import { ItemAlert } from './item-frame'
 import {
   MarketDialog,
@@ -36,7 +37,7 @@ import {
 } from './market-dialog'
 import { MarketButton } from './market-ui'
 import { useMarketplaceScopeInfo } from './multi-host'
-import { discardPlan, installPlan, uninstallPlugin } from './plugin-actions'
+import { discardPlan, installPlan, installUndo } from './plugin-actions'
 import { AllowanceGroup } from './plugin-allowances'
 import { contentsCan } from './plugin-can'
 import { landOnPlugin } from './plugin-landing'
@@ -58,6 +59,8 @@ export interface PluginInstall {
     options?: {
       scope?: HostScope
       meta?: PluginMeta
+      isCurrent?: () => boolean
+      onError?: (error: unknown) => void
       /** Keeps the current page open instead of opening the plugin's page after installing. */
       stay?: PluginInstallStay
       onInstalled?: (plugin: InstalledKettuPlugin) => void
@@ -180,7 +183,9 @@ function useByline(plan: PluginPlan, meta: PluginMeta, where: string | null): st
         : (meta.publisher ?? t('community.source'))
       : source.kind === 'github'
         ? githubShort(source.url)
-        : t(source.zip ? 'plugin.install.fromZip' : 'plugin.install.fromFolder')
+        : source.kind === 'git'
+          ? gitPluginLabel(source, plan.commit)
+          : t(source.zip ? 'plugin.install.fromZip' : 'plugin.install.fromFolder')
   return [
     from,
     t('market.one.plugin'),
@@ -288,7 +293,7 @@ export function PluginConsent({
       pluginReady(
         plugin,
         land ? undefined : () => landOnPlugin(plugin, scope.hostId),
-        () => void uninstallPlugin(scope, plugin).catch(() => {}),
+        installUndo(scope, plugin),
       )
       if (land) landOnPlugin(plugin, scope.hostId)
     } catch (e) {

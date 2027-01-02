@@ -50,6 +50,8 @@ export interface PluginInstallStartHooks<Plan extends { token: string }> {
   beginBusy: () => void
   endBusy: () => void
   inspect: () => Promise<Plan>
+  isCurrent?: () => boolean
+  onError?: (error: unknown) => void
   onClose?: () => void
 }
 
@@ -108,7 +110,7 @@ export function createPluginInstallCoordinator<Plan extends { token: string }, C
   let presenting = false
   let globalEpoch = 0
   const hostEpochs = new Map<string | null, number>()
-  const reading = new Map<string, string | null>()
+  const reading = new Map<string, () => boolean>()
   const activePlans = new Map<string, ActivePlan<Context>>()
   const listeners = new Set<() => void>()
   let snapshot: PluginInstallSnapshot<Plan, Context> = { queue, answered, presenting }
@@ -214,25 +216,26 @@ export function createPluginInstallCoordinator<Plan extends { token: string }, C
       }
       const startedGlobal = globalEpoch
       const startedHost = epochOf(hostId)
+      const current = () =>
+        mounted &&
+        globalEpoch === startedGlobal &&
+        epochOf(hostId) === startedHost &&
+        (hooks.isCurrent?.() ?? true)
       return executePluginInspect(readKey, {
-        isMounted: () => mounted,
+        isMounted: current,
         beginRead: (id) => {
-          if (reading.has(id) || queue.entries.some((entry) => entry.readKey === id)) {
-            return false
-          }
-          reading.set(id, hostId)
+          if (reading.get(id)?.()) return false
+          reading.set(id, current)
           hooks.beginBusy()
           return true
         },
         endRead: (id) => {
+          if (reading.get(id) !== current) return
           reading.delete(id)
           hooks.endBusy()
         },
         inspect: hooks.inspect,
         adopt: (plan) => {
-          if (!mounted || globalEpoch !== startedGlobal || epochOf(hostId) !== startedHost) {
-            return false
-          }
           if (queue.entries.some((entry) => entry.readKey === readKey)) {
             return false
           }
@@ -268,7 +271,7 @@ export function createPluginInstallCoordinator<Plan extends { token: string }, C
         },
         discard: (token) => deps.discard(context, token),
         onError: (error) => {
-          if (mounted) deps.onError(error)
+          if (current()) (hooks.onError ?? deps.onError)(error)
         },
       })
     },

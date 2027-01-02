@@ -41,6 +41,19 @@ import { currentLocale, i18n } from '@renderer/lib/i18n'
 // Bound to the namespace only: each call reads the language shown at the time.
 const tm = i18n.getFixedT(null, 'marketplace')
 
+/** Git commits can change without a new manifest version. */
+export function updateVersion(
+  plugin: InstalledKettuPlugin,
+  { version, revision }: { version: string | null; revision: string | null } = {
+    version: plugin.contents.version,
+    revision: plugin.revision,
+  },
+): string | null {
+  if (plugin.source.kind !== 'git') return version
+  const commit = revision?.startsWith('local:') ? plugin.revision : revision
+  return [version, commit?.slice(0, 8)].filter(Boolean).join(' · ') || null
+}
+
 /** The kinds of item a plugin holds, in the order its page lists them. */
 export const ITEM_KINDS = [
   'skill',
@@ -241,7 +254,7 @@ export function holdsProgramOnly(plugin: InstalledKettuPlugin): boolean {
 
 /** What a held update waits for: "1.2.0 asks for more", and the sentence under it. */
 export function heldWords(plugin: InstalledKettuPlugin): { title: string; note: string } {
-  const version = plugin.held?.version
+  const version = plugin.held && updateVersion(plugin, plugin.held)
   if (holdsProgramOnly(plugin)) {
     return {
       title: version

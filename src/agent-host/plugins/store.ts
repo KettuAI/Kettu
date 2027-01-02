@@ -1,8 +1,10 @@
 // The host's record of each installed plugin: where it came from, the version in place, what it
 // holds, the ids its items are kept by, and an update that waits for the user.
 
+import { readdir } from 'node:fs/promises'
 import path from 'node:path'
 import { isArtifactTypeName } from '@shared/artifact-types'
+import { gitPluginSource } from '@shared/plugin-git'
 import { LISTING_ID, MARKET_ICON_LIMITS } from '@shared/market-publish'
 import { isPluginNoticeKind, type PluginNoticeKind } from '@shared/plugin-channels'
 import {
@@ -15,6 +17,7 @@ import {
   PLUGIN_ID,
   PLUGIN_ITEM_NAME,
   PLUGIN_NAME,
+  PLUGIN_REVISION_MAX,
   PLUGIN_TOOL_NAME,
   isPluginHookEvent,
   isPluginPermission,
@@ -61,6 +64,12 @@ import {
   parseViews,
 } from './manifest'
 import { addedOf, type AddedExtensions } from './added'
+import {
+  readRemovedSettings,
+  type DynamicIds,
+  type PendingAccess,
+  type RemovedSettings,
+} from './install-undo'
 import { parsePrograms, type ProgramArchive } from './native-manifest'
 import { parseSlots, type SlotContext } from './slots'
 import { safePackagePath } from './package'
@@ -74,7 +83,7 @@ export const PLUGINS_VERSION = 1
 export const PLUGINS_MIGRATIONS: Readonly<Record<number, Migration>> = {}
 
 /** A folder of a plugin's own folder that holds one version of the package. */
-export const VERSION_DIR = /^v-[0-9a-f]{12}$/
+export const VERSION_DIR = /^v-(?:git-)?[0-9a-f]{12}$/
 /** A folder of a plugin's own folder that holds its program. */
 export const PROGRAM_DIR = /^p-[0-9a-f]{12}$/
 const WORKFLOW_ID = /^[a-z0-9][a-z0-9-]{0,127}$/
@@ -132,12 +141,15 @@ export interface PluginRecord {
   kept: { skills: string[]; servers: string[]; workflows: string[] }
   /** What its script added while it ran, whose ids are in `kept` too. */
   added?: AddedExtensions
+  pendingAccess?: PendingAccess
   /** Its skills left out of `kept`, since a skill from elsewhere has the name. */
   skipped: PluginSkippedSkill[]
   /** The skills and servers that were on when the plugin was turned off, turned on again with it. */
   wasOn: string[]
   previous: {
     dir: string
+    removed?: RemovedSettings
+    dynamic?: DynamicIds
     version: string | null
     revision: string | null
     automatic?: boolean
@@ -215,6 +227,8 @@ export function newRecord(
 export interface PluginsFile {
   version: 1
   plugins: Record<string, PluginRecord>
+  /** After a corrupt inventory, missing packages are not intentional uninstalls. */
+  recovering?: string[]
   /**
    * Uninstalled plugin ids (`<id>`) or stale version and program folders (`<id>/<dir>`) whose removal
    * failed (e.g. due to a file lock) and awaits retry cleanup.
@@ -290,6 +304,7 @@ const nullableText = (value: unknown): string | null => (text(value) ? value : n
 
 function sourceOf(value: unknown): PluginSource | null {
   if (!isRecord(value)) return null
+  if (value.kind === 'git') return gitPluginSource(value)
   if (value.kind === 'local' && text(value.path) && isAbsolutePath(value.path, process.platform)) {
     const zip = typeof value.zip === 'string' && PLUGIN_NAME.test(value.zip) ? value.zip : null
     return { kind: 'local', path: value.path, ...(zip === null ? {} : { zip }) }
@@ -701,10 +716,12 @@ function toolAgentsOf(value: unknown): 'all' | AgentId[] {
   return [...new Set(value.filter(isAgentId))]
 }
 
-function ids(value: unknown, pluginId: string): string[] {
+function ids(value: unknown, pluginId: string, gitSwitches = false): string[] {
   if (!Array.isArray(value)) return []
   return value.filter(
-    (item): item is string => typeof item === 'string' && pluginItem(item)?.pluginId === pluginId,
+    (item): item is string =>
+      typeof item === 'string' &&
+      pluginItem(gitSwitches ? item.replace(/^mcp:/, '') : item)?.pluginId === pluginId,
   )
 }
 
@@ -764,9 +781,9 @@ function accessDigestsOf(value: unknown): PluginAccessDigests | undefined {
 }
 
 function heldOf(value: unknown): PluginHeldUpdate | null {
-  if (!isRecord(value) || !text(value.revision, 200) || typeof value.foundAt !== 'number') {
-    return null
-  }
+  if (!isRecord(value)) return null
+  const update = availableUpdateOf(value)
+  if (!update) return null
   const servers = heldServersOf(value.servers)
   const native = value.native === true
   const allows = allowsOf(value.allows)
@@ -775,8 +792,7 @@ function heldOf(value: unknown): PluginHeldUpdate | null {
       ? value.nativeDigest
       : undefined
   return {
-    version: nullableText(value.version),
-    revision: value.revision,
+    ...update,
     ...(value.local === true ? { local: true as const } : {}),
     script: value.script === true,
     permissions: Array.isArray(value.permissions)
@@ -795,13 +811,15 @@ function heldOf(value: unknown): PluginHeldUpdate | null {
     ...(native ? { native: true } : {}),
     ...(native && nativeDigest ? { nativeDigest } : {}),
     ...(allows && allows.length > 0 ? { allows } : {}),
-    ...storedUpdateSends(value.sends),
-    foundAt: value.foundAt,
   }
 }
 
 function skippedUpdateOf(value: unknown): PluginSkippedUpdate | null {
-  if (!isRecord(value) || !text(value.revision, 200) || typeof value.skippedAt !== 'number') {
+  if (
+    !isRecord(value) ||
+    !text(value.revision, PLUGIN_REVISION_MAX) ||
+    typeof value.skippedAt !== 'number'
+  ) {
     return null
   }
   return {
@@ -813,7 +831,11 @@ function skippedUpdateOf(value: unknown): PluginSkippedUpdate | null {
 }
 
 function availableUpdateOf(value: unknown): PluginAvailableUpdate | null {
-  if (!isRecord(value) || !text(value.revision, 200) || typeof value.foundAt !== 'number') {
+  if (
+    !isRecord(value) ||
+    !text(value.revision, PLUGIN_REVISION_MAX) ||
+    typeof value.foundAt !== 'number'
+  ) {
     return null
   }
   return {
@@ -851,6 +873,10 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
     const kept = isRecord(raw.kept) ? raw.kept : {}
     const program = keptProgramOf(raw.program)
     const previousProgram = keptProgramOf(isRecord(raw.previous) ? raw.previous.program : null)
+    const dynamicIds = (value: Record<string, unknown>): DynamicIds => ({
+      skills: ids(value.skills, id),
+      servers: ids(value.servers, id),
+    })
     const previous =
       isRecord(raw.previous) &&
       typeof raw.previous.dir === 'string' &&
@@ -860,6 +886,14 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
             dir: raw.previous.dir,
             version: nullableText(raw.previous.version),
             revision: nullableText(raw.previous.revision),
+            ...(source.kind === 'git'
+              ? {
+                  removed: readRemovedSettings(raw.previous.removed, id),
+                  ...(isRecord(raw.previous.dynamic)
+                    ? { dynamic: dynamicIds(raw.previous.dynamic) }
+                    : {}),
+                }
+              : {}),
             ...(raw.previous.automatic === true ? { automatic: true } : {}),
             ...(previousProgram ? { program: previousProgram } : {}),
           }
@@ -890,8 +924,7 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
       ...(recall ? { recall } : {}),
       ...(recallsAccepted.length > 0 ? { recallsAccepted } : {}),
       kept: {
-        skills: ids(kept.skills, id),
-        servers: ids(kept.servers, id),
+        ...dynamicIds(kept),
         workflows: Array.isArray(kept.workflows)
           ? kept.workflows.filter(
               (item): item is string => typeof item === 'string' && WORKFLOW_ID.test(item),
@@ -899,8 +932,16 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
           : [],
       },
       ...(addedOf(raw.added) ? { added: addedOf(raw.added) } : {}),
+      ...(isRecord(raw.pendingAccess)
+        ? {
+            pendingAccess: {
+              ...dynamicIds(raw.pendingAccess),
+              choices: readRemovedSettings(raw.pendingAccess.choices, id),
+            },
+          }
+        : {}),
       skipped: skippedOf(raw.skipped, contents),
-      wasOn: ids(raw.wasOn, id),
+      wasOn: ids(raw.wasOn, id, source.kind === 'git'),
       previous,
       held: heldOf(raw.held),
       availableUpdate: availableUpdateOf(raw.availableUpdate),
@@ -919,17 +960,55 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
   const pendingRemovals = Array.isArray(data.pendingRemovals)
     ? sanitizePendingRemovals(data.pendingRemovals, plugins)
     : []
-  return pendingRemovals.length > 0
-    ? { version: 1, plugins, pendingRemovals }
-    : { version: 1, plugins }
+  const recovering = Array.isArray(data.recovering)
+    ? data.recovering.filter((id) => typeof id === 'string' && PLUGIN_ID.test(id) && !plugins[id])
+    : []
+  return {
+    version: 1,
+    plugins,
+    ...(pendingRemovals.length ? { pendingRemovals } : {}),
+    ...(recovering.length ? { recovering } : {}),
+  }
 }
 
 export function emptyPluginsFile(): PluginsFile {
   return { version: 1, plugins: {} }
 }
 
+async function entriesIn(dir: string) {
+  return readdir(dir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return []
+    throw error
+  })
+}
+
+export async function hasGitPackage(dir: string): Promise<boolean> {
+  return (await entriesIn(dir)).some((name) => name.startsWith('v-git-') && VERSION_DIR.test(name))
+}
+
+class PluginInventory extends JsonFile<PluginsFile> {
+  override async load(): Promise<PluginsFile> {
+    const inventory = await super.load()
+    const state = path.dirname(this.file)
+    if (this.status === 'missing') {
+      // Recovery renames the damaged file before returning. The backup survives a failed write.
+      const entries = await entriesIn(state)
+      const prefix = `${path.basename(this.file)}.corrupt-`
+      if (!entries.some((name) => name.startsWith(prefix) && name.endsWith('.json')))
+        return inventory
+    } else if (this.status !== 'corrupt') return inventory
+    // A Git package was never synced. Its repository need not be reachable to resume sync.
+    const root = path.join(state, '..', 'marketplace', 'kettu-plugins')
+    for (const id of await entriesIn(root)) {
+      if (!PLUGIN_ID.test(id)) continue
+      if (!(await hasGitPackage(path.join(root, id)))) (inventory.recovering ??= []).push(id)
+    }
+    return inventory
+  }
+}
+
 export function pluginsFile(userDataPath: string, log: LogFn): JsonFile<PluginsFile> {
-  return new JsonFile<PluginsFile>({
+  return new PluginInventory({
     file: path.join(userDataPath, 'state', 'kettu-plugins.json'),
     version: PLUGINS_VERSION,
     migrations: PLUGINS_MIGRATIONS,

@@ -21,6 +21,7 @@ type Named = Pick<PluginRecord, 'source' | 'origin'> & { contents: { name: strin
 
 /** What other plugins call a plugin by; null for a listing whose publisher is not known. */
 export function addressOf({ source, origin, contents }: Named): string | null {
+  if (source.kind === 'git') return null
   if (source.kind === 'local') return pluginAddress({ kind: 'local', name: contents.name })
   if (source.kind === 'kettu') {
     const parts = parsePluginAddress(origin)

@@ -58,6 +58,7 @@ import {
   holdsProgramOnly,
   missingWords,
   programDown,
+  updateVersion,
   waitingSecrets,
 } from './plugin-model'
 import { PluginUpdateDialog } from './plugin-update'
@@ -282,14 +283,15 @@ function waitingOf(
         }
       }
       if (!plugin.held) return null
-      const { version } = plugin.held
+      const version = updateVersion(plugin, plugin.held)
+      const { title, note } = heldWords(plugin)
       return {
         line: holdsProgramOnly(plugin)
-          ? heldWords(plugin).title
+          ? title
           : version
             ? t('marketplace:market.is.needsPermission', { version })
             : t('marketplace:market.is.newPermission'),
-        note: heldWords(plugin).note,
+        note,
         action: (
           <FixButton
             label={t('marketplace:market.do.review')}
@@ -572,6 +574,18 @@ export function useInstalledWork(things: readonly HereThing[]): InstalledWork {
           act: 'update',
           run: () => run([candidate]),
           skip,
+        })
+      } else if (thing.is === 'plugin' && thing.plugin.source.kind === 'git') {
+        const { plugin } = thing
+        if (!plugin.enabled || !plugin.availableUpdate) continue
+        found.set(key, {
+          key,
+          thing,
+          from: updateVersion(plugin),
+          to: updateVersion(plugin, plugin.availableUpdate),
+          act: 'review',
+          run: async () => openPluginPage(plugin.id, { hostId: scope.hostId }),
+          skip: () => declineHeldUpdate(scope, plugin),
         })
       } else if (thing.is === 'workflow') {
         const { entry } = thing

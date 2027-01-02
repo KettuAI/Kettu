@@ -1,7 +1,12 @@
 // Eligibility and cheap upstream change probes for installed plugin update checks.
 
 import type { CommunityListing } from '@shared/market-community'
+import { sameGitTree } from '@shared/plugin-git'
 import { branchHead, githubSource } from '../marketplace/tarball'
+import { HostError } from '../errors'
+import { t } from '../i18n'
+import { fetchPackage, readGit, type Fetched } from './repository'
+import type { PluginsDeps } from './service'
 import type { PluginRecord } from './store'
 
 /**
@@ -41,4 +46,88 @@ export async function hasPluginSourceMoved(
   )
   if (head.kind !== 'commit') return true
   return head.commit !== record.revision && head.commit !== record.declined
+}
+
+/** Fetch without holding the mutation queue; recheck the user's choice inside it. */
+export async function reviewedGitUpdate(record: PluginRecord, revision: string, deps: PluginsDeps) {
+  if (record.source.kind !== 'git') return
+  const { dir, source } = record
+  const local = !!record.held?.local
+  const check = (current: PluginRecord) => {
+    const pending = current.held ?? current.availableUpdate
+    if (!pending) throw new HostError('conflict', t('plugins.noUpdate'))
+    if (
+      current !== record ||
+      current.dir !== dir ||
+      pending.revision !== revision ||
+      !!current.held?.local !== local
+    )
+      throw new HostError('conflict', t('plugins.gitChanged'))
+  }
+  check(record)
+  const fetched = local ? undefined : await fetchPackage(source, deps)
+  return (current: PluginRecord) => {
+    check(current)
+    return fetched
+  }
+}
+
+// Remember a checked monorepo commit without changing the installed or rollback revisions.
+const checkedTrees = new WeakMap<PluginRecord, string>()
+
+/** Probe outside the mutation queue. Discard a slow response after uninstall or a newer decision. */
+export async function checkGitUpdates(
+  records: PluginRecord[],
+  deps: PluginsDeps,
+  queued: (run: () => Promise<void>) => Promise<void>,
+  current: (record: PluginRecord) => boolean,
+  update: (record: PluginRecord, fetched: Fetched) => Promise<void>,
+  failed: (record: PluginRecord, error: unknown) => void,
+  save: () => void,
+) {
+  for (const record of records) {
+    const { source, dir, held, availableUpdate, declined } = record
+    if (source.kind !== 'git' || held?.local || !current(record)) continue
+    const last = checkedTrees.get(record)
+    const target = held?.revision ?? availableUpdate?.revision ?? declined ?? record.revision
+    const known = last && sameGitTree(last, target) ? last : target
+    const result = await readGit(source, deps, known).then(
+      (fetched) => ({ fetched }),
+      (error: unknown) => ({ error }),
+    )
+    await queued(async () => {
+      if (
+        !current(record) ||
+        checkedTrees.get(record) !== last ||
+        record.dir !== dir ||
+        record.held !== held ||
+        record.availableUpdate !== availableUpdate ||
+        record.declined !== declined
+      )
+        return
+      const { updateError, skippedUpdate, accessDigests } = record
+      try {
+        if ('error' in result) throw result.error
+        if (result.fetched) {
+          if (sameGitTree(result.fetched.revision, target)) {
+            checkedTrees.set(record, result.fetched.revision)
+          } else {
+            await update(record, result.fetched)
+            checkedTrees.delete(record)
+          }
+        }
+        record.updateError = null
+      } catch (error) {
+        failed(record, error)
+      }
+      if (
+        record.updateError !== updateError ||
+        record.held !== held ||
+        record.availableUpdate !== availableUpdate ||
+        record.skippedUpdate !== skippedUpdate ||
+        record.accessDigests !== accessDigests
+      )
+        save()
+    })
+  }
 }

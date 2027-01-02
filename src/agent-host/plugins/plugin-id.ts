@@ -3,11 +3,19 @@
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
+import { gitPluginKey } from '@shared/plugin-git'
 import type { PluginSource } from '@shared/plugins'
 import { githubSource } from '../marketplace/tarball'
 import { pathKey } from '../paths'
+import type { PluginRecord } from './store'
+
+/** A reinstall of the same commit gets its own directory; a rollback advances updatedAt. */
+export function installRevision(record: PluginRecord): string {
+  return `${record.dir}:${record.updatedAt}`
+}
 
 function sourceKey(source: PluginSource, platform: Platform): string {
+  if (source.kind === 'git') return gitPluginKey(source)
   if (source.kind === 'local') {
     // A new .zip of a plugin updates it, wherever that file is and whatever its name.
     if (source.zip !== undefined) return `zip:${source.zip}`

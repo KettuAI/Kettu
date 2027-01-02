@@ -3,13 +3,17 @@
 
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { MarketServer } from '@shared/marketplace'
-import { applyListEdit, type HostSettings } from '@shared/settings'
+import { pluginItemId } from '@shared/plugins'
+import { applyListEdit, DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import { hostSettings } from '../../../main/settings-schema'
+import * as checks from '../../marketplace/mcp-check'
+import { CHECK_MCP_SERVER, type McpTools } from '../../marketplace/mcp-tools'
 import {
   ALL_TRANSPORTS,
   libraryServers,
@@ -194,6 +198,106 @@ describe('a plugin’s MCP server on this computer', () => {
       },
     }
   }
+
+  it('blocks Marketplace and agent checks of orphaned and recalled Git programs', async () => {
+    const dir = await tempFolder('kettu-git-check-')
+    const id = 'p123456789abc'
+    const folder = path.join(dir, 'marketplace', 'kettu-plugins', id, 'v-git-0123456789ab')
+    await mkdir(folder, { recursive: true })
+    const server: MarketServer = {
+      id: pluginItemId(id, 'review'),
+      name: 'review',
+      title: 'Review',
+      source: 'plugin',
+      version: '1.0.0',
+      spec: { type: 'stdio', command: path.join(folder, 'server'), args: [], env: [] },
+      agents: 'all',
+      on: true,
+    }
+    const heldId = 'p222222222222'
+    const held = { ...server, id: pluginItemId(heldId, 'held'), name: 'held', on: false }
+    const fingerprint = 'a'.repeat(64)
+    const recalls = [
+      {
+        id: 'r-1',
+        fingerprints: [fingerprint],
+        reason: { en: 'Recall test', 'zh-CN': '召回测试' },
+        recalledAt: 1,
+      },
+    ]
+    await mkdir(path.join(dir, 'state'), { recursive: true })
+    await writeFile(
+      path.join(dir, 'state', 'kettu-plugins.json'),
+      JSON.stringify({
+        version: 1,
+        plugins: {
+          [heldId]: {
+            source: { kind: 'git', url: 'https://example.org/review.git', ref: '', path: '' },
+            dir: 'v-git-0123456789ab',
+            installedAt: 1,
+            updatedAt: 1,
+            contents: { name: 'review' },
+            kept: { servers: [held.id] },
+            fingerprint,
+          },
+        },
+      }),
+    )
+    const other = {
+      ...server,
+      id: pluginItemId('p111111111111', 'other'),
+      name: 'other',
+      on: false,
+    }
+    const settings = {
+      ...hostSettings(DEFAULT_SETTINGS, 'en'),
+      downloadService: false,
+      checkAgentUpdates: false,
+    }
+    settings.marketplace = { skills: [], mcp: [server, held, other] }
+    const check = vi
+      .spyOn(checks, 'checkMcp')
+      .mockResolvedValue({ state: 'connected', tools: 0, startMs: 0, initializeMs: 0, toolsMs: 0 })
+    onTestFinished(() => {
+      check.mockRestore()
+    })
+    const host = await startTestHost({
+      userDataPath: dir,
+      recalls: () => recalls,
+      settings,
+    })
+    hosts.push(host)
+    const window = host.connect()
+    const { mcpTools } = host.host as unknown as { mcpTools: McpTools }
+    const caller = { sessionId: 'session', project: host.project }
+    const plugin = async () => (await window.request('plugins.list', undefined)).plugins[0]!
+    await vi.waitFor(async () => expect((await plugin()).recall?.stopped).toBe(true), 10_000)
+    const refused = { state: 'error', reason: 'cannot-connect' }
+    for (const [serverId, detail] of [
+      [server.id, 'Git'],
+      [held.id, 'Recall test'],
+    ] as const) {
+      await window.request('market.checkMcp', { serverId })
+      expect((await window.request('market.mcpChecks', undefined))[serverId]).toMatchObject({
+        ...refused,
+        detail: expect.stringContaining(detail),
+      })
+      const agent = await mcpTools.call(caller, CHECK_MCP_SERVER, { server: serverId })
+      expect(agent.structuredContent).toMatchObject({ check: refused })
+    }
+    expect(check).not.toHaveBeenCalled()
+    await mcpTools.call(caller, CHECK_MCP_SERVER, { server: other.id })
+    expect(check).toHaveBeenCalledOnce()
+    recalls.length = 0
+    for (const marketplaceCatalog of [false, true]) {
+      await host.host.updateSettings({ ...settings, marketplaceCatalog })
+    }
+    await vi.waitFor(async () => expect((await plugin()).enabled).toBe(true), 10_000)
+    const allowed = await mcpTools.call(caller, CHECK_MCP_SERVER, { server: held.id })
+    expect(allowed.structuredContent).toMatchObject({ check: { state: 'connected' } })
+    await window.request('market.checkMcp', { serverId: held.id })
+    await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(3))
+  })
 
   it('is reached where its package or its script says it is, by Check and by agents', async () => {
     const [first, second] = [await web(), await web(undefined, 'localhost')]

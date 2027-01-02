@@ -12,6 +12,7 @@ import WebSocket from 'ws'
 import { DEFAULT_BOT_LIMITS, type Bot, type BotChat } from '@shared/bots'
 import {
   botChannelKey,
+  GIT_CHANNEL_CONNECTION_ID,
   PLUGIN_BOT_CHANNEL_EVENTS,
   type PluginBotChannelDecl,
 } from '@shared/plugin-bot-channels'
@@ -308,6 +309,16 @@ describe('Per-Bot channel connections', () => {
       text: `/pair ${code}`,
     })
   }
+
+  it('marks a new Git connection before saving its credentials and keeps it on reconnect', async () => {
+    installed = [{ ...telegram, localSecrets: true }]
+    const id = await manager.connect('bot-dev', TG_KEY, { botToken: '111:aaa' })
+    expect(id).toMatch(GIT_CHANNEL_CONNECTION_ID)
+    expect(await manager.connect('bot-dev', TG_KEY, { botToken: '111:bbb' })).toBe(id)
+    expect(store.get(id)).toEqual({ botToken: '111:bbb' })
+    await manager.disconnect('bot-dev', TG_KEY)
+    expect(store.has(id)).toBe(false)
+  })
 
   it('starts one connection per Bot and routes a message to the Bot whose bot received it', async () => {
     const devId = await manager.connect('bot-dev', TG_KEY, { botToken: '111:aaa' })
@@ -700,6 +711,19 @@ describe('Per-Bot channel connections', () => {
       manager = makeManager()
       await manager.load()
     }
+
+    it('leaves Git credentials on this computer when a channel switches to per-Bot connections', async () => {
+      installed = [{ ...telegram, localSecrets: true }]
+      await writeV2({
+        [TG_KEY]: { enabled: true, defaultBotId: 'bot-life', ownerIds: ['tg-user-7'] },
+      })
+      legacy[TG] = { botToken: '999:legacy' }
+      await reload()
+      expect(connectionOf(TG_KEY, 'bot-life')).toBeUndefined()
+      expect(store.size).toBe(0)
+      expect(legacy[TG]).toEqual({ botToken: '999:legacy' })
+      expect(cleared).toEqual([])
+    })
 
     it('moves it to the default Bot, carries Telegram owners and leaves the others to connect', async () => {
       await writeV2({

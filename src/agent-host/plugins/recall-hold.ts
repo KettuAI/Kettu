@@ -27,6 +27,8 @@ import type { PluginRecord } from './store'
 
 /** The recalls as the service reads them; absent in a host that keeps none. */
 export interface RecallSource {
+  /** Wait for the locally kept list before a recovered plugin can start. */
+  read?(): Promise<void>
   /** The last good list; null until one was read. */
   list(): PluginRecallList | null
   /** Has the latest list asked for, and waits a moment for it. */
@@ -159,6 +161,7 @@ export class RecallHold {
     records: readonly PluginRecord[],
     touch: (record: PluginRecord) => void,
   ): Promise<boolean> {
+    await this.source?.read?.()
     if (!this.list()) return false
     const on = records.filter((record) => record.enabled)
     const unknown = on.filter((record) => record.fingerprint === undefined)

@@ -99,7 +99,7 @@ import {
   isValidAvatarPackAvatarId,
   isAvatarPackImageMime,
 } from '@shared/avatar-packs'
-import { PLUGIN_SECRET_BYTES } from '@shared/plugins'
+import { PLUGIN_REVISION_MAX, PLUGIN_SECRET_BYTES } from '@shared/plugins'
 import { PLUGIN_REF_LIMITS } from '@shared/plugin-refs'
 import type { ValidatorsOf } from './types'
 import type { Platform } from '@shared/platform'
@@ -139,6 +139,11 @@ function shownTools(value: unknown): McpShownTool[] {
     if (!/^[0-9a-f]{64}$/.test(digest)) throw invalidParams('digest is not one of a tool')
     return { name: string(tool, 'name', 128), digest }
   })
+}
+
+function installTarget(params: unknown) {
+  const undoInstall = optionalString(fields(params), 'undoInstall', 64)
+  return { ...installedPlugin(params), ...(undoInstall ? { undoInstall } : {}) }
 }
 
 /** Checks the parameters of the `mcp.*`, `market.*`, `avatarPacks.*`, `cards.*`, `botTemplates.*`, `plugins.*`, `star.*` methods. */
@@ -921,12 +926,12 @@ export function marketValidators(
     'plugins.install': (params) => ({ ...pluginInstall(params), ...acceptedRecall(params) }),
     'plugins.discard': pluginToken,
     'plugins.uninstall': (params) => {
-      const { pluginId } = installedPlugin(params)
+      const target = installTarget(params)
       const { undoable } = fields(params)
       if (undoable !== undefined && typeof undoable !== 'boolean') {
         throw invalidParams('undoable must be a boolean')
       }
-      return undoable === undefined ? { pluginId } : { pluginId, undoable }
+      return undoable === undefined ? target : { ...target, undoable }
     },
     'plugins.restore': installedPlugin,
     'plugins.setEnabled': (params) => ({
@@ -960,10 +965,15 @@ export function marketValidators(
       params === undefined || params === null || fields(params).pluginId === undefined
         ? {}
         : installedPlugin(params),
-    'plugins.applyUpdate': installedPlugin,
+    'plugins.applyUpdate': (params) => {
+      const revision = optionalString(fields(params), 'revision', PLUGIN_REVISION_MAX)
+      return revision === undefined
+        ? installedPlugin(params)
+        : { ...installedPlugin(params), revision }
+    },
     'plugins.declineUpdate': installedPlugin,
     'plugins.restoreUpdate': installedPlugin,
-    'plugins.rollBack': installedPlugin,
+    'plugins.rollBack': installTarget,
     'plugins.startProgram': installedPlugin,
     'plugins.viewData': (params) => pluginViewData(params, platform),
     'plugins.viewAction': (params) => pluginViewAction(params, platform),

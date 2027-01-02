@@ -4,6 +4,7 @@
 
 import type { Platform } from './platform'
 import type { PluginSource } from './plugins'
+import { gitPluginKey } from './plugin-git'
 
 /** What the picker knows about one computer. */
 export interface ComputerFacts {
@@ -586,7 +587,8 @@ export interface PluginInstallRetryTarget {
   stay?: boolean
 }
 
-function pluginSourceKey(source: PluginSource): string {
+export function pluginSourceKey(source: PluginSource): string {
+  if (source.kind === 'git') return gitPluginKey(source)
   return source.kind === 'local'
     ? `local:${source.path}`
     : source.kind === 'github'

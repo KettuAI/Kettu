@@ -51,6 +51,7 @@ import { PluginPicture, PluginReadme } from './market-listing-plugin'
 import { usePluginComputers } from './plugin-computers'
 import { runsFact } from './plugin-facts'
 import { MarketButton, MarketStatus, Shelf, type MarketFact } from './market-ui'
+import { gitPluginLabel } from '@shared/plugin-git'
 import { homeShort, itemKey, keptItemKey } from './model'
 import { pluginBusy, setPluginOn } from './plugin-actions'
 import { PluginActivitySection } from './plugin-activity'
@@ -73,6 +74,7 @@ import {
   programDown,
   scriptPermissions,
   settingRow,
+  updateVersion,
 } from './plugin-model'
 import { PluginNeedsSection } from './plugin-needs'
 import { listedNewer, oneMissing, showSetting, usePluginNotice } from './plugin-notice'
@@ -668,18 +670,17 @@ function PluginStatus({ plugin, state }: { plugin: InstalledKettuPlugin; state: 
     )
   }
   if (plugin.held) {
+    const version = updateVersion(plugin, plugin.held)
     return (
       <MarketStatus tone="warn">
-        {plugin.held.version
-          ? t('market.is.needsPermission', { version: plugin.held.version })
-          : t('market.is.newPermission')}
+        {version ? t('market.is.needsPermission', { version }) : t('market.is.newPermission')}
       </MarketStatus>
     )
   }
   if (plugin.availableUpdate) {
     return (
       <MarketStatus tone="new">
-        {t('market.is.updateReady', { version: plugin.availableUpdate.version })}
+        {t('market.is.updateReady', { version: updateVersion(plugin, plugin.availableUpdate) })}
       </MarketStatus>
     )
   }
@@ -689,9 +690,11 @@ function PluginStatus({ plugin, state }: { plugin: InstalledKettuPlugin; state: 
 /** Where it came from: its folder, its repository, or the website its maker filled in. */
 function cameFrom(
   t: TFunction<'marketplace'>,
-  { source }: InstalledKettuPlugin,
+  { source, revision }: InstalledKettuPlugin,
   links: ReturnType<typeof authorLinks>,
 ): MarketFact | null {
+  if (source.kind === 'git')
+    return { label: t('market.facts.source'), value: gitPluginLabel(source, revision) }
   if (source.kind === 'local') {
     return { label: t('market.facts.source'), value: homeShort(source.path) }
   }

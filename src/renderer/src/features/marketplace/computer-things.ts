@@ -7,6 +7,7 @@ import { listingIdOf } from '@shared/market-community'
 import { type MarketServer, type MarketSkill, type SkillSource } from '@shared/marketplace'
 import { formatCatalogPublisher } from '@shared/marketplace-discover'
 import {
+  pluginSourceKey,
   thingKey,
   type ComputerFacts,
   type ComputerThing,
@@ -41,7 +42,7 @@ import {
   type MultiHostChannel,
 } from './multi-host'
 import { nativePluginItemKey, useNativePlugins } from './native-plugin-hooks'
-import { programDown } from './plugin-model'
+import { programDown, updateVersion } from './plugin-model'
 import { kettuPluginSubject, serverSubject, skillSubject, workflowSubject } from './tile-art'
 import type { TileSubject } from './tile-art'
 import { listingOrigin, workflowState } from './workflow-model'
@@ -104,10 +105,7 @@ function skillMeta(skill: MarketSkill): string {
 /** The key a plugin has on every computer that holds it, from where it came. */
 export function pluginKeyOf(source: PluginSource): string {
   if (source.kind === 'kettu') return thingKey('plugins', source.id)
-  return thingKey(
-    'plugins',
-    `${source.kind}:${source.kind === 'github' ? source.url : source.path}`,
-  )
+  return thingKey('plugins', pluginSourceKey(source))
 }
 
 /** The key a Marketplace plugin listing has on every computer that holds it. */
@@ -230,8 +228,8 @@ function readHost(
 
   for (const plugin of market.plugins ?? []) {
     const state = pluginState(plugin)
-    const latest = plugin.held?.version ?? plugin.availableUpdate?.version ?? null
-    const hasUpdate = plugin.held !== null || Boolean(plugin.availableUpdate)
+    const pending = plugin.held ?? plugin.availableUpdate
+    const current = updateVersion(plugin)
     const title = texts.plugin(plugin).name
     const own = plugin.contents.settings.some(
       (setting) => setting.type === 'secret' && setting.required,
@@ -246,7 +244,7 @@ function readHost(
     if (isActiveRecall(plugin.recall)) {
       shaped = 'recalled'
     } else if (plugin.enabled) {
-      if (hasUpdate) shaped = plugin.held ? 'review' : 'update'
+      if (pending) shaped = plugin.held ? 'review' : 'update'
       if (state === 'error' || programDown(plugin)) shaped = 'failed'
       else if (missingSettings(plugin).length > 0) shaped = 'setup'
     }
@@ -257,9 +255,11 @@ function readHost(
         name: title,
         meta: own ? tm('computers.thing.ownToken', { publisher }) : publisher,
         state: shaped,
-        version: plugin.contents.version ?? plugin.revision,
-        latest: plugin.enabled && hasUpdate ? (latest ?? plugin.revision) : null,
-        portable: plugin.source.kind !== 'local' && !plugin.development,
+        version: current ?? plugin.revision,
+        latest:
+          plugin.enabled && pending ? (updateVersion(plugin, pending) ?? plugin.revision) : null,
+        portable:
+          plugin.source.kind !== 'local' && plugin.source.kind !== 'git' && !plugin.development,
         ownToken: own,
         ask: 'consent',
       },

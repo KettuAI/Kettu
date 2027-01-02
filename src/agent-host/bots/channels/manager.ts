@@ -531,8 +531,8 @@ function upsertOwner(
   return [...owners.filter((item) => item.id !== owner.id), owner]
 }
 
-export function newConnectionId(): string {
-  return `bcc_${randomBytes(12).toString('base64url')}`
+export function newConnectionId(local = false): string {
+  return `bcc_${local ? 'git_' : ''}${randomBytes(12).toString('base64url')}`
 }
 
 /** The values of a connection's declared fields that are set, without anything else. */
@@ -865,7 +865,7 @@ export class BotChannelManager {
     const kept = existing ? this.deps.credentials.get(existing.id) : null
     const values = this.checkValues(spec, rawValues, kept)
 
-    const id = existing?.id ?? newConnectionId()
+    const id = existing?.id ?? newConnectionId(installed.localSecrets)
     const pairKey = this.pairKey(botId, channelKey)
     const token = ++this.nextConnectToken
     this.activeConnects.set(pairKey, { token, id })
@@ -1232,9 +1232,9 @@ export class BotChannelManager {
   private async migrateSharedCredential(item: InstalledBotChannel): Promise<void> {
     const key = item.channelKey
     const spec = item.channel.connection
-    if (!spec || this.migrated.has(key)) return
-    if (!this.deps.credentials.loaded()) return
-    const legacyValues = this.deps.legacy ? this.deps.legacy.read(item.pluginId, spec.fields) : {}
+    if (!spec || this.migrated.has(key) || !this.deps.credentials.loaded()) return
+    const legacy = item.localSecrets ? undefined : this.deps.legacy
+    const legacyValues = legacy ? legacy.read(item.pluginId, spec.fields) : {}
     if (legacyValues === null) return
     const cfg = this.configs.get(key)
     const bots = this.deps.bots()
@@ -1286,7 +1286,7 @@ export class BotChannelManager {
       if (target.channels?.[key]?.enabled !== true) {
         await this.deps.enableChannel?.(target.id, key)
       }
-      await this.deps.legacy?.clear(item.pluginId, spec.fields).catch((error: unknown) => {
+      await legacy?.clear(item.pluginId, spec.fields).catch((error: unknown) => {
         this.deps.log(
           'warn',
           `Could not clear the shared ${key} credential: ${(error as Error).message}`,

@@ -56,6 +56,8 @@ import {
   type SyncApplyResult,
   type SyncRestoreContext,
 } from './manager'
+import { GIT_CHANNEL_CONNECTION_ID } from '@shared/plugin-bot-channels'
+import { pluginId } from '../../agent-host/plugins/plugin-id'
 import { computeSyncChecksum } from './merge'
 import { resolveSyncedBookmarkCredential } from './ssh-bookmarks'
 import {
@@ -682,9 +684,17 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           vault.mcpValues = push.values
           vault.mcpOauth = push.oauth
           vault.agentEnv = push.agentEnv
-          vault.pluginSecrets = push.pluginSecrets
+          vault.pluginSecrets = Object.fromEntries(
+            Object.entries(push.pluginSecrets).filter(([id]) => !id.startsWith('git:')),
+          )
           if (push.botWebhookSecrets) vault.botWebhookSecrets = push.botWebhookSecrets
-          if (push.botChannelSecrets) vault.botChannelSecrets = push.botChannelSecrets
+          if (push.botChannelSecrets) {
+            vault.botChannelSecrets = Object.fromEntries(
+              Object.entries(push.botChannelSecrets).filter(
+                ([id]) => !GIT_CHANNEL_CONNECTION_ID.test(id),
+              ),
+            )
+          }
         }
       }
       if (this.deps.sshSecrets) {
@@ -778,6 +788,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       workflows: workflowsResult.items,
       commandsRoles: [...commandsResult.items, ...rolesResult.items],
       ...(hostSnapshot ? { plugins: hostSnapshot.plugins } : {}),
+      ...(hostSnapshot?.recoveringPluginIds
+        ? { recoveringPluginIds: hostSnapshot.recoveringPluginIds }
+        : {}),
       optional: {
         sshBookmarks,
         sshCredentials,
@@ -2963,6 +2976,22 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       }
     }
 
+    // A missing inventory record is not an uninstall. A retry may only have the sync id.
+    const recovering = new Set([
+      ...(snapshotState.recoveringPluginIds ?? []),
+      ...(currentExported.recoveringPluginIds ?? []),
+    ])
+    if (recovering.size) {
+      batch.deletes = batch.deletes.filter(({ domain, itemId }) => {
+        if (domain !== 'plugins') return true
+        const key = decodeSyncItemId(itemId) ?? itemId
+        if (key.startsWith('kettu:'))
+          return !recovering.has(pluginId({ kind: 'kettu', id: key.slice(6) }))
+        if (key.startsWith('github:'))
+          return !recovering.has(pluginId({ kind: 'github', url: key.slice(7) }))
+        return false
+      })
+    }
     if (hasRetryFilter && batch.upserts.length === 0 && batch.deletes.length === 0) {
       return
     }

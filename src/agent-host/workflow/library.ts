@@ -9,7 +9,7 @@
 
 import { createHash } from 'node:crypto'
 import type { Stats } from 'node:fs'
-import { mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { isAgentId } from '@shared/agents'
 import { HANDLE, LISTING_ID, VERSION } from '@shared/market-publish'
@@ -45,6 +45,7 @@ import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
 import {
   JsonFile,
+  renameWithRetry,
   writeFileAtomic,
   writeFileAtomicExclusive,
   type LogFn,
@@ -843,21 +844,112 @@ export class WorkflowLibrary {
    * Writes a plugin's workflow as a new one, unapproved, or brings it to the one it has by that
    * name, beside a file that is approved or may hold the user's edits. Resolves to its id.
    */
-  async installPlugin(text: string, origin: PluginOrigin): Promise<string> {
+  installPlugin(text: string, origin: PluginOrigin): Promise<string> {
+    return this.queued(() => this.installPluginNow(text, origin))
+  }
+
+  private async installPluginNow(text: string, origin: PluginOrigin): Promise<string> {
     if (Buffer.byteLength(text, 'utf8') > WORKFLOW_FILE_BYTES)
       throw invalidParams(t('workflow.tooLarge'))
+    const id = Object.entries(this.data.entries).find(
+      ([, record]) =>
+        record.origin?.kind === 'plugin' &&
+        record.origin.pluginId === origin.pluginId &&
+        record.origin.name === origin.name,
+    )?.[0]
+    if (id === undefined) return (await this.write(text, 'plugin', origin)).id
+    await this.replaceOrStage(id, this.data.entries[id]!, text, { ...origin })
+    this.save()
+    this.deps.changed?.()
+    return id
+  }
+
+  /** A lost inventory leaves no old package to reapply. Keep this plugin's files until the batch succeeds. */
+  recoverPlugin(
+    pluginId: string,
+    items: { text: string; origin: PluginOrigin }[],
+  ): Promise<string[]> {
     return this.queued(async () => {
-      const id = Object.entries(this.data.entries).find(
-        ([, record]) =>
-          record.origin?.kind === 'plugin' &&
-          record.origin.pluginId === origin.pluginId &&
-          record.origin.name === origin.name,
-      )?.[0]
-      if (id === undefined) return (await this.write(text, 'plugin', origin)).id
-      await this.replaceOrStage(id, this.data.entries[id]!, text, { ...origin })
-      this.save()
-      this.deps.changed?.()
-      return id
+      const owned = () =>
+        Object.keys(this.data.entries).filter((id) => {
+          const origin = this.data.entries[id]!.origin
+          return origin?.kind === 'plugin' && origin.pluginId === pluginId
+        })
+      const before = new Map(
+        owned().map((id) => [
+          id,
+          structuredClone({ record: this.data.entries[id]!, pins: this.data.pins[id] }),
+        ]),
+      )
+      if (!before.size && !items.length) return []
+      await mkdir(this.deps.dir, { recursive: true })
+      const dir = await mkdtemp(path.join(this.deps.dir, '.recovery-'))
+      const copies = new Map<string, string | null>()
+      const retired: string[] = []
+      let keep = false
+      try {
+        for (const id of before.keys()) {
+          const files = await this.matchingFilesOf(id)
+          if (!files.length) files.push(this.fileOf(id))
+          for (const file of [...files, this.pendingFileOf(id), this.approvedFileOf(id)]) {
+            const copy = path.join(dir, String(copies.size))
+            try {
+              await copyFile(file, copy)
+              copies.set(file, copy)
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+              copies.set(file, null)
+            }
+          }
+        }
+        try {
+          const ids = []
+          for (const { text, origin } of items) ids.push(await this.installPluginNow(text, origin))
+          await this.removePluginNow(
+            pluginId,
+            items.map((item) => item.origin.name),
+            retired,
+          )
+          for (const id of retired)
+            await this.replaced
+              .dropAll(id)
+              .catch(() => this.deps.log('warn', 'Could not discard old workflow copies'))
+          return ids
+        } catch (error) {
+          for (const id of owned()) {
+            if (before.has(id)) continue
+            try {
+              await this.removeWorkflowFiles(id)
+            } catch {
+              // Sync must still recognize the leftover file as plugin-owned.
+              keep = true
+              continue
+            }
+            delete this.data.entries[id]
+            delete this.data.pins[id]
+          }
+          for (const [file, copy] of copies) {
+            const restore = copy ? renameWithRetry(copy, file) : rm(file, { force: true })
+            await restore.catch(() => {
+              keep = true
+            })
+          }
+          for (const [id, { record, pins }] of before) {
+            this.data.entries[id] = record
+            if (pins) this.data.pins[id] = pins
+            this.approvedSynced.delete(id)
+          }
+          this.save()
+          this.deps.changed?.()
+          throw error
+        }
+      } finally {
+        if (keep) this.deps.log('warn', 'Could not restore every workflow; kept recovery files')
+        else
+          await rm(dir, { recursive: true, force: true }).catch(() =>
+            this.deps.log('warn', 'Could not discard workflow recovery files'),
+          )
+      }
     })
   }
 
@@ -866,7 +958,11 @@ export class WorkflowLibrary {
     return this.queued(() => this.removePluginNow(pluginId, keep))
   }
 
-  private async removePluginNow(pluginId: string, keep: readonly string[]): Promise<void> {
+  private async removePluginNow(
+    pluginId: string,
+    keep: readonly string[],
+    retired?: string[],
+  ): Promise<void> {
     let removed = false
     for (const [id, record] of Object.entries(this.data.entries)) {
       const { origin } = record
@@ -875,7 +971,8 @@ export class WorkflowLibrary {
       await this.removeWorkflowFiles(id)
       await rm(this.approvedFileOf(id), { force: true })
       await rm(this.pendingFileOf(id), { force: true })
-      await this.replaced.dropAll(id)
+      if (retired) retired.push(id)
+      else await this.replaced.dropAll(id)
       this.approvedSynced.delete(id)
       delete this.data.entries[id]
       delete this.data.pins[id]

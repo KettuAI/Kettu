@@ -790,6 +790,11 @@ describe('createValidators', () => {
       undoable: true,
     })
     rejects(() => posix['plugins.uninstall']({ pluginId, undoable: 'yes' }))
+    const undo = { pluginId, undoInstall: 'v-123456789abc:123' }
+    for (const method of ['plugins.uninstall', 'plugins.rollBack'] as const) {
+      expect(posix[method](undo)).toEqual(undo)
+      rejects(() => posix[method]({ pluginId, undoInstall: '' }))
+    }
     for (const method of [
       'plugins.uninstall',
       'plugins.restore',
@@ -808,6 +813,12 @@ describe('createValidators', () => {
       rejects(() => posix[method]({}))
     }
     expect(posix['plugins.checkUpdates'](undefined)).toEqual({})
+    const revision = `${'a'.repeat(64)}:${'b'.repeat(64)}`
+    expect(posix['plugins.applyUpdate']({ pluginId, revision })).toEqual({ pluginId, revision })
+    const longest = { pluginId, revision: 'x'.repeat(200) }
+    expect(posix['plugins.applyUpdate'](longest)).toEqual(longest)
+    for (const invalid of ['', 123, 'x'.repeat(201)])
+      rejects(() => posix['plugins.applyUpdate']({ pluginId, revision: invalid }))
     expect(posix['plugins.checkUpdates']({ pluginId })).toEqual({ pluginId })
     rejects(() => posix['plugins.checkUpdates']({ pluginId: 'x' }))
     expect(posix['plugins.resources']({ kind: 'roles' })).toEqual({ kind: 'roles' })

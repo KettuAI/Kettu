@@ -3,6 +3,7 @@
 // `sh.kettu`: that entry of the manifest's `extensions`, and the top-level `sh.kettu/` folder.
 
 import type { AgentId } from './agents'
+import type { GitPluginSource } from './plugin-git'
 import { pickLocalized } from './listing-locale'
 import { LISTING_METADATA_LIMITS } from './listing-manifest'
 import type { ArtifactTypeName } from './artifact-types'
@@ -90,6 +91,8 @@ export const PLUGIN_STORAGE_KEY_CHARS = 128
 export const PLUGIN_METADATA_LIMITS = LISTING_METADATA_LIMITS
 /** A secret's size in bytes at most. */
 export const PLUGIN_SECRET_BYTES = 8_192
+/** Maximum length of a stored update revision and its approval token. */
+export const PLUGIN_REVISION_MAX = 200
 /** The one line of plain text a script may say about itself, such as who it is signed in as. */
 export const PLUGIN_STATUS_CHARS = 120
 /** Maximum raw byte length accepted by zero-permission plugin crypto and encoding primitives. */
@@ -196,6 +199,7 @@ export function isPluginHookEvent(name: string): name is PluginHookEvent {
 
 /** Where a plugin comes from. */
 export type PluginSource =
+  | GitPluginSource
   | {
       kind: 'local'
       /** A folder on the host with a plugin.json, in development; or the .zip it was added from. */
@@ -427,6 +431,8 @@ export interface PluginPlan {
   /** Names the held package for plugins.install or plugins.discard. */
   token: string
   source: PluginSource
+  /** The exact Git commit in the inspected package. */
+  commit?: string
   contents: PluginContents
   /** The installed plugin this would replace, when the source is installed already. */
   replaces: string | null
@@ -553,6 +559,13 @@ export interface PluginAdded {
   servers: PluginServer[]
   skills: { name: string; description: string }[]
   commands: { name: string; description: string }[]
+}
+
+export type PluginInstallResult = InstalledKettuPlugin & {
+  /** Only a Git install that changed the package returns an undo target. */
+  undoInstall?: string
+  /** Uninstalling would remove data that predates this install. */
+  recovered?: true
 }
 
 /** A plugin installed on the host. */
