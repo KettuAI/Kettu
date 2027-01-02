@@ -13,6 +13,9 @@ import {
   type ConfigOption,
   type ThreadState,
 } from '@shared/thread'
+import { retryAntigravityChildReady } from '../agent-manager/antigravity-live'
+import type { UsageLimits } from '../agent-manager/limits'
+import type { Slot } from '../agent-manager/slot'
 import { agentOptionsFile, AgentOptionsStore } from '../agent-options'
 import { AgentManager } from '../agents'
 import { ANTIGRAVITY } from '../agents/antigravity'
@@ -98,9 +101,14 @@ function makeTarget(id = 's-1'): { target: SessionTarget; state: () => ThreadSta
   return { target, state: () => thread }
 }
 
-function connectMockAgy(options: { version: string; usageReplies: string[] }) {
+function connectMockAgy(options: {
+  version: string
+  usageReplies: string[]
+  failReuseChildError?: Error | null
+}) {
   let seq = 0
   let usageIndex = 0
+  let liveLimitsReadyCount = 0
   const newSessionParams: unknown[] = []
   const promptCalls: Array<{ sessionId: string; text: string }> = []
   const observedLimits: PlanLimit[][] = []
@@ -117,6 +125,10 @@ function connectMockAgy(options: { version: string; usageReplies: string[] }) {
     }))
     .onRequest(methods.agent.session.new, (ctx) => {
       newSessionParams.push(ctx.params)
+      const meta = (ctx.params as { _meta?: Record<string, unknown> } | undefined)?._meta
+      if (meta?.['sh.kettu/reuse-child'] === true && options.failReuseChildError) {
+        throw options.failReuseChildError
+      }
       seq++
       return {
         sessionId: `agy-s-${seq}`,
@@ -159,6 +171,9 @@ function connectMockAgy(options: { version: string; usageReplies: string[] }) {
     balances: (balances) => {
       observedBalances.push(balances)
     },
+    liveLimitsReady: () => {
+      liveLimitsReadyCount++
+    },
   }
   const connection = AcpConnection.connect(inProcessTransport(app), {
     ...hooks,
@@ -173,6 +188,7 @@ function connectMockAgy(options: { version: string; usageReplies: string[] }) {
     observedLimits,
     observedBalances,
     observedAdminManaged,
+    liveLimitsReadyCount: () => liveLimitsReadyCount,
   }
 }
 
@@ -225,6 +241,34 @@ describe('AcpConnection agy 1.5.31+ /usage integration', () => {
     expect(await mock.connection.readLiveLimits!()).toBeNull()
     expect(mock.newSessionParams).toHaveLength(0)
     mock.connection.close()
+  })
+
+  it('signals liveLimitsReady once only after No active session process to reuse (#14738)', async () => {
+    const mock = connectMockAgy({
+      version: '1.6.7',
+      usageReplies: [USAGE_MARKDOWN_1],
+      failReuseChildError: new Error('No active session process to reuse'),
+    })
+    await mock.connection.initialize('1.0.0')
+    expect(await mock.connection.readLiveLimits!()).toBeNull()
+    expect(mock.liveLimitsReadyCount()).toBe(0)
+
+    await mock.connection.newSession('/repo', {})
+    expect(mock.liveLimitsReadyCount()).toBe(1)
+    await mock.connection.newSession('/repo', {})
+    expect(mock.liveLimitsReadyCount()).toBe(1)
+    mock.connection.close()
+
+    const generic = connectMockAgy({
+      version: '1.6.7',
+      usageReplies: [USAGE_MARKDOWN_1],
+      failReuseChildError: new Error('adapter busy'),
+    })
+    await generic.connection.initialize('1.0.0')
+    expect(await generic.connection.readLiveLimits!()).toBeNull()
+    await generic.connection.newSession('/repo', {})
+    expect(generic.liveLimitsReadyCount()).toBe(0)
+    generic.connection.close()
   })
 
   it('distinguishes session-only /usage replies (empty array) from unavailable quota or non-usage replies (null)', async () => {
@@ -1532,6 +1576,221 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
     } finally {
       nowSpy.mockRestore()
     }
+  })
+
+  it('retries ACP /usage once when a child registers after startup race, handles in-flight races, and respects cap/shutdown (#14738)', async () => {
+    const busyRef = { count: 1 }
+    const activeTurnRef = { count: 1 }
+    const liveRef = { count: 1 }
+    let clock = 1_765_200_000_000
+    const makeLimit = (usedPercent: number): PlanLimit => ({
+      window: 'five_hour_gemini_models',
+      label: '5-hour · Gemini Models',
+      usedPercent,
+      resetsAt: clock + 4 * 3_600_000,
+      state: 'ok',
+      observedAt: clock,
+    })
+    const runProgram = vi.fn(async (): Promise<ProgramRun> => {
+      const output = new TextRing(4096)
+      return { code: 0, signal: null, timedOut: false, aborted: false, output, stdout: '{}' }
+    })
+
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    try {
+      // Case 1: recovery after deferral within the 5-minute cooldown.
+      let hooks1: ConnectionHooks | undefined
+      let attempt1 = 0
+      const read1 = vi.fn(async (): Promise<PlanLimit[] | null> => {
+        attempt1++
+        return attempt1 === 1 ? null : [makeLimit(22)]
+      })
+      const m1 = await createAgyManager({
+        version: '1.6.7',
+        busyRef,
+        liveRef,
+        activeTurnRef,
+        readLiveLimits: read1,
+        onHooks: (h) => {
+          hooks1 = h
+        },
+        runProgram,
+      })
+      await m1.refreshLimits('antigravity')
+      expect(read1).toHaveBeenCalledTimes(1)
+      clock += 10_000
+      await m1.refreshLimits('antigravity')
+      expect(read1).toHaveBeenCalledTimes(1)
+
+      hooks1!.liveLimitsReady!()
+      await vi.waitFor(() => {
+        expect(read1).toHaveBeenCalledTimes(2)
+        expect(m1.status('antigravity').limits[0]?.usedPercent).toBe(22)
+      })
+      expect(runProgram).not.toHaveBeenCalled()
+      await m1.stopAll()
+
+      // Case 2: child registers while the first read is still resolving null.
+      let hooks2: ConnectionHooks | undefined
+      let releaseFirst!: (v: PlanLimit[] | null) => void
+      let attempt2 = 0
+      const read2 = vi.fn((): Promise<PlanLimit[] | null> => {
+        attempt2++
+        if (attempt2 === 1) {
+          return new Promise((resolve) => {
+            releaseFirst = resolve
+          })
+        }
+        return Promise.resolve([makeLimit(33)])
+      })
+      const m2 = await createAgyManager({
+        version: '1.6.7',
+        busyRef,
+        liveRef,
+        activeTurnRef,
+        readLiveLimits: read2,
+        onHooks: (h) => {
+          hooks2 = h
+        },
+        runProgram,
+      })
+      const firstRun = m2.refreshLimits('antigravity')
+      await vi.waitFor(() => expect(read2).toHaveBeenCalledTimes(1))
+      hooks2!.liveLimitsReady!()
+      releaseFirst(null)
+      await firstRun
+      await vi.waitFor(() => {
+        expect(read2).toHaveBeenCalledTimes(2)
+        expect(m2.status('antigravity').limits[0]?.usedPercent).toBe(33)
+      })
+      await m2.stopAll()
+
+      // Case 3: single-retry cap holds even if a failed idle flush clears limitsDeferredAfterAcpUntil,
+      // and the next deferral window after the 5m retry expiry gets a fresh readiness retry.
+      let hooks3: ConnectionHooks | undefined
+      let attempt3 = 0
+      const read3 = vi.fn(async (): Promise<PlanLimit[] | null> => {
+        attempt3++
+        return attempt3 === 4 ? [makeLimit(44)] : null
+      })
+      const runProgram3 = vi.fn(async (): Promise<ProgramRun> => {
+        const output = new TextRing(4096)
+        output.push('failed')
+        return {
+          code: 1,
+          signal: null,
+          timedOut: false,
+          aborted: false,
+          output,
+          stdout: '',
+        }
+      })
+      const m3 = await createAgyManager({
+        version: '1.6.7',
+        busyRef,
+        liveRef,
+        activeTurnRef,
+        readLiveLimits: read3,
+        onHooks: (h) => {
+          hooks3 = h
+        },
+        runProgram: runProgram3,
+      })
+      await m3.refreshLimits('antigravity')
+      hooks3!.liveLimitsReady!()
+      await vi.waitFor(() => expect(read3).toHaveBeenCalledTimes(2))
+
+      // Immediate signal after the second null read (before idle) is suppressed.
+      hooks3!.liveLimitsReady!()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(read3).toHaveBeenCalledTimes(2)
+
+      // Idle flush runs and fails, clearing limitsDeferredAfterAcpUntil without resetting retry expiry.
+      busyRef.count = 0
+      activeTurnRef.count = 0
+      m3.sessionActivityChanged('antigravity')
+      await vi.waitFor(() => expect(runProgram3).toHaveBeenCalledTimes(1))
+      busyRef.count = 1
+      activeTurnRef.count = 1
+
+      // Past the 60s failure backoff, still inside the 5-minute retry window.
+      clock += 2 * 60_000
+      hooks3!.liveLimitsReady!()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(read3).toHaveBeenCalledTimes(2)
+
+      // After retry window + failure backoff expire, a new busy deferral permits one fresh retry.
+      clock += 3 * 60_000
+      await m3.refreshLimits('antigravity')
+      expect(read3).toHaveBeenCalledTimes(3)
+      hooks3!.liveLimitsReady!()
+      await vi.waitFor(() => {
+        expect(read3).toHaveBeenCalledTimes(4)
+        expect(m3.status('antigravity').limits[0]?.usedPercent).toBe(44)
+      })
+
+      // Case 4: shutdown suppresses a liveLimitsReady signal while a retry is otherwise eligible.
+      clock += 5 * 60_000
+      await m3.refreshLimits('antigravity')
+      expect(read3).toHaveBeenCalledTimes(5)
+      await m3.stopAll()
+      hooks3!.liveLimitsReady!()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(read3).toHaveBeenCalledTimes(5)
+      expect(runProgram3).toHaveBeenCalledTimes(1)
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+
+  it('swallows rejected agyLiveRun without unhandledRejection and skips stale gen/stop', async () => {
+    let rejectLive!: (err: Error) => void
+    const liveRun = new Promise<'read'>((_, reject) => {
+      rejectLive = reject
+    })
+    const refreshLimits = vi.fn(async () => {})
+    const clearAntigravityLimitsDeferred = vi.fn()
+    const canRetryAntigravityChildReady = vi.fn(() => true)
+    const limits = {
+      refreshLimits,
+      clearAntigravityLimitsDeferred,
+      canRetryAntigravityChildReady,
+    } as unknown as UsageLimits
+    const slot = {
+      id: 'antigravity',
+      def: { id: 'antigravity' },
+      removing: false,
+      intentionalStop: false,
+      signIn: 'signed-in',
+      limitsUnsupported: false,
+      accountEpoch: 1,
+      runGeneration: 1,
+      limitsRun: null,
+      agyLiveRun: liveRun,
+      limitsDeferred: true,
+      limitsDeferredAfterAcpUntil: 0,
+      agyLiveHeldUntil: 0,
+      agyChildReadyRetryGen: null,
+      agyChildReadyRetryUntil: 0,
+    } as unknown as Slot
+
+    retryAntigravityChildReady(limits, slot)
+    slot.agyLiveRun = null
+    slot.runGeneration = 2
+    rejectLive(new Error('live read failed'))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(refreshLimits).not.toHaveBeenCalled()
+
+    // Same generation rejects: retry still fires without an unhandled rejection.
+    let rejectLive2!: (err: Error) => void
+    slot.agyLiveRun = new Promise<'read'>((_, reject) => {
+      rejectLive2 = reject
+    })
+    retryAntigravityChildReady(limits, slot)
+    slot.agyLiveRun = null
+    rejectLive2(new Error('live read failed again'))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(refreshLimits).toHaveBeenCalledTimes(1)
   })
 })
 

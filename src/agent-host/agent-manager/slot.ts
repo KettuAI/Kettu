@@ -344,6 +344,10 @@ export class Slot {
   agyLiveRun: Promise<LiveAnswer> | null = null
   /** The connection could not tell the limits, so it is not asked again before this (epoch ms). */
   agyLiveHeldUntil = 0
+  /** Generation when a session child registered during an unwinding limits read; null if none. */
+  agyChildReadyRetryGen: number | null = null
+  /** Deadline (epoch ms) until which another child-ready ACP `/usage` retry is suppressed. */
+  agyChildReadyRetryUntil = 0
   claudeAuthStatusRun: Promise<void> | null = null
   claudeAuthStatusReadAt = 0
   /** Upgrades an in-flight `claude auth status` probe to report signed-out state when refreshAccount joins it. */

@@ -336,7 +336,9 @@ describe('Antigravity limits after an account switch', () => {
   })
 
   it('takes nothing from the old process while its turn goes on, and does not stop it', async () => {
-    const readLiveLimits = vi.fn(async () => [limit(USED['a@example.com']!)])
+    const readLiveLimits = vi.fn<() => Promise<PlanLimit[] | null>>(async () => [
+      limit(USED['a@example.com']!),
+    ])
     const pc = await computer({ readLiveLimits })
     await vi.waitFor(() => expect(pc.used()).toBe(10))
     pc.busy.count = 1
@@ -347,11 +349,14 @@ describe('Antigravity limits after an account switch', () => {
     await vi.waitFor(() => expect(pc.used()).toBe(60))
     readLiveLimits.mockClear()
 
-    // What brought the old numbers back: the minute's refresh asked the busy process.
+    // Put the slot in a deferred/held state, then signal liveLimitsReady on the old process.
+    readLiveLimits.mockResolvedValueOnce(null)
     await pc.refresh()
     old.limitsObserved?.([limit(USED['a@example.com']!)], Date.now())
     old.balances?.([{ label: 'credits', amount: 5, currency: 'credits' }])
     old.limitsAdminManaged?.(Date.now())
+    old.liveLimitsReady?.()
+    await new Promise((resolve) => setTimeout(resolve, 20))
     expect(readLiveLimits).not.toHaveBeenCalled()
     expect(pc.used()).toBe(60)
     expect(pc.agents.status(AGY).balances ?? []).toEqual([])

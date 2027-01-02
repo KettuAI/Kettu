@@ -125,7 +125,7 @@ import {
   readStandaloneCliLimits,
   usesStandaloneCliLimitsProbe,
 } from './auth-refresh'
-import { askLive, canAskLive } from './antigravity-live'
+import { askLive, canAskLive, finishChildReadyRetry } from './antigravity-live'
 import type { ClaudeConfiguredSyncOptions, ClaudeConfiguredSyncResult } from './claude-auth-sync'
 import { prepareCodexLimitsRead } from './codex-auth-sync'
 import {
@@ -376,6 +376,7 @@ export class UsageLimits {
       }
     }
     this.clearAntigravityLimitsDeferred(slot)
+    const runEpoch = slot.accountEpoch
     const probesPlan = (slot.def.id === 'antigravity' || slot.def.id === 'codex') && probePlan
     slot.limitsRunProbesPlan = probesPlan
     slot.limitsRun = this.host
@@ -403,9 +404,8 @@ export class UsageLimits {
         slot.limitsRun = null
         slot.limitsQueued = false
         slot.limitsRunProbesPlan = false
-        if (slot.limitsDeferred && !this.antigravityUsageBusy(slot)) {
-          this.scheduleDeferredLimitsFlush(slot)
-        }
+        if (!finishChildReadyRetry(this, slot, runEpoch) && slot.limitsDeferred)
+          if (!this.antigravityUsageBusy(slot)) this.scheduleDeferredLimitsFlush(slot)
       })
     return slot.limitsRun
   }
@@ -457,6 +457,8 @@ export class UsageLimits {
     slot.limitsFailedAt = 0
     slot.limitsUnsupported = false
     slot.agyLimitsReason = null
+    slot.agyChildReadyRetryGen = null
+    slot.agyChildReadyRetryUntil = 0
   }
 
   private noteLimitsFailure(slot: Slot, error: unknown): void {
@@ -1805,6 +1807,11 @@ export class UsageLimits {
     }
   }
 
+  canRetryAntigravityChildReady(slot: Slot): boolean {
+    if (this.host.stopped() || this.host.isDisabled(slot.id)) return false
+    return !throughGateway(slot) && !runsOnOldAccount(slot) && this.canReadAntigravityOverAcp(slot)
+  }
+
   /**
    * 在微任务中补刷 Antigravity 配额，确保连续 turn 切换稳定后再触发：
    * - `triggerFresh = false`：仅补刷之前因忙碌被延后的读取；
@@ -1913,6 +1920,8 @@ export class UsageLimits {
    * switch so the next plan probe spawns a fresh process with the new credentials.
    */
   async releaseAfterAntigravitySwitch(slot: Slot): Promise<void> {
+    slot.agyChildReadyRetryGen = null
+    slot.agyChildReadyRetryUntil = 0
     void this.cancelAntigravityUsage(slot)
     await this.host.hooks().accountChanged(slot.id)
     // Only count user sessions: hidden sessions run on the old account.
@@ -2764,6 +2773,7 @@ export class UsageLimits {
     slot.accountRefused = false
     slot.limitsReadAt = now
     this.clearAntigravityLimitsDeferred(slot)
+    slot.agyLiveHeldUntil = 0
     this.clearLimitsError(slot)
     const nextLimits = dropLimits
       ? []

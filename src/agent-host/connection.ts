@@ -216,6 +216,8 @@ export interface ConnectionHooks {
   limitsObserved?(limits: PlanLimit[], now: number): void
   /** Observed an administrator-managed quota summary with no numeric buckets (e.g. Workspace Team `/usage`). */
   limitsAdminManaged?(now: number): void
+  /** Fires once when an in-process ACP `/usage` guest open missed a reusable child and a session child later registers. */
+  liveLimitsReady?(): void
   /**
    * Called when a shared agent process is confirmed unresponsive (for example, a liveness probe
    * timed out while a control-plane RPC stayed wedged) and should be terminated and replaced.
