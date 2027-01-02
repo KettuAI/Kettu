@@ -243,10 +243,11 @@ export class FlowChanges {
     round: RoundRecord,
     laneId: string,
     way: WorkflowOutcome | null,
+    includeCutBeside = false,
   ): Promise<number> {
     const lane = laneOf(task, laneId)
     if (!lane?.worktree || lane.state === 'removed') return 0
-    if (!this.leavesFolder(task, round, laneId, way)) return 0
+    if (!this.leavesFolder(task, round, laneId, way, includeCutBeside)) return 0
     const { left, error } = await worktreeUncommitted(
       this.host.git,
       lane.worktree,
@@ -261,13 +262,14 @@ export class FlowChanges {
     round: RoundRecord,
     laneId: string,
     first: WorkflowOutcome | null,
+    includeCutBeside = false,
   ): boolean {
     const branch = laneId !== MAIN
     for (let way = first; way;) {
       if (way.end !== null) return branch && way.end === 'done'
       if (way.to.length > 1) return true
       const next = way.to[0]!
-      if (branch && this.meetsOthers(task, round, laneId, next)) return true
+      if (branch && this.meetsOthers(task, round, laneId, next, includeCutBeside)) return true
       if (!isLeftOut(task, next)) return false
       way = wayForward(task.workflow, next)
     }
@@ -280,16 +282,28 @@ export class FlowChanges {
     round: RoundRecord,
     laneId: string,
     stepId: string,
+    includeCutBeside = false,
   ): boolean {
     const others = [
       ...task.rounds.filter((r) => r !== round && LIVE.has(r.state)),
       ...task.waiting.filter((w) => w.stepId !== stepId),
     ]
     const since = task.rounds.slice(task.rounds.indexOf(round) + 1)
+    const cutBeside = includeCutBeside
+      ? (round.cutBeside ?? []).filter(
+          (entry) => !entry.arrivals.some((id) => laneOf(task, id)?.state === 'merged'),
+        )
+      : []
     return (
       others.some((other) => forwardReach(task.workflow, other.stepId).has(stepId)) ||
       task.waiting.some((w) => w.stepId === stepId && w.arrivals.some((id) => id !== laneId)) ||
-      since.some((r) => r.stepId === stepId && r.state !== 'stopped' && r.lane !== laneId)
+      since.some((r) => r.stepId === stepId && r.state !== 'stopped' && r.lane !== laneId) ||
+      cutBeside.some(
+        (entry) => entry.stepId !== stepId && forwardReach(task.workflow, entry.stepId).has(stepId),
+      ) ||
+      cutBeside.some(
+        (entry) => entry.stepId === stepId && entry.arrivals.some((id) => id !== laneId),
+      )
     )
   }
 
@@ -592,7 +606,7 @@ export class FlowChanges {
 
       const laneId = task.status === 'running' ? round.lane : laneAfterEnd(task, round.lane)
       if (!isBackArrow(task.workflow, stepId, outcome)) {
-        const left = await this.leftBehind(task, round, laneId, outcome)
+        const left = await this.leftBehind(task, round, laneId, outcome, true)
         if (left > 0) throw refused(t('tasks.changeOutcomeUncommitted', { count: left }))
       }
 
@@ -607,6 +621,7 @@ export class FlowChanges {
           lane.state = 'open'
           delete lane.kept
         }
+        if (lane) this.reopenAncestors(task, lane)
       }
       this.restoreCutBeside(task, round)
       count(task, stepId, before.name, -1)
@@ -622,6 +637,25 @@ export class FlowChanges {
     }, options)
   }
 
+  /** Reopens abandoned or removed ancestor lanes above a restored branch. */
+  private reopenAncestors(task: TaskRecord, lane: LaneRecord): void {
+    const seen = new Set<string>([lane.id])
+    for (let parentId = lane.parent; parentId && parentId !== MAIN && !seen.has(parentId);) {
+      seen.add(parentId)
+      const ancestor = laneOf(task, parentId)
+      if (!ancestor) break
+      if (ancestor.state === 'abandoned') {
+        ancestor.state = 'open'
+        delete ancestor.kept
+      } else if (ancestor.state === 'removed') {
+        ancestor.state = 'open'
+        ancestor.worktree = null
+        delete ancestor.kept
+      }
+      parentId = ancestor.parent
+    }
+  }
+
   /** Takes sibling branches stopped by this round's back arrow back in, held by the user. */
   private restoreCutBeside(task: TaskRecord, round: RoundRecord): void {
     const beside = round.cutBeside
@@ -629,15 +663,11 @@ export class FlowChanges {
     delete round.cutBeside
     const downstream = forwardReach(task.workflow, round.stepId)
     for (const entry of beside) {
+      if (entry.arrivals.some((id) => laneOf(task, id)?.state === 'merged')) continue
       let canResumeRound = true
-      let alreadyMerged = false
       for (const laneId of entry.arrivals) {
         const lane = laneOf(task, laneId)
         if (!lane) continue
-        if (lane.state === 'merged') {
-          alreadyMerged = true
-          continue
-        }
         if (lane.state === 'abandoned') {
           lane.state = 'open'
           delete lane.kept
@@ -647,8 +677,8 @@ export class FlowChanges {
           delete lane.kept
           canResumeRound = false
         }
+        this.reopenAncestors(task, lane)
       }
-      if (alreadyMerged) continue
       if (entry.cut && canResumeRound && this.goBackTo(task, entry.cut)) {
         if (entry.ahead) {
           for (const [aheadStepId, held] of Object.entries(entry.ahead)) {

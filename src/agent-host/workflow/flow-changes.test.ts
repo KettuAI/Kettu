@@ -1913,6 +1913,104 @@ describe("changing a finished step's outcome", () => {
       launch,
     })
   })
+
+  it('reopens abandoned ancestor lanes above restored nested branches (#14761)', async () => {
+    const nested = flow({
+      plan: { arrows: [['Done', ['front', 'back']]] },
+      front: {
+        arrows: [
+          ['Done', 'ship'],
+          ['Back to the plan', 'plan', 1],
+        ],
+      },
+      back: { arrows: [['Done', ['p', 'q']]] },
+      p: { arrows: [['Done', 'j']] },
+      q: { arrows: [['Done', 'j']] },
+      j: { arrows: [['Done', 'ship']] },
+      ship: { arrows: [['Done', '!done']] },
+    })
+
+    const h = await open({ workflow: nested })
+    await h.start()
+    await h.report('plan')
+    await h.report('back')
+    const backLane = h.record().rounds.find((r) => r.stepId === 'back')!.lane
+    const pLane = h.record().rounds.find((r) => r.stepId === 'p')!.lane
+    const qLane = h.record().rounds.find((r) => r.stepId === 'q')!.lane
+    expect(h.record().lanes.find((l) => l.id === pLane)?.parent).toBe(backLane)
+    expect(h.record().lanes.find((l) => l.id === qLane)?.parent).toBe(backLane)
+
+    await h.report('front', 'Back to the plan')
+    expect(h.record().lanes.find((l) => l.id === backLane)?.state).toBe('abandoned')
+    expect(h.record().lanes.find((l) => l.id === pLane)?.state).toBe('abandoned')
+    expect(h.record().lanes.find((l) => l.id === qLane)?.state).toBe('abandoned')
+
+    await h.change('front', 'Done')
+    for (const laneId of [backLane, pLane, qLane]) {
+      const lane = h.record().lanes.find((l) => l.id === laneId)
+      expect(lane?.state).toBe('open')
+      expect(lane?.kept).toBeUndefined()
+    }
+
+    await h.engine.retry(h.view().id, 'p', 'Continue p')
+    await h.engine.retry(h.view().id, 'q', 'Continue q')
+    await h.report('p')
+    await h.report('q')
+    expect(h.round('j')).toMatchObject({ state: 'working', branch: 'task-back' })
+
+    await h.report('j')
+    await h.engine.finishEarly(h.view().id)
+    expect(h.record().lanes.find((l) => l.id === backLane)?.state).toBe('merged')
+    expect(h.merges).toContain('task-back into /wt/main')
+  })
+
+  it('refuses an ended task outcome change with uncommitted files when cut siblings would be restored (#14761)', async () => {
+    const splitBack = flow({
+      plan: {
+        arrows: [
+          ['Done', ['front', 'back']],
+          ['End', '!done'],
+        ],
+      },
+      front: {
+        arrows: [
+          ['Done', 'join'],
+          ['Back to the plan', 'plan', 1],
+        ],
+      },
+      back: { arrows: [['Done', 'join']] },
+      join: { arrows: [['Done', '!done']] },
+    })
+
+    const h = await open({ workflow: splitBack })
+    await h.start()
+    await h.report('plan', 'Done')
+    await h.report('front', 'Back to the plan')
+    await h.report('plan', 'End')
+    const endedStatus = h.view().status
+    expect(endedStatus).toBe('done')
+
+    const frontRound = h.record().rounds.find((r) => r.stepId === 'front')!
+    expect(frontRound.cutBeside?.length).toBeGreaterThan(0)
+    const frontLane = h.record().lanes.find((l) => l.id === frontRound.lane)!
+    frontLane.state = 'abandoned'
+    frontLane.kept = [
+      { repo: '/repo', path: '/wt/task-front', why: 'failed', message: 'task-front' },
+    ]
+    const h2 = await h.again()
+
+    h2.uncommitted.set('/wt/task-front', ['dirty.ts'])
+    await expect(h2.change('front', 'Done')).rejects.toMatchObject({ code: 'conflict' })
+    expect(h2.view().status).toBe('done')
+    expect(
+      h2.record().rounds.find((r) => r.id === frontRound.id)?.cutBeside?.length,
+    ).toBeGreaterThan(0)
+
+    h2.uncommitted.delete('/wt/task-front')
+    await h2.change('front', 'Done')
+    expect(h2.view().status).toBe('running')
+    expect(h2.round('back')).toMatchObject({ state: 'working', heldByUser: 'stopped' })
+  })
 })
 
 describe('what is stored of the changes', () => {
