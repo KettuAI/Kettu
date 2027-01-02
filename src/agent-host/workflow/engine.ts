@@ -247,7 +247,7 @@ import {
   samePick,
   unblockWaiting,
 } from './round-state'
-import { canPinStep, heldWorking, LIVE, needsOf, summaryOf, viewOf, WORKING } from './views'
+import { canPinStep, heldWorking, laneOf, LIVE, needsOf, summaryOf, viewOf, WORKING } from './views'
 import {
   canUserWakeStuckRemoteRound,
   evaluateRemoteInspectHold,
@@ -839,6 +839,11 @@ async function pathExists(file: string): Promise<boolean> {
   } catch {
     return false
   }
+}
+
+function requeuedArrivals(round: RoundRecord, waiting: string[] = []): string[] {
+  const pending = round.merge?.lanes ?? round.localMergeLanes ?? []
+  return [...new Set([...waiting, round.lane, ...pending])]
 }
 
 export class TaskEngine implements TaskSessionHooks {
@@ -2820,8 +2825,8 @@ export class TaskEngine implements TaskSessionHooks {
           hostId: targetInfo.hostId,
           hostName: targetInfo.hostName,
           projectPath: targetInfo.projectPath,
-          // 远端步骤不共享本机 Git 仓库，无需本机分支合并。
           merge: null,
+          ...(merging.length ? { localMergeLanes: merging } : {}),
         })
         delete task.ahead[step.id]
         task.waiting = task.waiting.filter((w) => w !== waiting)
@@ -3068,7 +3073,7 @@ export class TaskEngine implements TaskSessionHooks {
               task.waiting.push({
                 stepId: round.stepId,
                 since: this.now(),
-                arrivals: [...new Set([round.lane, ...(round.merge?.lanes ?? [])])],
+                arrivals: requeuedArrivals(round),
                 sentBack: round.sentBack,
                 retryNote: round.retryNote,
                 ...(round.userInput ? { userInput: structuredClone(round.userInput) } : {}),
@@ -5185,13 +5190,14 @@ export class TaskEngine implements TaskSessionHooks {
       const { launch } = round
       delete round.launch
       if (already) {
+        already.arrivals = requeuedArrivals(round, already.arrivals)
         already.blocked = blocked
         if (launch) already.launch = launch
       } else {
         task.waiting.push({
           stepId: round.stepId,
           since: this.now(),
-          arrivals: [round.lane],
+          arrivals: requeuedArrivals(round),
           sentBack: round.sentBack,
           retryNote: round.retryNote,
           ...(round.userInput ? { userInput: structuredClone(round.userInput) } : {}),
@@ -6570,6 +6576,27 @@ export class TaskEngine implements TaskSessionHooks {
     const key = arrowKey(step.id, outcome.name)
     if (outcome.end === null) {
       this.dropEnding(task, round)
+      // A person's join has no session to merge its branches before the split takes its base.
+      if (step.by === 'you' && round.merge?.lanes.length && outcome.to.length > 1) {
+        const into = laneOf(task, round.lane)?.worktree
+        const signal = this.closeController.signal
+        const pending = into && (await worktreeMergeState(this.deps.git, into, signal))
+        if (pending?.merging) {
+          round.merge.conflicts = pending.conflicts
+          round.merge.error = null
+        } else if (!(await this.mergeArrivals(task, round, signal))) {
+          return { kind: 'stuck' }
+        }
+        if (round.merge?.lanes.length) {
+          const folder = into?.path ?? task.projectPath
+          const files = round.merge.conflicts.join(', ')
+          const detail = `Resolve and commit the merge in ${folder} before retrying.`
+          this.stick(round, 'merge_failed', files ? `${detail}\n${files}` : detail)
+          this.save(task)
+          return { kind: 'stuck' }
+        }
+        round.merge = null
+      }
       this.settle(task, round)
     }
     let next: CheckNext
@@ -7584,7 +7611,11 @@ export class TaskEngine implements TaskSessionHooks {
       this.resumedFromStuck.delete(round.id)
       this.interruptedRemoteOnBoot.delete(round.id)
       this.resolveRoundFailedInbox(round, 'Retried', 'Step retried')
-      if (reason === 'send_back_limit') {
+      if (reason === 'merge_failed' && stepOf(task.workflow, stepId)?.by === 'you') {
+        round.state = 'person'
+        round.endedAt = null
+        await this.follow(task, round)
+      } else if (reason === 'send_back_limit') {
         const step = stepOf(task.workflow, stepId)!
         const key = arrowKey(step.id, round.outcome)
         task.extra[key] = (task.extra[key] ?? 0) + 1
@@ -7693,11 +7724,10 @@ export class TaskEngine implements TaskSessionHooks {
                     'Retried with another candidate in the Auto pool',
                   )
             if ('blocked' in picked) {
-              const arrivals = [...new Set([round.lane, ...(round.merge?.lanes ?? [])])]
               task.waiting.push({
                 stepId,
                 since: now,
-                arrivals,
+                arrivals: requeuedArrivals(round),
                 sentBack: round.sentBack,
                 retryNote: text,
                 blocked: picked.blocked,
@@ -7920,12 +7950,9 @@ export class TaskEngine implements TaskSessionHooks {
           for (const w of task.waiting) {
             if (w.picker === takeover.id) w.picker = null
           }
-          const arrivals = [...new Set([takeover.lane, ...(takeover.merge?.lanes ?? [])])]
           const existing = task.waiting.find((w) => w.stepId === stepId)
           if (existing) {
-            for (const lane of arrivals) {
-              if (!existing.arrivals.includes(lane)) existing.arrivals.push(lane)
-            }
+            existing.arrivals = requeuedArrivals(takeover, existing.arrivals)
             existing.sentBack = takeover.sentBack
             existing.retryNote = takeover.retryNote
             unblockWaiting(existing)
@@ -7934,7 +7961,7 @@ export class TaskEngine implements TaskSessionHooks {
             task.waiting.push({
               stepId,
               since: this.now(),
-              arrivals,
+              arrivals: requeuedArrivals(takeover),
               sentBack: takeover.sentBack,
               retryNote: takeover.retryNote,
               blocked: null,
@@ -8125,7 +8152,7 @@ export class TaskEngine implements TaskSessionHooks {
         task.waiting.push({
           stepId,
           since: this.now(),
-          arrivals: [stuck.lane],
+          arrivals: requeuedArrivals(stuck),
           sentBack: stuck.sentBack,
           retryNote: stuck.retryNote,
           blocked: null,

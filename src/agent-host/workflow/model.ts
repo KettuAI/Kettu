@@ -146,6 +146,8 @@ export interface RoundRecord {
   pausedByCircuitBreaker?: boolean
   /** Lanes still to merge into its folder at a join, the files in conflict, or why it failed. */
   merge: { lanes: string[]; conflicts: string[]; error: string | null } | null
+  /** A remote join has no local merge in progress, but it may be moved back here. */
+  localMergeLanes?: string[]
   /** What the files it changed are found against; only on a step with `allowed_paths`, in Git. */
   pathBase?: PathBase[]
   /** The paired computer recorded the files again for this round, which reuses its session. */
@@ -542,6 +544,7 @@ function isRound(value: unknown): value is RoundRecord {
         isStringList(merge.lanes) &&
         isStringList(merge.conflicts) &&
         isNullableString(merge.error))) &&
+    (value.localMergeLanes === undefined || isStringList(value.localMergeLanes)) &&
     (value.pathBase === undefined || isPathBases(value.pathBase)) &&
     (value.pathsRecorded === undefined || typeof value.pathsRecorded === 'boolean') &&
     (value.launch === undefined || isRemoteLaunch(value.launch)) &&
