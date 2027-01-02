@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { PublishDraftEdits, PublishManifest } from '@shared/market-publish'
+import { isSpentDraft, type PublishDraftEdits, type PublishManifest } from '@shared/market-publish'
 import { PublishDrafts, parsePublishDraftsFile } from './publish-drafts'
 
 function rawDraft(kind: string, id: string) {
@@ -98,6 +98,26 @@ describe('the publish page’s edits', () => {
     expect(read).toMatchObject({ id: saved.id, path: '/home/me/skill', manifest, error: null })
     expect(read?.edits).toEqual(edits)
   })
+
+  it.each([null, '', ' \t', 'Revised notes'])(
+    'keeps notes %j distinct from an untouched edit after saving and restarting',
+    async (notes) => {
+      const { open } = await store()
+      const first = open()
+      await first.saveEdits('/home/me/skill', 'abcdefghij', manifest, {
+        ...edits,
+        notes,
+        unsaved: {},
+      })
+      await first.flush()
+      const again = open()
+      await again.ready
+      const [read] = again.list()
+      expect(read?.edits?.notes).toBe(notes)
+      expect(read).toBeDefined()
+      expect(isSpentDraft(read!, null)).toBe(notes === null)
+    },
+  )
 
   it('keeps a refused draft’s id and reason when its edits change', async () => {
     const { open } = await store()

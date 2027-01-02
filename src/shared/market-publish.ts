@@ -1006,7 +1006,7 @@ export function isSpentDraft(draft: PublishDraft, mine: MarketMine | null): bool
   const { edits, listingId } = draft
   if (!edits || listingId === null) return false
   if (draft.sessionId !== null || draft.agentId !== null || draft.error !== null) return false
-  if (edits.notes?.trim() || edits.fixes?.length) return false
+  if (edits.notes != null || edits.fixes?.length) return false
   if (edits.unsaved) return Object.keys(edits.unsaved).length === 0
   // Older versions kept what was saved to the listing too. While the listings cannot be read,
   // it is taken for that; a service that says nothing must show that it kept some text.

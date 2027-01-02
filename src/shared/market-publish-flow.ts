@@ -36,6 +36,8 @@ export interface PublishFlowEdits {
 export interface PublishFlowAgentAsk {
   sessionId: string
   entryId: string
+  /** Notes supplied with the card, which checking the folder alone cannot recover. */
+  notes?: string | null
 }
 
 export interface PublishPlanLike {

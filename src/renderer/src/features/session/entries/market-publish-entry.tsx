@@ -523,7 +523,11 @@ function ReadyCard({
   const look = () => {
     if (!entry.path) return
     openPublishReview(
-      { folder: entry.path, label: entry.folder, agentAsk: { sessionId, entryId: entry.id } },
+      {
+        folder: entry.path,
+        label: entry.folder,
+        agentAsk: { sessionId, entryId: entry.id, notes: entry.notes },
+      },
       hostId,
     )
   }

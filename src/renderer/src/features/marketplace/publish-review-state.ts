@@ -182,7 +182,9 @@ export function usePublishReview(
     ...(flow.edits?.homepage !== undefined ? { homepage: flow.edits.homepage } : {}),
     ...(flow.edits?.license !== undefined ? { license: flow.edits.license } : {}),
   }))
-  const [notes, setNotes] = useState(flow.edits?.notes ?? stored?.notes ?? first?.notes ?? '')
+  const [notes, setNotes] = useState(
+    flow.edits?.notes ?? stored?.notes ?? flow.agentAsk?.notes ?? first?.notes ?? '',
+  )
   const [visibility, setVisibility] = useState<PublishVisibility>(
     flow.edits?.visibility ??
       stored?.visibility ??
@@ -223,7 +225,7 @@ export function usePublishReview(
 
   // What the publisher has changed stays when a check runs again; the rest follows the files.
   const edited = useRef({
-    notes: flow.edits?.notes !== undefined || Boolean(stored?.notes),
+    notes: flow.edits?.notes !== undefined || stored?.notes != null,
     visibility: flow.edits?.visibility !== undefined || Boolean(stored?.visibility),
   })
   // What the folder's draft last held, for a save that ends after the page closed.
@@ -248,6 +250,13 @@ export function usePublishReview(
   useEffect(() => {
     latest.current = flow
   })
+
+  useEffect(() => {
+    if (stored?.notes == null || (getPublishFlow(id) ?? latest.current).edits?.notes !== undefined)
+      return
+    edited.current.notes = true
+    setNotes(stored.notes)
+  }, [id, stored?.notes])
 
   const discardStaged = (folder: string) => {
     void scope.request('market.discardPublishStaging', { path: folder }).catch(() => {})
@@ -290,7 +299,7 @@ export function usePublishReview(
     adoptPublishFlow(id, next, discardStaged)
     const ask = next.ask
     if (!ask) return
-    if (!edited.current.notes) setNotes(ask.notes ?? '')
+    if (!edited.current.notes) setNotes(flow.agentAsk?.notes ?? ask.notes ?? '')
     if (!edited.current.visibility)
       setVisibility(
         ask.visibility === 'private' || ask.visibility === 'link'
@@ -500,7 +509,7 @@ export function usePublishReview(
           locales: {},
           about: null,
           categories: null,
-          notes: ofNotes?.trim() ? ofNotes : null,
+          notes: ofNotes ?? null,
           fixes: getPublishFlow(id)?.edits?.fixes ?? stored?.fixes ?? null,
           version: getPublishFlow(id)?.edits?.version ?? stored?.version ?? null,
           visibility: null,
@@ -1069,7 +1078,7 @@ export function usePublishReview(
       ),
       about: ownAbout ?? stored?.about ?? null,
       categories: ownCategories ?? stored?.categories ?? null,
-      notes: notes.trim() ? notes : null,
+      notes: flow.edits?.notes ?? stored?.notes ?? null,
       visibility: fresh ? visibility : null,
       examples: ownExtras.examples ?? stored?.examples ?? null,
       homepage: 'homepage' in ownExtras ? (ownExtras.homepage ?? null) : (stored?.homepage ?? null),
@@ -1092,7 +1101,10 @@ export function usePublishReview(
     const timer = setTimeout(() => {
       // With everything on the listing there is nothing to keep, only a draft to empty.
       const empty =
-        writesLive && !edits.notes && !edits.fixes?.length && Object.keys(unsavedNow()).length === 0
+        writesLive &&
+        edits.notes == null &&
+        !edits.fixes?.length &&
+        Object.keys(unsavedNow()).length === 0
       if (empty && !kept.current.wrote && !stored) return
       saveDraft(edits)
     }, 600)
