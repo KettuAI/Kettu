@@ -484,10 +484,222 @@ describe('dsh mapper', () => {
     const tasks = effects.filter((effect) => effect.kind === 'tasks')
     expect(tasks.at(-1)).toMatchObject({
       tasks: [
-        { id: 'j2', kind: 'shell', status: 'running' },
-        { id: 'j3', kind: 'shell', status: 'running' },
+        {
+          id: 'j2',
+          kind: 'shell',
+          title: 'cmd j2',
+          command: 'pnpm dev',
+          status: 'running',
+          stopCapability: 'process_tree',
+        },
+        {
+          id: 'j3',
+          kind: 'shell',
+          title: 'cmd j3',
+          command: 'sleep 99',
+          status: 'running',
+          stopCapability: 'process_tree',
+        },
       ],
     })
+  })
+
+  it('keeps non-bash background jobs non-stoppable and settles running jobs cleanly', () => {
+    const { mapper, effects } = run([
+      call('c1', 'bash', { command: 'echo fg' }),
+      [
+        'job/registered',
+        { jobId: 'fg', kind: 'bash', label: 'echo fg', startedAt: 1, toolCall: { callId: 'c1' } },
+      ],
+      call('c2', 'bash', { command: 'sleep 10', run_in_background: true }),
+      [
+        'job/registered',
+        { jobId: 'sh1', kind: 'bash', label: 'sleep', startedAt: 2, toolCall: { callId: 'c2' } },
+      ],
+      call('c3', 'monitor', { run_in_background: true }),
+      [
+        'job/registered',
+        {
+          jobId: 'other1',
+          kind: 'other',
+          label: 'watch',
+          startedAt: 3,
+          toolCall: { callId: 'c3' },
+        },
+      ],
+    ])
+    const initial = effects.filter((e) => e.kind === 'tasks').at(-1)
+    expect(initial).toMatchObject({
+      tasks: [
+        { id: 'sh1', kind: 'shell', command: 'sleep 10', stopCapability: 'process_tree' },
+        { id: 'other1', kind: 'other', stopCapability: 'none' },
+      ],
+    })
+    expect(mapper.jobById('fg')).toBeNull()
+    expect(mapper.jobById('missing')).toBeNull()
+    expect(mapper.jobById('sh1')?.command).toBe('sleep 10')
+
+    const one = mapper.settleJobs('Stopped from board', 'sh1', true)
+    expect(one?.effects[0]).toMatchObject({
+      kind: 'tasks',
+      tasks: [
+        { id: 'sh1', status: 'stopped', summary: 'Stopped from board' },
+        { id: 'other1', status: 'running' },
+      ],
+    })
+    expect(mapper.settleJobs('Again', 'sh1')).toBeNull()
+    expect(mapper.settleJobs('Empty id', '')).toBeNull()
+
+    const rest = mapper.settleJobs('Process had already exited')
+    expect(rest?.effects[0]).toMatchObject({
+      kind: 'tasks',
+      tasks: [
+        { id: 'sh1', status: 'stopped', summary: 'Stopped from board' },
+        { id: 'other1', status: 'stopped', summary: 'Process had already exited' },
+      ],
+    })
+    expect(mapper.settleJobs('Again')).toBeNull()
+  })
+
+  it('separates shell kind from tool-call command and supports pwsh jobs', () => {
+    const { mapper, effects } = run([
+      call('c1', 'bash', { command: '', run_in_background: true }),
+      [
+        'job/registered',
+        { jobId: 'no-cmd', kind: 'bash', label: 'empty', startedAt: 1, toolCall: { callId: 'c1' } },
+      ],
+      call('c2', 'pwsh', { command: 'Start-Sleep 30', run_in_background: true }),
+      [
+        'job/registered',
+        { jobId: 'ps1', kind: 'pwsh', label: 'sleep', startedAt: 2, toolCall: { callId: 'c2' } },
+      ],
+      ['job/registered', { jobId: 'orphan', kind: 'bash', label: 'orphan', startedAt: 3 }],
+    ])
+    const tasks = effects.filter((e) => e.kind === 'tasks').at(-1)
+    expect(tasks).toMatchObject({
+      tasks: [
+        { id: 'no-cmd', kind: 'shell', title: 'empty', stopCapability: 'none' },
+        {
+          id: 'ps1',
+          kind: 'shell',
+          title: 'sleep',
+          command: 'Start-Sleep 30',
+          stopCapability: 'process_tree',
+        },
+      ],
+    })
+    expect(mapper.jobById('no-cmd')?.command).toBeUndefined()
+    expect(mapper.jobById('ps1')?.command).toBe('Start-Sleep 30')
+    expect(mapper.jobById('orphan')).toBeNull()
+  })
+
+  it('preserves user stop status across job/settled race orderings and detects duplicate commands', () => {
+    const { mapper, effects } = run([
+      call('c1', 'bash', { command: 'sleep 99', run_in_background: true }),
+      [
+        'job/registered',
+        { jobId: 'j1', kind: 'bash', label: 'sleep', startedAt: 1, toolCall: { callId: 'c1' } },
+      ],
+      call('c2', 'bash', { command: 'sleep 99', run_in_background: true }),
+      [
+        'job/registered',
+        { jobId: 'j2', kind: 'bash', label: 'sleep', startedAt: 2, toolCall: { callId: 'c2' } },
+      ],
+      call('c3', 'bash', { command: 'sleep 50', run_in_background: true }),
+      [
+        'job/registered',
+        { jobId: 'j3', kind: 'bash', label: 'sleep', startedAt: 3, toolCall: { callId: 'c3' } },
+      ],
+    ])
+    const j1 = mapper.jobById('j1')!
+    const j3 = mapper.jobById('j3')!
+    expect(mapper.hasRunningCommand(j1)).toBe(true)
+    expect(mapper.hasRunningCommand(j3)).toBe(false)
+
+    // Ordering 1: user stop settles first, then job/settled arrives with failed.
+    const stopped1 = mapper.settleJobs('Stopped from board', 'j1', true)
+    expect(stopped1?.effects[0]).toMatchObject({
+      tasks: expect.arrayContaining([
+        expect.objectContaining({ id: 'j1', status: 'stopped', summary: 'Stopped from board' }),
+      ]),
+    })
+    const ctx = {
+      thread: threadFromSnapshot({
+        session: {
+          id: 's',
+          agentId: 'deepseek',
+          projectPath: '/repo',
+          acpSessionId: 'kettu-1',
+          status: 'running',
+          title: null,
+          config: [],
+          commands: [],
+          usage: null,
+          error: null,
+          turnStartedAt: null,
+          turnStartUsed: null,
+          createdAt: 0,
+          updatedAt: 0,
+          parentId: null,
+          origin: 'user',
+          subagent: null,
+          routine: null,
+          queue: [],
+          queuePaused: false,
+        },
+        entries: [],
+        seq: 0,
+      }),
+      scope: newTurnScope(),
+      now: 100,
+      replaying: false,
+      cancelling: false,
+      nextId: () => 'x',
+      sessionIdFor: () => null,
+    }
+    const lateSettled = mapper.event(
+      {
+        type: 'job/settled',
+        seq: 1,
+        time: 100,
+        data: { jobId: 'j1', kind: 'bash', status: 'failed', finishedAt: 100, detail: 'signal 15' },
+      },
+      ctx,
+    )
+    expect(lateSettled?.effects).toEqual([])
+    expect(mapper.jobById('j1')).toMatchObject({
+      status: 'stopped',
+      summary: 'Stopped from board',
+    })
+    expect(mapper.hasRunningCommand(mapper.jobById('j2')!)).toBe(false)
+
+    // Ordering 2: job/settled arrives first during grace wait, then user stop overrides it.
+    mapper.event(
+      {
+        type: 'job/settled',
+        seq: 2,
+        time: 200,
+        data: { jobId: 'j2', kind: 'bash', status: 'failed', finishedAt: 200, detail: 'signal 15' },
+      },
+      ctx,
+    )
+    expect(mapper.jobById('j2')).toMatchObject({
+      status: 'failed',
+      endedAt: 200,
+      summary: 'signal 15',
+    })
+    const override = mapper.settleJobs('Stopped from board', 'j2', true)
+    expect(override?.effects[0]).toMatchObject({
+      tasks: expect.arrayContaining([
+        expect.objectContaining({
+          id: 'j2',
+          status: 'stopped',
+          endedAt: 200,
+          summary: 'Stopped from board',
+        }),
+      ]),
+    })
+    expect(effects.length).toBeGreaterThan(0)
   })
 
   it('finds the open question call a question without an id answers', () => {

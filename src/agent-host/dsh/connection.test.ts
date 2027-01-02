@@ -12,9 +12,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parseDocument } from 'yaml'
 import type { AgentAccount } from '@shared/agent-host'
 import type { ModelProvider } from '@shared/providers'
-import { applyPatches, threadEntries, threadFromSnapshot, type ThreadState } from '@shared/thread'
+import {
+  applyPatches,
+  threadEntries,
+  threadFromSnapshot,
+  type BackgroundTaskView,
+  type ThreadState,
+} from '@shared/thread'
 import { DEEPSEEK } from '../agents/deepseek'
 import { AgentRequestError, type PermissionRequest, type SessionTarget } from '../connection'
+import type { ProcessControl, ProcessRow } from '../process-tree'
 import { buildSessionProviderLaunch } from '../providers/adapters'
 import { newTurnScope } from '../session-updates'
 import {
@@ -5695,6 +5702,833 @@ describe('dsh 0.4.0 compatibility', () => {
       expect(resumedPreset?.locked).toBe(true)
     } finally {
       connection.close()
+    }
+  })
+})
+
+describe('dsh background shell jobs (#14629)', () => {
+  function setup(opts: { pid?: number; control?: ProcessControl }) {
+    const stdin = new PassThrough()
+    const stdout = new PassThrough()
+    const rawChild = Object.assign(new EventEmitter(), {
+      pid: opts.pid,
+      stdin,
+      stdout,
+      stderr: new PassThrough(),
+      exitCode: null as number | null,
+      signalCode: null as NodeJS.Signals | null,
+      kill: () => {
+        rawChild.exitCode = 0
+        stdout.end()
+        rawChild.emit('exit', 0, null)
+        return true
+      },
+    })
+    let buf = ''
+    const received: { id?: number; method?: string }[] = []
+    stdin.on('data', (chunk: Buffer) => {
+      buf += chunk.toString()
+      let nl: number
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim()
+        buf = buf.slice(nl + 1)
+        if (!line) continue
+        const msg = JSON.parse(line) as { id?: number; method?: string }
+        received.push(msg)
+        if (msg.id !== undefined) {
+          stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} })}\n`)
+        }
+      }
+    })
+    const notify = (method: string, params: unknown): void => {
+      stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`)
+    }
+    const connection = new DshConnection(
+      {
+        def: DEEPSEEK,
+        spec: {
+          command: 'dsh',
+          args: [],
+          env: {},
+          shell: false,
+          display: { command: 'dsh', args: [], env: {} },
+        },
+        env: { DSH_HOME: '/nonexistent-dsh-home' },
+        platform: 'linux',
+        spawn: () => rawChild as unknown as ChildProcess,
+        hooks: { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+      },
+      opts.control ? { processControl: opts.control } : undefined,
+    )
+    const makeTarget = () => {
+      const taskUpdates: BackgroundTaskView[][] = []
+      let state: ThreadState = threadFromSnapshot({
+        session: {
+          id: 's',
+          agentId: 'deepseek',
+          projectPath: '/repo',
+          acpSessionId: 'kettu-1',
+          status: 'running',
+          title: null,
+          config: [],
+          commands: [],
+          usage: null,
+          error: null,
+          turnStartedAt: null,
+          turnStartUsed: null,
+          createdAt: 0,
+          updatedAt: 0,
+          parentId: null,
+          origin: 'user',
+          subagent: null,
+          routine: null,
+          queue: [],
+          queuePaused: false,
+        },
+        entries: [],
+        seq: 0,
+      })
+      const scope = newTurnScope()
+      let next = 0
+      const target: SessionTarget = {
+        context: () => ({
+          thread: state,
+          scope,
+          now: Date.now(),
+          replaying: false,
+          cancelling: false,
+          nextId: () => `e-${++next}`,
+          sessionIdFor: () => null,
+        }),
+        apply: (out) => {
+          state = applyPatches(state, out.patches)
+          for (const effect of out.effects) {
+            if (effect.kind === 'tasks') taskUpdates.push(effect.tasks)
+          }
+        },
+        requestPermission: async () => 'cancelled',
+        send: () => {},
+        requeue: () => {},
+        startMode: () => null,
+      }
+      return { target, taskUpdates }
+    }
+    return { connection, rawChild, received, notify, makeTarget }
+  }
+
+  async function startBgShell(
+    h: ReturnType<typeof setup>,
+    sessionId: string,
+    callId: string,
+    jobId: string,
+    command: string,
+    startedAt: number,
+  ) {
+    h.notify('session.event', {
+      sessionId,
+      event: {
+        type: 'tool/call',
+        data: {
+          callId,
+          name: 'bash',
+          arguments: JSON.stringify({ command, run_in_background: true }),
+        },
+      },
+    })
+    h.notify('session.event', {
+      sessionId,
+      event: {
+        type: 'job/registered',
+        data: { jobId, kind: 'bash', label: jobId, startedAt, toolCall: { callId } },
+      },
+    })
+  }
+
+  function fakeControl(
+    rows: ProcessRow[],
+    opts?: {
+      failKill?: boolean
+      failError?: string
+      ignoreSigterm?: boolean
+      onDelay?: () => void | Promise<void>
+    },
+  ) {
+    const signals: { target: number; signal: NodeJS.Signals | 0 }[] = []
+    const dead = new Set<number>()
+    let listCalls = 0
+    const control: ProcessControl = {
+      platform: 'linux',
+      list: async () => rows.filter((r) => !dead.has(r.pid)),
+      listWithCommand: async () => {
+        listCalls++
+        return rows.filter((r) => !dead.has(r.pid))
+      },
+      kill: (target, signal) => {
+        signals.push({ target, signal })
+        const pid = Math.abs(target)
+        if (signal === 0) {
+          if (dead.has(pid)) throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' })
+          return
+        }
+        if (opts?.failKill)
+          throw Object.assign(new Error(opts.failError ?? 'EPERM'), { code: 'EPERM' })
+        if (signal === 'SIGKILL' || (signal === 'SIGTERM' && !opts?.ignoreSigterm)) dead.add(pid)
+      },
+      taskkill: async () => {},
+      delay: async () => {
+        await opts?.onDelay?.()
+      },
+    }
+    return { control, signals, getListCalls: () => listCalls }
+  }
+
+  it('stops a live background shell command in the dsh process tree', async () => {
+    const startedAt = Date.now()
+    const fc = fakeControl([
+      { pid: 100, ppid: 1, pgid: 100, startedAt: startedAt - 500, command: 'dsh --profile sdk' },
+      { pid: 200, ppid: 100, pgid: 200, startedAt: startedAt + 5, command: 'sleep 99' },
+    ])
+    const h = setup({ pid: 100, control: fc.control })
+    try {
+      const opened = await h.connection.newSession('/repo')
+      const root = h.makeTarget()
+      h.connection.register(opened.sessionId, root.target)
+      const turn = h.connection.prompt(opened.sessionId, [{ type: 'text', text: 'run' }])
+      await vi.waitFor(() =>
+        expect(h.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      await startBgShell(h, opened.sessionId, 'c1', 'j1', 'sleep 99', startedAt)
+      await vi.waitFor(() => expect(root.taskUpdates).toHaveLength(1))
+
+      await h.connection.stopTask(opened.sessionId, 'j1')
+      expect(fc.signals.some((s) => s.target === -200 && s.signal === 'SIGTERM')).toBe(true)
+      expect(fc.signals.some((s) => Math.abs(s.target) === 100)).toBe(false)
+      expect(root.taskUpdates.at(-1)).toMatchObject([
+        { id: 'j1', status: 'stopped', summary: 'Stopped from board' },
+      ])
+      h.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+      })
+      await turn
+    } finally {
+      h.connection.close()
+    }
+  })
+
+  it('reconciles missing processes and sessions without a live root', async () => {
+    const startedAt = Date.now()
+    const fc = fakeControl([
+      { pid: 100, ppid: 1, pgid: 100, startedAt: startedAt - 500, command: 'dsh --profile sdk' },
+    ])
+    const h1 = setup({ pid: 100, control: fc.control })
+    try {
+      const opened = await h1.connection.newSession('/repo')
+      const root = h1.makeTarget()
+      h1.connection.register(opened.sessionId, root.target)
+      const turn = h1.connection.prompt(opened.sessionId, [{ type: 'text', text: 'run' }])
+      await vi.waitFor(() =>
+        expect(h1.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      await startBgShell(h1, opened.sessionId, 'c1', 'j-miss', 'grep foo bar', startedAt)
+      await vi.waitFor(() => expect(root.taskUpdates).toHaveLength(1))
+
+      await h1.connection.stopTask(opened.sessionId, 'j-miss')
+      expect(root.taskUpdates.at(-1)).toMatchObject([
+        { id: 'j-miss', status: 'stopped', summary: 'Process had already exited' },
+      ])
+      h1.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+      })
+      await turn
+    } finally {
+      h1.connection.close()
+    }
+
+    const h2 = setup({ pid: undefined })
+    try {
+      const opened = await h2.connection.newSession('/repo')
+      const root = h2.makeTarget()
+      h2.connection.register(opened.sessionId, root.target)
+      const turn = h2.connection.prompt(opened.sessionId, [{ type: 'text', text: 'run' }])
+      await vi.waitFor(() =>
+        expect(h2.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      await startBgShell(h2, opened.sessionId, 'c2', 'j-noroot', 'sleep 5', startedAt)
+      await vi.waitFor(() => expect(root.taskUpdates).toHaveLength(1))
+
+      await h2.connection.stopTask(opened.sessionId, 'j-noroot')
+      expect(root.taskUpdates.at(-1)).toMatchObject([
+        { id: 'j-noroot', status: 'stopped', summary: 'Process had already exited' },
+      ])
+      h2.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+      })
+      await turn
+    } finally {
+      h2.connection.close()
+    }
+  })
+
+  it('rejects ambiguous matches, kill failures, unknown ids, and non-shell jobs', async () => {
+    const startedAt = Date.now()
+    const amb = fakeControl([
+      { pid: 100, ppid: 1, pgid: 100, startedAt: startedAt - 500, command: 'dsh --profile sdk' },
+      { pid: 200, ppid: 100, pgid: 200, startedAt: startedAt + 5, command: 'sleep 99' },
+      { pid: 201, ppid: 100, pgid: 201, startedAt: startedAt + 5, command: 'sleep 99' },
+    ])
+    const h1 = setup({ pid: 100, control: amb.control })
+    try {
+      const opened = await h1.connection.newSession('/repo')
+      const root = h1.makeTarget()
+      h1.connection.register(opened.sessionId, root.target)
+      const turn = h1.connection.prompt(opened.sessionId, [{ type: 'text', text: 'run' }])
+      await vi.waitFor(() =>
+        expect(h1.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      await startBgShell(h1, opened.sessionId, 'c1', 'j-amb', 'sleep 99', startedAt)
+      h1.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'tool/call',
+          data: { callId: 'c2', name: 'monitor', arguments: '{"run_in_background":true}' },
+        },
+      })
+      h1.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'job/registered',
+          data: {
+            jobId: 'j-other',
+            kind: 'other',
+            label: 'watch',
+            startedAt,
+            toolCall: { callId: 'c2' },
+          },
+        },
+      })
+      await vi.waitFor(() => expect(root.taskUpdates).toHaveLength(2))
+
+      await expect(h1.connection.stopTask(opened.sessionId, 'unknown')).rejects.toBeInstanceOf(
+        AgentRequestError,
+      )
+      await expect(h1.connection.stopTask(opened.sessionId, 'j-other')).rejects.toBeInstanceOf(
+        AgentRequestError,
+      )
+      await expect(h1.connection.stopTask(opened.sessionId, 'j-amb')).rejects.toBeInstanceOf(
+        AgentRequestError,
+      )
+      expect(amb.signals).toHaveLength(0)
+      h1.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+      })
+      await turn
+    } finally {
+      h1.connection.close()
+    }
+
+    const failed = fakeControl(
+      [
+        { pid: 100, ppid: 1, pgid: 100, startedAt: startedAt - 500, command: 'dsh --profile sdk' },
+        { pid: 200, ppid: 100, pgid: 200, startedAt: startedAt + 5, command: 'sleep 99' },
+      ],
+      { failKill: true },
+    )
+    const h2 = setup({ pid: 100, control: failed.control })
+    try {
+      const opened = await h2.connection.newSession('/repo')
+      const root = h2.makeTarget()
+      h2.connection.register(opened.sessionId, root.target)
+      const turn = h2.connection.prompt(opened.sessionId, [{ type: 'text', text: 'run' }])
+      await vi.waitFor(() =>
+        expect(h2.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      await startBgShell(h2, opened.sessionId, 'c1', 'j-fail', 'sleep 99', startedAt)
+      await vi.waitFor(() => expect(root.taskUpdates).toHaveLength(1))
+
+      await expect(h2.connection.stopTask(opened.sessionId, 'j-fail')).rejects.toBeInstanceOf(
+        AgentRequestError,
+      )
+      h2.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+      })
+      await turn
+    } finally {
+      h2.connection.close()
+    }
+  })
+
+  it('settles root and child background jobs when the dsh process exits', async () => {
+    const startedAt = Date.now()
+    const h = setup({ pid: 100 })
+    try {
+      const opened = await h.connection.newSession('/repo')
+      const root = h.makeTarget()
+      const child = h.makeTarget()
+      h.connection.register(opened.sessionId, root.target)
+      h.connection.register('sub-bg', child.target)
+      const turn = h.connection.prompt(opened.sessionId, [{ type: 'text', text: 'run' }])
+      await vi.waitFor(() =>
+        expect(h.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      h.notify('subagent.started', { parentSessionId: opened.sessionId, childSessionId: 'sub-bg' })
+      await startBgShell(h, opened.sessionId, 'c1', 'j-root', 'sleep 30', startedAt)
+      await startBgShell(h, 'sub-bg', 'c2', 'j-child', 'sleep 40', startedAt)
+      await vi.waitFor(() => {
+        expect(root.taskUpdates).toHaveLength(1)
+        expect(child.taskUpdates).toHaveLength(1)
+      })
+
+      h.rawChild.kill()
+      await expect(turn).rejects.toBeInstanceOf(AgentRequestError)
+      await vi.waitFor(() => {
+        expect(root.taskUpdates.at(-1)).toMatchObject([
+          { id: 'j-root', status: 'stopped', summary: 'Process had already exited' },
+        ])
+        expect(child.taskUpdates.at(-1)).toMatchObject([
+          { id: 'j-child', status: 'stopped', summary: 'Process had already exited' },
+        ])
+      })
+    } finally {
+      h.connection.close()
+    }
+  })
+
+  it('preserves user stop status when job/settled arrives after or during stopTask', async () => {
+    const startedAt = Date.now()
+    const after = fakeControl([
+      { pid: 100, ppid: 1, pgid: 100, startedAt: startedAt - 500, command: 'dsh --profile sdk' },
+      { pid: 200, ppid: 100, pgid: 200, startedAt: startedAt + 5, command: 'sleep 99' },
+    ])
+    const h1 = setup({ pid: 100, control: after.control })
+    try {
+      const opened = await h1.connection.newSession('/repo')
+      const root = h1.makeTarget()
+      h1.connection.register(opened.sessionId, root.target)
+      const turn = h1.connection.prompt(opened.sessionId, [{ type: 'text', text: 'run' }])
+      await vi.waitFor(() =>
+        expect(h1.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      await startBgShell(h1, opened.sessionId, 'c1', 'j-after', 'sleep 99', startedAt)
+      await vi.waitFor(() => expect(root.taskUpdates).toHaveLength(1))
+
+      await h1.connection.stopTask(opened.sessionId, 'j-after')
+      const countAfterStop = root.taskUpdates.length
+      h1.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'job/settled',
+          data: {
+            jobId: 'j-after',
+            kind: 'bash',
+            label: 'j-after',
+            status: 'failed',
+            finishedAt: startedAt + 50,
+            detail: 'signal 15',
+          },
+        },
+      })
+      h1.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+      })
+      await turn
+      expect(root.taskUpdates).toHaveLength(countAfterStop)
+      expect(root.taskUpdates.at(-1)).toMatchObject([
+        { id: 'j-after', status: 'stopped', summary: 'Stopped from board' },
+      ])
+    } finally {
+      h1.connection.close()
+    }
+
+    let fired = false
+    let sessionId = ''
+    let rootRef: ReturnType<ReturnType<typeof setup>['makeTarget']> | null = null
+    let h2Ref: ReturnType<typeof setup> | null = null
+    const during = fakeControl(
+      [
+        { pid: 100, ppid: 1, pgid: 100, startedAt: startedAt - 500, command: 'dsh --profile sdk' },
+        { pid: 201, ppid: 100, pgid: 201, startedAt: startedAt + 5, command: 'sleep 98' },
+      ],
+      {
+        ignoreSigterm: true,
+        onDelay: async () => {
+          if (fired || !h2Ref || !rootRef) return
+          fired = true
+          h2Ref.notify('session.event', {
+            sessionId,
+            event: {
+              type: 'job/settled',
+              data: {
+                jobId: 'j-during',
+                kind: 'bash',
+                label: 'j-during',
+                status: 'failed',
+                finishedAt: startedAt + 123,
+                detail: 'signal 15',
+              },
+            },
+          })
+          await vi.waitFor(() => expect(rootRef!.taskUpdates.at(-1)?.[0]?.status).toBe('failed'))
+        },
+      },
+    )
+    const h2 = setup({ pid: 100, control: during.control })
+    h2Ref = h2
+    try {
+      const opened = await h2.connection.newSession('/repo')
+      sessionId = opened.sessionId
+      const root = h2.makeTarget()
+      rootRef = root
+      h2.connection.register(opened.sessionId, root.target)
+      const turn = h2.connection.prompt(opened.sessionId, [{ type: 'text', text: 'run' }])
+      await vi.waitFor(() =>
+        expect(h2.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      await startBgShell(h2, opened.sessionId, 'c2', 'j-during', 'sleep 98', startedAt)
+      await vi.waitFor(() => expect(root.taskUpdates).toHaveLength(1))
+
+      await h2.connection.stopTask(opened.sessionId, 'j-during')
+      expect(fired).toBe(true)
+      expect(root.taskUpdates.at(-1)).toMatchObject([
+        {
+          id: 'j-during',
+          status: 'stopped',
+          endedAt: startedAt + 123,
+          summary: 'Stopped from board',
+        },
+      ])
+      h2.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+      })
+      await turn
+    } finally {
+      h2.connection.close()
+    }
+  })
+
+  it('rejects stopTask on closed connections and sessions before and after await', async () => {
+    const startedAt = Date.now()
+    const closedBefore = fakeControl([
+      { pid: 100, ppid: 1, pgid: 100, startedAt: startedAt - 500, command: 'dsh --profile sdk' },
+      { pid: 200, ppid: 100, pgid: 200, startedAt: startedAt + 5, command: 'sleep 99' },
+    ])
+    const h1 = setup({ pid: 100, control: closedBefore.control })
+    const opened1 = await h1.connection.newSession('/repo')
+    const root1 = h1.makeTarget()
+    h1.connection.register(opened1.sessionId, root1.target)
+    const turn1 = h1.connection.prompt(opened1.sessionId, [{ type: 'text', text: 'run' }])
+    await vi.waitFor(() =>
+      expect(h1.received.some((m) => m.method === 'session/prompt')).toBe(true),
+    )
+    await startBgShell(h1, opened1.sessionId, 'c1', 'j-closed', 'sleep 99', startedAt)
+    await vi.waitFor(() => expect(root1.taskUpdates).toHaveLength(1))
+    h1.connection.close()
+    await expect(turn1).rejects.toMatchObject({ kind: 'closed' })
+    await expect(h1.connection.stopTask(opened1.sessionId, 'j-closed')).rejects.toMatchObject({
+      kind: 'closed',
+    })
+    expect(closedBefore.getListCalls()).toBe(0)
+    expect(closedBefore.signals).toHaveLength(0)
+    expect(root1.taskUpdates).toHaveLength(1)
+
+    let h2Ref: ReturnType<typeof setup> | null = null
+    const closeDuringConn = fakeControl(
+      [
+        { pid: 100, ppid: 1, pgid: 100, startedAt: startedAt - 500, command: 'dsh --profile sdk' },
+        { pid: 201, ppid: 100, pgid: 201, startedAt: startedAt + 5, command: 'sleep 99' },
+      ],
+      {
+        ignoreSigterm: true,
+        onDelay: () => {
+          h2Ref?.connection.close()
+        },
+      },
+    )
+    const h2 = setup({ pid: 100, control: closeDuringConn.control })
+    h2Ref = h2
+    try {
+      const opened2 = await h2.connection.newSession('/repo')
+      const root2 = h2.makeTarget()
+      h2.connection.register(opened2.sessionId, root2.target)
+      const turn2 = h2.connection.prompt(opened2.sessionId, [{ type: 'text', text: 'run' }])
+      const turn2Done = turn2.catch((error: unknown) => error)
+      await vi.waitFor(() =>
+        expect(h2.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      await startBgShell(h2, opened2.sessionId, 'c2', 'j-mid-close', 'sleep 99', startedAt)
+      await vi.waitFor(() => expect(root2.taskUpdates).toHaveLength(1))
+      await expect(h2.connection.stopTask(opened2.sessionId, 'j-mid-close')).rejects.toMatchObject({
+        kind: 'closed',
+      })
+      expect(await turn2Done).toMatchObject({ kind: 'closed' })
+      expect(root2.taskUpdates).toHaveLength(1)
+    } finally {
+      h2.connection.close()
+    }
+
+    let h3Ref: ReturnType<typeof setup> | null = null
+    let sid3 = ''
+    const closeDuringSession = fakeControl(
+      [
+        { pid: 100, ppid: 1, pgid: 100, startedAt: startedAt - 500, command: 'dsh --profile sdk' },
+        { pid: 202, ppid: 100, pgid: 202, startedAt: startedAt + 5, command: 'sleep 99' },
+      ],
+      {
+        ignoreSigterm: true,
+        onDelay: () => {
+          void h3Ref?.connection.closeSession(sid3)
+        },
+      },
+    )
+    const h3 = setup({ pid: 100, control: closeDuringSession.control })
+    h3Ref = h3
+    try {
+      const opened3 = await h3.connection.newSession('/repo')
+      sid3 = opened3.sessionId
+      const root3 = h3.makeTarget()
+      h3.connection.register(sid3, root3.target)
+      const turn3 = h3.connection.prompt(sid3, [{ type: 'text', text: 'run' }])
+      const turn3Done = turn3.catch(() => null)
+      await vi.waitFor(() =>
+        expect(h3.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      await startBgShell(h3, sid3, 'c3', 'j-mid-sess', 'sleep 99', startedAt)
+      await vi.waitFor(() => expect(root3.taskUpdates).toHaveLength(1))
+      await expect(h3.connection.stopTask(sid3, 'j-mid-sess')).rejects.toMatchObject({
+        kind: 'closed',
+      })
+      await turn3Done
+      expect(root3.taskUpdates).toHaveLength(1)
+    } finally {
+      h3.connection.close()
+    }
+  })
+
+  it('stops child-session and promoted jobs, handles missing command, repeat stops, empty errors, and duplicates', async () => {
+    const startedAt = Date.now()
+    const fc = fakeControl([
+      { pid: 100, ppid: 1, pgid: 100, startedAt: startedAt - 500, command: 'dsh --profile sdk' },
+      { pid: 200, ppid: 100, pgid: 200, startedAt: startedAt + 5, command: 'sleep 40' },
+      { pid: 201, ppid: 100, pgid: 201, startedAt: startedAt + 6, command: 'sleep 50' },
+      { pid: 202, ppid: 100, pgid: 202, startedAt: startedAt + 50, command: 'sleep 77' },
+    ])
+    const h = setup({ pid: 100, control: fc.control })
+    try {
+      const opened = await h.connection.newSession('/repo')
+      const root = h.makeTarget()
+      const child = h.makeTarget()
+      h.connection.register(opened.sessionId, root.target)
+      h.connection.register('sub-stop', child.target)
+      const turn = h.connection.prompt(opened.sessionId, [{ type: 'text', text: 'run' }])
+      await vi.waitFor(() =>
+        expect(h.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      h.notify('subagent.started', {
+        parentSessionId: opened.sessionId,
+        childSessionId: 'sub-stop',
+      })
+      await startBgShell(h, 'sub-stop', 'c-child', 'j-child', 'sleep 40', startedAt)
+
+      // Promoted foreground command via moved().
+      h.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'tool/call',
+          data: {
+            callId: 'c-mv',
+            name: 'bash',
+            arguments: JSON.stringify({ command: 'sleep 50' }),
+          },
+        },
+      })
+      h.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'job/registered',
+          data: {
+            jobId: 'j-mv',
+            kind: 'bash',
+            label: 'sleep 50',
+            startedAt,
+            toolCall: { callId: 'c-mv' },
+          },
+        },
+      })
+      h.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'tool/result',
+          data: {
+            message: {
+              id: 'm-mv',
+              role: 'tool',
+              toolCallId: 'c-mv',
+              content: [
+                {
+                  type: 'text',
+                  text: '[still running after 30000ms; moved to background job j-mv]',
+                },
+              ],
+            },
+          },
+        },
+      })
+
+      // Shell job with empty args.command and orphan job/registered without tool/call.
+      h.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'tool/call',
+          data: {
+            callId: 'c-empty',
+            name: 'bash',
+            arguments: JSON.stringify({ command: '', run_in_background: true }),
+          },
+        },
+      })
+      h.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'job/registered',
+          data: {
+            jobId: 'j-empty',
+            kind: 'bash',
+            label: 'empty label',
+            startedAt,
+            toolCall: { callId: 'c-empty' },
+          },
+        },
+      })
+      h.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'job/registered',
+          data: { jobId: 'j-orphan', kind: 'bash', label: 'orphan', startedAt },
+        },
+      })
+
+      // Stale job and later running job sharing the same command (CodeRabbit #1).
+      await startBgShell(h, opened.sessionId, 'c-dup1', 'j-dup1', 'sleep 77', startedAt)
+      await startBgShell(h, opened.sessionId, 'c-dup2', 'j-dup2', 'sleep 77', startedAt + 50)
+
+      await vi.waitFor(() => {
+        expect(child.taskUpdates).toHaveLength(1)
+        expect(root.taskUpdates.at(-1)?.length).toBeGreaterThanOrEqual(4)
+      })
+
+      // Child session stop + idempotent repeat stop.
+      await h.connection.stopTask('sub-stop', 'j-child')
+      expect(fc.signals.some((s) => s.target === -200 && s.signal === 'SIGTERM')).toBe(true)
+      expect(child.taskUpdates.at(-1)).toMatchObject([
+        { id: 'j-child', status: 'stopped', summary: 'Stopped from board' },
+      ])
+      const sigCount = fc.signals.length
+      await h.connection.stopTask('sub-stop', 'j-child')
+      expect(fc.signals).toHaveLength(sigCount)
+
+      // Promoted command stop.
+      await h.connection.stopTask(opened.sessionId, 'j-mv')
+      expect(fc.signals.some((s) => s.target === -201 && s.signal === 'SIGTERM')).toBe(true)
+
+      // Empty command and orphan jobs are rejected without signalling or settling.
+      const beforeNoCmd = fc.signals.length
+      await expect(h.connection.stopTask(opened.sessionId, 'j-empty')).rejects.toMatchObject({
+        kind: 'agent_error',
+      })
+      await expect(h.connection.stopTask(opened.sessionId, 'j-orphan')).rejects.toMatchObject({
+        kind: 'agent_error',
+      })
+      expect(fc.signals).toHaveLength(beforeNoCmd)
+      expect(root.taskUpdates.at(-1)?.find((task) => task.id === 'j-empty')).toMatchObject({
+        kind: 'shell',
+        status: 'running',
+        stopCapability: 'none',
+      })
+
+      // Duplicate running command is rejected as ambiguous without signalling PID 202.
+      await expect(h.connection.stopTask(opened.sessionId, 'j-dup1')).rejects.toMatchObject({
+        kind: 'agent_error',
+      })
+      expect(fc.signals.some((s) => Math.abs(s.target) === 202)).toBe(false)
+
+      h.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+      })
+      await turn
+    } finally {
+      h.connection.close()
+    }
+
+    const emptyErr = fakeControl(
+      [
+        { pid: 100, ppid: 1, pgid: 100, startedAt: startedAt - 500, command: 'dsh --profile sdk' },
+        { pid: 210, ppid: 100, pgid: 210, startedAt: startedAt + 5, command: 'sleep 66' },
+      ],
+      { failKill: true, failError: '' },
+    )
+    const h2 = setup({ pid: 100, control: emptyErr.control })
+    try {
+      const opened = await h2.connection.newSession('/repo')
+      const root = h2.makeTarget()
+      h2.connection.register(opened.sessionId, root.target)
+      const turn = h2.connection.prompt(opened.sessionId, [{ type: 'text', text: 'run' }])
+      await vi.waitFor(() =>
+        expect(h2.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      await startBgShell(h2, opened.sessionId, 'c-e', 'j-e', 'sleep 66', startedAt)
+      await vi.waitFor(() => expect(root.taskUpdates).toHaveLength(1))
+      await expect(h2.connection.stopTask(opened.sessionId, 'j-e')).rejects.toMatchObject({
+        kind: 'agent_error',
+        message:
+          'Could not find this background process in the agent process tree; it may have already exited',
+      })
+      h2.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+      })
+      await turn
+    } finally {
+      h2.connection.close()
+    }
+  })
+
+  it('defers exit settlement for unregistered child targets until after queued events replay', async () => {
+    const startedAt = Date.now()
+    const h = setup({ pid: 100 })
+    try {
+      const opened = await h.connection.newSession('/repo')
+      const root = h.makeTarget()
+      const child = h.makeTarget()
+      h.connection.register(opened.sessionId, root.target)
+      const turn = h.connection.prompt(opened.sessionId, [{ type: 'text', text: 'run' }])
+      await vi.waitFor(() =>
+        expect(h.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      h.notify('subagent.started', {
+        parentSessionId: opened.sessionId,
+        childSessionId: 'sub-late',
+      })
+      await startBgShell(h, 'sub-late', 'c-late', 'j-late', 'sleep 45', startedAt)
+      await vi.waitFor(() =>
+        expect(h.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+
+      h.rawChild.kill()
+      await expect(turn).rejects.toBeInstanceOf(AgentRequestError)
+
+      h.connection.register('sub-late', child.target)
+      expect(child.taskUpdates.at(-1)).toMatchObject([
+        { id: 'j-late', status: 'stopped', summary: 'Process had already exited' },
+      ])
+    } finally {
+      h.connection.close()
     }
   })
 })

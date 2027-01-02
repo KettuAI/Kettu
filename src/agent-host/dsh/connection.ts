@@ -50,6 +50,7 @@ import {
   type DshCommand,
   type DshSkill,
 } from './commands'
+import { settleDshJobsOnExit, stopDshJob, type DshJobOptions } from './background-jobs'
 import { SessionMapper, tokenTotals } from './mapper'
 import {
   CONFIG,
@@ -211,6 +212,7 @@ interface Proc {
   stopAbort: AbortController
   /** Resolves once the underlying child process has exited and released its OS write locks. */
   exited: Promise<void>
+  startedAt: number
   /** True once the underlying child process has exited or failed to spawn. */
   hasExited: boolean
   /** The `--patch` file with the home's model routes and the session's MCP servers. */
@@ -580,7 +582,10 @@ export class DshConnection implements AgentConnection {
   private settled = false
   private readonly stopListing = new AbortController()
 
-  constructor(private readonly context: HostedContext) {
+  constructor(
+    private readonly context: HostedContext,
+    private readonly jobs?: DshJobOptions,
+  ) {
     this.closed = new Promise((resolve) => (this.resolveClosed = resolve))
     this.version = context.cliVersion ?? null
     this.profile = dshProfileForVersion(this.version)
@@ -1997,6 +2002,7 @@ export class DshConnection implements AgentConnection {
       ready: Promise.resolve(),
       stopAbort,
       exited,
+      startedAt: Date.now(),
       hasExited: alreadyExited,
       folder,
       stopping: false,
@@ -2313,6 +2319,8 @@ export class DshConnection implements AgentConnection {
     this.abortQuestions(proc, 'DeepSeek Harness stopped')
     proc.completedQueries.clear()
     if (session.proc === proc) session.proc = null
+    if (!session.closed && session.proc === null)
+      settleDshJobsOnExit(session, this.children, this.targets, (id, fn) => this.hold(id, fn))
     if (!proc.hasExited && proc.child.exitCode === null && proc.child.signalCode === null) {
       // RPC closed while the child process is still running; stop it and wait for OS exit before
       // any replacement process can claim this session's write handle.
@@ -3004,6 +3012,13 @@ export class DshConnection implements AgentConnection {
         proc.questions.delete(request.requestId)
       }
     }
+  }
+
+  async stopTask(id: string, taskId: string): Promise<void> {
+    this.assertOpen()
+    const opts = { isOpen: () => !this.done, control: this.jobs?.processControl }
+    const p = { sessions: this.sessions, children: this.children, id, taskId, ctx: this.context }
+    return stopDshJob(p, opts, (o) => this.deliver(id, o))
   }
 
   // Helpers.
