@@ -1,7 +1,7 @@
 // Core storage invariants for AgentOptionsStore: preserving cached model catalogs against
 // degraded Antigravity mode-only configs emitted during transient network failures.
 
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { encodeProviderModelChoice } from '@shared/agent-providers'
@@ -77,6 +77,97 @@ it('repairs miscategorized effort in Qoder caches', () => {
     'has no model high',
   )
   expect(parsed.agents.grok?.config).toEqual(config)
+})
+
+describe('Qoder cache migration', () => {
+  it.each(['qoder', 'qoder-cn'] as const)(
+    'migrates %s before an unrelated save and preserves later negative observations',
+    async (agentId) => {
+      const root = await tempFolder('kettu-qoder-migration-')
+      const cachePath = path.join(root, 'state', 'agent-options.json')
+      const entry = {
+        config: [AGY_MODEL_OPTION],
+        levels: {},
+        noLevels: ['gemini-4-neon', 'gemini-4-hydrogen'],
+        remembered: {},
+      }
+      await mkdir(path.dirname(cachePath), { recursive: true })
+      await writeFile(cachePath, JSON.stringify({ version: 1, agents: { [agentId]: entry } }))
+      const open = () =>
+        new AgentOptionsStore({ file: agentOptionsFile(root, () => {}), changed: () => {} })
+      const store = open()
+      await store.load()
+      expect(store.get(agentId)?.noLevels).toBeUndefined()
+      store.setProgram('codex', 'unrelated-program')
+      await store.flush()
+      const saved = JSON.parse(await readFile(cachePath, 'utf8'))
+      expect(saved.qoderEffortFixed).toBe(true)
+      expect(saved.agents[agentId].noLevels).toBeUndefined()
+
+      const firstReload = open()
+      await firstReload.load()
+      expect(firstReload.get(agentId)?.noLevels).toBeUndefined()
+      firstReload.started(agentId, [AGY_MODEL_OPTION], '/repo')
+      expect(firstReload.get(agentId)?.noLevels).toEqual(['gemini-4-neon'])
+      await firstReload.flush()
+      const observed = JSON.parse(await readFile(cachePath, 'utf8'))
+      expect(observed.qoderEffortFixed).toBe(true)
+      expect(observed.agents[agentId].noLevels).toEqual(['gemini-4-neon'])
+
+      const secondReload = open()
+      await secondReload.load()
+      expect(secondReload.get(agentId)?.noLevels).toEqual(['gemini-4-neon'])
+      expect(secondReload.get(agentId)?.noLevels).not.toContain('gemini-4-hydrogen')
+    },
+  )
+
+  it.each(['qoder', 'qoder-cn'] as const)(
+    'repairs %s selectors and non-current negatives while isolating other agents',
+    (agentId) => {
+      const effort = { ...AGY_EFFORT_OPTION, id: 'reasoning_effort', category: 'model' as const }
+      const entry = {
+        config: [AGY_MODEL_OPTION, effort],
+        levels: {},
+        noLevels: ['gemini-4-neon', 'gemini-4-hydrogen'],
+        remembered: {},
+      }
+      const parsed = parseAgentOptionsFile({ agents: { [agentId]: entry, grok: entry } })
+      if (typeof parsed === 'string') throw new Error(parsed)
+      expect(parsed.agents[agentId]?.config[1]).toEqual({ ...effort, category: 'thought_level' })
+      expect(parsed.agents[agentId]?.noLevels).toBeUndefined()
+      expect(parsed.agents[agentId]?.levels['gemini-4-neon']).toMatchObject({
+        id: 'reasoning_effort',
+        category: 'thought_level',
+      })
+      expect(parsed.agents[agentId]?.levels['gemini-4-hydrogen']).toBeUndefined()
+      expect(parsed.agents.grok?.noLevels).toEqual(entry.noLevels)
+      expect(parsed.agents.grok?.config[1]).toEqual(effort)
+    },
+  )
+
+  it.each([true, false, undefined, 'true'])(
+    'only preserves a strict true migration marker (%s) through serialization',
+    (qoderEffortFixed) => {
+      const parsed = parseAgentOptionsFile({
+        version: 1,
+        qoderEffortFixed,
+        agents: {
+          'qoder-cn': {
+            config: [AGY_MODEL_OPTION],
+            levels: {},
+            noLevels: ['gemini-4-hydrogen'],
+            remembered: {},
+          },
+        },
+      })
+      if (typeof parsed === 'string') throw new Error(parsed)
+      expect(parsed.qoderEffortFixed).toBe(qoderEffortFixed === true ? true : undefined)
+      expect(parsed.agents['qoder-cn']?.noLevels).toEqual(
+        qoderEffortFixed === true ? ['gemini-4-hydrogen'] : undefined,
+      )
+      expect(parseAgentOptionsFile(JSON.parse(JSON.stringify(parsed)))).toEqual(parsed)
+    },
+  )
 })
 
 describe('AgentOptionsStore degraded Antigravity config guard (#6524)', () => {

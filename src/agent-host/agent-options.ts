@@ -55,7 +55,7 @@ import { hasEmptyAgyModelTable, isSuspiciousAgyModelShrink } from './acp/agy-mod
 import { isKiroCollapsedModelList } from './acp/kiro-models'
 import { missingCursorModels } from './acp/cursor-models'
 import { nameDevinModels } from './acp/devin-models'
-import { normalizeQoderConfig } from './acp/qoder-config'
+import { isQoderAgent, normalizeQoderConfig } from './acp/qoder-config'
 import { afterProviderRun, hasAgentOptions } from './agent-manager/provider-run-options'
 import { fallbackClaudeEffortOption, resolveClaudeModelChoiceValue } from './claude/config'
 import { peerSpeedOptionId, resolveCrossSpeedOption } from './codex/config'
@@ -1820,7 +1820,7 @@ export function withFreshModels(
 // A cache of what the agents offered: an entry that does not parse is dropped, not the file.
 export function parseAgentOptionsFile(data: Record<string, unknown>): AgentOptionsFile | string {
   return parseAgentOptionsFileWith(data, (rawEntry) => {
-    if (rawEntry.agentId === 'qoder' && data.qoderEffortFixed !== true) delete rawEntry.noLevels
+    if (isQoderAgent(rawEntry.agentId) && data.qoderEffortFixed !== true) delete rawEntry.noLevels
     const config = normalizeQoderConfig(rawEntry.config, rawEntry.agentId)
     if (config.some((o, i) => o !== rawEntry.config[i])) {
       rawEntry = withModelLevels({ ...rawEntry, config }, config)

@@ -408,6 +408,7 @@ export function parseAgentOptionsFileWith(
   return {
     version: 1,
     agents,
+    ...(data.qoderEffortFixed === true ? { qoderEffortFixed: true } : {}),
     ...(Object.keys(configFingerprints).length > 0 ? { configFingerprints } : {}),
     ...(Object.keys(programs).length > 0 ? { programs } : {}),
     ...(Object.keys(commands).length > 0 ? { commands } : {}),

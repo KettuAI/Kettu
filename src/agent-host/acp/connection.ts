@@ -381,7 +381,7 @@ import {
 import { runWithCursorWorkspaceTrust } from './cursor-trust'
 import { resolveCrowMcpSessionError, type AcpStderrTracker } from './crow-mcp'
 import { nameDevinModels } from './devin-models'
-import { normalizeQoderConfig } from './qoder-config'
+import { isQoderAgent, normalizeQoderConfig } from './qoder-config'
 import {
   SESSION_MODELS_META,
   mergeHermesModelConfig,
@@ -2217,7 +2217,7 @@ export class AcpConnection implements AgentConnection {
       }
       if (
         (this.cursor ||
-          this.hooks.agentId === 'qoder' ||
+          isQoderAgent(this.hooks.agentId) ||
           this.devin ||
           this.agy ||
           this.hermes ||
