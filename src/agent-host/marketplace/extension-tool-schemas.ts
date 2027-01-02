@@ -1,13 +1,26 @@
-// Static MCP tool JSON schemas for Kettu's built-in Marketplace extension tools.
+// Static MCP tool JSON schemas and limits for Kettu's built-in Marketplace extension tools.
 
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
 import { EVERYONE_ARG } from './bot-adds'
-import { AUTHORING_TOOLS } from './plugin-authoring'
+import { AUTHORING_TOOL_NAMES, AUTHORING_TOOLS } from './plugin-authoring'
 
 export const SEARCH_MARKETPLACE = 'search_marketplace'
 export const LIST_EXTENSIONS = 'list_extensions'
 export const INSTALL_EXTENSION = 'install_extension'
 export const SWITCH_EXTENSION = 'switch_extension'
+
+export const EXTENSION_TOOL_NAMES: readonly string[] = [
+  SEARCH_MARKETPLACE,
+  LIST_EXTENSIONS,
+  INSTALL_EXTENSION,
+  SWITCH_EXTENSION,
+  ...AUTHORING_TOOL_NAMES,
+]
+
+export const EXTENSION_ASKING_TOOLS: readonly string[] = [INSTALL_EXTENSION, SWITCH_EXTENSION]
+
+/** How long an extension confirmation card waits for the user before expiring. */
+export const EXTENSION_WAIT_MS = 10 * 60_000
 
 export const QUERY_CHARS = 200
 export const ID_CHARS = 200
@@ -31,10 +44,11 @@ export const EXTENSION_TOOLS: Tool[] = [
     title: 'Search the Kettu Marketplace',
     description:
       'Searches Kettu Marketplace listings (plugins, skills, themes, bot templates, roles, avatar ' +
-      'packs, cards, and MCP servers) and the built-in Skill repositories. Read-only; never asks. ' +
-      'Returns item ids, publishers, trust badges, installed state, and risk summaries, `unknown` ' +
-      'where a listing does not say what it runs. Falls back to built-in/cached catalogs when ' +
-      'cloud services are off or unreachable. For MCP server hits, use add_mcp_server to add them.',
+      'packs, cards for replies, and MCP servers) and the built-in Skill repositories. Read-only; ' +
+      'never asks. Returns item ids, publishers, trust badges, installed state, risk summaries ' +
+      '(`unknown` where a listing does not say what it runs), and for cards when they are used and ' +
+      'their columns. Falls back to built-in/cached catalogs when cloud services are off or ' +
+      'unreachable. For MCP server hits, use add_mcp_server to add them.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -70,15 +84,15 @@ export const EXTENSION_TOOLS: Tool[] = [
     title: 'List installed extensions',
     description:
       'Lists Kettu Plugins, Skills (including built-in kettu-* skills), Themes, downloaded Bot ' +
-      'templates, and Marketplace Roles installed on this host, with enabled state, runtime tier, ' +
-      'source, status, missing required setting keys (never secret values), toolAgents, item ' +
-      'counts, and held update flags. Read-only; never asks.',
+      'templates, Marketplace Roles, and Cards for replies installed on this host, with enabled ' +
+      'state, runtime tier, source, status, missing required setting keys (never secret values), ' +
+      'toolAgents, item counts, held update flags, and card usage/columns. Read-only; never asks.',
     inputSchema: {
       type: 'object',
       properties: {
         kind: {
           type: 'string',
-          enum: ['plugin', 'skill', 'theme', 'bot-template', 'role'],
+          enum: ['plugin', 'skill', 'theme', 'bot-template', 'role', 'card'],
           description: 'Filter to one kind; omit to return all installed extension kinds together.',
         },
       },
@@ -90,20 +104,22 @@ export const EXTENSION_TOOLS: Tool[] = [
     name: INSTALL_EXTENSION,
     title: 'Install a Marketplace extension',
     description:
-      'Installs one Kettu Plugin, Skill, Theme, Bot template, or Role template per call. ' +
-      `${PROMPT_INJECTION_GUARD} ` +
-      'Low-risk Marketplace items (themes, skills from a trusted source without allowed-tools, and ' +
-      'content-only Tier 1 plugins that let agents do nothing without asking) install directly with inline Undo in interactive sessions when ' +
-      'Strict permissions is off. Bot templates, Role templates, skills with allowed-tools or from the community, plugins with a ' +
-      'script, MCP servers or skills with allowed-tools, Tier 3 native binaries, external GitHub/local sources, or calls under ' +
-      'Strict permissions / read-only / plan / delegated sessions always wait for a confirmation ' +
-      `card. Never passes secrets. ${WAITS}`,
+      'Installs one Kettu Plugin, Skill, Theme, Bot template, Role template, or Card for replies ' +
+      `per call. ${PROMPT_INJECTION_GUARD} ` +
+      'In Full access and Auto every install applies directly with inline Undo. Below Auto, ' +
+      'low-risk Marketplace items (themes, cards for replies, skills from a trusted source without ' +
+      'allowed-tools, and content-only Tier 1 plugins that let agents do nothing without asking) ' +
+      'install directly with inline Undo in interactive sessions when Strict permissions is off, ' +
+      'while Bot templates, Role templates, skills with allowed-tools or from the community, ' +
+      'plugins with a script, MCP servers or tool allowances, Tier 3 native binaries, external ' +
+      'GitHub/local sources, or calls under Strict permissions / read-only / plan / delegated ' +
+      `sessions wait for a confirmation card. Never passes secrets. ${WAITS}`,
     inputSchema: {
       type: 'object',
       properties: {
         kind: {
           type: 'string',
-          enum: ['plugin', 'skill', 'theme', 'bot-template', 'role'],
+          enum: ['plugin', 'skill', 'theme', 'bot-template', 'role', 'card'],
           description: 'Kind of extension to install.',
         },
         id: {
@@ -119,8 +135,8 @@ export const EXTENSION_TOOLS: Tool[] = [
           minLength: 1,
           maxLength: SOURCE_CHARS,
           description:
-            'External GitHub URL or local folder path on this host (plugin or skill only; always ' +
-            'requires user confirmation). Mutually exclusive with id.',
+            'External GitHub URL or local folder path on this host (plugin, skill, or card only; ' +
+            'requires user confirmation below Auto). Mutually exclusive with id.',
         },
         activate: {
           type: 'boolean',
@@ -145,12 +161,12 @@ export const EXTENSION_TOOLS: Tool[] = [
     name: SWITCH_EXTENSION,
     title: 'Switch or configure installed extensions',
     description:
-      'Atomically turns installed plugins, skills, or Marketplace roles on/off, changes their ' +
-      'target agents, or switches the active Kettu color theme (1 to 20 changes per call). ' +
-      `${PROMPT_INJECTION_GUARD} ` +
-      'Applies directly with inline Undo in interactive sessions when Strict permissions is off; ' +
-      'otherwise waits for a confirmation card. Enabling a plugin never applies a held permission ' +
-      `update. Does not uninstall extensions. ${WAITS}`,
+      'Atomically turns installed plugins, skills, Marketplace roles, or cards for replies on/off, ' +
+      'changes plugin or skill target agents, or switches the active Kettu color theme (1 to 20 ' +
+      `changes per call). ${PROMPT_INJECTION_GUARD} ` +
+      'Applies directly with inline Undo in Full access and Auto, and in interactive sessions ' +
+      'when Strict permissions is off; otherwise waits for a confirmation card. Enabling a plugin ' +
+      `never applies a held permission update. Does not uninstall extensions. ${WAITS}`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -163,7 +179,7 @@ export const EXTENSION_TOOLS: Tool[] = [
             properties: {
               kind: {
                 type: 'string',
-                enum: ['plugin', 'skill', 'theme', 'role'],
+                enum: ['plugin', 'skill', 'theme', 'role', 'card'],
                 description: 'Extension kind.',
               },
               id: {
@@ -171,11 +187,13 @@ export const EXTENSION_TOOLS: Tool[] = [
                 minLength: 1,
                 maxLength: ID_CHARS,
                 description:
-                  'Installed extension id (or skill/plugin/role name from list_extensions).',
+                  'Installed extension id from list_extensions (or skill/plugin/role name, or card ' +
+                  'author/id ref, Marketplace listing id, or unique bare card id).',
               },
               enabled: {
                 type: 'boolean',
-                description: 'Plugin, skill, or role only: true to turn on, false to turn off.',
+                description:
+                  'Plugin, skill, role, or card only: true to turn on, false to turn off.',
               },
               agents: {
                 oneOf: [
@@ -208,3 +226,9 @@ export const EXTENSION_TOOLS: Tool[] = [
   },
   ...AUTHORING_TOOLS,
 ]
+
+const NAMES = new Set(EXTENSION_TOOL_NAMES)
+
+export function isExtensionToolName(name: string): boolean {
+  return NAMES.has(name)
+}

@@ -24,3 +24,26 @@ export function isTemplateExtensionRestore(value: Record<string, unknown>): bool
   }
   return false
 }
+
+/** Validates reply-card `ExtensionRestore` variants (`uninstall_card`, `card_enabled`). */
+export function isCardExtensionRestore(value: Record<string, unknown>): boolean {
+  if (value.kind === 'uninstall_card') {
+    return (
+      typeof value.cardRef === 'string' &&
+      value.cardRef.length > 0 &&
+      typeof value.installedAt === 'number' &&
+      Number.isFinite(value.installedAt)
+    )
+  }
+  if (value.kind === 'card_enabled') {
+    return (
+      typeof value.cardRef === 'string' &&
+      value.cardRef.length > 0 &&
+      typeof value.installedAt === 'number' &&
+      Number.isFinite(value.installedAt) &&
+      typeof value.from === 'boolean' &&
+      typeof value.to === 'boolean'
+    )
+  }
+  return false
+}

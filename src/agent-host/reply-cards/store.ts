@@ -14,21 +14,28 @@ import {
   isCardRef,
   OWN_CARDS,
   validateCardFiles,
+  validateCardManifestBytes,
   type CardFileEntry,
+  type CardManifest,
   type CardProblem,
   type CardSource,
   type InstalledCard,
 } from '@shared/market-cards'
 import { withCardAssets } from '@shared/market-card-page'
 import { MAX_REPLY_CARD_OFFERS, type ReplyCardMode, type ReplyCardOffer } from '@shared/reply-cards'
-import { recoverFolders, removeFolder, replaceFolder } from '../replace-folder'
+import {
+  moveIntoEmpty,
+  placeState,
+  recoverFolders,
+  removeFolder,
+  replaceFolder,
+} from '../replace-folder'
 import { writeFileAtomic, type LogFn } from '../storage'
 
 const SOURCE_FILE = '.kettu-source.json'
 const STATE_FILE = 'state.json'
 const STAGING = '.staging-'
 const JUNK = new Set(['.git', '.ds_store', 'thumbs.db', SOURCE_FILE])
-const MAX_DEPTH = 6
 
 interface SourceNote {
   source: CardSource
@@ -44,17 +51,33 @@ interface CardsState {
 }
 
 export type CardOutcome = { ok: true; card: InstalledCard } | { ok: false; problems: CardProblem[] }
+export type LocalCardFolderPreview =
+  | { ok: true; manifest: CardManifest; files: readonly CardFileEntry[] }
+  | { ok: false; problems: CardProblem[] }
+
+const NOT_CARD_FOLDER: LocalCardFolderPreview = {
+  ok: false,
+  problems: [{ path: CARD_MANIFEST, message: 'Not a card folder containing a valid card.json.' }],
+}
+
+/** Thrown when a conditional Undo mutation finds that the card changed in the meantime. */
+export class CardStateChangedError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'CardStateChangedError'
+  }
+}
 
 export async function readCardFiles(root: string): Promise<CardFileEntry[]> {
   const files: CardFileEntry[] = []
   let total = 0
   const walk = async (folder: string, prefix: string, depth: number): Promise<void> => {
-    if (depth > MAX_DEPTH) throw new Error('The folders of a card are nested too deep.')
+    if (depth > CARD_LIMITS.depth) throw new Error('The folders of a card are nested too deep.')
     for (const name of await readdir(folder)) {
       if (JUNK.has(name.toLowerCase())) continue
       const at = path.join(folder, name)
       const stat = await lstat(at)
-      if (stat.isSymbolicLink()) throw new Error(`A card holds no symbolic links (${name}).`)
+      if (stat.isSymbolicLink()) throw new Error('A card holds no symbolic links.')
       if (stat.isDirectory()) await walk(at, `${prefix}${name}/`, depth + 1)
       else if (stat.isFile()) {
         total += stat.size
@@ -69,6 +92,56 @@ export async function readCardFiles(root: string): Promise<CardFileEntry[]> {
   }
   await walk(root, '', 0)
   return files
+}
+
+/**
+ * Validates a local card folder for agent preview without enumerating subdirectories or echoing
+ * arbitrary filenames unless a regular top-level `card.json` first parses as a valid card manifest.
+ */
+export async function previewLocalCardFolder(rawFolder: string): Promise<LocalCardFolderPreview> {
+  if (!path.isAbsolute(rawFolder)) {
+    return {
+      ok: false,
+      problems: [
+        {
+          path: CARD_MANIFEST,
+          message: 'Give an absolute path to a card folder containing card.json.',
+        },
+      ],
+    }
+  }
+  const folder = path.resolve(rawFolder)
+  const dirStat = await lstat(folder).catch(() => null)
+  if (!dirStat || !dirStat.isDirectory() || dirStat.isSymbolicLink()) return NOT_CARD_FOLDER
+  const manifestPath = path.join(folder, CARD_MANIFEST)
+  const manifestStat = await lstat(manifestPath).catch(() => null)
+  if (
+    !manifestStat ||
+    !manifestStat.isFile() ||
+    manifestStat.isSymbolicLink() ||
+    manifestStat.size > CARD_LIMITS.manifestBytes
+  ) {
+    return NOT_CARD_FOLDER
+  }
+  const manifestBytes = await readFile(manifestPath).then(
+    (buf) => new Uint8Array(buf),
+    () => null,
+  )
+  if (!manifestBytes) return NOT_CARD_FOLDER
+  const manifestChecked = validateCardManifestBytes(manifestBytes)
+  if (!manifestChecked.ok) {
+    return manifestChecked.isCardJson
+      ? { ok: false, problems: manifestChecked.problems }
+      : NOT_CARD_FOLDER
+  }
+  let files: CardFileEntry[]
+  try {
+    files = await readCardFiles(folder)
+  } catch (error) {
+    return { ok: false, problems: [{ path: CARD_MANIFEST, message: (error as Error).message }] }
+  }
+  const checked = validateCardFiles(files)
+  return checked.ok ? { ok: true, manifest: checked.manifest, files } : checked
 }
 
 const missing = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === 'ENOENT'
@@ -113,7 +186,9 @@ export async function readCard(
     sample: checked.sample,
     enabled,
     installedAt: typeof note?.installedAt === 'number' ? note.installedAt : 0,
-    ...(ref.startsWith(`${OWN_CARDS}/`) ? { folder } : {}),
+    ...(ref.startsWith(`${OWN_CARDS}/`) && (note?.source?.kind ?? 'local') === 'local'
+      ? { folder }
+      : {}),
     ...(typeof note?.waiting === 'string' ? { waiting: note.waiting } : {}),
   }
 }
@@ -123,6 +198,7 @@ export async function writeCard(
   target: string,
   files: readonly CardFileEntry[],
   note: SourceNote,
+  createOnly = false,
 ): Promise<void> {
   const staging = path.join(path.dirname(target), `${STAGING}${randomUUID()}`)
   try {
@@ -132,7 +208,14 @@ export async function writeCard(
       await writeFile(at, file.bytes)
     }
     await writeFile(path.join(staging, SOURCE_FILE), `${JSON.stringify(note, null, 2)}\n`)
-    await replaceFolder(staging, target)
+    if (createOnly) {
+      if ((await placeState(target)) !== 'empty') {
+        throw new Error(`Card ${path.basename(target).replace('@', '/')} is already installed.`)
+      }
+      await moveIntoEmpty(staging, target)
+    } else {
+      await replaceFolder(staging, target)
+    }
   } catch (error) {
     await rm(staging, { recursive: true, force: true }).catch(() => {})
     throw error
@@ -147,6 +230,7 @@ export class ReplyCardStore {
   private state: CardsState = { off: [], used: {} }
   private loading: Promise<void> | null = null
   private writing: Promise<unknown> = Promise.resolve()
+  private lastInstalledAt = 0
 
   constructor(dataPath: string) {
     this.root = path.join(dataPath, 'reply-cards')
@@ -168,8 +252,21 @@ export class ReplyCardStore {
 
   /** The installed cards, read from disk once and again after each change. */
   async list(): Promise<InstalledCard[]> {
-    await (this.loading ??= this.load())
+    await this.ensureLoaded()
     return this.cards
+  }
+
+  private ensureLoaded(): Promise<void> {
+    this.loading ??= this.load().catch((error: unknown) => {
+      this.loading = null
+      throw error
+    })
+    return this.loading
+  }
+
+  private reloadLocked(): Promise<void> {
+    this.loading = null
+    return this.ensureLoaded()
   }
 
   private async load(): Promise<void> {
@@ -184,7 +281,10 @@ export class ReplyCardStore {
       const ref = name.replace('@', '/')
       if (!isCardRef(ref)) continue
       const card = await this.read(ref).catch(() => null)
-      if (card) cards.push(card)
+      if (card) {
+        if (card.installedAt > this.lastInstalledAt) this.lastInstalledAt = card.installedAt
+        cards.push(card)
+      }
     }
     this.cards = cards.sort((a, b) => b.installedAt - a.installedAt || a.ref.localeCompare(b.ref))
   }
@@ -210,25 +310,16 @@ export class ReplyCardStore {
     }
   }
 
-  /** Writes one state after the other, so the newest is what stays. */
-  private async writeState(state: CardsState): Promise<void> {
-    this.state = state
-    const written = this.writing.then(async () => {
-      await mkdir(this.root, { recursive: true })
-      await writeFileAtomic(
-        path.join(this.root, STATE_FILE),
-        `${JSON.stringify(this.state, null, 2)}\n`,
-      )
-    })
-    this.writing = written.catch(() => {})
-    await written
+  private enqueue<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.writing.then(work)
+    this.writing = next.catch(() => {})
+    return next
   }
 
-  private async reload(): Promise<void> {
-    // What is still being written is what the next reading must find.
-    this.loading = this.writing.then(() => this.load())
-    await this.loading
-    this.onChange()
+  private async saveState(state: CardsState): Promise<void> {
+    await mkdir(this.root, { recursive: true })
+    await writeFileAtomic(path.join(this.root, STATE_FILE), `${JSON.stringify(state, null, 2)}\n`)
+    this.state = state
   }
 
   /** The listings the installed cards came from, to learn of newer versions. */
@@ -249,11 +340,15 @@ export class ReplyCardStore {
     return this.install(files, { kind: 'local', path: folder })
   }
 
-  /** Checks and writes a card in one step, over an earlier version of it. */
+  /** Checks and writes a card in one step, over an earlier version unless `createOnly` is set. */
   async install(
     files: readonly CardFileEntry[],
     source: CardSource,
-    options: { version?: string; sha256?: Readonly<Record<string, string>> } = {},
+    options: {
+      version?: string
+      sha256?: Readonly<Record<string, string>>
+      createOnly?: boolean
+    } = {},
   ): Promise<CardOutcome> {
     const changed = files.filter(({ path: at, bytes }) => {
       const expected = options.sha256?.[at]
@@ -265,33 +360,109 @@ export class ReplyCardStore {
     }
     const checked = validateCardFiles(files, { expectedVersion: options.version })
     if (!checked.ok) return checked
-    const own = source.kind === 'local'
+    const own = source.kind !== 'marketplace'
     const id = own ? checked.manifest.id : source.slug
     const author = own ? OWN_CARDS : source.handle
     if (!isCardId(id) || (!own && author === OWN_CARDS)) {
       return { ok: false, problems: [{ path: CARD_MANIFEST, message: 'The card has no name.' }] }
     }
     const ref = `${author}/${id}`
-    await writeCard(this.folder(ref), files, { source, installedAt: Date.now() })
-    await this.reload()
-    const card = this.cards.find((installed) => installed.ref === ref)
-    if (!card) throw new Error('The card could not be read after it was installed.')
-    return { ok: true, card }
+    const target = this.folder(ref)
+    const outcome = await this.enqueue<CardOutcome>(async () => {
+      await this.ensureLoaded()
+      if (options.createOnly) {
+        const byListing =
+          source.kind === 'marketplace'
+            ? this.cards.find(
+                (installed) =>
+                  installed.source.kind === 'marketplace' &&
+                  installed.source.listingId === source.listingId,
+              )
+            : undefined
+        const conflict = byListing ?? this.cards.find((installed) => installed.ref === ref)
+        if (conflict || (await placeState(target)) !== 'empty') {
+          const message = conflict
+            ? `Card "${conflict.name}" is already installed (id ${conflict.ref}). Use switch_extension to turn it on or off.`
+            : `Card ${ref} is already installed. Use switch_extension to turn it on or off.`
+          return { ok: false, problems: [{ path: '', message }] }
+        }
+      }
+      const previousAt = this.cards.find((installed) => installed.ref === ref)?.installedAt ?? 0
+      const installedAt = Math.max(Date.now(), this.lastInstalledAt + 1, previousAt + 1)
+      this.lastInstalledAt = installedAt
+      await writeCard(target, files, { source, installedAt }, options.createOnly)
+      try {
+        if (options.createOnly && this.state.off.includes(ref)) {
+          await this.saveState({
+            ...this.state,
+            off: this.state.off.filter((other) => other !== ref),
+          })
+        }
+        await this.reloadLocked()
+        const card = this.cards.find((installed) => installed.ref === ref)
+        if (!card) throw new Error('The card could not be read after it was installed.')
+        return { ok: true, card }
+      } catch (error) {
+        if (options.createOnly) {
+          await removeFolder(target).catch(() => {})
+        }
+        this.loading = null
+        throw error
+      }
+    })
+    if (outcome.ok) this.onChange()
+    return outcome
   }
 
-  async remove(ref: string): Promise<void> {
-    await this.list()
-    await removeFolder(this.folder(ref))
-    const used = Object.fromEntries(Object.entries(this.state.used).filter(([at]) => at !== ref))
-    await this.writeState({ off: this.state.off.filter((other) => other !== ref), used })
-    await this.reload()
+  async remove(ref: string, expected?: { installedAt: number }): Promise<void> {
+    const target = this.folder(ref)
+    await this.enqueue(async () => {
+      await this.ensureLoaded()
+      if (expected !== undefined) {
+        const card = this.cards.find((installed) => installed.ref === ref)
+        if (!card) {
+          throw new CardStateChangedError('The installed card is no longer present.')
+        }
+        if (card.installedAt !== expected.installedAt || !card.enabled) {
+          throw new CardStateChangedError(`${card.name} was changed since it was installed.`)
+        }
+      }
+      await removeFolder(target)
+      try {
+        const used = Object.fromEntries(
+          Object.entries(this.state.used).filter(([at]) => at !== ref),
+        )
+        await this.saveState({ off: this.state.off.filter((other) => other !== ref), used })
+        await this.reloadLocked()
+      } catch (error) {
+        this.loading = null
+        throw error
+      }
+    })
+    this.onChange()
   }
 
-  async setEnabled(ref: string, enabled: boolean): Promise<void> {
-    await this.list()
-    const off = this.state.off.filter((other) => other !== ref)
-    await this.writeState({ ...this.state, off: enabled ? off : [...off, ref] })
-    this.cards = this.cards.map((card) => (card.ref === ref ? { ...card, enabled } : card))
+  async setEnabled(
+    ref: string,
+    enabled: boolean,
+    expected?: { installedAt: number; currentEnabled: boolean },
+  ): Promise<void> {
+    await this.enqueue(async () => {
+      await this.ensureLoaded()
+      const card = this.cards.find((installed) => installed.ref === ref)
+      if (!card) {
+        throw new CardStateChangedError(`Card ${ref} is not installed.`)
+      }
+      if (
+        expected !== undefined &&
+        (card.installedAt !== expected.installedAt || card.enabled !== expected.currentEnabled)
+      ) {
+        throw new CardStateChangedError(`${card.name} was changed in the meantime.`)
+      }
+      const off = this.state.off.filter((other) => other !== ref)
+      await this.saveState({ ...this.state, off: enabled ? off : [...off, ref] })
+      this.cards = this.cards.map((item) => (item.ref === ref ? { ...item, enabled } : item))
+    })
     this.onChange()
   }
 
@@ -302,9 +473,13 @@ export class ReplyCardStore {
     const files = await readCardFiles(this.folder(ref)).catch(() => [])
     const checked = validateCardFiles(files)
     if (!checked.ok) return null
-    void this.writeState({
-      ...this.state,
-      used: { ...this.state.used, [ref]: Date.now() },
+    await this.enqueue(async () => {
+      await this.ensureLoaded()
+      if (!this.cards.some((installed) => installed.ref === ref)) return
+      await this.saveState({
+        ...this.state,
+        used: { ...this.state.used, [ref]: Date.now() },
+      })
     }).catch(() => {})
     return { page: pageOf(checked.page, files), version: checked.manifest.version }
   }

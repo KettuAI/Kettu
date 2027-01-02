@@ -441,7 +441,9 @@ export function useHereThings({ builtIn = false }: { builtIn?: boolean } = {}): 
         maker:
           source.kind === 'marketplace'
             ? makers.listed(source.listingId, source.handle)
-            : makers.you,
+            : source.kind === 'github'
+              ? makers.repository(source.url)
+              : makers.you,
         tile: <ItemTile subject={cardSubject(card.id)} />,
         open: () => openCard(card),
         card,

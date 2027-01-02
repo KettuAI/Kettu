@@ -18,7 +18,11 @@ export {
 import { isValidUserRefAndQuickReply, type UserQuickReply } from './quick-reply'
 import { isAtLimitTakeoverDetails, type AtLimitTakeoverDetails } from './at-limit'
 import { isBotToolReceipt, type BotToolReceipt } from './bot-tools'
-import { isTemplateExtensionRestore, isTemplateSuggestedTools } from './template-guards'
+import {
+  isCardExtensionRestore,
+  isTemplateExtensionRestore,
+  isTemplateSuggestedTools,
+} from './template-guards'
 import { isAgentId, type AgentId } from './agents'
 import type { CommentBatchMessage } from './artifact-comments'
 import type { PublishThemeCheckSummary } from './market-inspect'
@@ -2381,7 +2385,7 @@ export interface McpChangeEntry {
 }
 
 /** Extension kinds manageable by built-in Marketplace extension tools. */
-export type ExtensionKind = 'plugin' | 'skill' | 'theme' | 'bot-template' | 'role'
+export type ExtensionKind = 'plugin' | 'skill' | 'theme' | 'bot-template' | 'role' | 'card'
 export type ExtensionTrust = 'official' | 'verified' | 'community' | 'private' | 'external'
 export type ExtensionRiskLevel = 'low' | 'caution' | 'high'
 
@@ -2446,12 +2450,14 @@ export type ExtensionRestore =
   | { kind: 'remove_bot_template'; templateId: string }
   | { kind: 'uninstall_role'; roleId: string }
   | { kind: 'role_enabled'; roleId: string; from: boolean; to: boolean }
+  | { kind: 'uninstall_card'; cardRef: string; installedAt: number }
   | { kind: 'plugin_enabled'; pluginId: string; from: boolean; to: boolean }
   | { kind: 'plugin_agents'; pluginId: string; from: 'all' | AgentId[]; to: 'all' | AgentId[] }
   | { kind: 'skill_enabled'; skillId: string; from: boolean; to: boolean }
   | { kind: 'skill_agents'; skillId: string; from: 'all' | AgentId[]; to: 'all' | AgentId[] }
   | { kind: 'builtin_skill_enabled'; skillName: string; from: boolean; to: boolean }
   | { kind: 'theme_active'; from: string; to: string }
+  | { kind: 'card_enabled'; cardRef: string; installedAt: number; from: boolean; to: boolean }
 
 /** What became of an extension install or switch entry. */
 export type ExtensionChangeOutcome =
@@ -5269,7 +5275,7 @@ function isMcpChangeOutcome(value: unknown): value is McpChangeOutcome {
   }
 }
 
-const EXTENSION_KINDS = new Set<string>(['plugin', 'skill', 'theme', 'bot-template', 'role'])
+const EXTENSION_KINDS = new Set(['plugin', 'skill', 'theme', 'bot-template', 'role', 'card'])
 const isExtensionKind = (value: unknown): value is ExtensionKind =>
   typeof value === 'string' && EXTENSION_KINDS.has(value)
 
@@ -5391,6 +5397,9 @@ function isExtensionRestore(value: unknown): value is ExtensionRestore {
     case 'uninstall_role':
     case 'role_enabled':
       return isTemplateExtensionRestore(value)
+    case 'uninstall_card':
+    case 'card_enabled':
+      return isCardExtensionRestore(value)
     case 'plugin_enabled':
       return (
         typeof value.pluginId === 'string' &&

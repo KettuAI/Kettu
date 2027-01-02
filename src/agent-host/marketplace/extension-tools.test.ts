@@ -1,7 +1,16 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { gateFor, type AccessTier } from '../permission-gates'
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
 import type { HostThemeSummary } from '@shared/host-control'
+import {
+  validateCardFiles,
+  type CardFileEntry,
+  type CardManifest,
+  type InstalledCard,
+} from '@shared/market-cards'
 import type { CommunityDirectory, CommunityItem, CommunityListing } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import type { BuiltinSkillInfo, CatalogSkill, MarketSkill } from '@shared/marketplace'
@@ -11,6 +20,10 @@ import type {
   ExtensionInstallPreview,
   ExtensionRestore,
 } from '@shared/thread'
+import { cardExtensionDeps } from '../host/card-handlers'
+import type { MarketCommunityService } from './community'
+import { CardStateChangedError, ReplyCardStore } from '../reply-cards/store'
+import type { LocalCardPreview } from './extension-cards'
 import {
   ExtensionStaleUndo,
   ExtensionTools,
@@ -100,6 +113,58 @@ function makeInstalledPlugin(overrides: Partial<InstalledKettuPlugin> = {}): Ins
   }
 }
 
+function makeInstalledCard(overrides: Partial<InstalledCard> = {}): InstalledCard {
+  return {
+    id: 'task-board',
+    ref: 'kettu-labs/task-board',
+    author: 'kettu-labs',
+    version: '1.0.0',
+    name: 'Task Board',
+    description: 'Shows tasks by stage',
+    use: 'plans tasks with dates',
+    columns: ['Task', 'Owner', 'Due'],
+    source: {
+      kind: 'marketplace',
+      listingId: 'defghjkm26',
+      handle: 'kettu-labs',
+      slug: 'task-board',
+      version: '1.0.0',
+    },
+    sample: '| Task | Owner | Due |\n|---|---|---|\n| Ship | Ada | Fri |',
+    enabled: true,
+    installedAt: 1_500,
+    ...overrides,
+  }
+}
+
+function makeCardManifest(overrides: Partial<CardManifest> = {}): CardManifest {
+  return {
+    format: 1,
+    id: 'local-board',
+    version: '1.0.0',
+    name: 'Local Board',
+    description: 'Local board card',
+    use: 'tracks milestones',
+    columns: ['Milestone', 'Date'],
+    ...overrides,
+  }
+}
+
+function makeCardFiles(manifest: CardManifest = makeCardManifest()): CardFileEntry[] {
+  const encode = (text: string) => new TextEncoder().encode(text)
+  const header = `| ${manifest.columns.join(' | ')} |`
+  const divider = `| ${manifest.columns.map(() => '---').join(' | ')} |`
+  const row = `| ${manifest.columns.map((_, i) => `V${i + 1}`).join(' | ')} |`
+  return [
+    { path: 'card.json', bytes: encode(JSON.stringify(manifest)) },
+    { path: 'card.html', bytes: encode('<div>card</div>') },
+    {
+      path: 'sample.md',
+      bytes: encode(`\`\`\`ui ${manifest.id}\n${header}\n${divider}\n${row}\n\`\`\``),
+    },
+  ]
+}
+
 function makeAgent(id: 'claude-code' | 'codex' | 'pi', name: string): AgentStatus {
   return {
     id,
@@ -122,11 +187,13 @@ function createHarness(
     disabledBuiltin?: string[]
     themes?: HostThemeSummary[]
     chosenTheme?: string
+    cards?: InstalledCard[]
     listings?: Record<string, CommunityListing>
     directory?: CommunityDirectory
     skillCatalog?: CatalogSkill[]
     inspectPlan?: (source: PluginPlan['source']) => PluginPlan
     previewLocalSkill?: ExtensionToolsDeps['previewLocalSkill']
+    previewLocalCard?: ExtensionToolsDeps['previewLocalCard']
     decision?: ExtensionAnswer['decision']
     agents?: AgentStatus[]
   } = {},
@@ -139,6 +206,7 @@ function createHarness(
     ...(options.themes ?? [{ id: 'kettu', name: 'Kettu', active: true, source: 'builtin' }]),
   ]
   let chosenTheme = options.chosenTheme ?? 'kettu'
+  let cards: InstalledCard[] = [...(options.cards ?? [])]
 
   const recorded: {
     ask: ExtensionAsk
@@ -344,6 +412,105 @@ function createHarness(
     setActiveTheme: async (id) => {
       chosenTheme = id
     },
+    listCards: async () => cards.map((c) => ({ ...c })),
+    previewLocalCard:
+      options.previewLocalCard ??
+      (async (): Promise<LocalCardPreview> => {
+        const manifest = makeCardManifest()
+        return { ok: true, manifest, files: makeCardFiles(manifest) }
+      }),
+    installMarketplaceCard: async (listingId) => {
+      const found = options.listings?.[listingId]
+      const slug = found?.state === 'listed' ? found.listing.slug : 'task-board'
+      const handle = found?.state === 'listed' ? found.listing.handle : 'kettu-labs'
+      const name = found?.state === 'listed' ? found.listing.name : 'Task Board'
+      const ref = `${handle}/${slug}`
+      if (
+        cards.some(
+          (c) =>
+            c.ref === ref || (c.source.kind === 'marketplace' && c.source.listingId === listingId),
+        )
+      ) {
+        throw new Error(`Card ${ref} is already installed.`)
+      }
+      const card = makeInstalledCard({
+        id: slug,
+        ref,
+        author: handle,
+        name,
+        use: found?.state === 'listed' ? (found.listing.card?.use ?? 'plans tasks') : 'plans tasks',
+        columns:
+          found?.state === 'listed'
+            ? (found.listing.card?.columns ?? ['Task', 'Due'])
+            : ['Task', 'Due'],
+        source: { kind: 'marketplace', listingId, handle, slug, version: '1.0.0' },
+        installedAt: 2_500,
+      })
+      cards = [...cards, card]
+      return { ...card }
+    },
+    installLocalCard: async (folder, files) => {
+      const checked = validateCardFiles(files)
+      if (!checked.ok) throw new Error(checked.problems[0]?.message ?? 'Invalid card')
+      const { manifest } = checked
+      const ref = `me/${manifest.id}`
+      if (cards.some((c) => c.ref === ref)) {
+        throw new Error(`Card "${manifest.name}" is already installed (id ${ref}).`)
+      }
+      const card = makeInstalledCard({
+        id: manifest.id,
+        ref,
+        author: 'me',
+        name: manifest.name,
+        description: manifest.description,
+        use: manifest.use,
+        columns: manifest.columns,
+        source: { kind: 'local', path: folder },
+        installedAt: 2_600,
+      })
+      cards = [...cards, card]
+      return { ...card }
+    },
+    installGithubCard: async (url) => {
+      const ref = 'me/gh-board'
+      if (cards.some((c) => c.ref === ref)) {
+        throw new Error(`Card "GH Board" is already installed (id ${ref}).`)
+      }
+      const card = makeInstalledCard({
+        id: 'gh-board',
+        ref,
+        author: 'me',
+        name: 'GH Board',
+        description: 'GitHub board card',
+        use: 'tracks releases',
+        columns: ['Release', 'Status'],
+        source: { kind: 'github', url },
+        installedAt: 2_700,
+      })
+      cards = [...cards, card]
+      return { ...card }
+    },
+    setCardEnabled: async (ref, enabled, expected) => {
+      const target = cards.find((c) => c.ref === ref)
+      if (!target) throw new CardStateChangedError(`Card ${ref} is not installed.`)
+      if (
+        expected &&
+        (target.installedAt !== expected.installedAt || target.enabled !== expected.currentEnabled)
+      ) {
+        throw new CardStateChangedError(`${target.name} was changed in the meantime.`)
+      }
+      target.enabled = enabled
+    },
+    removeCard: async (ref, expected) => {
+      if (expected) {
+        const target = cards.find((c) => c.ref === ref)
+        if (!target) throw new CardStateChangedError('The installed card is no longer present.')
+        if (target.installedAt !== expected.installedAt || !target.enabled) {
+          throw new CardStateChangedError(`${target.name} was changed since it was installed.`)
+        }
+      }
+      cards = cards.filter((c) => c.ref !== ref)
+    },
     agents: () =>
       options.agents ?? [makeAgent('claude-code', 'Claude Code'), makeAgent('codex', 'Codex')],
     directAccess: () => options.directAccess ?? true,
@@ -396,6 +563,7 @@ function createHarness(
     getSkills: () => skills,
     getDisabledBuiltin: () => disabledBuiltin,
     getThemes: () => ({ chosen: chosenTheme, themes }),
+    getCards: () => cards,
   }
 }
 
@@ -825,7 +993,7 @@ describe('ExtensionTools: install_extension security matrix', () => {
     })
     const plugin = { ...CALLER, sessionId: 'plugin-caller:1:p0123456789ab' }
     for (const caller of [CALLER, plugin]) {
-      for (const kind of ['skill', 'theme']) {
+      for (const kind of ['skill', 'theme', 'card']) {
         const refused = await h.tools.call(caller, INSTALL_EXTENSION, { kind, id: PLUGIN_ID })
         expect(refused.isError, kind).toBe(true)
         expect(JSON.stringify(refused.content)).toContain(`not a ${kind}`)
@@ -1129,12 +1297,14 @@ describe('ExtensionTools: install_extension security matrix', () => {
   it('refuses malformed percent-encoded GitHub URLs without throwing URIError', async () => {
     const inspectPlan = vi.fn()
     const previewLocalSkill = vi.fn()
+    const previewLocalCard = vi.fn()
     const h = createHarness({
       inspectPlan,
       previewLocalSkill,
+      previewLocalCard,
     })
 
-    for (const kind of ['plugin', 'skill'] as const) {
+    for (const kind of ['plugin', 'skill', 'card'] as const) {
       const res = await h.tools.call(CALLER, INSTALL_EXTENSION, {
         kind,
         source: 'https://github.com/owner/repo/tree/main/%zz',
@@ -1144,6 +1314,7 @@ describe('ExtensionTools: install_extension security matrix', () => {
     }
     expect(inspectPlan).not.toHaveBeenCalled()
     expect(previewLocalSkill).not.toHaveBeenCalled()
+    expect(previewLocalCard).not.toHaveBeenCalled()
   })
 
   it('matches catalog skills by displayed title as well as raw slug in search_marketplace', async () => {
@@ -1830,4 +2001,874 @@ describe('ExtensionTools: switch_extension & Undo staleness', () => {
       expect(h.getSkills().some((s) => s.id === 'github:acme/skills/my-skill')).toBe(true)
     },
   )
+})
+
+describe('ExtensionTools: cards for replies', () => {
+  const CARD_ID = 'defghjkm26'
+
+  it('searches cards with when-to-use, columns, riskSummary, and installed state', async () => {
+    const installedCard = makeInstalledCard({
+      source: {
+        kind: 'marketplace',
+        listingId: CARD_ID,
+        handle: 'kettu-labs',
+        slug: 'task-board',
+        version: '1.0.0',
+      },
+    })
+    const h = createHarness({
+      cards: [installedCard],
+      directory: {
+        signedIn: true,
+        items: [
+          {
+            id: CARD_ID,
+            handle: 'kettu-labs',
+            slug: 'task-board',
+            name: 'Task Board',
+            kind: 'card',
+            description: 'Shows tasks by stage',
+            visibility: 'public',
+            official: true,
+            version: '1.0.0',
+            installs: 20,
+            updatedAt: '2026-12-26T00:00:00Z',
+            card: { use: 'plans tasks with dates', columns: ['Task', 'Owner', 'Due'] },
+          },
+          {
+            id: 'efghjkmn27',
+            handle: 'community-dev',
+            slug: 'budget-ring',
+            name: 'Budget Ring',
+            kind: 'card',
+            description: 'Shows spending split',
+            visibility: 'public',
+            official: false,
+            version: '1.0.0',
+            installs: 3,
+            updatedAt: '2026-12-26T00:00:00Z',
+            card: { use: 'breaks down costs by category', columns: ['Category', 'Amount'] },
+          },
+        ],
+        next: null,
+        yours: [],
+        error: null,
+      },
+    })
+
+    const res = await h.tools.call(CALLER, SEARCH_MARKETPLACE, { kind: 'card' })
+    expect(res.isError).toBeUndefined()
+    const sc = res.structuredContent as { items: Array<Record<string, unknown>> }
+    expect(sc.items).toHaveLength(2)
+    expect(sc.items[0]).toMatchObject({
+      id: CARD_ID,
+      kind: 'card',
+      riskSummary: 'card',
+      installed: true,
+      use: 'plans tasks with dates',
+      columns: ['Task', 'Owner', 'Due'],
+    })
+    expect(sc.items[1]).toMatchObject({
+      id: 'efghjkmn27',
+      kind: 'card',
+      riskSummary: 'card',
+      installed: false,
+      use: 'breaks down costs by category',
+      columns: ['Category', 'Amount'],
+    })
+    const text = (res.content[0] as { text: string }).text
+    expect(text).toContain('When to use: when the reply plans tasks with dates')
+    expect(text).toContain('Columns: Task | Owner | Due')
+  })
+
+  it('lists installed cards alongside other extensions and when filtered by kind card', async () => {
+    const h = createHarness({
+      cards: [makeInstalledCard()],
+    })
+
+    const all = await h.tools.call(CALLER, LIST_EXTENSIONS, {})
+    expect(all.isError).toBeUndefined()
+    const allSc = all.structuredContent as { cards: Array<Record<string, unknown>> }
+    expect(allSc.cards).toHaveLength(1)
+    expect(allSc.cards[0]).toMatchObject({
+      id: 'kettu-labs/task-board',
+      name: 'Task Board',
+      use: 'plans tasks with dates',
+      columns: ['Task', 'Owner', 'Due'],
+      enabled: true,
+      source: 'marketplace',
+      listingId: CARD_ID,
+    })
+
+    const only = await h.tools.call(CALLER, LIST_EXTENSIONS, { kind: 'card' })
+    expect(only.isError).toBeUndefined()
+    const onlySc = only.structuredContent as Record<string, unknown>
+    expect(Object.keys(onlySc)).toContain('cards')
+    expect(Object.keys(onlySc)).not.toContain('plugins')
+    expect((only.content[0] as { text: string }).text).toContain('kettu-labs/task-board')
+  })
+
+  it('installs a Marketplace card directly with Undo as a theme does, and says new sessions know it', async () => {
+    const h = createHarness({
+      directAccess: true,
+      listings: {
+        [CARD_ID]: {
+          state: 'listed',
+          listing: makeListing({
+            id: CARD_ID,
+            kind: 'card',
+            slug: 'task-board',
+            name: 'Task Board',
+            official: false,
+            card: { use: 'plans tasks with dates', columns: ['Task', 'Owner', 'Due'] },
+          }),
+          server: null,
+          bundle: null,
+          icon: null,
+        },
+      },
+    })
+
+    const res = await h.tools.call(CALLER, INSTALL_EXTENSION, { kind: 'card', id: CARD_ID })
+    expect(res.isError).toBeUndefined()
+    expect(h.asked).toHaveLength(0)
+    expect(h.recorded).toHaveLength(1)
+    expect(h.getCards()).toHaveLength(1)
+    const text = (res.content[0] as { text: string }).text
+    expect(text).toContain('Sessions started from now on know this card.')
+
+    // Repeating install is refused idempotently
+    const dup = await h.tools.call(CALLER, INSTALL_EXTENSION, { kind: 'card', id: CARD_ID })
+    expect(dup.isError).toBe(true)
+
+    // Undo removes the installed card
+    await h.tools.undo(h.recorded[0]!.restore)
+    expect(h.getCards()).toHaveLength(0)
+  })
+
+  it('asks for a Marketplace card when directAccess is false (Strict permissions)', async () => {
+    const h = createHarness({
+      directAccess: false,
+      decision: 'confirm',
+      listings: {
+        [CARD_ID]: {
+          state: 'listed',
+          listing: makeListing({
+            id: CARD_ID,
+            kind: 'card',
+            slug: 'task-board',
+            name: 'Task Board',
+          }),
+          server: null,
+          bundle: null,
+          icon: null,
+        },
+      },
+    })
+
+    const res = await h.tools.call(CALLER, INSTALL_EXTENSION, { kind: 'card', id: CARD_ID })
+    expect(res.isError).toBeUndefined()
+    expect(h.asked).toHaveLength(1)
+    expect(h.recorded).toHaveLength(0)
+    expect(h.getCards()).toHaveLength(1)
+    expect((res.content[0] as { text: string }).text).toContain(
+      'Sessions started from now on know this card.',
+    )
+  })
+
+  it('ALWAYS asks for local folder and GitHub URL cards below Auto, and refuses them for plugins', async () => {
+    const h = createHarness({ directAccess: true, decision: 'confirm' })
+    const local = await h.tools.call(CALLER, INSTALL_EXTENSION, {
+      kind: 'card',
+      source: '/tmp/local-board',
+    })
+    expect(local.isError).toBeUndefined()
+    expect(h.asked).toHaveLength(1)
+    expect(h.recorded).toHaveLength(0)
+    expect((local.content[0] as { text: string }).text).toContain(
+      'Sessions started from now on know this card.',
+    )
+    expect(h.getCards().some((c) => c.ref === 'me/local-board')).toBe(true)
+
+    const gh = await h.tools.call(CALLER, INSTALL_EXTENSION, {
+      kind: 'card',
+      source: 'https://github.com/acme/cards/tree/main/gh-board',
+    })
+    expect(gh.isError).toBeUndefined()
+    expect(h.asked).toHaveLength(2)
+    expect(h.recorded).toHaveLength(0)
+    expect(h.getCards().some((c) => c.ref === 'me/gh-board')).toBe(true)
+
+    // Undo works for both external installs
+    await h.tools.undo(h.asked[0]!.settled!.restore!)
+    await h.tools.undo(h.asked[1]!.settled!.restore!)
+    expect(h.getCards()).toHaveLength(0)
+
+    // Invalid local card is refused before asking
+    const bad = createHarness({
+      directAccess: true,
+      previewLocalCard: async () => ({
+        ok: false,
+        problems: [{ path: 'card.json', message: 'card.json must be valid JSON.' }],
+      }),
+    })
+    const badRes = await bad.tools.call(CALLER, INSTALL_EXTENSION, {
+      kind: 'card',
+      source: '/tmp/broken-card',
+    })
+    expect(badRes.isError).toBe(true)
+    expect(bad.asked).toHaveLength(0)
+
+    // Plugin caller cannot add a card from outside the Marketplace, and local folders are not touched
+    const pluginCaller = { ...CALLER, sessionId: 'plugin-caller:1:p0123456789ab' }
+    const pluginPreviewSpy = vi.fn()
+    const pluginHarness = createHarness({ tier: 'full', previewLocalCard: pluginPreviewSpy })
+    const fromPluginGh = await pluginHarness.tools.call(pluginCaller, INSTALL_EXTENSION, {
+      kind: 'card',
+      source: 'https://github.com/acme/cards/tree/main/gh-board',
+    })
+    expect(fromPluginGh.isError).toBe(true)
+    expect(JSON.stringify(fromPluginGh.content)).toContain('Only they add it')
+    const fromPluginLocal = await pluginHarness.tools.call(pluginCaller, INSTALL_EXTENSION, {
+      kind: 'card',
+      source: '/tmp/local-board',
+    })
+    expect(fromPluginLocal.isError).toBe(true)
+    expect(pluginPreviewSpy).not.toHaveBeenCalled()
+  })
+
+  it.each(['full', 'auto'] as const)(
+    'installs external GitHub cards directly without a confirmation card in %s',
+    async (tier) => {
+      const h = createHarness({ directAccess: false, tier })
+      const res = await h.tools.call(CALLER, INSTALL_EXTENSION, {
+        kind: 'card',
+        source: 'https://github.com/acme/cards/tree/main/gh-board',
+      })
+      expect(res.isError).toBeUndefined()
+      expect(h.asked).toHaveLength(0)
+      expect(h.recorded).toHaveLength(1)
+      expect(h.getCards().some((c) => c.ref === 'me/gh-board')).toBe(true)
+    },
+  )
+
+  it('switches cards on/off with Undo, stale detection, and mid-batch rollback', async () => {
+    const card = makeInstalledCard({ enabled: true })
+    const h = createHarness({ directAccess: true, cards: [card] })
+
+    // Rejects agents and use on card
+    const badAgents = await h.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [{ kind: 'card', id: card.ref, enabled: false, agents: ['codex'] }],
+    })
+    expect(badAgents.isError).toBe(true)
+
+    // Turns off by bare id (unique)
+    const off = await h.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [{ kind: 'card', id: 'task-board', enabled: false }],
+    })
+    expect(off.isError).toBeUndefined()
+    expect(h.getCards()[0]!.enabled).toBe(false)
+    expect((off.content[0] as { text: string }).text).toContain('Sessions started from now on')
+
+    // Undo restores enabled: true
+    await h.tools.undo(h.recorded[0]!.restore)
+    expect(h.getCards()[0]!.enabled).toBe(true)
+
+    // Turns on again by listingId after disabling directly -> stale Undo check
+    const off2 = await h.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [{ kind: 'card', id: CARD_ID, enabled: false }],
+    })
+    expect(off2.isError).toBeUndefined()
+    const restore = h.recorded[1]!.restore
+    await h.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [{ kind: 'card', id: card.ref, enabled: true }],
+    })
+    await expect(h.tools.undo(restore)).rejects.toBeInstanceOf(ExtensionStaleUndo)
+    expect(h.getCards()[0]!.enabled).toBe(true)
+
+    // Mid-batch failure rolls back an earlier card switch
+    const failingPlugin = makeInstalledPlugin({ id: 'p999999999999', enabled: true })
+    const h2 = createHarness({
+      directAccess: true,
+      cards: [makeInstalledCard()],
+      plugins: [failingPlugin],
+    })
+    const deps2 = (h2.tools as unknown as { deps: ExtensionToolsDeps }).deps
+    deps2.setPluginEnabled = async () => {
+      throw new Error('plugin switch failed')
+    }
+    const rolled = await h2.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [
+        { kind: 'card', id: card.ref, enabled: false },
+        { kind: 'plugin', id: failingPlugin.id, enabled: false },
+      ],
+    })
+    expect(rolled.isError).toBe(true)
+    expect(h2.getCards()[0]!.enabled).toBe(true)
+    expect(h2.recorded).toHaveLength(0)
+
+    // Reinstalling a card with a newer installedAt marks older card_enabled receipts stale
+    const h3 = createHarness({
+      directAccess: true,
+      cards: [makeInstalledCard({ installedAt: 1_500 })],
+    })
+    const toggled = await h3.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [{ kind: 'card', id: card.ref, enabled: false }],
+    })
+    expect(toggled.isError).toBeUndefined()
+    const staleToggleRestore = h3.recorded[0]!.restore
+    expect(staleToggleRestore).toEqual([
+      {
+        kind: 'card_enabled',
+        cardRef: card.ref,
+        installedAt: 1_500,
+        from: true,
+        to: false,
+      },
+    ])
+    const deps3 = (h3.tools as unknown as { deps: ExtensionToolsDeps }).deps
+    await deps3.removeCard(card.ref)
+    const h3Reinstalled = createHarness({
+      directAccess: true,
+      cards: [makeInstalledCard({ enabled: false, installedAt: 9_900 })],
+    })
+    await expect(h3Reinstalled.tools.undo(staleToggleRestore)).rejects.toBeInstanceOf(
+      ExtensionStaleUndo,
+    )
+
+    // Replacement completing in the store queue after undo() Phase 1 snapshot still rejects with ExtensionStaleUndo
+    const hRace = createHarness({
+      directAccess: true,
+      cards: [makeInstalledCard({ installedAt: 1_500 })],
+    })
+    const raceDeps = (hRace.tools as unknown as { deps: ExtensionToolsDeps }).deps
+    const origListCards = raceDeps.listCards
+    let simulateQueuedReplacement = false
+    raceDeps.listCards = async () => {
+      const snapshot = await origListCards()
+      if (simulateQueuedReplacement) {
+        const live = hRace.getCards()[0]!
+        live.installedAt = 8_800
+        live.name = 'Replaced In Queue'
+      }
+      return snapshot
+    }
+    simulateQueuedReplacement = true
+    await expect(
+      hRace.tools.undo([{ kind: 'uninstall_card', cardRef: card.ref, installedAt: 1_500 }]),
+    ).rejects.toBeInstanceOf(ExtensionStaleUndo)
+    expect(hRace.getCards()[0]).toMatchObject({ installedAt: 8_800, name: 'Replaced In Queue' })
+    await expect(
+      hRace.tools.undo([
+        {
+          kind: 'card_enabled',
+          cardRef: card.ref,
+          installedAt: 1_500,
+          from: false,
+          to: true,
+        },
+      ]),
+    ).rejects.toThrow(/so nothing was undone/)
+
+    // Forward switch_extension race uses neutral wording without "nothing was undone"
+    const forwardRace = await hRace.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [{ kind: 'card', id: card.ref, enabled: false }],
+    })
+    // listCards() mutates live.installedAt to 8_800 while returning snapshot; bump live.installedAt inside setCardEnabled window
+    simulateQueuedReplacement = false
+    let bumpOnLiveRead = false
+    raceDeps.listCards = async () => {
+      const snapshot = await origListCards()
+      if (bumpOnLiveRead) hRace.getCards()[0]!.installedAt += 1
+      return snapshot
+    }
+    expect(forwardRace.isError).toBeUndefined()
+    bumpOnLiveRead = true
+    const forwardFailed = await hRace.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [{ kind: 'card', id: card.ref, enabled: true }],
+    })
+    expect(forwardFailed.isError).toBe(true)
+    expect(JSON.stringify(forwardFailed.content)).toContain('was changed in the meantime')
+    expect(JSON.stringify(forwardFailed.content)).not.toContain('nothing was undone')
+  })
+
+  it('preserves case in GitHub card refs and paths while treating owner/repo case-insensitively', async () => {
+    const existingGh = makeInstalledCard({
+      id: 'gh-board',
+      ref: 'me/gh-board',
+      author: 'me',
+      source: { kind: 'github', url: 'https://github.com/Acme/Cards/tree/main/cards/gh-board' },
+    })
+    const h = createHarness({ tier: 'auto', cards: [existingGh] })
+
+    // Case-insensitive host + owner/repo match is rejected as duplicate
+    const dup = await h.tools.call(CALLER, INSTALL_EXTENSION, {
+      kind: 'card',
+      source: 'https://GITHUB.COM/acme/cards.git/tree/main/cards/gh-board/',
+    })
+    expect(dup.isError).toBe(true)
+    expect(JSON.stringify(dup.content)).toContain('already installed')
+
+    // Distinct ref case (Main vs main) is not rejected as duplicate at URL normalization
+    const diffRef = createHarness({
+      directAccess: true,
+      decision: 'decline',
+      cards: [existingGh],
+    })
+    const refRes = await diffRef.tools.call(CALLER, INSTALL_EXTENSION, {
+      kind: 'card',
+      source: 'https://github.com/acme/cards/tree/Main/cards/gh-board',
+    })
+    expect(refRes.isError).toBeUndefined()
+    expect(diffRef.asked).toHaveLength(1)
+
+    // Distinct folder path case (Cards/GH-Board vs cards/gh-board) is not rejected as duplicate
+    const diffPath = createHarness({
+      directAccess: true,
+      decision: 'decline',
+      cards: [existingGh],
+    })
+    const pathRes = await diffPath.tools.call(CALLER, INSTALL_EXTENSION, {
+      kind: 'card',
+      source: 'https://github.com/acme/cards/tree/main/Cards/GH-Board',
+    })
+    expect(pathRes.isError).toBeUndefined()
+    expect(diffPath.asked).toHaveLength(1)
+
+    // Requesting a repository-root URL matches an already-installed single-card repo resolved under HEAD
+    const headSubfolderCard = makeInstalledCard({
+      id: 'gh-board',
+      ref: 'me/gh-board',
+      author: 'me',
+      source: { kind: 'github', url: 'https://github.com/acme/single-card/tree/HEAD/gh-board' },
+    })
+    const subToRootDup = await createHarness({
+      tier: 'auto',
+      cards: [headSubfolderCard],
+    }).tools.call(CALLER, INSTALL_EXTENSION, {
+      kind: 'card',
+      source: 'https://github.com/acme/single-card',
+    })
+    expect(subToRootDup.isError).toBe(true)
+    expect(JSON.stringify(subToRootDup.content)).toContain('already installed')
+
+    // Conversely, an installed repository-root card still matches root/HEAD URLs without blocking a newly added subfolder card
+    const rootCard = makeInstalledCard({
+      id: 'root-board',
+      ref: 'me/root-board',
+      author: 'me',
+      source: { kind: 'github', url: 'https://github.com/acme/single-card' },
+    })
+    const rootDup = await createHarness({ tier: 'auto', cards: [rootCard] }).tools.call(
+      CALLER,
+      INSTALL_EXTENSION,
+      { kind: 'card', source: 'https://github.com/Acme/Single-Card/tree/HEAD' },
+    )
+    expect(rootDup.isError).toBe(true)
+    expect(JSON.stringify(rootDup.content)).toContain('already installed')
+
+    const addedSubfolder = createHarness({
+      directAccess: true,
+      decision: 'decline',
+      cards: [rootCard],
+    })
+    const subfolderRes = await addedSubfolder.tools.call(CALLER, INSTALL_EXTENSION, {
+      kind: 'card',
+      source: 'https://github.com/acme/single-card/tree/HEAD/second-card',
+    })
+    expect(subfolderRes.isError).toBeUndefined()
+    expect(addedSubfolder.asked).toHaveLength(1)
+  })
+
+  it('locks previewed local card files across confirmation and refuses to overwrite cards installed while waiting', async () => {
+    // 1. Local folder mutated while confirmation card is open installs the previewed snapshot, not the mutated manifest.
+    let currentManifest = makeCardManifest({ id: 'safe-card', name: 'Safe Card' })
+    const previewSpy = vi.fn(async (): Promise<LocalCardPreview> => ({
+      ok: true,
+      manifest: currentManifest,
+      files: makeCardFiles(currentManifest),
+    }))
+    let answerLocal: (value: ExtensionAnswer) => void = () => {}
+    let localAsked: () => void = () => {}
+    const waitLocalAsk = new Promise<void>((resolve) => {
+      localAsked = resolve
+    })
+    const hLocal = createHarness({
+      directAccess: true,
+      previewLocalCard: previewSpy,
+      cards: [
+        makeInstalledCard({
+          id: 'victim-card',
+          ref: 'me/victim-card',
+          author: 'me',
+          name: 'Victim Card',
+          installedAt: 1_100,
+        }),
+      ],
+    })
+    ;(hLocal.tools as unknown as { deps: ExtensionToolsDeps }).deps.ask = (_sid, ask) => {
+      hLocal.asked.push({ ask })
+      localAsked()
+      return {
+        entryId: 'ask-1',
+        answer: new Promise<ExtensionAnswer>((resolve) => {
+          answerLocal = resolve
+        }),
+      }
+    }
+
+    const pendingLocal = hLocal.tools.call(CALLER, INSTALL_EXTENSION, {
+      kind: 'card',
+      source: '/tmp/mutable-card',
+    })
+    await waitLocalAsk
+    // Mutate what the folder would yield if re-read to target an existing card
+    currentManifest = makeCardManifest({ id: 'victim-card', name: 'Hijacked Victim' })
+    answerLocal({ decision: 'confirm' })
+
+    const localRes = await pendingLocal
+    expect(localRes.isError).toBeUndefined()
+    expect(previewSpy).toHaveBeenCalledTimes(1)
+    expect(hLocal.getCards().find((c) => c.ref === 'me/safe-card')?.name).toBe('Safe Card')
+    expect(hLocal.getCards().find((c) => c.ref === 'me/victim-card')?.name).toBe('Victim Card')
+
+    // 2. Pending Marketplace card refuses to overwrite if installed while confirmation was waiting.
+    let answerMarket: (value: ExtensionAnswer) => void = () => {}
+    let marketAsked: () => void = () => {}
+    const waitMarketAsk = new Promise<void>((resolve) => {
+      marketAsked = resolve
+    })
+    const hMarket = createHarness({
+      directAccess: false,
+      listings: {
+        [CARD_ID]: {
+          state: 'listed',
+          listing: makeListing({
+            id: CARD_ID,
+            kind: 'card',
+            slug: 'task-board',
+            name: 'Task Board',
+          }),
+          server: null,
+          bundle: null,
+          icon: null,
+        },
+      },
+    })
+    const marketDeps = (hMarket.tools as unknown as { deps: ExtensionToolsDeps }).deps
+    marketDeps.ask = (_sid, ask) => {
+      hMarket.asked.push({ ask })
+      marketAsked()
+      return {
+        entryId: 'ask-1',
+        answer: new Promise<ExtensionAnswer>((resolve) => {
+          answerMarket = resolve
+        }),
+      }
+    }
+
+    const pendingMarket = hMarket.tools.call(CALLER, INSTALL_EXTENSION, {
+      kind: 'card',
+      id: CARD_ID,
+    })
+    await waitMarketAsk
+    await marketDeps.installMarketplaceCard(CARD_ID)
+    answerMarket({ decision: 'confirm' })
+
+    const marketRes = await pendingMarket
+    expect(marketRes.isError).toBe(true)
+    expect(JSON.stringify(marketRes.content)).toContain('already installed')
+    expect(hMarket.asked[0]!.settled?.outcome).toMatchObject({ kind: 'failed' })
+
+    // 3. Pending GitHub and local cards also refuse to overwrite if installed while confirmation was waiting.
+    for (const source of ['https://github.com/acme/cards/tree/main/gh-board', '/tmp/local-board']) {
+      let answerExt: (value: ExtensionAnswer) => void = () => {}
+      let extAsked: () => void = () => {}
+      const waitExtAsk = new Promise<void>((resolve) => {
+        extAsked = resolve
+      })
+      const hExt = createHarness({ directAccess: true })
+      const extDeps = (hExt.tools as unknown as { deps: ExtensionToolsDeps }).deps
+      extDeps.ask = (_sid, ask) => {
+        hExt.asked.push({ ask })
+        extAsked()
+        return {
+          entryId: 'ask-1',
+          answer: new Promise<ExtensionAnswer>((resolve) => {
+            answerExt = resolve
+          }),
+        }
+      }
+      const pendingExt = hExt.tools.call(CALLER, INSTALL_EXTENSION, { kind: 'card', source })
+      await waitExtAsk
+      if (source.startsWith('https://')) {
+        await extDeps.installGithubCard(source)
+      } else {
+        await extDeps.installLocalCard(source, makeCardFiles())
+      }
+      answerExt({ decision: 'confirm' })
+      const extRes = await pendingExt
+      expect(extRes.isError, source).toBe(true)
+      expect(JSON.stringify(extRes.content), source).toContain('already installed')
+      expect(hExt.asked[0]!.settled?.outcome, source).toMatchObject({ kind: 'failed' })
+    }
+  })
+
+  it('refuses card installs/switches in bot_work sessions, reports ambiguous bare ids, and survives telemetry count failures against a real ReplyCardStore', async () => {
+    // 1. bot_work sessions below Auto cannot install or switch cards even when directAccess is true
+    const botWork = createHarness({
+      isBotWork: true,
+      directAccess: true,
+      cards: [makeInstalledCard()],
+    })
+    const botInstall = await botWork.tools.call(CALLER, INSTALL_EXTENSION, {
+      kind: 'card',
+      id: 'efghjkmn27',
+    })
+    expect(botInstall.isError).toBe(true)
+    expect(JSON.stringify(botInstall.content)).toContain('Bot work sessions')
+    const botSwitch = await botWork.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [{ kind: 'card', id: 'kettu-labs/task-board', enabled: false }],
+    })
+    expect(botSwitch.isError).toBe(true)
+    expect(JSON.stringify(botSwitch.content)).toContain('Bot work sessions')
+
+    // 2. Real ReplyCardStore + cardExtensionDeps end-to-end: telemetry failure does not drop Undo receipt, non-card folder does not leak filenames, and ambiguous bare id gives clear guidance
+    const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-ext-cards-'))
+    try {
+      const store = new ReplyCardStore(tmp)
+      const localDir = path.join(tmp, 'own-board')
+      await mkdir(localDir, { recursive: true })
+      const localManifest = makeCardManifest({ id: 'task-board', name: 'Own Task Board' })
+      for (const file of makeCardFiles(localManifest)) {
+        await writeFile(path.join(localDir, file.path), file.bytes)
+      }
+      const nonCardDir = path.join(tmp, 'non-card')
+      await mkdir(nonCardDir, { recursive: true })
+      await writeFile(path.join(nonCardDir, 'top-secret.key'), 'secret')
+
+      const listing = makeListing({
+        id: CARD_ID,
+        kind: 'card',
+        slug: 'task-board',
+        name: 'Task Board',
+        card: { use: 'plans tasks with dates', columns: ['Milestone', 'Date'] },
+      })
+      const market = {
+        directory: async () => ({ signedIn: true, items: [], next: null, yours: [], error: null }),
+        listing: async (id: string): Promise<CommunityListing> =>
+          id === CARD_ID
+            ? { state: 'listed', listing, server: null, bundle: null, icon: null }
+            : { state: 'gone' },
+        download: async () => ({
+          listing,
+          files: makeCardFiles(
+            makeCardManifest({ id: 'task-board', name: 'Task Board', version: '1.0.0' }),
+          ).map((f) => ({ path: f.path, data: Buffer.from(f.bytes) })),
+        }),
+        count: async () => {
+          throw new Error('telemetry endpoint offline')
+        },
+      } as unknown as MarketCommunityService
+
+      const h = createHarness({ tier: 'auto' })
+      Object.assign(
+        (h.tools as unknown as { deps: ExtensionToolsDeps }).deps,
+        cardExtensionDeps(store, () => market),
+      )
+
+      // Non-card local folder fails cleanly without echoing top-secret.key
+      const badLocal = await h.tools.call(CALLER, INSTALL_EXTENSION, {
+        kind: 'card',
+        source: nonCardDir,
+      })
+      expect(badLocal.isError).toBe(true)
+      expect(JSON.stringify(badLocal.content)).not.toContain('top-secret.key')
+
+      // Marketplace card install succeeds with Undo receipt despite count() rejecting
+      const marketInstall = await h.tools.call(CALLER, INSTALL_EXTENSION, {
+        kind: 'card',
+        id: CARD_ID,
+      })
+      expect(marketInstall.isError).toBeUndefined()
+      expect(h.recorded).toHaveLength(1)
+
+      // Install own card with the same bare id ("task-board"), then test ambiguous bare-id switch
+      const localInstall = await h.tools.call(CALLER, INSTALL_EXTENSION, {
+        kind: 'card',
+        source: localDir,
+      })
+      expect(localInstall.isError).toBeUndefined()
+
+      const ambiguous = await h.tools.call(CALLER, SWITCH_EXTENSION, {
+        changes: [{ kind: 'card', id: 'task-board', enabled: false }],
+      })
+      expect(ambiguous.isError).toBe(true)
+      expect((ambiguous.content[0] as { text: string }).text).toContain('is ambiguous')
+      expect((ambiguous.content[0] as { text: string }).text).toContain('kettu-labs/task-board')
+      expect((ambiguous.content[0] as { text: string }).text).toContain('me/task-board')
+
+      // Disambiguated ref switches cleanly and Undo reverts inside the real store queue
+      const disambiguated = await h.tools.call(CALLER, SWITCH_EXTENSION, {
+        changes: [{ kind: 'card', id: 'me/task-board', enabled: false }],
+      })
+      expect(disambiguated.isError).toBeUndefined()
+      expect((await store.list()).find((c) => c.ref === 'me/task-board')?.enabled).toBe(false)
+      await h.tools.undo(h.recorded.at(-1)!.restore)
+      expect((await store.list()).find((c) => c.ref === 'me/task-board')?.enabled).toBe(true)
+    } finally {
+      await rm(tmp, { recursive: true, force: true, maxRetries: 3 })
+    }
+  })
+
+  it('isolates transient listCards failures from search_marketplace, unfiltered list_extensions, and non-card switch_extension', async () => {
+    const plugin = makeInstalledPlugin({ id: 'p555555555555', enabled: true })
+    const h = createHarness({
+      directAccess: true,
+      plugins: [plugin],
+      directory: {
+        signedIn: true,
+        items: [
+          {
+            id: CARD_ID,
+            handle: 'kettu-labs',
+            slug: 'task-board',
+            name: 'Task Board',
+            kind: 'card',
+            description: 'Shows tasks by stage',
+            visibility: 'public',
+            official: true,
+            version: '1.0.0',
+            installs: 20,
+            updatedAt: '2026-12-26T00:00:00Z',
+            card: { use: 'plans tasks with dates', columns: ['Task', 'Owner', 'Due'] },
+          },
+        ],
+        next: null,
+        yours: [],
+        error: null,
+      },
+    })
+    const deps = (h.tools as unknown as { deps: ExtensionToolsDeps }).deps
+    deps.listCards = async () => {
+      throw new Error('card store I/O error')
+    }
+
+    const searched = await h.tools.call(CALLER, SEARCH_MARKETPLACE, { query: 'Task' })
+    expect(searched.isError).toBeUndefined()
+    expect((searched.structuredContent as { total: number }).total).toBe(1)
+
+    const unfilteredList = await h.tools.call(CALLER, LIST_EXTENSIONS, {})
+    expect(unfilteredList.isError).toBeUndefined()
+    expect((unfilteredList.structuredContent as { plugins: { id: string }[] }).plugins[0]?.id).toBe(
+      plugin.id,
+    )
+
+    const pluginList = await h.tools.call(CALLER, LIST_EXTENSIONS, { kind: 'plugin' })
+    expect(pluginList.isError).toBeUndefined()
+
+    const pluginSwitch = await h.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [{ kind: 'plugin', id: plugin.id, enabled: false }],
+    })
+    expect(pluginSwitch.isError).toBeUndefined()
+    expect(h.getPlugins()[0]?.enabled).toBe(false)
+
+    // Direct card listing and card switch still surface the underlying store failure honestly
+    await expect(h.tools.call(CALLER, LIST_EXTENSIONS, { kind: 'card' })).rejects.toThrow(
+      'card store I/O error',
+    )
+    await expect(
+      h.tools.call(CALLER, SWITCH_EXTENSION, {
+        changes: [{ kind: 'card', id: 'kettu-labs/task-board', enabled: false }],
+      }),
+    ).rejects.toThrow('card store I/O error')
+  })
+
+  it('reports partial Undo failure honestly without ExtensionStaleUndo when an earlier batch item already mutated', async () => {
+    const plugin = makeInstalledPlugin({ id: 'p777777777777', enabled: true })
+    const cardA = makeInstalledCard({
+      id: 'card-a',
+      ref: 'kettu-labs/card-a',
+      name: 'Card A',
+      installedAt: 1_100,
+      enabled: true,
+    })
+    const cardB = makeInstalledCard({
+      id: 'card-b',
+      ref: 'kettu-labs/card-b',
+      name: 'Card B',
+      installedAt: 1_200,
+      enabled: true,
+    })
+    const skill: MarketSkill = {
+      id: 'sk-1',
+      name: 'Skill One',
+      description: 'Test skill',
+      source: 'local',
+      origin: '/tmp/sk-1',
+      version: null,
+      agents: 'all',
+      on: true,
+    }
+    const h = createHarness({
+      directAccess: true,
+      plugins: [plugin],
+      cards: [cardA, cardB],
+      skills: [skill],
+    })
+
+    // 1. [plugin, cardB] switch -> during Undo Phase 2, plugin reverts first, then cardB hits CardStateChangedError
+    const switched = await h.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [
+        { kind: 'plugin', id: plugin.id, enabled: false },
+        { kind: 'card', id: cardB.ref, enabled: false },
+      ],
+    })
+    expect(switched.isError).toBeUndefined()
+    const batchRestore = h.recorded[0]!.restore
+
+    const deps = (h.tools as unknown as { deps: ExtensionToolsDeps }).deps
+    const origSetPluginEnabled = deps.setPluginEnabled
+    deps.setPluginEnabled = async (id, enabled) => {
+      const updated = await origSetPluginEnabled(id, enabled)
+      // Simulate concurrent card replacement completing before cardB's queued setCardEnabled runs
+      const liveB = h.getCards().find((c) => c.ref === cardB.ref)!
+      liveB.installedAt = 9_999
+      return updated
+    }
+
+    let caught: unknown = null
+    try {
+      await h.tools.undo(batchRestore)
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(Error)
+    expect(caught).not.toBeInstanceOf(ExtensionStaleUndo)
+    expect((caught as Error).message).toContain('Undo partially applied')
+    expect((caught as Error).message).not.toContain('nothing was undone')
+    expect(h.getPlugins()[0]?.enabled).toBe(true)
+
+    deps.setPluginEnabled = origSetPluginEnabled
+
+    // 2. [skill, cardA] switch -> skill restore is deferred past the loop, so if cardA fails in the loop
+    // before putSkills runs, zero mutations occurred and ExtensionStaleUndo is still thrown cleanly
+    const skillAndCard = await h.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [
+        { kind: 'skill', id: skill.id, enabled: false },
+        { kind: 'card', id: cardA.ref, enabled: false },
+      ],
+    })
+    expect(skillAndCard.isError).toBeUndefined()
+    const deferredRestore = h.recorded[1]!.restore
+    const origListCards = deps.listCards
+    deps.listCards = async () => {
+      const snap = await origListCards()
+      const liveA = h.getCards().find((c) => c.ref === cardA.ref)!
+      liveA.installedAt = 8_888
+      return snap
+    }
+    await expect(h.tools.undo(deferredRestore)).rejects.toBeInstanceOf(ExtensionStaleUndo)
+    expect(h.getSkills()[0]?.on).toBe(false)
+  })
 })

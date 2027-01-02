@@ -1,5 +1,5 @@
 // Kettu's built-in Marketplace extension tools: read-only discovery & inventory plus tiered
-// install and toggle for Plugins, Skills, and Themes, with inline Undo and confirmation cards.
+// install and toggle for Plugins, Skills, Themes, and Cards, with inline Undo and confirmation cards.
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { AgentStatus } from '@shared/agent-host'
@@ -7,13 +7,14 @@ import type { AgentId } from '@shared/agents'
 import {
   checkTemplateRestore,
   formatTemplateLists,
-  formatThemeInstallError,
   planInstallBotTemplate as planBotTemplateInstall,
   planInstallRole as planRoleInstall,
   type TemplateExtensionDeps,
 } from './extension-templates'
+import { planInstallTheme, resolveThemeSwitch } from './extension-themes'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import type { HostThemeSummary } from '@shared/host-control'
+import type { InstalledCard } from '@shared/market-cards'
 import type { InstalledMarketRole } from '@shared/role-templates'
 import type { CommunityDirectory, CommunityItem, CommunityListing } from '@shared/market-community'
 import { kettuId, listingIdOf } from '@shared/market-community'
@@ -56,9 +57,26 @@ import type { AgentApproval, AgentCall } from '../workflow/agent-approval'
 import { botToolOf } from '@shared/bot-tools'
 import { givenText, type BotAdds, type BotAddTarget } from './bot-adds'
 import {
+  applyCardRestore,
+  applyCardSwitch,
+  formatCardList,
+  planInstallCard,
+  resolveCardSwitch,
+  verifyCardRestore,
+  type CardExtensionDeps,
+} from './extension-cards'
+import {
+  type SearchResultItem,
+  communityKindToSearch,
+  searchKindToCommunity,
+  communityRiskSummary,
+  UNKNOWN_RISK_NOTE,
+  communityTrust,
+} from './extension-search'
+import {
   AGENT_CHARS,
   DEFAULT_LIMIT,
-  EXTENSION_TOOLS,
+  EXTENSION_ASKING_TOOLS,
   ID_CHARS,
   INSTALL_EXTENSION,
   LIST_EXTENSIONS,
@@ -70,14 +88,6 @@ import {
   SWITCH_EXTENSION,
 } from './extension-tool-schemas'
 import {
-  type SearchResultItem,
-  communityKindToSearch,
-  searchKindToCommunity,
-  communityRiskSummary,
-  UNKNOWN_RISK_NOTE,
-  communityTrust,
-} from './extension-search'
-import {
   AUTHORING_TOOL_NAMES,
   AuthoringRefusal,
   PluginAuthoring,
@@ -86,26 +96,17 @@ import {
 } from './plugin-authoring'
 import { githubSource } from './tarball'
 
-export { EXTENSION_TOOLS, INSTALL_EXTENSION, LIST_EXTENSIONS, SEARCH_MARKETPLACE, SWITCH_EXTENSION }
-
-export const EXTENSION_TOOL_NAMES: readonly string[] = [
-  SEARCH_MARKETPLACE,
-  LIST_EXTENSIONS,
+export {
+  EXTENSION_ASKING_TOOLS,
+  EXTENSION_TOOL_NAMES,
+  EXTENSION_TOOLS,
+  EXTENSION_WAIT_MS,
   INSTALL_EXTENSION,
+  isExtensionToolName,
+  LIST_EXTENSIONS,
+  SEARCH_MARKETPLACE,
   SWITCH_EXTENSION,
-  ...AUTHORING_TOOL_NAMES,
-]
-
-export const EXTENSION_ASKING_TOOLS: readonly string[] = [INSTALL_EXTENSION, SWITCH_EXTENSION]
-
-/** How long an extension confirmation card waits for the user before expiring. */
-export const EXTENSION_WAIT_MS = 10 * 60_000
-
-const NAMES = new Set(EXTENSION_TOOL_NAMES)
-
-export function isExtensionToolName(name: string): boolean {
-  return NAMES.has(name)
-}
+} from './extension-tool-schemas'
 
 /** What an extension card asks when added to the thread. */
 export type ExtensionAsk = Pick<ExtensionChangeEntry, 'action' | 'install' | 'items' | 'bot'>
@@ -114,7 +115,8 @@ export type ExtensionAsk = Pick<ExtensionChangeEntry, 'action' | 'install' | 'it
 export type ExtensionAnswer =
   { decision: 'confirm' } | { decision: 'decline' | 'expired' | 'ended' }
 
-export interface ExtensionToolsDeps extends PluginAuthoringDeps, TemplateExtensionDeps {
+export interface ExtensionToolsDeps
+  extends PluginAuthoringDeps, TemplateExtensionDeps, CardExtensionDeps {
   /** Queries the Kettu Marketplace community directory (public + user's private listings). */
   searchCommunity(query: { q?: string; kind?: PublishableKind }): Promise<CommunityDirectory>
   /** Reads a single Marketplace listing metadata page without downloading files. */
@@ -423,13 +425,15 @@ export class ExtensionTools {
     )
     const needsBotTemplates = restore.some((r) => r.kind === 'remove_bot_template')
     const needsRoles = restore.some((r) => r.kind === 'uninstall_role' || r.kind === 'role_enabled')
-    const [plugins, themeState, botTemplates, marketRoles] = await Promise.all([
+    const needsCards = restore.some((r) => r.kind === 'uninstall_card' || r.kind === 'card_enabled')
+    const [plugins, themeState, botTemplates, marketRoles, cards] = await Promise.all([
       needsPlugins ? this.deps.listPlugins() : Promise.resolve([] as InstalledKettuPlugin[]),
       needsThemes ? this.deps.listThemes() : Promise.resolve(null),
       needsBotTemplates && this.deps.listBotTemplates
         ? this.deps.listBotTemplates()
         : Promise.resolve([]),
       needsRoles && this.deps.listMarketRoles ? this.deps.listMarketRoles() : Promise.resolve([]),
+      needsCards ? this.deps.listCards() : Promise.resolve([] as readonly InstalledCard[]),
     ])
     const skills = this.deps.listSkills()
     const disabledBuiltin = new Set(this.deps.disabledBuiltinSkills())
@@ -472,6 +476,9 @@ export class ExtensionTools {
           }
           break
         }
+        case 'uninstall_card':
+          verifyCardRestore(cards, item, (msg) => new ExtensionStaleUndo(msg))
+          break
         case 'plugin_enabled': {
           const plugin = plugins.find((p) => p.id === item.pluginId)
           if (!plugin) {
@@ -550,6 +557,9 @@ export class ExtensionTools {
           if (stale) throw new ExtensionStaleUndo(stale)
           break
         }
+        case 'card_enabled':
+          verifyCardRestore(cards, item, (msg) => new ExtensionStaleUndo(msg))
+          break
       }
     }
 
@@ -559,13 +569,16 @@ export class ExtensionTools {
     const builtinRestores: Extract<ExtensionRestore, { kind: 'builtin_skill_enabled' }>[] = []
     const skillsToRemove: string[] = []
 
+    let mutated = false
     for (const item of restore) {
+      let didMutate = true
       switch (item.kind) {
         case 'uninstall_plugin':
           await this.deps.uninstallPlugin(item.pluginId)
           break
         case 'uninstall_skill':
           skillsToRemove.push(item.skillId)
+          didMutate = false
           break
         case 'uninstall_theme':
           if (item.previousThemeId !== null) {
@@ -574,13 +587,20 @@ export class ExtensionTools {
           await this.deps.removeTheme(item.themeId)
           break
         case 'remove_bot_template':
+          didMutate = Boolean(this.deps.removeBotTemplate)
           await this.deps.removeBotTemplate?.(item.templateId)
           break
         case 'uninstall_role':
+          didMutate = Boolean(this.deps.uninstallMarketRole)
           await this.deps.uninstallMarketRole?.(item.roleId)
           break
         case 'role_enabled':
+          didMutate = Boolean(this.deps.setMarketRoleEnabled)
           await this.deps.setMarketRoleEnabled?.(item.roleId, item.from)
+          break
+        case 'uninstall_card':
+        case 'card_enabled':
+          await applyCardRestore(this.deps, item, (msg) => new ExtensionStaleUndo(msg), mutated)
           break
         case 'plugin_enabled':
           await this.deps.setPluginEnabled(item.pluginId, item.from)
@@ -591,14 +611,17 @@ export class ExtensionTools {
         case 'skill_enabled':
         case 'skill_agents':
           skillRestores.push(item)
+          didMutate = false
           break
         case 'builtin_skill_enabled':
           builtinRestores.push(item)
+          didMutate = false
           break
         case 'theme_active':
           await this.deps.setActiveTheme(item.from)
           break
       }
+      if (didMutate) mutated = true
     }
 
     if (skillsToRemove.length > 0) {
@@ -721,13 +744,19 @@ export class ExtensionTools {
       limit = o.limit
     }
 
-    const [installedPlugins, themeState, installedBotTemplates, installedMarketRoles] =
-      await Promise.all([
-        this.deps.listPlugins(),
-        this.deps.listThemes().catch(() => ({ chosen: 'kettu', themes: [] as HostThemeSummary[] })),
-        this.deps.listBotTemplates?.().catch(() => []) ?? Promise.resolve([]),
-        this.deps.listMarketRoles?.().catch(() => []) ?? Promise.resolve([]),
-      ])
+    const [
+      installedPlugins,
+      themeState,
+      installedBotTemplates,
+      installedMarketRoles,
+      installedCards,
+    ] = await Promise.all([
+      this.deps.listPlugins(),
+      this.deps.listThemes().catch(() => ({ chosen: 'kettu', themes: [] as HostThemeSummary[] })),
+      this.deps.listBotTemplates?.().catch(() => []) ?? Promise.resolve([]),
+      this.deps.listMarketRoles?.().catch(() => []) ?? Promise.resolve([]),
+      this.deps.listCards().catch(() => [] as readonly InstalledCard[]),
+    ])
     const installedPluginListings = new Set(
       installedPlugins
         .filter((p) => p.source.kind === 'kettu')
@@ -736,6 +765,9 @@ export class ExtensionTools {
     const installedSkillIds = new Set(this.deps.listSkills().map((s) => s.id))
     const installedThemeListings = new Set(
       themeState.themes.map((t) => t.listingId).filter((id): id is string => Boolean(id)),
+    )
+    const installedCardListings = new Set(
+      installedCards.flatMap((c) => (c.source.kind === 'marketplace' ? [c.source.listingId] : [])),
     )
     const installedMcpIds = new Set(this.deps.mcpServers().map((s) => s.id))
     const installedBotTemplateListings = new Set(
@@ -801,9 +833,11 @@ export class ExtensionTools {
                   ? installedBotTemplateListings.has(entry.id)
                   : mappedKind === 'role'
                     ? installedRoleListings.has(entry.id)
-                    : mappedKind === 'mcp'
-                      ? installedMcpIds.has(kettuId(entry.id))
-                      : false
+                    : mappedKind === 'card'
+                      ? installedCardListings.has(entry.id)
+                      : mappedKind === 'mcp'
+                        ? installedMcpIds.has(kettuId(entry.id))
+                        : false
         const riskSummary = communityRiskSummary(entry)
         push({
           id: entry.id,
@@ -814,6 +848,9 @@ export class ExtensionTools {
           summary: entry.description,
           installed,
           riskSummary,
+          ...(mappedKind === 'card' && entry.card
+            ? { use: entry.card.use, columns: entry.card.columns }
+            : {}),
           ...(riskSummary === 'unknown' ? { note: UNKNOWN_RISK_NOTE } : {}),
           ...(mappedKind === 'mcp' ? { note: 'Use add_mcp_server to add this MCP server.' } : {}),
         })
@@ -919,6 +956,8 @@ export class ExtensionTools {
       return (
         `- [${item.id}] ${item.title} by ${item.publisher} (${flags.join(', ')})` +
         (item.summary ? `\n  ${item.summary}` : '') +
+        (item.use ? `\n  When to use: when the reply ${item.use}` : '') +
+        (item.columns?.length ? `\n  Columns: ${item.columns.join(' | ')}` : '') +
         (item.note ? `\n  Note: ${item.note}` : '')
       )
     })
@@ -939,9 +978,10 @@ export class ExtensionTools {
       kind !== 'skill' &&
       kind !== 'theme' &&
       kind !== 'bot-template' &&
-      kind !== 'role'
+      kind !== 'role' &&
+      kind !== 'card'
     ) {
-      throw new Refusal('kind must be one of plugin, skill, theme, bot-template, or role.')
+      throw new Refusal('kind must be one of plugin, skill, theme, bot-template, role, or card.')
     }
 
     const wantPlugins = kind === undefined || kind === 'plugin'
@@ -949,24 +989,31 @@ export class ExtensionTools {
     const wantThemes = kind === undefined || kind === 'theme'
     const wantBotTemplates = kind === undefined || kind === 'bot-template'
     const wantRoles = kind === undefined || kind === 'role'
+    const wantCards = kind === undefined || kind === 'card'
 
-    const [rawPlugins, themeState, rawBotTemplates, rawBots, rawMarketRoles] = await Promise.all([
-      wantPlugins ? this.deps.listPlugins() : Promise.resolve([] as InstalledKettuPlugin[]),
-      wantThemes
-        ? this.deps
-            .listThemes()
-            .catch(() => ({ chosen: 'kettu', themes: [] as HostThemeSummary[] }))
-        : Promise.resolve({ chosen: 'kettu', themes: [] as HostThemeSummary[] }),
-      wantBotTemplates && this.deps.listBotTemplates
-        ? this.deps.listBotTemplates().catch(() => [])
-        : Promise.resolve([]),
-      wantBotTemplates && this.deps.listBots
-        ? this.deps.listBots().catch(() => [])
-        : Promise.resolve([]),
-      wantRoles && this.deps.listMarketRoles
-        ? this.deps.listMarketRoles().catch(() => [])
-        : Promise.resolve([]),
-    ])
+    const [rawPlugins, themeState, rawBotTemplates, rawBots, rawMarketRoles, rawCards] =
+      await Promise.all([
+        wantPlugins ? this.deps.listPlugins() : Promise.resolve([] as InstalledKettuPlugin[]),
+        wantThemes
+          ? this.deps
+              .listThemes()
+              .catch(() => ({ chosen: 'kettu', themes: [] as HostThemeSummary[] }))
+          : Promise.resolve({ chosen: 'kettu', themes: [] as HostThemeSummary[] }),
+        wantBotTemplates && this.deps.listBotTemplates
+          ? this.deps.listBotTemplates().catch(() => [])
+          : Promise.resolve([]),
+        wantBotTemplates && this.deps.listBots
+          ? this.deps.listBots().catch(() => [])
+          : Promise.resolve([]),
+        wantRoles && this.deps.listMarketRoles
+          ? this.deps.listMarketRoles().catch(() => [])
+          : Promise.resolve([]),
+        wantCards
+          ? kind === undefined
+            ? this.deps.listCards().catch(() => [] as readonly InstalledCard[])
+            : this.deps.listCards()
+          : Promise.resolve([] as readonly InstalledCard[]),
+      ])
 
     const plugins = rawPlugins.map((p) => {
       const needsSetup = missingSettings(p).map((s) => s.key)
@@ -1101,12 +1148,14 @@ export class ExtensionTools {
       rawBots,
       rawMarketRoles,
     })
-    sections.push(...tplFormatted.sections)
+    const cardFormatted = formatCardList(wantCards, rawCards)
+    sections.push(...tplFormatted.sections, ...cardFormatted.sections)
 
     const data: Record<string, unknown> = { ...tplFormatted.data }
     if (wantPlugins) data.plugins = plugins
     if (wantSkills) data.skills = skills
     if (wantThemes) data.themes = themes
+    if (wantCards) data.cards = cardFormatted.cards
     return reply(sections.join('\n\n'), data)
   }
 
@@ -1121,9 +1170,10 @@ export class ExtensionTools {
       kind !== 'skill' &&
       kind !== 'theme' &&
       kind !== 'bot-template' &&
-      kind !== 'role'
+      kind !== 'role' &&
+      kind !== 'card'
     ) {
-      throw new Refusal('kind must be one of plugin, skill, theme, bot-template, or role.')
+      throw new Refusal('kind must be one of plugin, skill, theme, bot-template, role, or card.')
     }
     const id = optionalText(o, 'id', ID_CHARS)
     const source = optionalText(o, 'source', SOURCE_CHARS)
@@ -1168,8 +1218,27 @@ export class ExtensionTools {
         },
       )
     }
-    return await this.planInstallTheme(
-      sessionId,
+    if (kind === 'card') {
+      return await planInstallCard(
+        {
+          deps: this.deps,
+          sessionId,
+          passes: this.passes(sessionId),
+          extractListingId,
+          refuse: (message) => new Refusal(message),
+        },
+        id,
+        source,
+      )
+    }
+    return await planInstallTheme(
+      {
+        deps: this.deps,
+        sessionId,
+        passes: this.passes(sessionId),
+        extractListingId,
+        refuse: (message) => new Refusal(message),
+      },
       id,
       source,
       o.activate === undefined ? true : o.activate,
@@ -1716,111 +1785,6 @@ export class ExtensionTools {
     }
   }
 
-  private async planInstallTheme(
-    sessionId: string,
-    id: string | undefined,
-    source: string | undefined,
-    activate: boolean,
-  ): Promise<Plan> {
-    if (source !== undefined) {
-      throw new Refusal(
-        'Themes can only be installed from the Kettu Marketplace by listing id (use id, not source).',
-      )
-    }
-    const listingId = extractListingId(id!)
-    if (!listingId) {
-      throw new Refusal(
-        `Not a Kettu Marketplace theme listing id: ${id}. Use ${SEARCH_MARKETPLACE} with kind "theme".`,
-      )
-    }
-    const themeState = await this.deps.listThemes()
-    const existing = themeState.themes.find((t) => t.listingId === listingId)
-    if (existing) {
-      throw new Refusal(
-        `Nothing was done: theme "${existing.name}" is already installed (id ${existing.id}). ` +
-          `Use ${SWITCH_EXTENSION} with { kind: "theme", id: "${existing.id}", use: true } to activate it.`,
-      )
-    }
-
-    const found = await this.deps.getListing(listingId)
-    if (found.state !== 'listed') {
-      throw new Refusal(
-        found.state === 'taken-down'
-          ? `Theme listing ${listingId} has been taken down.`
-          : `Theme listing ${listingId} was not found on the Kettu Marketplace.`,
-      )
-    }
-    if (found.listing.kind !== 'theme') {
-      throw new Refusal(
-        `Listing ${listingId} is a ${found.listing.kind}, not a theme. Match kind to the listing.`,
-      )
-    }
-
-    const preview: ExtensionInstallPreview = {
-      kind: 'theme',
-      installedId: null,
-      listingId,
-      name: found.listing.slug,
-      title: found.listing.name,
-      publisher: `@${found.listing.handle}`,
-      trust:
-        found.listing.visibility === 'private'
-          ? 'private'
-          : found.listing.official
-            ? 'official'
-            : 'community',
-      sourceKind: 'kettu',
-      sourceLabel: `@${found.listing.handle}/${found.listing.slug}`,
-      risk: 'low',
-      activate,
-    }
-    const canDirect = this.passes(sessionId) || this.deps.directAccess(sessionId)
-
-    return {
-      ask: { action: 'install', install: preview, items: [] },
-      what: `install theme "${found.listing.name}"`,
-      canDirect,
-      apply: async (asked) => {
-        const before = (await this.deps.listThemes()).chosen
-        const installed = await this.deps.installMarketplaceTheme(listingId, activate)
-        if (installed.result.status === 'conflict') {
-          throw new Error(
-            `Another theme named "${installed.result.installedName}" is already installed.`,
-          )
-        }
-        if (installed.result.status === 'failed') {
-          throw new Error(formatThemeInstallError(installed.result.error.code))
-        }
-        const themeId = installed.result.id
-        const settledPreview: ExtensionInstallPreview = {
-          ...preview,
-          installedId: themeId,
-        }
-        const text = asked
-          ? `Installed theme "${found.listing.name}" (id ${themeId})${activate ? ' and activated it' : ''}.`
-          : `Installed theme "${found.listing.name}" (id ${themeId})${activate ? ' and activated it' : ''}; the user can undo this from the thread.`
-        return {
-          text,
-          data: {
-            kind: 'theme',
-            id: themeId,
-            title: found.listing.name,
-            active: activate,
-          },
-          outcome: { kind: 'done' },
-          restore: [
-            {
-              kind: 'uninstall_theme',
-              themeId,
-              previousThemeId: activate && before !== themeId ? before : null,
-            },
-          ],
-          install: settledPreview,
-        }
-      },
-    }
-  }
-
   private async planSwitch(
     sessionId: string,
     input: unknown,
@@ -1830,11 +1794,15 @@ export class ExtensionTools {
       throw new Refusal(`changes must be a list of 1 to ${MAX_SWITCHES} items.`)
     }
 
-    const [plugins, themeState, marketRoles] = await Promise.all([
+    const needsCards = o.changes.some((raw) =>
+      Boolean(raw && typeof raw === 'object' && (raw as { kind?: unknown }).kind === 'card'),
+    )
+    const [plugins, themeState, marketRoles, cards] = await Promise.all([
       this.deps.listPlugins(),
       this.deps.listThemes().catch(() => ({ chosen: 'kettu', themes: [] as HostThemeSummary[] })),
       this.deps.listMarketRoles?.().catch(() => [] as InstalledMarketRole[]) ??
         Promise.resolve([] as InstalledMarketRole[]),
+      needsCards ? this.deps.listCards() : Promise.resolve([] as readonly InstalledCard[]),
     ])
     const managedSkills = this.deps.listSkills()
     const builtinList = this.deps.builtinSkills()
@@ -1847,6 +1815,7 @@ export class ExtensionTools {
       | { kind: 'skill_agents'; skill: MarketSkill; to: 'all' | AgentId[] }
       | { kind: 'builtin_skill_enabled'; skill: BuiltinSkillInfo; to: boolean }
       | { kind: 'role_enabled'; role: InstalledMarketRole; to: boolean }
+      | { kind: 'card_enabled'; card: InstalledCard; to: boolean }
       | {
           kind: 'theme_active'
           from: HostThemeSummary | null
@@ -1862,8 +1831,14 @@ export class ExtensionTools {
     for (const raw of o.changes) {
       const change = fields(raw, ['kind', 'id', 'enabled', 'agents', 'use'])
       const kind = change.kind
-      if (kind !== 'plugin' && kind !== 'skill' && kind !== 'theme' && kind !== 'role') {
-        throw new Refusal('Each change kind must be plugin, skill, theme, or role.')
+      if (
+        kind !== 'plugin' &&
+        kind !== 'skill' &&
+        kind !== 'theme' &&
+        kind !== 'role' &&
+        kind !== 'card'
+      ) {
+        throw new Refusal('Each change kind must be plugin, skill, theme, role, or card.')
       }
       const id = requiredText(change, 'id', ID_CHARS)
 
@@ -2052,37 +2027,35 @@ export class ExtensionTools {
         )
       }
 
-      // kind === 'theme'
-      if (change.enabled !== undefined || change.agents !== undefined) {
-        throw new Refusal('Theme switches only accept { kind: "theme", id, use: true }.')
-      }
-      if (change.use !== true) {
-        throw new Refusal('Theme switches require use: true.')
-      }
-      if (hasThemeSwitch) {
-        throw new Refusal('Only one theme switch is allowed per call.')
-      }
-      hasThemeSwitch = true
-      const listingId = extractListingId(id)
-      const target =
-        themeState.themes.find((t) => t.id === id) ??
-        (listingId ? themeState.themes.find((t) => t.listingId === listingId) : undefined)
-      if (!target) {
-        throw new Refusal(
-          `There is no installed theme "${id}". Call ${LIST_EXTENSIONS} for installed themes.`,
+      if (kind === 'card') {
+        const resolved = resolveCardSwitch(
+          cards,
+          id,
+          change,
+          seen,
+          extractListingId,
+          (message) => new Refusal(message),
         )
+        if (resolved) {
+          ops.push(resolved.op)
+          items.push(resolved.item)
+        }
+        continue
       }
-      if (themeState.chosen !== target.id) {
-        const current = themeState.themes.find((t) => t.id === themeState.chosen) ?? null
-        ops.push({ kind: 'theme_active', from: current, fromId: themeState.chosen, to: target })
-        items.push({
-          kind: 'theme',
-          id: target.id,
-          title: target.name,
-          field: 'theme',
-          from: current?.name ?? themeState.chosen,
-          to: target.name,
-        })
+
+      // kind === 'theme'
+      const resolvedTheme = resolveThemeSwitch(
+        themeState,
+        id,
+        change,
+        hasThemeSwitch,
+        extractListingId,
+        (message) => new Refusal(message),
+      )
+      hasThemeSwitch = true
+      if (resolvedTheme) {
+        ops.push(resolvedTheme.op)
+        items.push(resolvedTheme.item)
       }
     }
 
@@ -2111,6 +2084,7 @@ export class ExtensionTools {
         )
         const hasThemeOp = ops.some((op) => op.kind === 'theme_active')
         const hasRoleOp = ops.some((op) => op.kind === 'role_enabled')
+        const hasCardOp = ops.some((op) => op.kind === 'card_enabled')
 
         const livePlugins = hasPluginOp
           ? new Map((await this.deps.listPlugins()).map((p) => [p.id, p]))
@@ -2122,6 +2096,9 @@ export class ExtensionTools {
         const liveRoles = hasRoleOp
           ? new Map(((await this.deps.listMarketRoles?.()) ?? []).map((r) => [r.id, r]))
           : new Map<string, InstalledMarketRole>()
+        const liveCards = hasCardOp
+          ? new Map((await this.deps.listCards()).map((c) => [c.ref, c]))
+          : new Map<string, InstalledCard>()
 
         for (const op of ops) {
           if (op.kind === 'plugin_enabled' || op.kind === 'plugin_agents') {
@@ -2139,6 +2116,10 @@ export class ExtensionTools {
           } else if (op.kind === 'theme_active') {
             if (!liveThemes!.themes.some((t) => t.id === op.to.id)) {
               throw new Error(`Theme "${op.to.name}" is no longer installed.`)
+            }
+          } else if (op.kind === 'card_enabled') {
+            if (!liveCards.has(op.card.ref)) {
+              throw new Error(`Card "${op.card.name}" is no longer installed.`)
             }
           }
         }
@@ -2286,6 +2267,18 @@ export class ExtensionTools {
                     await this.deps.setActiveTheme(prev)
                   },
                 })
+                break
+              }
+              case 'card_enabled': {
+                const switched = await applyCardSwitch(
+                  this.deps,
+                  liveCards.get(op.card.ref)!,
+                  op.to,
+                )
+                if (!switched) break
+                restore.push(switched.entry)
+                appliedItems.push(switched.item)
+                applied.push(switched.step)
                 break
               }
             }
@@ -2468,8 +2461,20 @@ export class ExtensionTools {
           )
           .join('; ')
         const noteSuffix = appliedHeldNotes.length > 0 ? ` Note: ${appliedHeldNotes.join(' ')}` : ''
+        const cardItems = appliedItems.filter((item) => item.kind === 'card')
+        const enabledCards = cardItems.filter((item) => item.to === true)
+        const disabledCards = cardItems.filter((item) => item.to === false)
+        const cardNote =
+          cardItems.length === 0
+            ? ''
+            : enabledCards.length > 0 && disabledCards.length === 0
+              ? ` Sessions started from now on know ${enabledCards.length === 1 ? 'this card' : 'these cards'}.`
+              : disabledCards.length > 0 && enabledCards.length === 0
+                ? ` Sessions started from now on will not use ${disabledCards.length === 1 ? 'this card' : 'these cards'}.`
+                : ' Sessions started from now on will use the updated card list.'
         const text =
           (asked ? `${summary}.` : `${summary}; the user can undo this from the thread.`) +
+          cardNote +
           noteSuffix
         return {
           text,
