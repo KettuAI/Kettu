@@ -18952,6 +18952,75 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
+  describe('editing an assigned model (#12863)', () => {
+    const draft = 'edit-assignment'
+    const local = {
+      agentId: 'codex',
+      agentName: 'Codex',
+      harnessId: 'codex',
+      modelId: 'cedar',
+      modelName: 'Cedar',
+    } as const
+    const remote: import('@shared/model-mentions').ModelMentionRef = {
+      ...local,
+      kind: 'model',
+      id: 'm1',
+      modelId: 'kettu-provider:relay/atlas',
+      modelName: 'Atlas',
+      providerId: 'relay',
+      providerName: 'Relay',
+      hostId: 'remote',
+      clientHostId: 'paired',
+      hostName: 'Studio',
+      hostPlatform: 'linux',
+      effort: 'high',
+      effortLabel: 'High',
+      mode: 'read-only',
+      modeLabel: 'Read only',
+    }
+
+    it('drops omitted target fields from the draft and expanded prompt', async () => {
+      const chips = await import('@renderer/features/session/composer/model-mentions')
+      const drafts = await import('@renderer/features/session/composer/drafts')
+      const { expandComposerInlineTokens, draftInlineRefs } =
+        await import('@renderer/features/session/composer/expand-prompt')
+      const { serializeModelMentionsPrompt } = await import('@shared/model-mentions')
+      const text = 'Review [[model:m1]]'
+      chips.setDraftModelMentions(draft, [remote])
+      drafts.writeDraft(draft, text)
+      chips.updateDraftModelMention(draft, remote.id, local)
+      const expected = { ...local, kind: 'model' as const, id: remote.id }
+      expect(drafts.readDraftModelMentions(draft)).toStrictEqual([expected])
+      expect(expandComposerInlineTokens({ text, ...draftInlineRefs(draft) })).toBe(
+        serializeModelMentionsPrompt(text, [expected]),
+      )
+    })
+
+    it('keeps the token and target when changing just the permission mode', async () => {
+      const chips = await import('@renderer/features/session/composer/model-mentions')
+      chips.setDraftModelMentions(draft, [remote])
+      const mode = { mode: 'auto', modeLabel: 'Auto' }
+      chips.updateDraftModelMention(draft, remote.id, mode)
+      expect(chips.draftModelMentions(draft)).toStrictEqual([{ ...remote, ...mode }])
+    })
+
+    it('redraws a model chip when only its provider or computer metadata changes', async () => {
+      const { sameChip } = await import('@renderer/features/session/composer/editor-chips')
+      const chip = { kind: 'model' as const, model: remote, from: 0, to: 12, label: 'Atlas' }
+      expect(sameChip(chip, { ...chip, model: { ...remote } })).toBe(true)
+      const changes: Partial<typeof remote>[] = [
+        { providerId: undefined },
+        { providerName: undefined },
+        { clientHostId: null },
+        { hostPlatform: 'darwin' },
+        { harnessId: 'opencode' },
+      ]
+      for (const change of changes) {
+        expect(sameChip(chip, { ...chip, model: { ...remote, ...change } })).toBe(false)
+      }
+    })
+  })
+
   describe('a returned draft edited while its message is retried (#10791)', () => {
     const ARTIFACT = {
       id: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2E1',

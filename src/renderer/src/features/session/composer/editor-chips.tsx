@@ -408,7 +408,7 @@ class ChipWidget extends WidgetType {
 }
 
 /** Whether two chips draw the same, wherever they are in the text. */
-function sameChip(a: Chip, b: Chip): boolean {
+export function sameChip(a: Chip, b: Chip): boolean {
   if (a.kind === 'command' || b.kind === 'command') {
     return (
       a.kind === 'command' &&
@@ -449,14 +449,19 @@ function sameChip(a: Chip, b: Chip): boolean {
       a.model.id === b.model.id &&
       a.model.agentId === b.model.agentId &&
       a.model.agentName === b.model.agentName &&
+      a.model.harnessId === b.model.harnessId &&
       a.model.modelId === b.model.modelId &&
       a.model.modelName === b.model.modelName &&
       a.model.effort === b.model.effort &&
       a.model.effortLabel === b.model.effortLabel &&
       a.model.mode === b.model.mode &&
       a.model.modeLabel === b.model.modeLabel &&
+      a.model.providerId === b.model.providerId &&
+      a.model.providerName === b.model.providerName &&
       a.model.hostId === b.model.hostId &&
-      a.model.hostName === b.model.hostName
+      a.model.clientHostId === b.model.clientHostId &&
+      a.model.hostName === b.model.hostName &&
+      a.model.hostPlatform === b.model.hostPlatform
     )
   }
   if (a.kind === 'host' || b.kind === 'host') {

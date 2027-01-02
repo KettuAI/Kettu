@@ -85,7 +85,7 @@ import {
   replaceHashRef,
   type GitHubRefRow,
 } from './github-picker'
-import { addDraftHostMention, useMentionableHosts } from './host-mentions'
+import { addDraftHostMention, hostMentionClientHost, useMentionableHosts } from './host-mentions'
 import {
   ArtifactPickerPopover,
   DelegateAgentPickerPopover,
@@ -1430,7 +1430,10 @@ export const PromptBox = memo(function PromptBox({
   const handleOpenModelChip = useCallback(
     (model: ModelMentionRef, element: HTMLElement, part?: string) => {
       if (!effectiveCanAssignModel) return
-      const targetHostId = model.clientHostId !== undefined ? model.clientHostId : hostId
+      const targetHostId = hostMentionClientHost(
+        { hostId: model.hostId ?? null, clientHostId: model.clientHostId },
+        hostId,
+      )
       if (part === 'mode' && !inBotChat) {
         setModelAssignState(null)
         setChipModePopover({
@@ -2935,16 +2938,14 @@ export const PromptBox = memo(function PromptBox({
             }
           }}
           anchor={chipModePopover.anchor}
-          hostId={chipModePopover.targetHostId ?? hostId}
+          hostId={chipModePopover.targetHostId}
           composerHostId={hostId}
           sessionId={box.sessionId}
           currentAgentId={agentId}
           targetAgentId={chipModePopover.targetAgentId}
           selectedModeId={chipModePopover.selectedModeId}
           delegateById={
-            (chipModePopover.targetHostId ?? hostId) === hostId
-              ? assignAgents.delegateById
-              : undefined
+            chipModePopover.targetHostId === hostId ? assignAgents.delegateById : undefined
           }
           onSelectMode={(choice) => {
             updateDraftModelMention(draft, chipModePopover.chipId, {

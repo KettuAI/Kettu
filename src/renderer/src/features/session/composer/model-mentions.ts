@@ -158,17 +158,21 @@ export function addDraftModelMention(
   return modelMentionToken(id)
 }
 
-/** Updates an existing inline model assignment chip in place (preserves its `[[model:<id>]]` token). */
+/** Replace the assignment or update just its permission mode, keeping the draft token. */
 export function updateDraftModelMention(
   draft: string,
   id: string,
-  patch: Partial<AddModelMentionInput>,
+  patch: AddModelMentionInput | { mode: string; modeLabel: string },
 ): ModelMentionRef | null {
   const current = draftModelMentions(draft)
   let updated: ModelMentionRef | null = null
   const next = current.map((item) => {
     if (item.id !== id) return item
-    updated = { ...item, ...patch, kind: 'model', id: item.id }
+    // A new target omits fields that no longer apply, such as a remote host or a provider.
+    updated =
+      'agentId' in patch
+        ? { ...patch, kind: 'model', id }
+        : { ...item, mode: patch.mode, modeLabel: patch.modeLabel }
     return updated
   })
   if (!updated) return null

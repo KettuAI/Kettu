@@ -422,18 +422,17 @@ export function ModelAssignPopover({
   const { t } = useTranslation('composer')
   const rawAllHosts = useAllMentionableHosts(hostId, open)
   const targetHosts = useMemo(() => filterMentionableHosts(rawAllHosts, ''), [rawAllHosts])
-  const showHostRow = targetHosts.length >= 2
 
   const initialTargetClientHostId =
     initialValue?.targetHostId !== undefined ? initialValue.targetHostId : hostId
   const [selectedClientHostId, setSelectedClientHostId] = useState<string | null>(
     initialTargetClientHostId,
   )
-  const effectiveTargetHostId = showHostRow ? selectedClientHostId : hostId
-  const selectedHostRow = useMemo(
-    () => targetHosts.find((h) => h.clientHostId === effectiveTargetHostId) ?? null,
-    [targetHosts, effectiveTargetHostId],
-  )
+  const selectedHostRow = targetHosts.find((h) => h.clientHostId === selectedClientHostId)
+  // The picker can show the current computer's catalog, but only an explicit pick can retarget.
+  const unavailableHost = selectedClientHostId !== hostId && !selectedHostRow?.selectable
+  const showHostRow = targetHosts.length >= 2 || unavailableHost
+  const effectiveTargetHostId = unavailableHost ? hostId : selectedClientHostId
   const isRemoteTarget = effectiveTargetHostId !== hostId
 
   const targetHostAgentsState = useAgentsStore((s) =>
@@ -478,7 +477,7 @@ export function ModelAssignPopover({
     if (currentAgentId && effectiveAgents.some((a) => a.id === currentAgentId)) {
       return currentAgentId
     }
-    return effectiveAgents[0]?.id ?? currentAgentId ?? 'claude-code'
+    return effectiveAgents[0]?.id ?? initialValue?.agentId ?? currentAgentId ?? 'claude-code'
   }, [initialValue?.agentId, currentAgentId, effectiveAgents])
 
   const [choice, setChoice] = useState<BotAgentChoice>(() => ({
@@ -584,7 +583,7 @@ export function ModelAssignPopover({
         effort: initialValue?.effort ?? null,
       })
       setViewedAgentId(fallbackAgentId)
-      setModeByAgent(initialValue?.mode ? { [fallbackAgentId]: initialValue.mode } : {})
+      setModeByAgent(initialValue?.mode ? { [initialValue.agentId]: initialValue.mode } : {})
     }
   }
   useEffect(() => clearFlyoutTimer(), [open, clearFlyoutTimer])
@@ -619,8 +618,16 @@ export function ModelAssignPopover({
     return clampModelMentionMode(picked, targetModes.allowedModes, targetModes.inheritedMode)
   }, [inBotChat, modeByAgent, activeAgentForMode, targetModes])
 
+  // A remote catalog may arrive after the agents. Do not drop an existing mode while waiting.
+  const needsModes = useCallback(
+    (agentId: AgentId, modes: TargetAgentModes) =>
+      editing && !inBotChat && isRemoteTarget && !!modeByAgent[agentId] && !modes.allModes.length,
+    [editing, inBotChat, isRemoteTarget, modeByAgent],
+  )
+  const waitingForModes = needsModes(activeAgentForMode, targetModes)
   const commitChoice = useCallback(
     (next: BotAgentChoice) => {
+      if (unavailableHost) return
       const agent =
         effectiveAgents.find((a) => a.id === next.agentId) ??
         effectiveAgents.find((a) => a.id === activeAgentForMode) ??
@@ -633,6 +640,7 @@ export function ModelAssignPopover({
         parentAgentId,
         parentConfig,
       })
+      if (needsModes(agent.id, modesForCommitted)) return
       const chosenMode = inBotChat ? null : (modeByAgent[agent.id] ?? null)
       const resolved = resolveModelMentionMetadata({
         agent,
@@ -659,6 +667,8 @@ export function ModelAssignPopover({
       onCommit(resolved)
     },
     [
+      unavailableHost,
+      needsModes,
       effectiveAgents,
       activeAgentForMode,
       hostOptions,
@@ -748,7 +758,12 @@ export function ModelAssignPopover({
               <HostIcon platform={selectedHostRow?.platform ?? 'linux'} className="size-4" />
             </span>
             <span className="ui-mdpc__toggle-label">{t('mentions.modelAssignComputer')}</span>
-            <span className="kettu-assign-mode-value">{selectedHostRow?.name ?? ''}</span>
+            <span
+              className="kettu-assign-mode-value"
+              data-tone={unavailableHost ? 'alert' : undefined}
+            >
+              {unavailableHost ? t('mentions.modelAssignUnavailable') : selectedHostRow?.name}
+            </span>
             <span className="kettu-assign-mode-chev" aria-hidden="true">
               <Glyph icon={ArrowRight01Icon} size={13} />
             </span>
@@ -800,6 +815,7 @@ export function ModelAssignPopover({
     ),
     [
       showHostRow,
+      unavailableHost,
       hostPanelOpen,
       selectedHostRow?.platform,
       selectedHostRow?.name,
@@ -832,15 +848,18 @@ export function ModelAssignPopover({
           >
             <TargetComputerPanelBody
               hosts={targetHosts}
-              selectedClientHostId={effectiveTargetHostId}
+              selectedClientHostId={selectedClientHostId}
               flySide={flySide}
               focusOnMount={
                 activeFlyout?.trigger === 'click' || activeFlyout?.trigger === 'keyboard'
               }
               showActiveOnMount={activeFlyout?.trigger === 'keyboard'}
               onPick={(picked) => {
-                setSelectedClientHostId(picked.clientHostId)
-                setModeByAgent({})
+                if (picked.clientHostId !== selectedClientHostId) {
+                  setSelectedClientHostId(picked.clientHostId)
+                  setModeByAgent({})
+                  setChoice({ agentId: activeAgentForMode, model: null, effort: null })
+                }
                 closeFlyoutPanel(activeFlyout?.trigger === 'keyboard')
               }}
               onClose={(restoreFocus) => closeFlyoutPanel(restoreFocus)}
@@ -884,7 +903,7 @@ export function ModelAssignPopover({
       showHostRow,
       hostPanelOpen,
       targetHosts,
-      effectiveTargetHostId,
+      selectedClientHostId,
       showModeRow,
       modePanelOpen,
       activeFlyout?.trigger,
@@ -902,7 +921,7 @@ export function ModelAssignPopover({
       <button
         type="button"
         data-model-assign-confirm=""
-        disabled={effectiveAgents.length === 0}
+        disabled={unavailableHost || waitingForModes || effectiveAgents.length === 0}
         onClick={confirm}
         className="kettu-assign-confirm disabled:opacity-45"
       >
@@ -915,6 +934,12 @@ export function ModelAssignPopover({
   )
 
   if (!open && effectiveAgents.length === 0) return null
+
+  const hint = unavailableHost
+    ? 'mentions.modelAssignChooseComputer'
+    : waitingForModes
+      ? 'mentions.modelAssignModesUnavailable'
+      : 'mentions.modelAssignFooterHint'
 
   return (
     <AgentModelPicker
@@ -952,7 +977,7 @@ export function ModelAssignPopover({
           ? targetHostLoaded
             ? t('mentions.modelAssignComputerEmpty', { name: selectedHostRow.name })
             : t('mentions.modelAssignComputerLoading', { name: selectedHostRow.name })
-          : t('mentions.modelAssignFooterHint')
+          : t(hint)
       }
     />
   )
