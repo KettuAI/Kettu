@@ -2064,6 +2064,8 @@ describe("changing a finished step's outcome", () => {
     await h.change('front', 'Other')
     const earlyWaiting = h.record().waiting.find((w) => w.stepId === 'early')
     expect(earlyWaiting?.heldAtStart).toBeUndefined()
+    expect(h.round('early')?.state).toBe('working')
+    expect(h.round('late')).toBeUndefined()
   })
 
   it('refuses changing a send-back outcome when a restorable sibling worktree was already removed (#14761)', async () => {

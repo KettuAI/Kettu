@@ -6722,14 +6722,15 @@ export class TaskEngine implements TaskSessionHooks {
         if (droppedBeside.length > 0) {
           const finishedArrival =
             !waiting.heldAtStart &&
+            !waiting.launch &&
             droppedBeside.every((laneId) =>
               task.rounds.some((r) => {
                 if (r.lane !== laneId || r.state !== 'done' || r.notRedone) return false
                 const doneStep = stepOf(task.workflow, r.stepId)
-                return (
-                  doneStep !== undefined &&
-                  (outcomeOf(doneStep, r.outcome ?? '')?.to.includes(waiting.stepId) ?? false)
-                )
+                const outcome = doneStep ? outcomeOf(doneStep, r.outcome ?? '') : undefined
+                return outcome
+                  ? landing(task.workflow, task.skipped ?? [], outcome.to).includes(waiting.stepId)
+                  : false
               }),
             )
           beside.push({
