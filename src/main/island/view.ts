@@ -656,15 +656,15 @@ function modelName(options: AgentOptions | undefined, model: string | null): str
  * - `homeHostId` 为非空宿主 ID 时（跨机派发工作会话），按目标宿主 ID 查 `hostsById` 中对应宿主的 `botNames`；
  * - 查不到或 Bot 已删除时返回 undefined，由 `botSessionTitle` 优雅回退至快照名 `summary.bot.botName`。
  */
-function liveBotName(
-  state: HostState,
+export function liveBotName(
+  state: { botNames?: ReadonlyMap<string, string> },
   summary: SessionSummary,
-  hostsById: ReadonlyMap<string, HostState>,
+  hostsById: ReadonlyMap<string, typeof state>,
 ): string | undefined {
   const bot = summary.bot
   if (!bot) return undefined
   const ownerHost = bot.homeHostId ? hostsById.get(bot.homeHostId) : state
-  return ownerHost?.botNames.get(bot.botId)
+  return ownerHost?.botNames?.get(bot.botId)
 }
 
 function buildRow(

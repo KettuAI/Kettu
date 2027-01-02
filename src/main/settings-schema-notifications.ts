@@ -94,6 +94,7 @@ export const NOTIFICATIONS_FIELDS: Record<string, Check> = {
   toastDuration: oneOf(...IN_APP_TOAST_DURATIONS),
   badge: isBoolean,
   island: isBoolean,
+  islandSnapshotTitles: isBoolean,
   islandStyle: oneOf(...ISLAND_STYLES),
   islandDisplay: isIslandDisplay,
 }

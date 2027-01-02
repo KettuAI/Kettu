@@ -69,6 +69,269 @@ function makeHostInput(
 }
 
 describe('buildIslandSnapshot', () => {
+  it.each([
+    ['Review https://github.com/org/repo/pull/123', 'Review https://github.com/org/repo/pull/123'],
+    ['Debug http://localhost:3000', 'Debug http://localhost:3000'],
+    ['Debug http://localhost:3000/api/v1', 'Debug http://localhost:3000/api/v1'],
+    ['看https://example.com和/Users/alice/.env', '看https://example.com和'],
+    ['See (https://a.com),/Users/alice/.env', 'See (https://a.com),'],
+    ['See https://a.com;C:\\Users\\alice\\secret.txt', 'See https://a.com;'],
+    ['See https://a.com/test),/home/alice/key', 'See https://a.com/test),'],
+    ['See https://a.com;~/private/file', 'See https://a.com;'],
+    ['https://example.com/a;v=1/b', 'https://example.com/a;v=1/b'],
+    ['https://example.com/文档/指南', 'https://example.com/文档/指南'],
+    ['https://example.com/文档/指南/首页', 'https://example.com/文档/指南/首页'],
+    ['Run `cat /Users/alice/.env` and verify', 'Run `cat ` and verify'],
+    ['Run `cat /Users/alice/.env`now', 'Run `cat `now'],
+    ['Run `cat C:\\data\\key`now', 'Run `cat `now'],
+    ['Run `cat ~/private/key`now', 'Run `cat `now'],
+    ['Run `cat \\\\host\\share\\key`now', 'Run `cat `now'],
+    ['See `https://a.com`/home/bob/key', 'See `https://a.com`'],
+    ['Fix regex:\\d+ parsing', 'Fix regex:\\d+ parsing'],
+    ['修复C:\\Users\\alice\\secret.txt', '修复'],
+    ['https://a.com/login?next=/admin/users', 'https://a.com/login?next=/admin/users'],
+    ['https://zh.wikipedia.org/wiki/中文/a/b', 'https://zh.wikipedia.org/wiki/中文/a/b'],
+    ['https://example.org/?p=~/a', 'https://example.org/?p=~/a'],
+    ['"https://a.com/?p=/a/b" and /home/a/key', '"https://a.com/?p=/a/b" and'],
+    ['http://a.com/?next=C:/a/b', 'http://a.com/?next=C:/a/b'],
+    ['Fix @/components/foo and "/compact"', 'Fix @/components/foo and "/compact"'],
+    ['Fix "C:\\Users\\alice\\Private Project\\payroll.csv"', 'Fix'],
+    ['Fix "/Users/alice/Private Project/payroll.csv"', 'Fix'],
+    ["Check '~/Private Project/a.ts' today", 'Check today'],
+    ["Check 'file:///Users/alice/Private Project/key'", 'Check'],
+    ['Fix "/Private Project/path" and /compact', 'Fix and /compact'],
+    ['Fix "/Bob\'s Files/payroll.csv" now', 'Fix now'],
+    ['Fix "/compact" then "/Users/a b/key"', 'Fix "/compact" then'],
+    ['Fix "$HOME"/a/b and "/Users/alice/Private Project/payroll.csv"', 'Fix "$HOME" and'],
+    ['Fix "a"/b/c and "~/Private Project/payroll.csv"', 'Fix "a" and'],
+    ['Open"/Users/alice/a.ts"/home/bob/secret.txt', 'Open'],
+    ['Open"/Users/alice/a.ts"~/Private/key', 'Open'],
+    ['Fix "$HOME"/src/app.ts in "README.md"', 'Fix "$HOME" in "README.md"'],
+    ['Bot\'s "/Users/alice/Private Project/a.ts"', "Bot's"],
+    ["Don't open '/Users/alice/Private Project/a.ts'", "Don't open"],
+    ["Fix café's '/Users/alice/Private Project/payroll.csv'", "Fix café's"],
+    ["Fix (Bot)'s '/Users/alice/Private Project/payroll.csv'", "Fix (Bot)'s"],
+    ['Fix "See \'/Users/alice/Private Project/payroll.csv\'"', 'Fix "See "'],
+    ['Fix 15" monitor "/Users/alice/Private Project/payroll.csv"', 'Fix 15" monitor'],
+    ['Fix 15" and 17" monitors "/Users/alice/Private Project/key"', 'Fix 15" and 17" monitors'],
+    ['Fix "See `~/Private Project/key` now"', 'Fix "See now"'],
+    ['Fix `foo`/src/app.ts and "/home/bob/Secret Files/key"', 'Fix `foo` and'],
+    ['Fix "/compact" and "/home/bob/Secret Files/key"', 'Fix "/compact" and'],
+    ['Fix "/Users/alice/Private Project/key"/home/bob/secret', 'Fix'],
+    ["Don't: open '/Users/alice/Private Project/payroll.csv'", "Don't: open"],
+    ["Let's: check 'C:\\Users\\alice\\Private Project\\secret.env'", "Let's: check"],
+    ['Fix `/Users/alice/Private Project/payroll.csv`', 'Fix'],
+    ['Fix `foo`', 'Fix `foo`'],
+    ['Open `~/Private Project/key`now', 'Open now'],
+    ["Users' files '/Users/alice/Private Project/a.ts'", "Users' files"],
+    ["Open'/Users/alice/Private Project/a.ts'~/secrets/key", 'Open'],
+    ['Open"/Users/alice/a.ts" "/home/bob/secret.txt" now', 'Open now'],
+    ["Fix 'a'/b/c and '~/Private Project/payroll.csv'", "Fix 'a' and"],
+    ['Open"/Users/alice/file"today', 'Open today'],
+    ['Open"/Users/alice/file""README.md"', 'Open "README.md"'],
+    ['Fix "a"/b/c"README.md"', 'Fix "a" "README.md"'],
+    ['Open\\\\server\\share\\secret"README.md"', 'Open "README.md"'],
+    ['Fix "/a/b\nkeep this line"', 'Fix " keep this line"'],
+    ['Fix "/a/b\tkeep this text"', 'Fix " keep this text"'],
+    ['Fix https://a.com/?p=~/a and 修复/Users/bob/key', 'Fix https://a.com/?p=~/a and 修复'],
+    ['Check ssh://host/user/repo /compact', 'Check ssh://host/user/repo /compact'],
+    ['Error:/Users/alice/.env', 'Error:'],
+    ['cwd:/home/bob/secret', 'cwd:'],
+    ['Open //Users/alice/.env', 'Open'],
+    ['Open file:/Users/alice/secret.txt', 'Open'],
+    ['Open link_file:///Users/alice/secret.txt', 'Open link_'],
+    ['打开file:///Users/alice/secret.txt', '打开'],
+    ['Dockerfile:/app profile:/settings', 'Dockerfile:/app profile:/settings'],
+    ['Open "\\\\fileserver\\confidential\\Private Project\\payroll.csv"', 'Open'],
+    ['Open (\\\\server\\share\\file), [\\\\server\\share\\file];', 'Open (), [];'],
+    ['Open <\\\\server\\share\\file>|keep', 'Open < >|keep'],
+    ['Open \\\\server\\share\\file|keep', 'Open |keep'],
+    ["Open '\\\\file server\\Private Share\\tax.csv' now", 'Open now'],
+    ['Open ~\\Documents\\private.csv', 'Open'],
+    ['Open "~\\Private Project\\payroll.csv"', 'Open'],
+    ['See https://example.org/~/docs/guide', 'See https://example.org/~/docs/guide'],
+    ['/compact /plan /swarm /api Fix (/swarm)', '/compact /plan /swarm /api Fix (/swarm)'],
+    ['Use openai/gpt-5.4 and org/team/repo', 'Use openai/gpt-5.4 and org/team/repo'],
+    ['Open file:///Users/alice/secret/a.ts', 'Open'],
+    ['Open file:///C:/Users/alice/secret/a.ts', 'Open'],
+    ['Open (FILE://server/repo(old)/secret.txt), /compact', 'Open (), /compact'],
+    ['Fix C:\\Users\\alice\\repo(old)\\confidential\\payroll.csv', 'Fix'],
+    ['Fix ~/repo(old)/confidential/secret.txt', 'Fix'],
+    ['Fix /home/alice/repo(old)-x/secret.txt', 'Fix'],
+    ['Fix (/Users/alice/.env)', 'Fix ()'],
+    ['Fix (/repo(old)/secret.txt), [~/a,b;c]/secret];', 'Fix (), [];'],
+    ['Fix [C:/a,b;c]/repo(old)/secret.txt];', 'Fix [];'],
+    ['file_C:\\Users\\alice\\secret.txt, [C:/Users/me/key];', 'file_, [];'],
+    ['Copy (D:\\data\\file.txt) to C:/temp/file.txt;', 'Copy () to ;'],
+    ['Check ~/file, (~/secrets/key); 检查~/secrets/key', 'Check , (); 检查'],
+    ['修复/Users/alice/.env, [/home/me/key]; (/var/log)', '修复, []; ()'],
+    ['x'.repeat(120), 'x'.repeat(120)],
+    ['x'.repeat(121), 'x'.repeat(119) + '…'],
+    ['x'.repeat(118) + '🚀abc', 'x'.repeat(118) + '…'],
+  ])('sanitizes opt-in titles without corrupting commands or links: %s', (title, expected) => {
+    const session = makeSession({ id: 's', agentId: 'codex', status: 'running', title })
+    const host = makeHostInput({
+      id: 'paired',
+      name: 'PC',
+      platform: 'linux',
+      sessions: new Map([[session.id, session]]),
+    })
+    const snapshot = buildIslandSnapshot({
+      now: NOW,
+      appVersion: '1',
+      quotaDisplayMode: 'used',
+      hosts: [host],
+      includeSessionTitles: true,
+    })
+    expect(snapshot.activeSessions[0]?.title).toBe(expected)
+  })
+
+  it('resolves the owning Bot across hosts and only replaces its own workspace name', () => {
+    const running = { agentId: 'codex', status: 'running' } as const
+    const bot = { botId: 'b', role: 'work', botName: 'Saved alice@example.com' } as const
+    const work = { ...running, origin: 'bot_work', bot } as const
+    const local = [
+      makeSession({
+        ...running,
+        id: 'main',
+        origin: 'bot_main',
+        bot: { ...bot, role: 'main' },
+        projectPath: '/data/bots/b/workspace',
+        title: 'Plan alice@example.com /Users/alice/project',
+      }),
+      makeSession({
+        ...work,
+        id: 'dispatch',
+        bot: { ...bot, homeHostId: 'paired' },
+        projectPath: '/repos/product',
+        title: 'Fix sk-live-1234567890abcd',
+      }),
+      makeSession({
+        ...work,
+        id: 'missing',
+        bot: { ...bot, homeHostId: 'offline' },
+        projectPath: '/repos/Bots/b/workspace',
+        title: 'Bearer secretvalue',
+      }),
+    ]
+    const paired = [
+      makeSession({
+        ...work,
+        id: 'work',
+        projectPath: '  D:\\app\\Bots\\B\\Workspace\\  ',
+        title: 'Review Bearer xyz987 C:\\Private\\app.ts',
+      }),
+      makeSession({
+        ...running,
+        id: 'user',
+        origin: undefined,
+        projectPath: '/repo/workspace',
+        title: 'Build\n api_key=private ~/secret/file C:/Users/bob/doc',
+      }),
+    ]
+    const input = {
+      now: NOW,
+      appVersion: '1',
+      quotaDisplayMode: 'used',
+      hosts: [
+        makeHostInput({
+          id: 'local',
+          name: 'Local',
+          platform: 'darwin',
+          sessions: new Map(local.map((s) => [s.id, s])),
+          botNames: new Map([['b', 'Local Bot /home/me/work']]),
+        }),
+        makeHostInput({
+          id: 'paired',
+          name: 'PC',
+          platform: 'win32',
+          sessions: new Map(paired.map((s) => [s.id, s])),
+          botNames: new Map([['b', 'Remote Bot token=secret']]),
+        }),
+      ],
+    } as const
+    for (const snapshot of [
+      buildIslandSnapshot(input),
+      buildIslandSnapshot({ ...input, includeSessionTitles: false }),
+    ]) {
+      expect(snapshot.activeSessions.map((s) => s.title)).toEqual([null, null, null, null, null])
+      expect(JSON.stringify(snapshot)).not.toContain('Plan')
+    }
+    const snapshot = buildIslandSnapshot({ ...input, includeSessionTitles: true })
+    const sessions = Object.fromEntries(snapshot.activeSessions.map((s) => [s.sessionId, s]))
+    expect(sessions).toMatchObject({
+      main: { origin: 'bot_main', botName: 'Local Bot', project: 'Local Bot', title: 'Plan' },
+      dispatch: { origin: 'bot_work', botName: 'Remote Bot', project: 'product', title: 'Fix' },
+      missing: { botName: 'Saved', project: 'workspace', title: null },
+      work: { botName: 'Remote Bot', project: 'Remote Bot', title: 'Review' },
+      user: { origin: 'user', botName: null, project: 'workspace', title: 'Build' },
+    })
+  })
+
+  it('isolates malformed paired sessions and never resolves remote references to local Bots', () => {
+    const work = { agentId: 'codex', status: 'running', origin: 'bot_work' } as const
+    const bot = { role: 'work', botName: 'Saved' } as const
+    const sessions = [
+      makeSession({ ...work, id: 'missing', bot: bot as SessionSummary['bot'] }),
+      makeSession({ ...work, id: 'empty', bot: { ...bot, botId: '' }, origin: '' as never }),
+      makeSession({ ...work, id: 'unknown', origin: 'unknown_kind' as never, title: 42 as never }),
+      makeSession({ ...work, id: 'blank', origin: '   ' as never }),
+      makeSession({
+        ...work,
+        id: 'badPath',
+        bot: { ...bot, botId: 'b' },
+        projectPath: 42 as never,
+      }),
+      makeSession({ ...work, id: 'nullPath', origin: 'user', projectPath: null as never }),
+      makeSession({ ...work, id: 'routine', origin: 'routine' }),
+      makeSession({ ...work, id: 'task', origin: 'task', title: 'Valid title' }),
+      makeSession({
+        ...work,
+        id: 'malformed',
+        title: { value: 'private' } as never,
+        origin: { value: 'private' } as never,
+        bot: { ...bot, botId: 42 as never, botName: { value: 'private' } as never },
+      }),
+      makeSession({
+        ...work,
+        id: 'spoofed',
+        bot: { ...bot, botId: 'b', homeHostId: 'local' },
+      }),
+    ]
+    const snapshot = buildIslandSnapshot({
+      now: NOW,
+      appVersion: '1',
+      quotaDisplayMode: 'used',
+      includeSessionTitles: true,
+      hosts: [
+        makeHostInput({
+          id: 'local',
+          name: 'Local',
+          platform: 'darwin',
+          botNames: new Map([['b', 'Private Local Bot']]),
+        }),
+        makeHostInput({
+          id: 'paired',
+          name: 'Paired',
+          platform: 'win32',
+          sessions: new Map(sessions.map((s) => [s.id, s])),
+        }),
+      ],
+    })
+    expect(Object.fromEntries(snapshot.activeSessions.map((s) => [s.sessionId, s]))).toMatchObject({
+      missing: { botName: 'Saved', project: 'my-project' },
+      empty: { origin: 'user', project: 'my-project' },
+      unknown: { origin: 'user', title: null },
+      blank: { origin: 'user' },
+      badPath: { botName: 'Saved', project: '' },
+      nullPath: { project: '' },
+      routine: { origin: 'routine' },
+      task: { origin: 'task', title: 'Valid title' },
+      malformed: { origin: 'user', botName: null, project: 'my-project', title: null },
+      spoofed: { botName: 'Saved', project: 'my-project' },
+    })
+  })
+
   it('excludes Bot work replies from host and total unread counts but keeps active work', () => {
     const work = { origin: 'bot_work', agentId: 'codex' } as const
     const sessions = [
@@ -266,6 +529,9 @@ describe('buildIslandSnapshot', () => {
           hostId: 'host-win',
           hostName: 'Windows PC',
           sessionId: 'sess-win-wait',
+          origin: 'user',
+          botName: null,
+          title: null,
           agentId: 'antigravity',
           model: 'gemini-4-neon',
           project: 'my-project',
@@ -281,6 +547,9 @@ describe('buildIslandSnapshot', () => {
           hostId: 'local',
           hostName: 'Mac mini',
           sessionId: 'sess-local-run',
+          origin: 'user',
+          botName: null,
+          title: null,
           agentId: 'claude-code',
           model: 'claude-sonnet-4-6',
           project: 'kettu',
@@ -682,6 +951,44 @@ describe('IslandSnapshotWriter', () => {
     }
   }
 
+  it('clears titles when disabled during an in-flight titled write', async () => {
+    const writer = new IslandSnapshotWriter({ filePath: snapshotFile, throttleMs: 60_000 })
+    const session = makeSession({
+      id: 's',
+      agentId: 'codex',
+      status: 'running',
+      title: 'Private title',
+    })
+    const host = makeHostInput({
+      id: 'local',
+      name: 'Local',
+      platform: 'darwin',
+      sessions: new Map([[session.id, session]]),
+    })
+    const build = (includeSessionTitles: boolean) =>
+      buildIslandSnapshot({
+        now: NOW,
+        appVersion: '1',
+        quotaDisplayMode: 'used',
+        hosts: [host],
+        includeSessionTitles,
+      })
+    writer.publish(build(false))
+    await writer.flush()
+
+    const titled = build(true)
+    expect(titled.activeSessions[0]?.title).toBe('Private title')
+    writer.publish(titled)
+    // flush starts the atomic write synchronously. Disable before yielding to the filesystem.
+    const writing = writer.flush()
+    writer.publish(build(false))
+    await Promise.all([writing, writer.flush()])
+
+    const saved = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
+    expect(saved.activeSessions[0]?.title).toBeNull()
+    writer.dispose()
+  })
+
   it('throttles bursts at 500ms and deduplicates identical semantic payloads ignoring updatedAt', async () => {
     vi.useFakeTimers()
     const writer = new IslandSnapshotWriter({ filePath: snapshotFile, throttleMs: 500 })
@@ -936,6 +1243,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
     async ({ platform, hostName, projectPath, detailPath, forbiddenPrefix }) => {
       let clock = NOW
       let currentLimitView: LimitView = 'left'
+      let titles = false
       let localEventListener: ((event: HostEvent) => void) | null = null
       let localCloseListener: (() => void) | null = null
       let localConnectCalls = 0
@@ -944,6 +1252,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
       const localSession = makeSession({
         id: `sess-${platform}-local`,
         agentId: 'codex',
+        title: 'Local title',
         projectPath,
         status: 'running',
         phase: 'edit',
@@ -958,16 +1267,18 @@ describe('IslandBridge snapshot integration across platforms', () => {
       const remoteSession = makeSession({
         id: 'sess-mac-remote',
         agentId: 'antigravity',
+        title: 'Remote title',
         projectPath: '/Users/dev/repos/kettu',
         status: 'awaiting_permission',
         attention: 'permission',
         permissionCount: 1,
       })
 
-      const writer = new IslandSnapshotWriter({ filePath: snapshotFile, throttleMs: 10 })
+      const writer = new IslandSnapshotWriter({ filePath: snapshotFile, throttleMs: 60_000 })
       const bridge = new IslandBridge({
         enabled: () => false,
         snapshotEnabled: () => true,
+        snapshotTitles: () => titles,
         allowed: () => true,
         windowFocused: () => false,
         colorMode: () => 'dark',
@@ -991,6 +1302,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
           }
         },
         callRemote: async (_hostId, method) => {
+          if (method === 'bots.list') return { bots: [{ id: 'b', name: 'Live Bot' }] } as never
           if (method === 'sessions.list') return [remoteSession] as never
           if (method === 'sessions.requests') {
             return {
@@ -1083,6 +1395,62 @@ describe('IslandBridge snapshot integration across platforms', () => {
       ])
       expect(JSON.stringify(live)).not.toContain('secret123')
       expect(JSON.stringify(live)).not.toContain(forbiddenPrefix)
+
+      // Changing just the preference bypasses the throttle without any feed events.
+      const readTitles = () =>
+        (JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot).activeSessions.map(
+          (s) => s.title,
+        )
+      expect(readTitles()).toEqual([null, null])
+      titles = true
+      bridge.settingsChanged()
+      await vi.waitFor(() => expect(readTitles()).toEqual(['Remote title', 'Local title']))
+      titles = false
+      bridge.settingsChanged()
+      await vi.waitFor(() => expect(readTitles()).toEqual([null, null]))
+
+      localEventListener!({
+        type: 'session.summary',
+        summary: {
+          ...localSession,
+          origin: 'bot_work',
+          bot: { botId: 'b', role: 'work', homeHostId: 'host-mac', botName: 'Saved Bot' },
+          projectPath: '/data/bots/b/workspace',
+        },
+      })
+      const expectBot = async (name: string) => {
+        await writer.flush()
+        const snapshot = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
+        expect(snapshot.activeSessions.find((s) => s.hostId === 'local')).toMatchObject({
+          botName: name,
+          project: name,
+          title: null,
+        })
+      }
+      await expectBot('Live Bot')
+      const rename = (name: string) =>
+        bridge.remoteEvent('host-mac', { type: 'bot.changed', bot: { id: 'b', name } })
+      rename('alice@example.com')
+      await expectBot('Saved Bot')
+      rename('Renamed Bot')
+      await expectBot('Renamed Bot')
+      bridge.remoteEvent('host-mac', { type: 'bot.removed', botId: 'b' })
+      await expectBot('Saved Bot')
+
+      localEventListener!({
+        type: 'session.summary',
+        summary: {
+          ...localSession,
+          origin: 'bot_main',
+          bot: { botId: 'b', role: 'main', botName: 'Local Bot' },
+        },
+      })
+      await expectBot('Local Bot')
+      localEventListener!({
+        type: 'bot.changed',
+        bot: { id: 'b', name: 'Renamed Local Bot' } as never,
+      })
+      await expectBot('Renamed Local Bot')
 
       // Local agent-host restart reconnects on non-macOS while snapshot export is active.
       clock += 5_000

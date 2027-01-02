@@ -149,8 +149,9 @@ export function useNotificationsSection(): SectionDef {
       render: (text) => <NotificationSoundRow text={text} />,
     },
   ]
-  // 灵动岛统一收口为指向 Marketplace 单一家园的克制状态行；哪些系统显示由设置目录决定。
+  // The catalog limits Island management to macOS. Snapshot titles are available on every desktop.
   if (!isWeb) {
+    const titleLabel = t('notifications.islandSnapshotTitles.name')
     rows.push({
       id: 'island',
       setting: 'notifications.island',
@@ -158,6 +159,12 @@ export function useNotificationsSection(): SectionDef {
       description: islandDescription,
       layout: 'custom',
       render: () => <IslandManageRow />,
+    })
+    rows.push({
+      id: 'island-snapshot-titles',
+      setting: 'notifications.island-snapshot-titles',
+      group: how,
+      render: () => <NotificationSwitch field="islandSnapshotTitles" label={titleLabel} />,
     })
   }
   const badge = isMac ? t('notifications.badge.nameDock') : t('notifications.badge.nameTaskbar')

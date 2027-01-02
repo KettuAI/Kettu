@@ -30,7 +30,7 @@ import {
 import type { ToolKind } from '@shared/thread'
 import { modelWaitKind, type TurnPhase } from '@shared/turn-phase'
 import type { IslandPhase } from './protocol'
-import type { IslandTaskState } from './view'
+import { liveBotName, type IslandTaskState } from './view'
 
 export interface IslandSnapshotLog {
   warn(message: string): void
@@ -44,6 +44,8 @@ const FILE_MODE = 0o600
 const RENAME_RETRIES = 5
 const MAX_HOST_NAME_CHARS = 80
 const MAX_PROJECT_NAME_CHARS = 80
+const MAX_TITLE_CHARS = 120
+const ORIGINS = new Set(['user', 'subagent', 'routine', 'task', 'bot_main', 'bot_work'] as const)
 const MAX_MODEL_CHARS = 120
 const MAX_ACTIVITY_CHARS = 80
 const MAX_IDENT_CHARS = 40
@@ -84,6 +86,9 @@ export interface IslandSnapshotSession {
   hostId: string
   hostName: string
   sessionId: string
+  origin: NonNullable<SessionSummary['origin']>
+  botName: string | null
+  title: string | null
   agentId: string
   model: string | null
   project: string
@@ -112,6 +117,7 @@ export interface SnapshotHostInput {
   platform: string
   online: boolean
   sessions: ReadonlyMap<string, SessionSummary>
+  botNames?: ReadonlyMap<string, string>
   requests: ReadonlyMap<string, { requests: PendingRequest[]; askedAt: Record<string, number> }>
   tasks: ReadonlyMap<string, IslandTaskState>
 }
@@ -121,6 +127,7 @@ export interface BuildIslandSnapshotInput {
   now: number
   quotaDisplayMode: LimitView
   hosts: readonly SnapshotHostInput[]
+  includeSessionTitles?: boolean
 }
 
 export interface BuildOfflineSnapshotInput {
@@ -184,9 +191,14 @@ const TOKEN_PREFIX_RE =
   /\b(?:sk|pk|rk|ghp|gho|ghu|ghs|ghr|github_pat|glpat|xox[baprs]|AIza|AKIA)[-_A-Za-z0-9]{8,}\b/g
 const SECRET_KV_RE =
   /\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|secret|password|passwd|token)\s*[:=]\s*\S+/gi
-const WIN_PATH_RE = /[A-Za-z]:\\[^\s"'<>|]+/g
-const UNC_PATH_RE = /\\\\[^\s"'\\]+\\[^\s"']+/g
-const UNIX_ABS_PATH_RE = /(^|[\s"'(=])\/(?:[^\s"'/]+\/)+[^\s"']*/g
+const QUOTED =
+  /(["'`])(?:file:\/|[a-z]:[\\/]|~[\\/]|\\\\(?:(?!\1)[^\\\p{Cc}])+\\|\/+(?:(?!\1)[^/\p{Cc}])+\/)(?:(?!\1)[^\p{Cc}])*\1|(["'`])(?:(?!\2)[^\s\p{Cc}])+\2(?=[\\/])/giu
+const URL_RE =
+  /(https?:\/\/(?:(?!(?:[),;\]，；）。、]|(?<=[\w.-])\p{Script=Han}+)(?:\/|\\\\|(?:~|[a-z]:)[\\/]|file:\/))[^\s"'`<>|])+)/u
+const WIN = /(?<![a-z])(?:file:\/+|[a-z]:(?:\\|\/(?!\/)))|\\\\[^\s"'`\\<>|]+\\/
+const UNIX = /(?<![\w./-])~[\\/]|(?:(?<![\w.:/~%#?&@+-])|(?<=:)(?!\/\/))\/+[^/\s"'`<>|]+\//
+const LOCAL_PATH = `(?:${WIN.source}|${UNIX.source})` + /[^\s"'`<>|]+(?<![),;\]])/.source
+const PATH_RE = new RegExp(`${URL_RE.source}|${LOCAL_PATH}`, 'giu')
 
 /**
  * Strips control characters, redacts accidental emails/secrets/filesystem paths, collapses
@@ -194,18 +206,17 @@ const UNIX_ABS_PATH_RE = /(^|[\s"'(=])\/(?:[^\s"'/]+\/)+[^\s"']*/g
  */
 function sanitizeText(raw: string, maxChars: number): string {
   let text = raw
+    .replace(QUOTED, (s, pathQuote) => (pathQuote ? ' ' : s))
     .replace(CONTROL_CHARS_RE, ' ')
     .replace(BEARER_RE, '')
     .replace(TOKEN_PREFIX_RE, '')
     .replace(SECRET_KV_RE, '')
     .replace(EMAIL_RE, '')
-    .replace(UNC_PATH_RE, '')
-    .replace(WIN_PATH_RE, '')
-    .replace(UNIX_ABS_PATH_RE, '$1')
+    .replace(PATH_RE, (m, url, i, s) => url ?? (/[),;\]]/.test(s[i + m.length] ?? '') ? '' : ' '))
     .replace(/\s+/g, ' ')
     .trim()
   if (text.length > maxChars) {
-    text = `${text.slice(0, maxChars - 1).trimEnd()}…`
+    text = `${text.slice(0, maxChars - 1).replace(/\s*[\uD800-\uDBFF]?$/, '')}…`
   }
   return text
 }
@@ -226,7 +237,15 @@ export function basenameOnly(rawPath: string): string {
   return sanitizeText(leaf, MAX_PROJECT_NAME_CHARS)
 }
 
-function projectDisplayName(projectPath: string, scratch: boolean): string {
+function projectDisplayName(summary: SessionSummary, botName: string | null, win: boolean): string {
+  const { projectPath, scratch, bot, origin } = summary
+  if (typeof projectPath !== 'string') return ''
+  const id = bot?.botId
+  if (botName && typeof id === 'string' && id) {
+    const path = projectPath.trim().replace(/[\\/]+/g, '/')
+    const botId = /\/bots\/([^/]+)\/workspace\/?$/.exec(win ? path.toLowerCase() : path)?.[1]
+    if (origin === 'bot_main' || botId === (win ? id.toLowerCase() : id)) return botName
+  }
   if (scratch) return ''
   return basenameOnly(projectPath)
 }
@@ -403,6 +422,8 @@ function finiteTimestamp(value: number | null | undefined): number | null {
 /** Builds a strictly sanitized, read-only multi-host snapshot from the current main-process feeds. */
 export function buildIslandSnapshot(input: BuildIslandSnapshotInput): IslandSnapshot {
   const hosts: IslandSnapshotHost[] = []
+  const byId = new Map(input.hosts.filter((h) => h.id !== 'local').map((h) => [h.id, h]))
+  const clean = (n: unknown) => typeof n === 'string' && sanitizeText(n, MAX_PROJECT_NAME_CHARS)
   const candidates: {
     session: IslandSnapshotSession
     updatedAt: number
@@ -491,6 +512,8 @@ export function buildIslandSnapshot(input: BuildIslandSnapshotInput): IslandSnap
               : safeRunningActivity(summary, summary.activity ?? null)
 
       const model = summary.model ? sanitizeText(summary.model, MAX_MODEL_CHARS) || null : null
+      const botName = clean(liveBotName(host, summary, byId)) || clean(summary.bot?.botName) || null
+      const title = input.includeSessionTitles && summary.title
       const plan =
         summary.plan && summary.plan.total > 0
           ? { done: summary.plan.done, total: summary.plan.total }
@@ -503,9 +526,12 @@ export function buildIslandSnapshot(input: BuildIslandSnapshotInput): IslandSnap
           hostId: host.id,
           hostName,
           sessionId: summary.id,
+          origin: ORIGINS.has(summary.origin) ? summary.origin : 'user',
+          botName,
+          title: typeof title === 'string' ? sanitizeText(title, MAX_TITLE_CHARS) || null : null,
           agentId: summary.agentId,
           model,
-          project: projectDisplayName(summary.projectPath, summary.scratch),
+          project: projectDisplayName(summary, botName, platform === 'win32'),
           status,
           waitingForUser,
           waitingKind,

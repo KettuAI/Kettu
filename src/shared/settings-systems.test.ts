@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { CATALOG, presentRows, type CatalogContext, type SettingId } from './settings-catalog'
+import {
+  CATALOG,
+  changeable,
+  presentRows,
+  type CatalogContext,
+  type SettingId,
+} from './settings-catalog'
 import { onSystem } from './settings-systems'
 
 const SYSTEMS = ['darwin', 'win32', 'linux'] as const
@@ -14,6 +20,17 @@ const ctx = (platform: CatalogContext['platform']): CatalogContext => ({
 })
 
 describe('the systems a setting is for', () => {
+  it.each(SYSTEMS)('only offers snapshot titles on the %s desktop', (platform) => {
+    const id = 'notifications.island-snapshot-titles'
+    expect(CATALOG[id]).toMatchObject({ access: 'read', plugins: 'closed' })
+    expect(changeable(CATALOG[id])).toBe(false)
+    for (const desktop of [true, false]) {
+      const context = { ...ctx(platform), desktop }
+      expect(CATALOG[id].on?.(context, null)).toBe(desktop)
+      expect(presentRows(context).some((row) => row.id === id)).toBe(desktop)
+    }
+  })
+
   it('are named by `systems` alone, which Settings reads too, never asked for in `on`', () => {
     const asks = (Object.keys(CATALOG) as SettingId[]).filter((id) => {
       const { on } = CATALOG[id]

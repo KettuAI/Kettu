@@ -6662,6 +6662,32 @@ describe('agents.antigravity.autoCompactThreshold setting', () => {
   })
 })
 
+describe('notifications.islandSnapshotTitles setting', () => {
+  it('keeps titles private when the setting is missing or invalid on disk', async () => {
+    for (const notifications of [
+      {},
+      { islandSnapshotTitles: 'true' },
+      { islandSnapshotTitles: 1 },
+    ]) {
+      await save({ version: 1, notifications })
+      expect((await SettingsStore.load(dir)).get().notifications.islandSnapshotTitles).toBe(false)
+    }
+  })
+
+  it('requires an explicit boolean and keeps the opt-in on this desktop', async () => {
+    const store = await SettingsStore.load(dir)
+    expect(store.get().notifications.islandSnapshotTitles).toBe(false)
+    expect(() =>
+      validateSettingsPatch({ notifications: { islandSnapshotTitles: 'true' } }),
+    ).toThrow()
+    store.update(validateSettingsPatch({ notifications: { islandSnapshotTitles: true } }))
+    await store.flush()
+    const saved = (await SettingsStore.load(dir)).get()
+    expect(saved.notifications.islandSnapshotTitles).toBe(true)
+    expect('notifications.islandSnapshotTitles' in extractPortableSettings(saved)).toBe(false)
+  })
+})
+
 describe('notifications.islandStyle setting', () => {
   it('defaults to auto, validates auto/notch/pill, and persists across reloads', async () => {
     const store = await SettingsStore.load(dir)
