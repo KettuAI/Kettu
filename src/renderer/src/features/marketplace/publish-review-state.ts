@@ -502,7 +502,7 @@ export function usePublishReview(
           locales: {},
           about: null,
           categories: null,
-          notes: ofNotes?.trim() ? ofNotes : null,
+          notes: ofNotes ?? null,
           fixes: getPublishFlow(id)?.edits?.fixes ?? stored?.fixes ?? null,
           version: getPublishFlow(id)?.edits?.version ?? stored?.version ?? null,
           visibility: null,
@@ -1071,7 +1071,7 @@ export function usePublishReview(
       ),
       about: ownAbout ?? stored?.about ?? null,
       categories: ownCategories ?? stored?.categories ?? null,
-      notes: notes.trim() ? notes : null,
+      notes: flow.edits?.notes ?? stored?.notes ?? null,
       visibility: fresh ? visibility : null,
       examples: ownExtras.examples ?? stored?.examples ?? null,
       homepage: 'homepage' in ownExtras ? (ownExtras.homepage ?? null) : (stored?.homepage ?? null),
@@ -1094,7 +1094,10 @@ export function usePublishReview(
     const timer = setTimeout(() => {
       // With everything on the listing there is nothing to keep, only a draft to empty.
       const empty =
-        writesLive && !edits.notes && !edits.fixes?.length && Object.keys(unsavedNow()).length === 0
+        writesLive &&
+        edits.notes == null &&
+        !edits.fixes?.length &&
+        Object.keys(unsavedNow()).length === 0
       if (empty && !kept.current.wrote && !stored) return
       saveDraft(edits)
     }, 600)
