@@ -12,16 +12,24 @@ import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentId, ConfigOption, StopReason, TakeoverEntry, ThreadEntry } from '@shared/thread'
 import { agentOptionsFile, AgentOptionsStore } from '../agent-options'
 import type { AgentManager } from '../agents'
-import { AgentRequestError, type AgentConnection, type PromptResult } from '../connection'
+import {
+  AgentRequestError,
+  type AgentConnection,
+  type PromptResult,
+  type SessionTarget,
+} from '../connection'
 import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
+import type { MapperEffect } from '../session-updates'
 import { SessionManager } from '../sessions'
 import { returnedFile, sessionsFile } from '../storage'
 import type { StoredThread, ThreadWrite } from '../threads/model'
 import type { ThreadStore } from '../threads/store'
 import { routableAccounts } from './at-limit-helpers'
 import type { SessionEvents } from './deps'
+import { WAITING_BACKGROUND_REPORT_MS } from './idle-reports'
+import { CONTINUE_PROMPT } from './resume'
 
 const tempDirs: string[] = []
 const managers: SessionManager[] = []
@@ -200,6 +208,9 @@ interface PlanLimitNoticeRecord {
   body: string
 }
 
+/** In place of a failure: the agent never answers the prompt. */
+const NO_ANSWER = new Error('no answer')
+
 async function createHarness(opts: {
   dir?: string
   initialNow?: number
@@ -208,6 +219,7 @@ async function createHarness(opts: {
   limits?: Partial<Record<AgentId, PlanLimit[]>>
   storedThreads?: Map<string, StoredThread>
   failNextPrompt?: Partial<Record<AgentId, Error[]>>
+  replyBeforeFailing?: boolean
 }) {
   const dir = opts.dir ?? (await makeTempDir('kettu-at-limit-'))
   const repoDir = path.join(dir, 'repo')
@@ -229,6 +241,7 @@ async function createHarness(opts: {
   const planLimitNotices: PlanLimitNoticeRecord[] = []
   const errorAttentions: Array<{ sessionId: string; title: string; body: string }> = []
   const activeConfigs = new Map<string, Record<string, string | boolean>>()
+  const targets = new Map<string, SessionTarget>()
 
   const extraAgents: AgentId[] = (Object.keys(opts.configs ?? {}) as AgentId[]).filter(
     (id) => id !== CLAUDE_ID && id !== CLAUDE_ALT && id !== CODEX_ID && id !== AGY_ID,
@@ -344,7 +357,7 @@ async function createHarness(opts: {
           o.id in current ? { ...o, value: current[o.id]! } : o,
         )
       },
-      register: () => {},
+      register: (acpId: string, target: SessionTarget) => void targets.set(acpId, target),
       prompt: async (acpId: string, content) => {
         const text = content
           .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
@@ -353,6 +366,17 @@ async function createHarness(opts: {
         const currentOpts = { ...(activeConfigs.get(acpId) ?? {}) }
         prompts.push({ agentId, acpId, text, options: currentOpts })
         const err = failQueues.get(agentId)?.shift()
+        if (err && opts.replyBeforeFailing) {
+          const entry: ThreadEntry = {
+            kind: 'agent',
+            id: `reply-${prompts.length}`,
+            markdown: 'Started',
+            attachments: [],
+            streaming: false,
+          }
+          targets.get(acpId)!.apply({ patches: [{ op: 'entry.add', entry }], effects: [] })
+        }
+        if (err === NO_ANSWER) return new Promise<PromptResult>(() => {})
         if (err) throw err
         return { stopReason: 'end_turn' as StopReason } as PromptResult
       },
@@ -500,6 +524,7 @@ async function createHarness(opts: {
     repoDir,
     sessions,
     prompts,
+    targets,
     planLimitNotices,
     errorAttentions,
     storedThreads,
@@ -775,6 +800,151 @@ describe('per-agent atLimit host behavior', () => {
     const retryTurn = h.sessions.summary(sRetry.id).lastTurn
     expect(retryTurn?.failureReason).toBe('usage_limit')
     expect(retryTurn?.continuesAt).toBe(nowBefore + 45 * MIN)
+  })
+
+  type Harness = Awaited<ReturnType<typeof createHarness>>
+  const limitHit = () => new AgentRequestError('agent_error', 'You have reached your usage limit')
+  /** What the caller, a Claude Code session, was told of the work it had asked for. */
+  const told = (harnesses: readonly Harness[]) =>
+    harnesses
+      .flatMap(({ prompts }) => prompts)
+      .filter(({ agentId }) => agentId === CLAUDE_ID)
+      .flatMap(({ text }) => text.match(/(?<=you asked the ).+? for (?:failed|has ended)/g) ?? [])
+  const askForReport = async (h: Harness) => {
+    const caller = await h.sessions.create({ agentId: CLAUDE_ID, projectPath: h.repoDir })
+    const child = await h.sessions.create({ agentId: CODEX_ID, projectPath: h.repoDir })
+    const from = { sessionId: caller.id, title: 'Caller' }
+    await h.sessions.sendFromTool(child.id, 'Write the report', from, false)
+    await vi.advanceTimersByTimeAsync(500)
+    return child.id
+  }
+  const passReset = async (h: Harness) => {
+    h.setLimits(CODEX_ID, [okLimit(BASE_NOW + 6 * HOUR)])
+    h.advanceClock(HOUR + MIN)
+    await vi.advanceTimersByTimeAsync(HOUR + MIN)
+  }
+
+  type Stored = Pick<Parameters<typeof createHarness>[0], 'settings' | 'storedThreads'>
+  const restart = async (h: Harness, stored: Stored) => {
+    h.sessions.shutdown()
+    await h.sessions.flush()
+    return createHarness({ ...stored, dir: h.dir })
+  }
+  const resume = async (h: Harness, child: string) => {
+    const update = { version: 1 as const, createdAt: BASE_NOW, fromVersion: '0.2.4' }
+    const sessions = [{ sessionId: child, waitingForUser: false }]
+    await h.sessions.reconcileInterruptedOnStartup({ ...update, sessions })
+    await h.sessions.resumeInterrupted(child)
+  }
+
+  const wait = { mode: 'wait' as const, to: [] }
+  const swap = { mode: 'swap' as const, to: [{ agent: AGY_ID, model: 'gemini-4-neon' }] }
+  it.each([
+    ['another agent', swap, 'Google Antigravity', null],
+    ['the same agent once it reset', wait, 'Codex', null],
+    ['the same agent with a restart of Kettu before it', wait, 'Codex', 'before'],
+    ['the same agent with a restart of Kettu within it', wait, 'Codex', 'within'],
+  ] as const)(
+    'tells the caller how a turn cut off at a limit ended on %s',
+    async (_, rule, name, restarts) => {
+      vi.useFakeTimers()
+      const stored = {
+        settings: { atLimit: { [CODEX_ID]: rule } },
+        storedThreads: new Map<string, StoredThread>(),
+      }
+      const first = await createHarness({
+        ...stored,
+        replyBeforeFailing: true,
+        limits: { [CODEX_ID]: [reachedLimit(BASE_NOW + HOUR)] },
+        failNextPrompt: { [CODEX_ID]: [limitHit()] },
+      })
+      const child = await askForReport(first)
+      const hosts = [first]
+      if (restarts === 'within') {
+        first.failNext(CODEX_ID, NO_ANSWER)
+        await passReset(first)
+        expect(first.prompts.at(-1)?.text).toBe(CONTINUE_PROMPT)
+      }
+      if (restarts) hosts.push(await restart(first, stored))
+      const last = hosts.at(-1)!
+      if (restarts === 'within') await resume(last, child)
+      else await passReset(last)
+      await vi.waitFor(() =>
+        expect(told(hosts)).toEqual([
+          `Codex session ${child} for failed`,
+          `${name} session ${child} for has ended`,
+        ]),
+      )
+    },
+  )
+
+  it.each([
+    ['ended', false],
+    ['failed and then ended by itself', true],
+  ])(
+    'does not tell the caller again of a turn that %s when later work is carried on',
+    async (_, fails) => {
+      vi.useFakeTimers()
+      const h = await createHarness({
+        settings: { atLimit: { [CODEX_ID]: wait } },
+        ...(fails ? { failNextPrompt: { [CODEX_ID]: [new Error('upstream stream error')] } } : {}),
+      })
+      const caller = await h.sessions.create({ agentId: CLAUDE_ID, projectPath: h.repoDir })
+      const child = await h.sessions.create({ agentId: CODEX_ID, projectPath: h.repoDir })
+      await vi.advanceTimersByTimeAsync(0)
+      const target = [...h.targets].find(([acpId]) => acpId.startsWith(CODEX_ID))![1]
+      const agent = (...effects: MapperEffect[]) => target.apply({ patches: [], effects })
+      const started: MapperEffect = { kind: 'agentTurn', phase: 'started' }
+      if (fails) agent({ kind: 'backgroundRunning', running: true, listed: true })
+      const from = { sessionId: caller.id, title: 'Caller' }
+      await h.sessions.sendFromTool(child.id, 'Write the report', from, false)
+      await vi.advanceTimersByTimeAsync(500)
+      if (fails) {
+        const result = { stopReason: 'end_turn' as const, tokens: null, models: [] }
+        agent(started, { kind: 'backgroundRunning', running: false, listed: true })
+        agent({ kind: 'agentTurn', phase: 'ended', result })
+        await vi.advanceTimersByTimeAsync(500)
+      }
+      const ended = `Codex session ${child.id} for has ended`
+      const before = fails ? [`Codex session ${child.id} for failed`, ended] : [ended]
+      expect(told([h])).toEqual(before)
+
+      // The agent wakes up by itself and hits the limit, which the caller does not hear of.
+      h.setLimits(CODEX_ID, [reachedLimit(BASE_NOW + HOUR)])
+      agent(started)
+      agent({ kind: 'agentTurn', phase: 'failed', error: limitHit() })
+      await passReset(h)
+
+      expect(h.prompts.at(-1)).toMatchObject({ agentId: CODEX_ID, text: CONTINUE_PROMPT })
+      expect(told([h])).toEqual(before)
+    },
+  )
+
+  it('does not tell the caller again after a restart of what it heard during a wait', async () => {
+    vi.useFakeTimers()
+    const stored = {
+      settings: { atLimit: { [CODEX_ID]: wait } },
+      storedThreads: new Map<string, StoredThread>(),
+    }
+    const first = await createHarness({
+      ...stored,
+      replyBeforeFailing: true,
+      limits: { [CODEX_ID]: [reachedLimit(BASE_NOW + HOUR)] },
+      failNextPrompt: { [CODEX_ID]: [limitHit(), NO_ANSWER] },
+    })
+    const child = await askForReport(first)
+    await passReset(first)
+    const effects: MapperEffect[] = [{ kind: 'waitingBackground', waiting: true }]
+    first.targets.get(first.prompts.at(-1)!.acpId)!.apply({ patches: [], effects })
+    await vi.advanceTimersByTimeAsync(WAITING_BACKGROUND_REPORT_MS + 500)
+    const heard = [`Codex session ${child} for failed`, `Codex session ${child} for has ended`]
+    expect(told([first])).toEqual(heard)
+
+    const last = await restart(first, stored)
+    await resume(last, child)
+    await vi.waitFor(() => expect(last.prompts).toHaveLength(1))
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(told([first, last])).toEqual(heard)
   })
 
   it('never continues or swaps on balance / out-of-credit failures', async () => {

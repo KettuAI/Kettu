@@ -8,6 +8,7 @@ import {
   type SessionInterrupted,
   type FromKettuEvent,
   type InterruptedResumeWaiting,
+  type ThreadEntry,
 } from '@shared/thread'
 import {
   DEFAULT_EFFORT as CLAUDE_DEFAULT_EFFORT,
@@ -23,6 +24,15 @@ export const CONTINUE_PROMPT =
 /** What a session is sent when retrying a failed segment after an earlier `turn_end` already settled the user's message. */
 export const RETRY_CONTINUE_PROMPT =
   'The previous turn failed before finishing. Continue the work from where you left off without repeating completed work.'
+
+/** Whether Kettu sent `entry` to go on after a turn that a limit, an error or a restart cut off. */
+export function carriesOn(entry: ThreadEntry | undefined): boolean {
+  if (entry?.kind !== 'user') return false
+  const event = entry.from?.event?.kind
+  if (entry.from) return event === 'retried' || event === 'resumed'
+  const [part] = entry.content
+  return entry.kettu === true && part?.type === 'text' && part.text === CONTINUE_PROMPT
+}
 
 /**
  * Whether a session cut off by a restart of the host is noted as interrupted and can go on. One of

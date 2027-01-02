@@ -28,6 +28,7 @@ export function clearCopiedBotWorkKeys(
     'botTurnRestore',
     'continued',
     'queue',
+    'failedReports',
     'rewound',
     'noRewind',
     'noForkRewind',

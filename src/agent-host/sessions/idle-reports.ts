@@ -269,6 +269,16 @@ export class IdleReportController {
       this.checkAncestors(live.id)
       return
     }
+    // Those told that it failed also hear how it ended, once it is sent again or carried on.
+    if (stopReason === null) {
+      const own = turn.entryId === null ? [] : [turn.entryId]
+      const told = [...targets, ...deferredCandidates].map((item) => item.entryId)
+      const before = live.record.failedReports ?? []
+      live.record.failedReports = [...new Set([...before, ...own, ...told])]
+    } else if (live.record.failedReports) {
+      delete live.record.failedReports
+      this.host.saveRecord(live.id)
+    }
     if (fromWaitingBackground && targets.length > 0) {
       const reported = (turn.waitReported ??= new Map())
       for (const { starterId, entryId } of targets) reported.set(starterId, entryId)

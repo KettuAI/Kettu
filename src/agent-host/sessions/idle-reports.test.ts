@@ -476,6 +476,64 @@ describe('sub-session final idle reports after not-idle turn end', () => {
     expect(fx.fake.prompts[3]!.text).not.toContain('not idle')
   })
 
+  it('tells the caller how a turn ended that failed after a wait and was carried on', async () => {
+    const fx = setup({ steering: true })
+    const { childId, childPrompt, childTarget } = await createParentAndChild(fx)
+    const wait = (waiting: boolean) =>
+      childTarget.apply({ patches: [], effects: [{ kind: 'waitingBackground', waiting }] })
+
+    // Its first reply ends as it waits for a build, and it fails in the one after.
+    emitAgentReply(childTarget, 'a-1', 'The build runs.')
+    wait(true)
+    wait(false)
+    emitAgentReply(childTarget, 'a-2', 'The build is done.')
+    childPrompt.done.reject(new Error('upstream stream error'))
+    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(3))
+    expect(fx.fake.prompts[2]!.text).toContain(`session ${childId} for failed`)
+    fx.fake.prompts[2]!.done.resolve({ stopReason: 'end_turn' })
+
+    await fx.sessions.retry(childId)
+    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(4))
+    expect(fx.fake.prompts[3]!.text).toContain('Continue the work from where you left off')
+
+    // A message joins the carried-on turn while it waits.
+    emitAgentReply(childTarget, 'a-3', 'The tests run.')
+    wait(true)
+    await fx.sessions.queue(childId, [{ type: 'text', text: 'Add a title too' }])
+    await vi.waitFor(() => expect(fx.fake.steers).toHaveLength(1))
+    fx.fake.prompts[3]!.done.resolve({ stopReason: 'end_turn' })
+
+    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(5))
+    expect(fx.fake.prompts[4]!.text).toContain(
+      `the turn (round 1) you asked the Claude Code session ${childId} for has ended.`,
+    )
+  })
+
+  it('tells a caller whose message joined a failed turn how it ended once it is sent again', async () => {
+    const fx = setup({ steering: true })
+    const { parentId, childId, childPrompt } = await createParentAndChild(fx, { report: false })
+    childPrompt.done.resolve({ stopReason: 'end_turn' })
+    await flushMicrotasks()
+
+    // The user writes in the child, and the parent's message joins that turn.
+    await fx.sessions.prompt(childId, [{ type: 'text', text: 'Check the links' }])
+    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(3))
+    const from = { sessionId: parentId, title: 'Coordinator' }
+    await fx.sessions.sendFromTool(childId, 'Check the pictures too', from, true)
+    await vi.waitFor(() => expect(fx.fake.steers).toHaveLength(1))
+    fx.fake.prompts[2]!.done.reject(new Error('upstream stream error'))
+    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(4))
+    expect(fx.fake.prompts[3]!.text).toContain(`session ${childId} for failed`)
+    fx.fake.prompts[3]!.done.resolve({ stopReason: 'end_turn' })
+
+    await fx.sessions.retry(childId)
+    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(5))
+    expect(fx.fake.prompts[4]!.text).toContain('Check the links')
+    fx.fake.prompts[4]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(6))
+    expect(fx.fake.prompts[5]!.text).toContain(`session ${childId} for has ended.`)
+  })
+
   it.each(['archive', 'delete', 'close'] as const)(
     'sends one final cancelled report on %s with pending background work (#14841)',
     async (action) => {
