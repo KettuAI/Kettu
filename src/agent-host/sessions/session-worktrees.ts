@@ -81,6 +81,7 @@ export interface SessionWorktreesHost {
   projectOwnerOf(projectPath: string): string | undefined
   allRecords(): IterableIterator<SessionRecord>
   touch(sessionId: string): void
+  recheckFolderQuestions?(sessionIds: readonly string[]): readonly string[]
   update(live: Live, changes: Partial<SessionView>): void
   resolveInitialProvider(
     agentId: AgentId,
@@ -307,8 +308,10 @@ export class SessionWorktrees {
       const live = this.host.live.get(id)
       if (live) this.host.persist(live)
       else this.host.saveIndex(id)
-      this.host.touch(id)
     }
+    const touched =
+      changed.size > 0 ? new Set(this.host.recheckFolderQuestions?.([...changed]) ?? []) : new Set()
+    for (const id of changed) if (!touched.has(id)) this.host.touch(id)
   }
 
   /** The sessions working in a worktree, by path, live or indexed. */

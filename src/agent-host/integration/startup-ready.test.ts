@@ -7,10 +7,12 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { BotRequest } from '@shared/bots'
 import type { HostToMain } from '@shared/host-control'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { hostSettings } from '../../main/settings-schema'
 import { startOnRun } from '../acp/driver'
+import { BotStorage } from '../bots/storage'
 import { flagSettingsFolder, writeFlagSettings } from '../claude/flag-settings'
 import { AgentHost } from '../host'
 import { stopLeftoverGateways } from '../providers/hermes-gateway'
@@ -279,6 +281,178 @@ describe('AgentHost startup non-blocking ready', () => {
 
     releaseSync()
     hosts.push(outcome as AgentHost)
+  })
+
+  it('cleans pending Bot work folder questions after a late bots.load success', async () => {
+    const repo = path.join(dir, 'repo')
+    const sessionId = 'bot-work-1'
+    await mkdir(repo)
+    await mkdir(path.join(dir, 'state'), { recursive: true })
+    await writeFile(
+      path.join(dir, 'state', 'sessions.json'),
+      JSON.stringify({
+        version: 1,
+        sessions: [
+          {
+            id: sessionId,
+            agentId: 'codex',
+            acpSessionId: 'acp-bot-1',
+            projectPath: repo,
+            title: 'Bot work',
+            createdAt: 1,
+            updatedAt: 1,
+            lastViewedAt: null,
+            parentId: null,
+            origin: 'bot_work',
+            description: null,
+            branch: null,
+          },
+        ],
+      }),
+    )
+    await writeFile(
+      path.join(dir, 'state', 'folder-questions.json'),
+      JSON.stringify({
+        version: 1,
+        sessions: {
+          [sessionId]: {
+            entryId: 'entry:bot-1',
+            folder: repo,
+            cwd: repo,
+            servers: [],
+            settings: { harness: 'codex', digest: 'd-1' },
+          },
+        },
+      }),
+    )
+    const requestAt = (n: number, requestSessionId: string): BotRequest =>
+      ({
+        id: `req-bot-${n}`,
+        botId: 'bot-old123',
+        title: `Request ${n}`,
+        prompt: 'Do it',
+        source: { kind: 'main' },
+        targetHostId: null,
+        targetHostName: 'Test Mac',
+        targetPlatform: 'darwin',
+        projectPath: repo,
+        projectName: 'repo',
+        agentId: 'codex',
+        model: null,
+        scope: { level: 'edit', web: true },
+        worktree: false,
+        branch: null,
+        sessionId: requestSessionId,
+        status: 'delivered',
+        summary: 'done',
+        error: null,
+        dedupKey: null,
+        createdAt: 1_000 + n,
+        updatedAt: 1_000 + n,
+        startedAt: 1_000 + n,
+        endedAt: 1_100 + n,
+        archivedAt: null,
+      }) as BotRequest
+    const requests = Array.from({ length: 105 }, (_, index) =>
+      requestAt(index + 1, index === 0 ? sessionId : `other-session-${index + 1}`),
+    )
+    const storage = new BotStorage(dir, () => {})
+    await storage.saveRequests(requests)
+    await storage.close()
+
+    let releaseBots!: () => void
+    const botsGate = new Promise<void>((resolve) => {
+      releaseBots = resolve
+    })
+    const logs: string[] = []
+    const recalled: string[][] = []
+    let syncCalls = 0
+    let loadCalls = 0
+    let ready = false
+
+    const startPromise = AgentHost.start({
+      userDataPath: dir,
+      homeDir: dir,
+      appVersion: '0.1.109',
+      platform: process.platform,
+      nodeRuntime: { command: process.execPath, env: {} },
+      fakeAgentPath: null,
+      settings: hostSettings(DEFAULT_SETTINGS, 'en'),
+      baseEnv: { PATH: '', HOME: dir, USERPROFILE: dir },
+      startup: {
+        timings: { stepMs: 250, quickStepMs: 150, slowStepWarnMs: 50 },
+        log: (_level, message) => logs.push(message),
+      },
+      onCreated: (created) => {
+        const bots = (
+          created as unknown as {
+            bots: {
+              load: (options?: { deferChannelSync?: boolean }) => Promise<void>
+              recallBotWorkRequestsForSessions: (
+                ids: readonly string[],
+                stopping?: () => boolean,
+              ) => Promise<void>
+              channels: { syncAll: () => Promise<void> }
+            }
+          }
+        ).bots
+        const originalLoad = bots.load.bind(bots)
+        bots.load = async (options) => {
+          loadCalls++
+          await botsGate
+          await originalLoad(options)
+        }
+        const originalRecall = bots.recallBotWorkRequestsForSessions.bind(bots)
+        bots.recallBotWorkRequestsForSessions = async (ids, stopping) => {
+          recalled.push([...ids])
+          expect(stopping).toBeTypeOf('function')
+          await originalRecall(ids, stopping)
+        }
+        bots.channels.syncAll = async () => {
+          syncCalls++
+        }
+      },
+      send: (message) => {
+        if (message.type === 'host:ready') ready = true
+      },
+    })
+
+    const outcome = await raceTimeout(startPromise, 2_000)
+    expect(outcome).not.toBe('timeout')
+    expect(ready).toBe(true)
+    const host = outcome as AgentHost
+    hosts.push(host)
+
+    expect(logs.some((line) => line.includes('Startup step "bots" timed out'))).toBe(true)
+    expect(loadCalls).toBe(1)
+    expect(recalled).toEqual([])
+    expect(syncCalls).toBe(0)
+    expect(host.sessions.pendingBotWorkFolderQuestionIds()).toEqual([sessionId])
+
+    releaseBots()
+    await vi.waitFor(
+      () => {
+        expect(
+          logs.some((line) => line.includes('Startup step "bots" finished in background')),
+        ).toBe(true)
+      },
+      { timeout: 3_000 },
+    )
+    await vi.waitFor(() => {
+      expect(host.sessions.pendingBotWorkFolderQuestionIds()).toEqual([])
+      expect(syncCalls).toBe(1)
+    })
+    expect(recalled).toEqual([[sessionId]])
+    expect(loadCalls).toBe(1)
+    await vi.waitFor(async () => {
+      const stored = JSON.parse(
+        await readFile(path.join(dir, 'state', 'folder-questions.json'), 'utf8'),
+      )
+      expect(Object.keys(stored.sessions)).toEqual([])
+    })
+    expect((host.sessions as unknown as { live: Map<string, unknown> }).live.has(sessionId)).toBe(
+      false,
+    )
   })
 
   it('does not block host:ready on workflowSuggestions.sweep()', async () => {

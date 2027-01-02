@@ -6331,3 +6331,196 @@ describe('Global bots.maxConcurrent wake-ups and overshoot guard', () => {
     })
   })
 })
+
+describe('folder question Bot request state', () => {
+  let tmpDir = ''
+  let h: ReturnType<typeof createHarness>
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-folder-state-'))
+    h = createHarness(tmpDir)
+  })
+
+  afterEach(async () => {
+    await h.disposeAll()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  const storedRequest = (
+    n: number,
+    sessionId: string,
+    over: Partial<BotRequest> = {},
+  ): BotRequest =>
+    ({
+      id: `req-old-${n}`,
+      botId: 'bot-old123',
+      title: `Old ${n}`,
+      prompt: 'Do it',
+      source: { kind: 'main' },
+      targetHostId: null,
+      targetHostName: 'Test Mac',
+      targetPlatform: 'darwin',
+      projectPath: '/work/app',
+      projectName: 'app',
+      agentId: 'codex',
+      model: null,
+      scope: { level: 'edit', web: true },
+      worktree: false,
+      branch: null,
+      sessionId,
+      status: 'delivered',
+      summary: 'done',
+      error: null,
+      dedupKey: null,
+      createdAt: 1_000 + n,
+      updatedAt: 1_000 + n,
+      startedAt: 1_000 + n,
+      endedAt: 1_100 + n,
+      archivedAt: null,
+      ...over,
+    }) as BotRequest
+
+  const stateRequest = (sessionId: string, over: Partial<BotRequest> = {}): BotRequest =>
+    ({
+      id: `req-state-${sessionId}`,
+      sessionId,
+      targetHostId: null,
+      status: 'delivered',
+      archivedAt: null,
+      ...over,
+    }) as BotRequest
+
+  it('recalls historical requests only for unknown sessions and keeps failed lookups unknown', async () => {
+    const records = Array.from({ length: 105 }, (_, index) =>
+      storedRequest(index + 1, `recent-${index + 1}`),
+    )
+    records[0] = storedRequest(1, 'old-archived-session', { archivedAt: 2_000 })
+    records[1] = storedRequest(2, 'old-superseded-session', {
+      status: 'failed',
+      supersededBy: 'req-replacement',
+    })
+    const storage = new BotStorage(tmpDir, () => {})
+    await storage.saveRequests(records)
+    await storage.close()
+
+    const manager = h.makeManager()
+    await manager.load()
+    const internal = manager as unknown as {
+      requests: Map<string, BotRequest> & { recallSession(id: string): Promise<void> }
+    }
+    internal.requests.set('req-known', stateRequest('known-session', { status: 'running' }))
+
+    expect(manager.botWorkRequestStateForSession('old-archived-session')).toBe('unknown')
+    expect(manager.botWorkRequestStateForSession('old-superseded-session')).toBe('unknown')
+
+    const recall = vi.spyOn(internal.requests, 'recallSession')
+    await manager.recallBotWorkRequestsForSessions([
+      'known-session',
+      'old-archived-session',
+      'old-superseded-session',
+      'missing-session',
+    ])
+    expect(recall.mock.calls.map(([sessionId]) => sessionId)).toEqual([
+      'old-archived-session',
+      'old-superseded-session',
+      'missing-session',
+    ])
+    expect(manager.botWorkRequestStateForSession('known-session')).toBe('active')
+    expect(manager.botWorkRequestStateForSession('old-archived-session')).toBe('terminal')
+    expect(manager.botWorkRequestStateForSession('old-superseded-session')).toBe('terminal')
+    expect(manager.botWorkRequestStateForSession('missing-session')).toBe('unknown')
+
+    recall.mockRejectedValueOnce(new Error('storage unavailable'))
+    await manager.recallBotWorkRequestsForSessions(['broken-session'])
+    expect(manager.botWorkRequestStateForSession('broken-session')).toBe('unknown')
+
+    const fresh = h.makeManager()
+    expect(fresh.botWorkRequestStateForSession('old-archived-session')).toBe('unknown')
+    await fresh.recallBotWorkRequestsForSessions(['old-archived-session'])
+    expect(fresh.botWorkRequestStateForSession('old-archived-session')).toBe('unknown')
+  })
+
+  it('counts archived and superseded requests while active limit and delivery protection win', async () => {
+    const manager = h.makeManager()
+    await manager.load()
+    const internal = manager as unknown as { requests: Map<string, BotRequest> }
+    internal.requests.set('req-archived', stateRequest('archived-only', { archivedAt: 10 }))
+    internal.requests.set(
+      'req-superseded',
+      stateRequest('superseded-only', { status: 'failed', supersededBy: 'next' }),
+    )
+    internal.requests.set('req-mixed-ended', stateRequest('mixed'))
+    internal.requests.set(
+      'req-mixed-active',
+      stateRequest('mixed', { status: 'running', continuesAt: Date.now() + 60_000 }),
+    )
+    internal.requests.set(
+      'req-delivering',
+      stateRequest('delivering', {
+        status: 'delivered',
+        delivery: {
+          summary: 'done',
+          checks: [],
+          checksMs: null,
+          rule: null,
+          steps: [{ kind: 'pr', state: 'running' }],
+          base: 'main',
+          added: 1,
+          removed: 0,
+          files: 1,
+          reportedAt: Date.now(),
+        },
+      }),
+    )
+    internal.requests.set(
+      'req-limit',
+      stateRequest('limit', { status: 'running', continuesAt: Date.now() + 60_000 }),
+    )
+    internal.requests.set(
+      'req-remote',
+      stateRequest('remote-only', { status: 'running', targetHostId: 'host-2' }),
+    )
+    internal.requests.set(
+      'req-superseded-waiting',
+      stateRequest('superseded-waiting', {
+        status: 'running',
+        continuesAt: Date.now() + 60_000,
+        supersededBy: 'next',
+      }),
+    )
+
+    expect(manager.botWorkRequestStateForSession('archived-only')).toBe('terminal')
+    expect(manager.botWorkRequestStateForSession('superseded-only')).toBe('terminal')
+    expect(manager.botWorkRequestStateForSession('superseded-waiting')).toBe('terminal')
+    expect(manager.botWorkRequestStateForSession('remote-only')).toBe('unknown')
+    expect(manager.botWorkRequestStateForSession('mixed')).toBe('active')
+    expect(manager.botWorkRequestStateForSession('delivering')).toBe('active')
+    expect(manager.botWorkRequestStateForSession('limit')).toBe('active')
+    expect(manager.botWorkRequestStateForSession('unknown-session')).toBe('unknown')
+  })
+
+  it('refreshes the work session when a request is cancelled so stale folder questions clear', async () => {
+    const refreshRelease = vi.fn()
+    const manager = h.makeManager({ sessions: { ...h.bridge, refreshRelease } })
+    const bot = await manager.create({
+      name: 'Refresh Bot',
+      handle: 'refresh',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'project', hostId: null, path: '/Users/dev/app', name: 'app', level: 'commands' },
+      ],
+    })
+    const request = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Work',
+      prompt: 'Work',
+    })
+    expect(request.sessionId).toBeTruthy()
+    refreshRelease.mockClear()
+
+    await manager.cancelRequest(request.id)
+    expect(refreshRelease).toHaveBeenCalledWith(request.sessionId)
+  })
+})

@@ -1437,7 +1437,15 @@ export class SessionManager {
   constructor(private readonly deps: SessionManagerDeps) {
     this.sessionIndexes = new SessionIndexes(deps.platform)
     this.folderQuestions = new FolderQuestions(
-      { live: this.live, records: this.records, touch: (sessionId) => this.touch(sessionId) },
+      {
+        live: this.live,
+        records: this.records,
+        botWorkRequestState: deps.botWorkRequestState,
+        botWorkSessionActive: (sessionId) => this.isWorkSessionActive(sessionId),
+        settleStaleCard: (sessionId, entryId, options) =>
+          this.projectGate.settleStaleCard(sessionId, entryId, options),
+        touch: (sessionId) => this.touch(sessionId),
+      },
       folderQuestionsFile(path.dirname(deps.file.file), (level, message) =>
         deps.diagnostics.log(level, message),
       ),
@@ -1513,6 +1521,7 @@ export class SessionManager {
       projectOwnerOf: (projectPath) => this.projectOwnerOf(projectPath),
       allRecords: () => this.allRecords(),
       touch: (sessionId) => this.touch(sessionId),
+      recheckFolderQuestions: (sessionIds) => this.recheckFolderQuestions(sessionIds),
       update: (live, changes) => this.update(live, changes),
       resolveInitialProvider: (agentId, explicit, options) =>
         this.providerPins.resolveInitialProvider(agentId, explicit, options),
@@ -4092,9 +4101,17 @@ export class SessionManager {
       await this.sweepPromptPrefixes()
     }
   }
+  /** Pending folder questions of Bot work sessions, for the Bots ledger to recall on demand. */
+  pendingBotWorkFolderQuestionIds(): string[] {
+    return this.folderQuestions.botWorkSessionIds()
+  }
 
+  /** Rechecks pending Bot work folder questions, or only the given sessions, after their state changed. */
+  recheckFolderQuestions(sessionIds?: readonly string[]): readonly string[] {
+    if (this.stopped) return []
+    return this.folderQuestions.pruneStale(sessionIds)
+  }
   // Lookups.
-
   readonly sessionOfAgent = (agentId: AgentId, id: string) =>
     this.findByAcp(agentId, id)?.id ?? null
 
@@ -7591,6 +7608,7 @@ export class SessionManager {
 
   /** Re-evaluates idle-release timers for a live session (e.g. when Bot dispatched work settles). */
   refreshSessionRelease(sessionId: string): void {
+    this.recheckFolderQuestions([sessionId])
     const live = this.live.get(sessionId)
     if (live) this.refreshRelease(live)
   }
@@ -9956,6 +9974,9 @@ export class SessionManager {
     this.deps.mcp?.detached(live.id)
     this.seqs.set(live.id, live.seq)
     this.live.delete(live.id)
+    if (!this.stopped && live.record.origin === 'bot_work') {
+      this.recheckFolderQuestions([live.id])
+    }
     this.unindexRecordLinks(live.id)
     this.idleHolds.syncIdleRelease()
     this.updateBusy(live.id)
@@ -15205,6 +15226,9 @@ export class SessionManager {
     if (live.releaseTimer) {
       clearTimeout(live.releaseTimer)
       live.releaseTimer = null
+    }
+    if (!this.stopped && !live.closing && live.record.origin === 'bot_work') {
+      this.recheckFolderQuestions([live.id])
     }
     if (this.stopped || live.closing || !live.saved || live.record.origin === 'subagent') return
     const holdOptions = this.idleHolds.ignoresScheduledHoldForAccountSwitch(live)

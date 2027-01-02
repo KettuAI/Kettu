@@ -708,6 +708,7 @@ import { BridgeCalls } from './host/bridge-calls'
 import { mainPausedCheck } from './host/main-paused'
 import { McpProblems } from './host/mcp-problems'
 import { sessionOwnMcp } from './host/session-own-mcp'
+import { startBots } from './host/startup-bots'
 import { SessionSkills } from './host/session-skills'
 import { projectOwnSkills } from './project-skills'
 import { startEnvironment } from './host/environment'
@@ -4127,6 +4128,7 @@ export class AgentHost {
       botWorkHasUnfinishedRequest: (sessionId) =>
         this.bots?.hasUnfinishedRequestForWorkSession(sessionId) ?? false,
       botWorkSuperseded: (sessionId) => this.bots?.isWorkSessionSuperseded(sessionId) ?? false,
+      botWorkRequestState: (id) => this.bots?.botWorkRequestStateForSession(id) ?? 'unknown',
       botWorkReportsTo: (workSessionId, callerSessionId) =>
         this.bots?.reportsWorkSessionTo(null, workSessionId, callerSessionId) ?? false,
       botWorkFrom: (bot, level) => this.bots?.workFrom(bot, level) ?? null,
@@ -5214,12 +5216,7 @@ export class AgentHost {
       (level, message) => writeLog(level, 'host', message),
     )
     await startup.measure('external-bots', () => host.externalBots.accounts.load())
-    const botsStep = await startup.run('bots', () => host.bots.load({ deferChannelSync: true }), {
-      onLateSuccess: () => {
-        host.housekeeping.sendFolders()
-        void host.bots.syncChannels()
-      },
-    })
+    const botsStep = await startBots(startup, host, host.housekeeping, () => host.stopping !== null)
     await startup.measure('dispatcher', () => host.dispatcher.load())
     const reconcileInbox = (): void =>
       reconcileOpenAgentInbox(host.agentInbox, {

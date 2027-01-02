@@ -441,6 +441,14 @@ import {
   botAuthorizesRemoteHost,
 } from './grants'
 import { markRequestWaitingLimit, plannedLimitContinueAt } from './work-state'
+import {
+  botWorkRequestStateForSession,
+  hasActiveRequestForWorkSession,
+  hasUnfinishedRequestForWorkSession,
+  isWorkSessionSuperseded,
+  recallBotWorkRequestsForSessions,
+  type BotWorkRequestState,
+} from './work-session-requests'
 import { assertNotReplaced, assertReplaceable, couldStillStart, isInLine } from './replaced-work'
 import {
   evaluateCutProbe,
@@ -3240,57 +3248,33 @@ export class BotManager {
     return [...out]
   }
 
-  /**
-   * Whether `sessionId` is a local `bot_work` session owned by an active unfinished `BotRequest`
-   * (`received`, `running`, or `waiting_user`), used by SessionManager to prevent premature
-   * `out of view` idle release before the work finishes or transitions to a terminal state.
-   */
   hasActiveRequestForWorkSession(sessionId: string): boolean {
-    for (const req of this.requests.values()) {
-      if (
-        req.targetHostId !== null ||
-        req.sessionId !== sessionId ||
-        req.archivedAt !== null ||
-        req.supersededBy
-      ) {
-        continue
-      }
-      if (
-        (req.status === 'received' || req.status === 'running' || req.status === 'waiting_user') &&
-        !isBotRequestWaitingLimit(req)
-      ) {
-        return true
-      }
-    }
-    return false
+    return hasActiveRequestForWorkSession(this.requests.values(), sessionId)
   }
 
-  /**
-   * Whether `sessionId` is linked to any non-superseded local `BotRequest` that has not finished
-   * yet (including queued, waiting, approval-pending, or actively delivering work).
-   */
   hasUnfinishedRequestForWorkSession(sessionId: string): boolean {
-    for (const req of this.requests.values()) {
-      if (req.targetHostId !== null || req.sessionId !== sessionId || req.supersededBy) {
-        continue
-      }
-      if (!canDeleteBotRequest(req)) return true
-    }
-    return false
+    return hasUnfinishedRequestForWorkSession(this.requests.values(), sessionId)
   }
 
-  /**
-   * Whether a local `bot_work` session is linked only to superseded `BotRequest` attempts, so
-   * plan-limit auto-continuation never wakes an older attempt after a retry replaced it.
-   */
+  botWorkRequestStateForSession(sessionId: string): BotWorkRequestState {
+    return botWorkRequestStateForSession(this.requests.values(), this.loaded, sessionId)
+  }
+
+  async recallBotWorkRequestsForSessions(
+    sessionIds: readonly string[],
+    stopping?: () => boolean,
+  ): Promise<void> {
+    await recallBotWorkRequestsForSessions(
+      this.requests,
+      this.loaded,
+      (sessionId) => this.botWorkRequestStateForSession(sessionId),
+      sessionIds,
+      stopping,
+    )
+  }
+
   isWorkSessionSuperseded(sessionId: string): boolean {
-    let found = false
-    for (const req of this.requests.values()) {
-      if (req.targetHostId !== null || req.sessionId !== sessionId) continue
-      found = true
-      if (!req.supersededBy) return false
-    }
-    return found
+    return isWorkSessionSuperseded(this.requests.values(), sessionId)
   }
 
   /**
