@@ -164,6 +164,10 @@ export function syncRequestVisibility(
  */
 export function settleClosedOrArchivedWaitingState(request: BotRequest, now: number): boolean {
   let changed = clearWorkEscalationState(request)
+  if (request.continuesAt !== undefined) {
+    delete request.continuesAt
+    changed = true
+  }
   if (request.status === 'waiting_user' || request.status === 'approval_timeout') {
     request.status = 'cancelled'
     request.endedAt = now
@@ -180,6 +184,7 @@ export function applyPausedSessionStop(request: BotRequest, now: number): void {
   request.status = 'paused'
   clearWorkEscalationState(request)
   delete request.cutAt
+  delete request.continuesAt
   delete request.reconnectedAt
   delete request.queuedSince
   delete request.queueAt
@@ -471,6 +476,7 @@ export async function finalizeStoppedWork(
       if (host.requestChildHandoffs.delete(request.id)) clearedChildOutcomes = true
       host.onRequestCancelled?.(request.id, request.sessionId)
       delete request.cutAt
+      delete request.continuesAt
       delete request.reconnectedAt
       delete request.queuedSince
       delete request.queueAt
