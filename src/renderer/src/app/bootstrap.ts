@@ -161,7 +161,7 @@ import {
   useMarketplaceStore,
   marketPluginsChanged,
 } from '@renderer/stores/marketplace'
-import { cardsChanged } from '@renderer/stores/market-cards'
+import { cardsChanged, loadCards } from '@renderer/stores/market-cards'
 import { botTemplatesChanged, marketRolesChanged } from '@renderer/stores/market-templates'
 import { marketPublishedChanged } from '@renderer/stores/market-published'
 import { loadKettuCommands } from '@renderer/stores/kettu-commands'
@@ -758,6 +758,7 @@ function runMarketplaceWarmup(): void {
     market.loadPlugins(),
     market.loadCommunityInstalled(false),
     useWorkflowsStore.getState().load(null),
+    loadCards(null),
   ]
   if (settings.marketplace.skills.length > 0) {
     tasks.push(market.checkSkillUpdates())

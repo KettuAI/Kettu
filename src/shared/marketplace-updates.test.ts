@@ -8,6 +8,7 @@ import {
   selectBatchUpdateSummaryToast,
   summarizeBatchUpdateOutcomes,
 } from './marketplace-updates'
+import type { InstalledCard } from './market-cards'
 import type { NativePluginRecord } from './native-plugins'
 import type { InstalledKettuPlugin } from './plugins'
 import type { WireWorkflowEntry, Workflow } from './workflow'
@@ -169,6 +170,30 @@ function makeWorkflowEntry(overrides: Partial<WireWorkflowEntry> = {}): WireWork
   }
 }
 
+function makeCard(overrides: Partial<InstalledCard> = {}): InstalledCard {
+  return {
+    id: 'release-radar',
+    ref: 'kettu-labs/release-radar',
+    author: 'kettu-labs',
+    version: '1.0.0',
+    name: 'Release radar',
+    description: 'Tracks upcoming releases.',
+    use: 'summarizes upcoming releases',
+    columns: ['Release', 'Date'],
+    source: {
+      kind: 'marketplace',
+      listingId: 'cardlist23',
+      handle: 'kettu-labs',
+      slug: 'release-radar',
+      version: '1.0.0',
+    },
+    sample: '| Release | Date |\n|---|---|\n| v1 | May |',
+    enabled: true,
+    installedAt: 1,
+    ...overrides,
+  }
+}
+
 describe('communityUpdateVersion', () => {
   it('returns newer version, moves withdrawn installs to current, and ignores taken-down listings', () => {
     expect(
@@ -259,6 +284,7 @@ describe('deriveMarketplaceUpdateSummary & deriveSidebarMarketplaceSignal', () =
         },
       ],
       workflows: [makeWorkflowEntry()],
+      cards: [makeCard()],
       installedThemes: [
         {
           id: 'theme-1',
@@ -270,22 +296,26 @@ describe('deriveMarketplaceUpdateSummary & deriveSidebarMarketplaceSignal', () =
         abcdef2345: { state: 'listed', current: '1.1.0', versions: ['1.0.0', '1.1.0'] },
         'wf-listing-1': { state: 'listed', current: '1.3.0', versions: ['1.2.0', '1.3.0'] },
         'theme-listing-1': { state: 'listed', current: '1.1.0', versions: ['1.0.0', '1.1.0'] },
+        cardlist23: { state: 'listed', current: '1.2.0', versions: ['1.0.0', '1.2.0'] },
       },
     })
 
     // A new workflow version is read before it runs, and the approved one works until then.
     expect(summary.attentionCount).toBe(0)
     expect(summary.deferredUpdateCount).toBe(1)
-    expect(summary.updateCount).toBe(6)
+    expect(summary.updateCount).toBe(7)
     expect(summary.workflowsHeld).toBe(1)
+    expect(summary.cardsUpdates).toBe(1)
+    expect(summary.updateNames).toContain('Release radar')
     expect(summary.byKind).toEqual({
       plugins: { attention: 0, updates: 2 },
       skills: { attention: 0, updates: 1 },
       mcp: { attention: 0, updates: 1 },
       workflows: { attention: 0, updates: 1 },
       themes: { attention: 0, updates: 1 },
+      cards: { attention: 0, updates: 1 },
     })
-    expect(deriveSidebarMarketplaceSignal(summary)).toEqual({ kind: 'updates', count: 6 })
+    expect(deriveSidebarMarketplaceSignal(summary)).toEqual({ kind: 'updates', count: 7 })
   })
 
   it('prioritizes fox-orange attention count over routine updates when blocking items exist', () => {
@@ -497,6 +527,22 @@ describe('deriveMarketplaceUpdateSummary & deriveSidebarMarketplaceSignal', () =
         makeWorkflowEntry({ id: 'wf-off', enabled: false, approval: 'pending' }),
         makeWorkflowEntry({ id: 'wf-skipped', enabled: true, approval: 'approved' }),
       ],
+      cards: [
+        makeCard({ id: 'card-off', ref: 'kettu-labs/card-off', enabled: false }),
+        makeCard({
+          id: 'card-local',
+          ref: 'me/card-local',
+          author: 'me',
+          source: { kind: 'local' },
+        }),
+        makeCard({
+          id: 'card-plugin',
+          ref: 'sprint-kit/card-plugin',
+          author: 'sprint-kit',
+          source: { kind: 'plugin', pluginId: 'p0123456789ab', plugin: 'Sprint Kit' },
+        }),
+        makeCard({ id: 'card-skipped', ref: 'kettu-labs/card-skipped' }),
+      ],
       installedThemes: [
         {
           id: 'theme-inactive',
@@ -515,6 +561,7 @@ describe('deriveMarketplaceUpdateSummary & deriveSidebarMarketplaceSignal', () =
         'wf-listing-1': { state: 'listed', current: '1.3.0', versions: ['1.2.0', '1.3.0'] },
         'theme-listing-1': { state: 'listed', current: '1.1.0', versions: ['1.0.0', '1.1.0'] },
         'theme-listing-2': { state: 'listed', current: '1.2.0', versions: ['1.0.0', '1.2.0'] },
+        cardlist23: { state: 'listed', current: '1.2.0', versions: ['1.0.0', '1.2.0'] },
       },
       skippedUpdates: {
         'native:sh.kettu.dynamic-island': '1.5.0',
@@ -522,6 +569,7 @@ describe('deriveMarketplaceUpdateSummary & deriveSidebarMarketplaceSignal', () =
         'mcp:kettu:mcp-never': '1.1.0',
         'wf:wf-skipped': '1.3.0',
         'theme:theme-active': '1.2.0',
+        'card:kettu-labs/card-skipped': '1.2.0',
       },
     })
 
@@ -530,6 +578,7 @@ describe('deriveMarketplaceUpdateSummary & deriveSidebarMarketplaceSignal', () =
     expect(summary.mcpSignIn).toBe(0)
     expect(summary.mcpToolChanges).toBe(0)
     expect(summary.themesUpdates).toBe(0)
+    expect(summary.cardsUpdates).toBe(0)
     expect(deriveSidebarMarketplaceSignal(summary)).toBeNull()
   })
 
@@ -597,6 +646,19 @@ describe('deriveMarketplaceUpdateSummary & deriveSidebarMarketplaceSignal', () =
     expect(summary.themesUpdates).toBe(1)
     expect(summary.updateCount).toBe(1)
     expect(deriveSidebarMarketplaceSignal(summary)).toEqual({ kind: 'attention', count: 2 })
+  })
+
+  it('surfaces a card update alone as a quiet blue sidebar updates dot', () => {
+    const summary = deriveMarketplaceUpdateSummary({
+      cards: [makeCard()],
+      standings: {
+        cardlist23: { state: 'listed', current: '1.2.0', versions: ['1.0.0', '1.2.0'] },
+      },
+    })
+    expect(summary.cardsUpdates).toBe(1)
+    expect(summary.byKind.cards).toEqual({ attention: 0, updates: 1 })
+    expect(summary.updateCount).toBe(1)
+    expect(deriveSidebarMarketplaceSignal(summary)).toEqual({ kind: 'updates', count: 1 })
   })
 })
 

@@ -13,7 +13,7 @@ Kettu organizes extensions into three runtime tiers with strict isolation bounda
 
 | Tier   | Runtime                     | Distribution                         | Capabilities                                                                                                                                                                                                                                                         |
 | ------ | --------------------------- | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Tier 1 | Declarative (no script)     | Marketplace, GitHub, or local folder | Skills, MCP servers (`mcp.json`), commands, roles, Workflows, themes, and artifact templates                                                                                                                                                                         |
+| Tier 1 | Declarative (no script)     | Marketplace, GitHub, or local folder | Skills, MCP servers (`mcp.json`), reply cards, commands, roles, Workflows, themes, and artifact templates                                                                                                                                                            |
 | Tier 2 | QuickJS WebAssembly sandbox | Marketplace, GitHub, or local folder | Everything in Tier 1 plus a single JS script with explicit opt-in permissions and `kettu.*` API                                                                                                                                                                      |
 | Tier 3 | A native program            | Marketplace, GitHub, or local folder | Everything above plus [a program of the plugin's own](./plugin-api/native.md) that runs as the user, outside the sandbox, and talks to the plugin's script. Kettu's own native plugin (Dynamic Island) comes over [a channel of their own](#9-tier-3-native-plugins) |
 
@@ -32,6 +32,11 @@ my-plugin/
 ├── skills/
 │   └── <skill-name>/
 │       └── SKILL.md             # Agent skill installed alongside the plugin
+├── cards/
+│   └── <card-id>/               # Optional reply cards (also accepted under sh.kettu/cards/)
+│       ├── card.json
+│       ├── card.html
+│       └── sample.md
 └── sh.kettu/
     ├── main.js                  # Optional Tier 2 bundled QuickJS script (<= 8 MiB)
     ├── commands/                # Slash commands (.md or <name>/command.md)

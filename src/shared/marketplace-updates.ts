@@ -3,6 +3,7 @@
 // available updates (quiet blue dot / updates count). Every new workflow version waits for the
 // user's approval, so it always counts as held.
 
+import { cardName, type InstalledCard } from './market-cards'
 import { listingIdOf, type CommunityStanding } from './market-community'
 import { compareVersions } from './market-publish'
 import {
@@ -21,7 +22,7 @@ import { missingSettings, pluginState, pluginText, type InstalledKettuPlugin } f
 import type { ThemeMarketplaceInstallResult } from './themes'
 import { workflowText, type WireWorkflowEntry } from './workflow'
 
-export type MarketplaceUpdateKind = 'plugins' | 'skills' | 'mcp' | 'workflows' | 'themes'
+export type MarketplaceUpdateKind = 'plugins' | 'skills' | 'mcp' | 'workflows' | 'themes' | 'cards'
 
 export type BatchUpdateOutcome = 'updated' | 'deferred' | 'needs-review' | 'failed' | 'skipped'
 
@@ -78,13 +79,14 @@ export interface MarketplaceUpdateSummaryInput {
   nativePlugins?: readonly NativePluginRecord[]
   includeLocalNative?: boolean
   workflows?: readonly WireWorkflowEntry[]
+  cards?: readonly InstalledCard[]
   standings?: Readonly<Record<string, CommunityStanding>> | null
   installedThemes?: readonly MarketplaceThemeUpdateItem[]
   /** When provided, only themes in this set count toward `themesUpdates` (active theme / mix / packs). */
   activeThemeIds?: ReadonlySet<string> | readonly string[] | null
   themeFailed?: boolean
   includeLocalThemes?: boolean
-  /** Map of canonical update keys (`native:<id>`, `skill:<id>`, `mcp:<id>`, `wf:<id>`, `theme:<id>`) to skipped target versions. */
+  /** Map of canonical update keys (`native:<id>`, `skill:<id>`, `mcp:<id>`, `wf:<id>`, `theme:<id>`, `card:<ref>`) to skipped target versions. */
   skippedUpdates?: Readonly<Record<string, string>> | null
 }
 
@@ -120,6 +122,7 @@ export interface MarketplaceUpdateSummary {
   workflowsHeld: number
   themesFailed: number
   themesUpdates: number
+  cardsUpdates: number
 }
 
 /**
@@ -195,7 +198,7 @@ export function isSkippedUpdateVersion(
   return skippedUpdates[key] === version
 }
 
-/** Aggregates blocking attention counts and routine update counts across all 6 extension kinds. */
+/** Aggregates blocking attention counts and routine update counts across all extension kinds. */
 export function deriveMarketplaceUpdateSummary(
   input: MarketplaceUpdateSummaryInput,
 ): MarketplaceUpdateSummary {
@@ -211,6 +214,7 @@ export function deriveMarketplaceUpdateSummary(
   const plugins = input.plugins ?? []
   const nativePlugins = input.includeLocalNative ? (input.nativePlugins ?? []) : []
   const workflows = input.workflows ?? []
+  const cards = input.cards ?? []
   const installedThemes = input.includeLocalThemes ? (input.installedThemes ?? []) : []
   const activeThemeIds = input.activeThemeIds
     ? input.activeThemeIds instanceof Set
@@ -371,6 +375,16 @@ export function deriveMarketplaceUpdateSummary(
     }
   }
 
+  let cardsUpdates = 0
+  for (const card of cards) {
+    if (!card.enabled || card.source.kind !== 'marketplace') continue
+    const nextVer = communityUpdateVersion(standings?.[card.source.listingId], card.version)
+    if (nextVer && !isSkippedUpdateVersion(skippedUpdates, `card:${card.ref}`, nextVer)) {
+      cardsUpdates++
+      updateNames.push(cardName(card, locale))
+    }
+  }
+
   const byKind: Record<MarketplaceUpdateKind, MarketplaceKindCounts> = {
     plugins: {
       attention: pluginsNeedsSetup + pluginsError + pluginsHeld + nativePluginsError,
@@ -392,6 +406,10 @@ export function deriveMarketplaceUpdateSummary(
       attention: themesFailed,
       updates: themesUpdates,
     },
+    cards: {
+      attention: 0,
+      updates: cardsUpdates,
+    },
   }
 
   const attentionCount =
@@ -399,14 +417,16 @@ export function deriveMarketplaceUpdateSummary(
     byKind.skills.attention +
     byKind.mcp.attention +
     byKind.workflows.attention +
-    byKind.themes.attention
+    byKind.themes.attention +
+    byKind.cards.attention
 
   const updateCount =
     byKind.plugins.updates +
     byKind.skills.updates +
     byKind.mcp.updates +
     byKind.workflows.updates +
-    byKind.themes.updates
+    byKind.themes.updates +
+    byKind.cards.updates
 
   const readyUpdateCount = updateCount + pluginsHeld
 
@@ -434,6 +454,7 @@ export function deriveMarketplaceUpdateSummary(
     workflowsHeld,
     themesFailed,
     themesUpdates,
+    cardsUpdates,
   }
 }
 

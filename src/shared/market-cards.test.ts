@@ -4,8 +4,12 @@ import {
   cardAssetType,
   findCard,
   isCardRef,
+  isPluginCardAuthor,
+  pluginCardAuthor,
   readCardSummary,
+  sameCardContract,
   sampleBlock,
+  sanitizeCardLocales,
   validateCardFiles,
   type CardFileEntry,
 } from './market-cards'
@@ -155,5 +159,126 @@ describe('the parts of a card', () => {
     }
     expect(sampleBlock(`${SAMPLE}\n${SAMPLE}`)).toBeNull()
     expect(sampleBlock(SAMPLE.replace('```\n', ''))).toBeNull()
+  })
+
+  it('classifies drawing-only updates by columns, options and use line', () => {
+    const base = {
+      use: 'lays out tasks with start and end dates',
+      columns: ['Task', 'Start', 'End'],
+      options: [
+        { name: 'unit', about: 'days or weeks' },
+        { name: 'today', about: 'mark today' },
+      ],
+    }
+    expect(
+      sameCardContract(base, {
+        ...base,
+        options: [
+          { name: 'today', about: 'mark today' },
+          { name: 'unit', about: 'days or weeks' },
+        ],
+      }),
+    ).toBe(true)
+    expect(
+      sameCardContract(
+        { use: base.use, columns: base.columns },
+        { use: base.use, columns: base.columns, options: [] },
+      ),
+    ).toBe(true)
+    expect(sameCardContract(base, { ...base, use: 'tracks sprint dates' })).toBe(false)
+    expect(sameCardContract(base, { ...base, columns: ['Task', 'End', 'Start'] })).toBe(false)
+    expect(sameCardContract(base, { ...base, columns: [...base.columns, 'Owner'] })).toBe(false)
+    expect(sameCardContract(base, { ...base, options: [{ name: 'unit', about: 'days' }] })).toBe(
+      false,
+    )
+    expect(
+      sameCardContract(base, {
+        ...base,
+        options: [
+          { name: 'unit', about: 'hours or days' },
+          { name: 'today', about: 'mark today' },
+        ],
+      }),
+    ).toBe(false)
+  })
+
+  it('enforces the shared folder depth limit in validateCardFiles', () => {
+    expect(
+      validateCardFiles(folder({}, { 'assets/d2/d3/d4/d5/d6/pic.svg': '<svg></svg>' })).ok,
+    ).toBe(true)
+
+    const res = validateCardFiles(folder({}, { 'assets/d2/d3/d4/d5/d6/d7/pic.svg': '<svg></svg>' }))
+    expect(res.ok).toBe(false)
+    if (!res.ok) {
+      expect(res.problems).toContainEqual({
+        path: 'assets/d2/d3/d4/d5/d6/d7/pic.svg',
+        message: 'The folders of a card are nested too deep.',
+      })
+    }
+  })
+
+  it('derives a deterministic plugin-scoped author segment for plugin cards', () => {
+    expect(pluginCardAuthor('p0123456789ab')).toBe('plugin-p0123456789ab')
+    expect(isPluginCardAuthor('plugin-p0123456789ab')).toBe(true)
+    expect(isPluginCardAuthor('sprint-kit')).toBe(false)
+  })
+
+  it('enforces shared locale count, tag length, and field limits across discovery and sanitizeCardLocales', () => {
+    const names: Record<string, string> = { en: 'Sprint board' }
+    for (let i = 0; i < 40; i++) names[`lang-${i}`] = `Board ${i}`
+    names['zh-CN'] = '冲刺看板'
+
+    const valid = validateCardFiles(folder({ name: names }))
+    expect(valid.ok).toBe(true)
+    if (valid.ok) {
+      expect(valid.manifest.locales?.['zh-CN']).toEqual({ name: '冲刺看板' })
+      expect(sanitizeCardLocales(valid.manifest.locales)).toEqual(valid.manifest.locales)
+    }
+
+    const longTag = `en-${'abcde-'.repeat(11)}ab`
+    expect(longTag.length).toBeGreaterThan(CARD_LIMITS.localeTagChars)
+    expect(validateCardFiles(folder({ name: { en: 'Board', [longTag]: 'Board' } })).ok).toBe(false)
+
+    const tooMany: Record<string, string> = { en: 'Board' }
+    for (let i = 0; i < CARD_LIMITS.locales; i++) tooMany[`la-${i}`] = `B ${i}`
+    expect(validateCardFiles(folder({ name: tooMany })).ok).toBe(false)
+  })
+
+  it('rejects __proto__, constructor, prototype, toString, and non-BCP-47 locale tags while normalizing legacy underscore tags', () => {
+    for (const bad of [
+      '__proto__',
+      'constructor',
+      'prototype',
+      'toString',
+      'valueOf',
+      'x',
+      'en__US',
+    ]) {
+      const nameObj = JSON.parse(`{"en":"Board",${JSON.stringify(bad)}:"Tampered"}`) as unknown
+      expect(validateCardFiles(folder({ name: nameObj })).ok).toBe(false)
+    }
+
+    const legacyUnderscore = validateCardFiles(
+      folder({
+        name: { en_US: 'Sprint board', zh_CN: '冲刺看板' },
+        description: { en_US: 'Shows tasks.', zh_CN: '展示任务。' },
+      }),
+    )
+    expect(legacyUnderscore.ok).toBe(true)
+    if (legacyUnderscore.ok) {
+      expect(legacyUnderscore.manifest.locales).toEqual({
+        'en-US': { name: 'Sprint board', description: 'Shows tasks.' },
+        'zh-CN': { name: '冲刺看板', description: '展示任务。' },
+      })
+    }
+
+    const malicious = JSON.parse(
+      '{"en":{"name":"Board"},"zh_CN":{"name":"看板"},"__proto__":{"polluted":"yes","name":"Evil"},"constructor":{"name":"Bad"},"prototype":{"name":"Bad"},"toString":{"name":"Bad"}}',
+    ) as unknown
+    const sanitized = sanitizeCardLocales(malicious)
+    expect(sanitized).toEqual({ en: { name: 'Board' }, 'zh-CN': { name: '看板' } })
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined()
+    expect(Object.getPrototypeOf(sanitized)).toBe(Object.prototype)
+    expect(Object.prototype.hasOwnProperty.call(sanitized, '__proto__')).toBe(false)
   })
 })

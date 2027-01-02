@@ -6,10 +6,12 @@
 import { lstat, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { isArtifactTypeName, type ArtifactTypeName } from '@shared/artifact-types'
+import { validateCardFiles, type CardFileEntry } from '@shared/market-cards'
 import {
   PLUGIN_FOLDERS,
   PLUGIN_ITEM_NAME,
   PLUGIN_NAMESPACE,
+  type PluginCard,
   type PluginContents,
   type PluginFolder,
   type PluginItem,
@@ -122,6 +124,64 @@ function readSkills(files: readonly PackageFile[], warnings: string[]): PluginSk
     }
   }
   return skills.sort((a, b) => a.name.localeCompare(b.name))
+}
+
+const CARD_JUNK = new Set(['.ds_store', 'thumbs.db'])
+const CARD_ROOTS = ['cards/', `${PLUGIN_NAMESPACE}/cards/`] as const
+
+/** The reply cards of `cards/` (and `sh.kettu/cards/`): each immediate subfolder that validates. */
+function readCards(files: readonly PackageFile[], warnings: string[]): PluginCard[] {
+  const grouped = new Map<string, CardFileEntry[]>()
+  for (const root of CARD_ROOTS) {
+    for (const file of files) {
+      if (!file.path.startsWith(root)) continue
+      const rest = file.path.slice(root.length)
+      const slash = rest.indexOf('/')
+      if (slash < 0) continue
+      const dir = rest.slice(0, slash)
+      const inner = rest.slice(slash + 1)
+      if (!dir || dir.startsWith('.') || !inner) continue
+      const base = inner.slice(inner.lastIndexOf('/') + 1).toLowerCase()
+      if (CARD_JUNK.has(base)) continue
+      const folder = `${root}${dir}`
+      const list = grouped.get(folder) ?? []
+      list.push({ path: inner, bytes: file.data })
+      grouped.set(folder, list)
+    }
+  }
+  const cards: PluginCard[] = []
+  const seen = new Set<string>()
+  for (const [folder, entries] of [...grouped.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    const checked = validateCardFiles(entries)
+    if (!checked.ok) {
+      warnings.push(
+        t('plugins.warn.item', {
+          path: folder,
+          reason: checked.problems[0]?.message ?? t('plugins.reason.entry'),
+        }),
+      )
+      continue
+    }
+    const { id, name, description, locales } = checked.manifest
+    if (seen.has(id.toLowerCase())) {
+      warnings.push(
+        t('plugins.warn.item', {
+          path: folder,
+          reason: t('plugins.reason.duplicate', { name: id }),
+        }),
+      )
+      continue
+    }
+    seen.add(id.toLowerCase())
+    cards.push({
+      name: id,
+      title: name,
+      description,
+      ...(locales ? { locales } : {}),
+      path: folder,
+    })
+  }
+  return cards.sort((a, b) => a.name.localeCompare(b.name))
 }
 
 function jsonFields(source: string): {
@@ -293,6 +353,7 @@ export function readPackage(files: readonly PackageFile[], appVersion: string): 
   }
   checkPages(files, kettu?.views ?? [])
   const skills = readSkills(files, warnings)
+  const cards = readCards(files, warnings)
   const mcp = files.find((file) => file.path === 'mcp.json')
   const servers = mcp
     ? parseServers(text(mcp, MANIFEST_BYTES), manifest.spec, files, kettu?.settings ?? [], warnings)
@@ -316,7 +377,9 @@ export function readPackage(files: readonly PackageFile[], appVersion: string): 
   const pageTop = kettu?.views.some((view) => view.entry) ? PLUGIN_FRAME_FOLDER.split('/')[1] : ''
   for (const name of unknown) {
     if (name === pageTop) continue
-    if (name === scriptTop || name === 'native.json' || iconTops.has(name)) continue
+    if (name === scriptTop || name === 'native.json' || name === 'cards' || iconTops.has(name)) {
+      continue
+    }
     warnings.push(
       t('plugins.warn.item', {
         path: `${PLUGIN_NAMESPACE}/${name}`,
@@ -402,6 +465,7 @@ export function readPackage(files: readonly PackageFile[], appVersion: string): 
     workflows: folder('workflows'),
     themes: folder('themes'),
     templates: folder('templates'),
+    ...(cards.length > 0 ? { cards } : {}),
     allows: allowancesIn({ skills, commands }, files),
     script: kettu?.script && kettu.api !== null ? { entry: kettu.script, api: kettu.api } : null,
     permissions: kettu?.permissions ?? [],

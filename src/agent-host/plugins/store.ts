@@ -3,6 +3,7 @@
 
 import path from 'node:path'
 import { isArtifactTypeName } from '@shared/artifact-types'
+import { CARD_LIMITS, isCardId, sanitizeCardLocales } from '@shared/market-cards'
 import { LISTING_ID, MARKET_ICON_LIMITS } from '@shared/market-publish'
 import { isPluginNoticeKind, type PluginNoticeKind } from '@shared/plugin-channels'
 import {
@@ -21,6 +22,7 @@ import {
   pluginItem,
   pluginStatusText,
   type PluginAvailableUpdate,
+  type PluginCard,
   type PluginContents,
   type PluginHeldServer,
   type PluginHeldUpdate,
@@ -47,6 +49,7 @@ import type { PluginAllowance } from '@shared/plugin-allowances'
 import type { ProgramFirstStart } from '@shared/plugin-native'
 import { isAbsolutePath } from '../paths'
 import { JsonFile, type LogFn, type Migration } from '../storage'
+import { PACKAGE_LIMITS } from './package'
 import {
   parseActions,
   parseBotChannels,
@@ -556,6 +559,33 @@ function relationsOf(
   }
 }
 
+const PLUGIN_CARD_PATH = /^(?:sh\.kettu\/)?cards\/[^/.][^/]*$/
+
+function cardsOf(value: unknown): PluginCard[] {
+  if (!Array.isArray(value)) return []
+  return value.slice(0, PACKAGE_LIMITS.files).flatMap((raw: unknown): PluginCard[] => {
+    if (!isRecord(raw) || typeof raw.name !== 'string' || !isCardId(raw.name)) return []
+    if (
+      typeof raw.path !== 'string' ||
+      !safePackagePath(raw.path) ||
+      !PLUGIN_CARD_PATH.test(raw.path)
+    ) {
+      return []
+    }
+    const locales = sanitizeCardLocales(raw.locales)
+    const title = typeof raw.title === 'string' ? raw.title.trim() : ''
+    return [
+      {
+        name: raw.name,
+        ...(title.length > 0 && title.length <= CARD_LIMITS.nameChars ? { title } : {}),
+        description: text(raw.description, CARD_LIMITS.descriptionChars) ? raw.description : '',
+        ...(locales ? { locales } : {}),
+        path: raw.path,
+      },
+    ]
+  })
+}
+
 function contentsOf(value: unknown): PluginContents | null {
   if (!isRecord(value) || typeof value.name !== 'string' || !PLUGIN_NAME.test(value.name)) {
     return null
@@ -583,6 +613,7 @@ function contentsOf(value: unknown): PluginContents | null {
   const views = viewsOf(value.views)
   const programs = programsOf(value.programs)
   const allows = allowsOf(value.allows)
+  const cards = cardsOf(value.cards)
   return {
     name: value.name,
     title: text(value.title, 200) && value.title !== '' ? value.title : value.name,
@@ -620,6 +651,7 @@ function contentsOf(value: unknown): PluginContents | null {
           )
       : [],
     ...folders,
+    ...(cards.length > 0 ? { cards } : {}),
     ...(allows ? { allows } : {}),
     script,
     permissions,

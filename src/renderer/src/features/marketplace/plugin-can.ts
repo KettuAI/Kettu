@@ -168,6 +168,7 @@ const ITEMS = [
   ['workflows', 'workflow', ''],
   ['themes', 'theme', ''],
   ['templates', 'template', ''],
+  ['cards', 'card', ''],
 ] as const satisfies readonly [keyof PluginContents, PluginItemKind, string][]
 
 function itemLine(
@@ -218,7 +219,9 @@ export function contentsCan(
   for (const channel of contents.botChannels ?? []) add(channelLine(t, text(channel.title)))
   if (contents.channels?.length) add(noticesLine(t, permissions.includes('sessions.content')))
   for (const [field, kind, prefix] of ITEMS) {
-    const all = (contents[field] as { name: string }[]).map((item) => `${prefix}${item.name}`)
+    const all = ((contents[field] as { name: string }[] | undefined) ?? []).map(
+      (item) => `${prefix}${item.name}`,
+    )
     if (all.length > 0) add(itemLine(t, field, kind, all))
   }
   for (const server of contents.servers) {

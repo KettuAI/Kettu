@@ -624,6 +624,7 @@
       "workflows_other": "{{count}} 个工作流",
       "themes_other": "{{count}} 个主题",
       "templates_other": "{{count}} 个模板",
+      "cards_other": "{{count}} 张卡片",
       "workflowNote": "每个工作流都要你批准后才能开始需求",
       "settings": "它自己的设置",
       "views_other": "{{count}} 个视图",
@@ -836,6 +837,7 @@
       "workflow": "工作流",
       "theme": "主题",
       "template": "模板",
+      "card": "卡片",
       "templateType": {
         "document": "文档",
         "slides": "幻灯片",
@@ -3848,6 +3850,7 @@
       "skills_other": "它带的 {{count}} 个技能",
       "servers_other": "它带的 {{count}} 个 MCP 服务器",
       "workflows_other": "它带的 {{count}} 个工作流",
+      "cards_other": "它带的 {{count}} 张卡片",
       "channels": "它给 Bot 加的渠道",
       "channelsNote": "用这个渠道的 Bot 不再从这里收消息。",
       "memory": "交给它保管的记忆",

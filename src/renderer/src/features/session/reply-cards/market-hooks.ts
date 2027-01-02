@@ -81,13 +81,19 @@ export function useShowsWaiting(
   return card.waiting !== undefined && (writtenAt === null || writtenAt >= card.installedAt)
 }
 
-/** Opens what the Marketplace has on an installed card: its page, or the list for one's own. */
+/** Opens what the Marketplace has on an installed card: its page, its plugin, or the list. */
 export function openCard(card: InstalledCard, sessionId: string): void {
   const hostId = sessionHost(sessionId)
   if (card.source.kind === 'marketplace') {
     openMarketplace({
       item: itemKey({ kind: 'community', id: card.source.listingId }),
       tab: 'themes',
+      hostId,
+    })
+  } else if (card.source.kind === 'plugin') {
+    openMarketplace({
+      item: itemKey({ kind: 'plugin', id: card.source.pluginId }),
+      tab: 'installed',
       hostId,
     })
   } else openMarketplace({ tab: 'installed', subtab: 'themes', hostId })

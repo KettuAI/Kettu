@@ -35371,4 +35371,265 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(replicas['cold-pf-6']?.status).toBe('ready')
     })
   })
+
+  describe('marketplace card updates & standings sync', () => {
+    const makeMarketplaceCard = (
+      version: string,
+      overrides: Partial<import('@shared/market-cards').InstalledCard> = {},
+    ): import('@shared/market-cards').InstalledCard => ({
+      id: 'radar',
+      ref: 'kettu-labs/radar',
+      author: 'kettu-labs',
+      version,
+      name: 'Release radar',
+      description: 'Tracks upcoming releases.',
+      use: 'summarizes upcoming releases',
+      columns: ['Release', 'Date'],
+      source: {
+        kind: 'marketplace',
+        listingId: 'cardlist23',
+        handle: 'kettu-labs',
+        slug: 'radar',
+        version,
+      },
+      sample: '| Release | Date |\n|---|---|\n| v1 | May |',
+      enabled: true,
+      installedAt: 100,
+      ...overrides,
+    })
+
+    it('re-reads when cardsChanged arrives during an in-flight loadCards and refreshes stale communityInstalled standings without spamming', async () => {
+      const cardsStore = await import('./market-cards')
+      const { scopeOfHost } = await import('./host-scope')
+      const { communityUpdateVersion } = await import('@shared/marketplace-updates')
+
+      cardsStore.useMarketCardsStore.setState({ byHost: {} })
+      const marketStore = scopeOfHost(null).useMarketplaceStore
+      marketStore.setState({
+        communityInstalled: {
+          plugins: [],
+          standings: {
+            cardlist23: { state: 'listed', current: '1.0.0', versions: ['1.0.0'] },
+            cardunlist24: { state: 'unlisted', current: '1.0.0', versions: ['1.0.0'] },
+          },
+        },
+      })
+
+      const unlistedCard = (version: string) =>
+        makeMarketplaceCard(version, {
+          id: 'board',
+          ref: 'kettu-labs/board',
+          source: {
+            kind: 'marketplace',
+            listingId: 'cardunlist24',
+            handle: 'kettu-labs',
+            slug: 'board',
+            version,
+          },
+        })
+
+      const firstList = deferred<{ cards: import('@shared/market-cards').InstalledCard[] }>()
+      let listCalls = 0
+      const refreshGate = deferred<import('@shared/market-community').CommunityInstalled>()
+      let refreshCalls = 0
+
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method === 'cards.list') {
+          listCalls++
+          if (listCalls === 1) return firstList.promise
+          return Promise.resolve({
+            cards: [makeMarketplaceCard('1.0.1'), unlistedCard('1.0.1')],
+          })
+        }
+        return Promise.resolve(undefined)
+      })
+      hostMock.mockImplementation((method: string, params?: { refresh?: boolean }) => {
+        if (method === 'market.communityInstalled' && params?.refresh) {
+          refreshCalls++
+          return refreshGate.promise
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // 1. Start initial loadCards (reading.has('local') is now true, byHost['local'] is still undefined).
+      const initialLoad = cardsStore.loadCards(null)
+      // Host emits cards.changed while initial load is still in flight!
+      cardsStore.cardsChanged(null)
+
+      firstList.resolve({ cards: [makeMarketplaceCard('1.0.0'), unlistedCard('1.0.0')] })
+      await initialLoad
+      // Allow the queued follow-up loadCards from cardsChanged to complete.
+      await flushMicrotasks()
+      await flushMicrotasks()
+
+      expect(listCalls).toBe(2)
+      expect(cardsStore.useMarketCardsStore.getState().byHost.local?.cards[0]?.version).toBe(
+        '1.0.1',
+      )
+      // Because 1.0.1 was absent from cached standings ['1.0.0'], changed() triggered loadCommunityInstalled(true).
+      expect(refreshCalls).toBe(1)
+
+      // Duplicate cardsChanged while the standings refresh for cardlist23@1.0.1 is still in flight does not spam RPCs.
+      cardsStore.cardsChanged(null)
+      await flushMicrotasks()
+      await flushMicrotasks()
+      expect(refreshCalls).toBe(1)
+
+      refreshGate.resolve({
+        plugins: [],
+        standings: {
+          cardlist23: { state: 'listed', current: '1.0.1', versions: ['1.0.0', '1.0.1'] },
+          cardunlist24: { state: 'unlisted', current: '1.0.1', versions: ['1.0.0', '1.0.1'] },
+        },
+      })
+      await flushMicrotasks()
+      await flushMicrotasks()
+
+      const refreshedStandings = marketStore.getState().communityInstalled?.standings
+      expect(communityUpdateVersion(refreshedStandings?.cardlist23, '1.0.1')).toBeNull()
+      expect(communityUpdateVersion(refreshedStandings?.cardunlist24, '1.0.1')).toBeNull()
+
+      // Also verify an unlisted-only auto-update triggers a standings refresh rather than advertising a downgrade.
+      let unlistedRefreshes = 0
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method === 'cards.list') {
+          return Promise.resolve({
+            cards: [makeMarketplaceCard('1.0.1'), unlistedCard('1.0.2')],
+          })
+        }
+        return Promise.resolve(undefined)
+      })
+      hostMock.mockImplementation((method: string, params?: { refresh?: boolean }) => {
+        if (method === 'market.communityInstalled' && params?.refresh) {
+          unlistedRefreshes++
+          return Promise.resolve({
+            plugins: [],
+            standings: {
+              cardlist23: { state: 'listed', current: '1.0.1', versions: ['1.0.0', '1.0.1'] },
+              cardunlist24: {
+                state: 'unlisted',
+                current: '1.0.2',
+                versions: ['1.0.0', '1.0.1', '1.0.2'],
+              },
+            },
+          })
+        }
+        return Promise.resolve(undefined)
+      })
+      cardsStore.cardsChanged(null)
+      await flushMicrotasks()
+      await flushMicrotasks()
+      expect(unlistedRefreshes).toBe(1)
+      expect(
+        communityUpdateVersion(
+          marketStore.getState().communityInstalled?.standings.cardunlist24,
+          '1.0.2',
+        ),
+      ).toBeNull()
+    })
+
+    it('filters collectUpdateCandidates for cards and refreshes communityInstalled after manual card updates', async () => {
+      const cardsStore = await import('./market-cards')
+      const { scopeOfHost } = await import('./host-scope')
+      const { collectUpdateCandidates } =
+        await import('@renderer/features/marketplace/installed-updates')
+
+      const scope = scopeOfHost(null)
+      scope.useMarketplaceStore.setState({
+        communityInstalled: {
+          plugins: [],
+          standings: {
+            cardlist23: { state: 'listed', current: '1.2.0', versions: ['1.0.0', '1.2.0'] },
+            cardskip99: { state: 'listed', current: '2.0.0', versions: ['1.0.0', '2.0.0'] },
+          },
+        },
+      })
+
+      let communityRefreshes = 0
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method === 'cards.installMarketplace') {
+          return Promise.resolve({ card: makeMarketplaceCard('1.2.0') })
+        }
+        if (method === 'cards.list') {
+          return Promise.resolve({ cards: [makeMarketplaceCard('1.2.0')] })
+        }
+        return Promise.resolve(undefined)
+      })
+      hostMock.mockImplementation((method: string, params?: { refresh?: boolean }) => {
+        if (method === 'market.communityInstalled' && params?.refresh) {
+          communityRefreshes++
+          return Promise.resolve({
+            plugins: [],
+            standings: {
+              cardlist23: { state: 'listed', current: '1.2.0', versions: ['1.0.0', '1.2.0'] },
+            },
+          })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const activeCard = makeMarketplaceCard('1.0.0')
+      const duplicateCard = makeMarketplaceCard('1.0.0')
+      const disabledCard = makeMarketplaceCard('1.0.0', {
+        id: 'off-card',
+        ref: 'kettu-labs/off-card',
+        enabled: false,
+      })
+      const skippedCard = makeMarketplaceCard('1.0.0', {
+        id: 'skip-card',
+        ref: 'kettu-labs/skip-card',
+        source: {
+          kind: 'marketplace',
+          listingId: 'cardskip99',
+          handle: 'kettu-labs',
+          slug: 'skip-card',
+          version: '1.0.0',
+        },
+      })
+      const localCard = makeMarketplaceCard('1.0.0', {
+        id: 'local-card',
+        ref: 'me/local-card',
+        source: { kind: 'local' },
+      })
+      const pluginCard = makeMarketplaceCard('1.0.0', {
+        id: 'plugin-card',
+        ref: 'plugin-p0123456789ab/plugin-card',
+        source: { kind: 'plugin', pluginId: 'p0123456789ab', plugin: 'Sprint Kit' },
+      })
+
+      const candidates = collectUpdateCandidates({
+        scope,
+        locale: 'en',
+        t: ((key: string) => key) as never,
+        standings: scope.useMarketplaceStore.getState().communityInstalled?.standings,
+        nativeInstalled: [],
+        plugins: [],
+        skills: [],
+        skillUpdates: {},
+        servers: [],
+        texts: {
+          plugin: () => ({ name: '', description: '' }),
+          skill: () => ({ name: '', description: '' }),
+          server: () => ({ name: '', description: '' }),
+          theme: () => ({ name: '', description: '' }),
+        } as never,
+        workflows: [],
+        cards: [activeCard, duplicateCard, disabledCard, skippedCard, localCard, pluginCard],
+        skippedUpdates: { 'card:kettu-labs/skip-card': '2.0.0' },
+      })
+
+      expect(candidates.map((c) => ({ key: c.key, kind: c.kind, from: c.from, to: c.to }))).toEqual(
+        [{ key: 'card:kettu-labs/radar', kind: 'cards', from: '1.0.0', to: '1.2.0' }],
+      )
+
+      expect(await candidates[0]!.run()).toBe('updated')
+      await flushMicrotasks()
+      expect(communityRefreshes).toBe(1)
+
+      const beforeDirect = communityRefreshes
+      await cardsStore.installCard(null, 'cardlist23')
+      await flushMicrotasks()
+      expect(communityRefreshes).toBeGreaterThan(beforeDirect)
+    })
+  })
 })

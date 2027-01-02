@@ -1,6 +1,7 @@
 // The parts of an installed plugin that other pages show too: what it holds, the question before it
 // is uninstalled, and "From <plugin>" on the things it brought.
 
+import type { ReactNode } from 'react'
 import { PuzzleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { InstalledKettuPlugin } from '@shared/plugins'
@@ -25,18 +26,21 @@ export function PluginItemsSection({
   heading,
   rows,
   resolveOpen,
+  resolveEnd,
 }: {
   /** What it says in place of "In this plugin". */
   heading?: string
   rows: PluginItemRow[]
   resolveOpen?: (row: PluginItemRow) => (() => void) | null
+  resolveEnd?: (row: PluginItemRow) => ReactNode
 }) {
   const { t } = useTranslation('marketplace')
   if (rows.length === 0) return null
   return (
     <LinesShelf title={heading ?? t('plugin.item.heading')}>
       {rows.map((row, i) => {
-        const open = resolveOpen?.(row) ?? null
+        const customEnd = resolveEnd?.(row)
+        const open = customEnd ? null : (resolveOpen?.(row) ?? null)
         const filesLabel =
           row.kind === 'template' && row.starterCount && row.starterCount > 0
             ? t('plugin.item.templateFiles', { count: row.starterCount })
@@ -70,11 +74,12 @@ export function PluginItemsSection({
                   : row.line
             }
             end={
-              open ? (
+              customEnd ??
+              (open ? (
                 <MarketButton look="quiet" onClick={open}>
                   {t('plugin.item.open')}
                 </MarketButton>
-              ) : undefined
+              ) : undefined)
             }
           />
         )
@@ -117,8 +122,14 @@ export function PluginUninstallDialog({
   )
 }
 
-/** "From <plugin>" for a workflow, by the plugin its origin names. */
-export function FromPluginOrigin({ origin }: { origin: { pluginId: string; plugin: string } }) {
+/** "From <plugin>" button that opens the plugin named by an item's origin. */
+export function FromPluginOrigin({
+  origin,
+  onOpen,
+}: {
+  origin: { pluginId: string; plugin: string }
+  onOpen?: () => void
+}) {
   const { t } = useTranslation('marketplace')
   const plugins = useInstalledPlugins()
   const plugin = plugins?.find((item) => item.id === origin.pluginId) ?? null
@@ -128,7 +139,11 @@ export function FromPluginOrigin({ origin }: { origin: { pluginId: string; plugi
       type="button"
       className="k-plug-from"
       disabled={!plugin}
-      onClick={() => plugin && openPlugin(plugin.id, 'installed')}
+      onClick={() => {
+        if (!plugin) return
+        onOpen?.()
+        openPlugin(plugin.id, 'installed')
+      }}
     >
       <Icon icon={PuzzleIcon} size={12} />
       {t('plugin.from.name', { plugin: name })}

@@ -11,6 +11,7 @@ import type { AgentId } from '@shared/thread'
 import { agentName, menuAgents } from '@renderer/stores/agents'
 import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
 import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
+import { NO_CARDS, useCards } from '@renderer/stores/market-cards'
 import { busyKey } from '@renderer/stores/marketplace'
 import { useThemesStore } from '@renderer/stores/themes'
 import {
@@ -91,6 +92,7 @@ function useAttentionSummaryForScope(scope: HostScope): AttentionSummary {
   const plugins = scope.useMarketplaceStore((s) => s.plugins)
   const communityInstalled = scope.useMarketplaceStore((s) => s.communityInstalled)
   const { entries: workflows } = useHostWorkflows(scope.hostId)
+  const cards = useCards(scope.hostId) ?? NO_CARDS
   const { plugins: nativePlugins } = useNativePlugins()
   const themesState = useThemesStore((s) => s.state)
   const appearance = useSettingsStore((s) => s.settings.appearance)
@@ -131,6 +133,7 @@ function useAttentionSummaryForScope(scope: HostScope): AttentionSummary {
       nativePlugins,
       includeLocalNative,
       workflows,
+      cards,
       standings: communityInstalled?.standings ?? null,
       installedThemes,
       activeThemeIds,
@@ -174,6 +177,7 @@ function useAttentionSummaryForScope(scope: HostScope): AttentionSummary {
     nativePlugins,
     includeLocalNative,
     workflows,
+    cards,
     communityInstalled,
     themesState.installed,
     themesState.chosen,
@@ -204,6 +208,7 @@ export function useLocalMarketplaceSummary(): MarketplaceUpdateSummary {
   const plugins = useMarketplaceStore((s) => s.plugins)
   const communityInstalled = useMarketplaceStore((s) => s.communityInstalled)
   const { entries: workflows } = useHostWorkflows(null)
+  const cards = useCards(null) ?? NO_CARDS
   const { plugins: nativePlugins } = useNativePlugins()
   const themesState = useThemesStore((s) => s.state)
   const appearance = useSettingsStore((s) => s.settings.appearance)
@@ -244,6 +249,7 @@ export function useLocalMarketplaceSummary(): MarketplaceUpdateSummary {
       nativePlugins,
       includeLocalNative,
       workflows,
+      cards,
       standings: communityInstalled?.standings ?? null,
       installedThemes,
       activeThemeIds,
@@ -264,6 +270,7 @@ export function useLocalMarketplaceSummary(): MarketplaceUpdateSummary {
     nativePlugins,
     includeLocalNative,
     workflows,
+    cards,
     communityInstalled,
     themesState.installed,
     themesState.chosen,
