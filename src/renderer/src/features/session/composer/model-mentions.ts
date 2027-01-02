@@ -329,8 +329,9 @@ export function resolveModelMentionMetadata(input: {
     harnessId,
     modelId,
     modelName,
-    ...(effort ? { effort } : {}),
-    ...(effortLabel ? { effortLabel } : {}),
+    // Clear the previous level on edit. An unset level stays out of the saved draft and prompt.
+    effort: effort ?? undefined,
+    effortLabel: effortLabel ?? undefined,
     ...(clampedMode ? { mode: clampedMode.id, modeLabel: clampedMode.name } : {}),
     ...(providerId ? { providerId } : {}),
     ...(providerName ? { providerName } : {}),
