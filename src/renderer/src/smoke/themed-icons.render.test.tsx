@@ -6,7 +6,11 @@ import { afterEach, beforeEach, expect, it } from 'vitest'
 import { Settings01Icon } from '@hugeicons/core-free-icons'
 import { BUILTIN_THEME_ID, type InstalledTheme, type Theme, type ThemesState } from '@shared/themes'
 import { ProtectedPortalContext } from '@renderer/components/ui/protected-surface-context'
-import { registerThemeIcon } from '@renderer/lib/theme-icon-registry'
+import {
+  registerThemeIcon,
+  themeIconByName,
+  themeIconNameOf,
+} from '@renderer/lib/theme-icon-registry'
 import { HugeiconsIcon, ThemeUiIconsProvider } from '@renderer/lib/themed-hugeicons'
 import { receiveThemes, useThemesStore } from '@renderer/stores/themes'
 
@@ -151,4 +155,13 @@ it('works standalone without ThemeUiIconsProvider using one shared store subscri
       2,
     )
   })
+})
+
+it('finds a drawing by every name it is exported under', () => {
+  const drawing: unknown[] = []
+  registerThemeIcon(drawing, 'TestAliasFreeIcons')
+  registerThemeIcon(drawing, 'TestAliasIcon')
+  expect(themeIconByName('TestAliasFreeIcons')).toBe(drawing)
+  expect(themeIconByName('TestAliasIcon')).toBe(drawing)
+  expect(themeIconNameOf(drawing)).toBe('TestAliasFreeIcons')
 })
