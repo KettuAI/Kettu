@@ -342,7 +342,8 @@ export class UsageLimits {
     if (inCooldown && slot.def.id === 'antigravity') {
       // Check read-only local files/logs before honoring the cooldown so an external `agy` account
       // switch invalidates cached limits immediately without spawning `agy` when unchanged.
-      await this.syncAntigravityIdentity(slot)
+      const sync = await this.syncAntigravityIdentity(slot)
+      if (sync.accountSwitched) await this.releaseAfterAntigravitySwitch(slot)
       if (slot.limitsRun) return slot.limitsRun
       if (slot.signIn === 'required') {
         this.clearAntigravityLimitsDeferred(slot)
@@ -363,7 +364,8 @@ export class UsageLimits {
     }
     if (!force && this.shouldDeferAntigravityUsage(slot)) {
       if (!inCooldown && slot.def.id === 'antigravity' && !this.host.ownHome(slot)) {
-        await this.syncAntigravityIdentity(slot)
+        const sync = await this.syncAntigravityIdentity(slot)
+        if (sync.accountSwitched) await this.releaseAfterAntigravitySwitch(slot)
         if (slot.limitsRun) return slot.limitsRun
         if (slot.signIn === 'required' || this.antigravityHasNoPlan(slot)) {
           this.clearAntigravityLimitsDeferred(slot)
@@ -1910,11 +1912,13 @@ export class UsageLimits {
 
   /**
    * Releases idle sessions and stops a stale idle Antigravity control process after an account
-   * switch so the next plan probe spawns a fresh process with the new credentials.
+   * switch so the next plan probe spawns a fresh process with the new credentials. An observed
+   * runtime restricts the stop after session cleanup to that process, leaving replacements alone.
    */
-  async releaseAfterAntigravitySwitch(slot: Slot): Promise<void> {
+  async releaseAfterAntigravitySwitch(slot: Slot, runtime?: AgentRuntime): Promise<void> {
     void this.cancelAntigravityUsage(slot)
     await this.host.hooks().accountChanged(slot.id)
+    if (runtime && slot.runtime !== runtime) return
     // Only count user sessions: hidden sessions run on the old account.
     if (slot.runtime && this.host.hooks().liveSessions(slot.id) === 0) {
       await this.host.stopProcess(slot)

@@ -43,6 +43,8 @@ import { tempFolder } from '../testing/temp'
 import { cursorAuthWatchTargets } from '../vendor-usage/cursor'
 import { claudeAuthWatchTargets } from './claude-auth-sync'
 import { codebuddyAuthWatchTargets, openCodeConnectedAccountsKey } from './harness-auth-sync'
+import type { UsageLimits } from './limits'
+import type { Slot } from './slot'
 
 const BASE_CAPS: AgentInit['capabilities'] = {
   loadSession: true,
@@ -484,11 +486,14 @@ describe('Batch 2 harness auth and config sync', () => {
     expect(h.agents.status('claude-code').limits[0]?.usedPercent).toBe(34)
   })
 
-  it('heals isolated Antigravity same-email renewal after expiry, preserves unchanged expired token, and stops idle process on token deletion', async () => {
+  it.each([0, 1])('heals isolated Antigravity (%i)', async (active) => {
+    let liveCount = 0
     const workDir = path.join(await tempFolder('kettu-agy-own-'), 'work')
     const h = await createProcessHarness({
       def: ANTIGRAVITY,
       version: '1.5.32',
+      liveSessions: () => liveCount,
+      runProgram: vi.fn().mockRejectedValue(new Error('unexpected usage probe')),
       addedAgents: [
         {
           id: 'antigravity~work',
@@ -559,14 +564,107 @@ describe('Batch 2 harness auth and config sync', () => {
     expect(h.agents.status('antigravity~work').credentialExpired).toBeUndefined()
     expect(h.stops()).toBe(1)
 
-    // Re-launch, then externally delete the token file -> list() flips to required and stops idle agy.
+    // Limits observe deletion before list(); only an active user session keeps its process.
     await h.agents.ensureReady('antigravity~work')
+    const slot = (h.agents as unknown as { slot(id: string): Slot }).slot('antigravity~work')
+    const limits = (h.agents as unknown as { usageLimits: UsageLimits }).usageLimits
+    await limits.syncAntigravityIdentity(slot)
+    const release = vi.spyOn(limits, 'releaseAfterAntigravitySwitch')
+    slot.limitsReadAt = Date.now()
+    liveCount = active
     await rm(antigravityTokenFile(workDir, h.platform), { force: true })
+    await h.agents.refreshLimits('antigravity~work')
+    expect(h.stops()).toBe(active ? 1 : 2)
+    expect(Boolean(slot.runtime)).toBe(active === 1)
     await h.agents.list()
     expect(h.agents.status('antigravity~work').signIn).toBe('required')
     expect(h.agents.status('antigravity~work').account).toBeNull()
-    expect(h.stops()).toBe(2)
+    await h.agents.refreshLimits('antigravity~work')
+    await h.agents.list()
+    expect(release).toHaveBeenCalledTimes(1)
+    expect(h.stops()).toBe(active ? 1 : 2)
+    expect(h.launches()).toBe(2)
   })
+
+  it.each(['startup', 'unscoped'] as const)(
+    'scopes Antigravity %s cleanup across a runtime replacement',
+    async (observer) => {
+      const workDir = path.join(await tempFolder('kettu-agy-cleanup-'), 'work')
+      const h = await createProcessHarness({
+        def: ANTIGRAVITY,
+        version: '1.5.32',
+        runProgram: vi.fn().mockRejectedValue(new Error('unexpected usage probe')),
+        addedAgents: [{ id: 'antigravity~work', name: 'Work', configDir: workDir, created: true }],
+        createConnection: () =>
+          ({
+            closed: new Promise<void>(() => {}),
+            isClosed: false,
+            initialize: async () => ({
+              name: 'Antigravity',
+              version: '1.5.32',
+              capabilities: BASE_CAPS,
+              authMethods: [],
+              raw: {},
+            }),
+            close: () => {},
+          }) as unknown as AgentConnection,
+      })
+      track(h.agents)
+      await writeAgyTokenFile(
+        workDir,
+        JSON.stringify({
+          token: {
+            access_token: 'fake-access',
+            refresh_token: 'fake-refresh',
+            expiry: '2099-01-01T00:00:00Z',
+          },
+          auth_method: 'oauth-personal',
+          id_token_email: 'work@example.com',
+        }),
+      )
+      await h.agents.list()
+      const slot = (h.agents as unknown as { slot(id: string): Slot }).slot('antigravity~work')
+      const limits = (h.agents as unknown as { usageLimits: UsageLimits }).usageLimits
+      vi.spyOn(limits, 'syncAntigravityIdentity')
+        .mockResolvedValue({ method: 'oauth-personal', accountSwitched: false })
+        .mockResolvedValueOnce({
+          method: 'oauth-personal',
+          accountSwitched: observer === 'startup',
+        })
+      const entered = Promise.withResolvers<void>()
+      const cleanup = Promise.withResolvers<void>()
+      const accountChanged = vi
+        .spyOn(h.agents.hooks, 'accountChanged')
+        .mockImplementationOnce(() => {
+          entered.resolve()
+          return cleanup.promise
+        })
+      const release = vi.spyOn(limits, 'releaseAfterAntigravitySwitch')
+      try {
+        const observed = await h.agents.ensureReady('antigravity~work')
+        if (observer === 'unscoped') void limits.releaseAfterAntigravitySwitch(slot)
+        await entered.promise
+        expect(slot.runtime).toBe(observed)
+        expect(slot.starting).toBeNull()
+        const pending = release.mock.results[0].value as Promise<void>
+
+        await h.agents.stop('antigravity~work')
+        const replacement = await h.agents.ensureReady('antigravity~work')
+        expect(h.stops()).toBe(1)
+        expect(h.agents.hooks.liveSessions(slot.id)).toBe(0)
+        cleanup.resolve()
+        await pending
+
+        expect(slot.runtime).toBe(observer === 'startup' ? replacement : null)
+        expect(h.stops()).toBe(observer === 'startup' ? 1 : 2)
+        expect(h.launches()).toBe(2)
+        expect(accountChanged).toHaveBeenCalledTimes(1)
+        expect(release).toHaveBeenCalledTimes(1)
+      } finally {
+        cleanup.resolve()
+      }
+    },
+  )
 
   it('heals default Antigravity from required when a fresh local file token appears externally', async () => {
     const h = await createProcessHarness({
