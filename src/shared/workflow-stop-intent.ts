@@ -39,6 +39,7 @@ const ZH_STOP_THEN_REASON = new RegExp(`^${ZH_STOP_BODY}\\s+${ZH_REASON_BODY}$`,
 
 const EN_PREFIX =
   '(?:(?:please|pls|plz|ok|okay|hey|hi|actually|just|wait|hold\\s+on|i\\s+said)[,\\s]+){0,2}'
+const STOP_PREFIX = new RegExp(`^(?:${ZH_PREFIX}|${EN_PREFIX})$`, 'iu')
 const EN_TARGET =
   '(?:it|this|that|now|here|doing\\s+(?:this|that|it)|(?:the|this)\\s+(?:step|task|workflow|run|review|check|build|process|job)|everything|all)'
 const EN_KILL_TARGET = '(?:it|this|that|(?:the|this)\\s+(?:step|task|workflow|run|review|job))'
@@ -104,9 +105,10 @@ export function isStopIntent(text: string | null | undefined): boolean {
     .filter(Boolean)
   if (parts.length < 2 || parts.length > 3) return false
   if (isSingleStopClause(parts[parts.length - 1]!)) {
-    return parts
-      .slice(0, -1)
-      .every((part) => isReasonOrComplaintClause(part) || [part, `${part} stop`].some(isStopIntent))
+    return parts.every(
+      (part) =>
+        isReasonOrComplaintClause(part) || isStopIntent(part) || STOP_PREFIX.test(`${part} `),
+    )
   }
   return isSingleStopClause(parts[0]!) && parts.slice(1).every(isReasonOrComplaintClause)
 }

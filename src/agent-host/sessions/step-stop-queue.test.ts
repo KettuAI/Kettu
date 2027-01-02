@@ -495,22 +495,18 @@ describe('sessions.queue immediate stop for running workflow steps (#14446)', ()
     const attachRes = await h.sessions.queue(sid, withAttachment)
     expect(attachRes.itemId).not.toBeNull()
 
-    const instructionIds: string[] = []
+    const expectedIds = [chatRes.itemId, attachRes.itemId]
     for (const text of ['先把日志保存好，停止', 'save first, stop']) {
       const queued = await h.sessions.queue(sid, [{ type: 'text', text }])
       expect(queued.itemId).not.toBeNull()
-      instructionIds.push(queued.itemId!)
+      expectedIds.push(queued.itemId)
     }
 
     expect(h.prompts).toHaveLength(1)
     expect(h.steers).toEqual([])
     expect(h.cancelCalls).toBe(0)
     const open = (await h.sessions.open(sid)).session
-    expect(open.queue.map((q) => q.id)).toEqual([
-      chatRes.itemId,
-      attachRes.itemId,
-      ...instructionIds,
-    ])
+    expect(open.queue.map((q) => q.id)).toEqual(expectedIds)
     expect(open.queuePaused).toBe(false)
   })
 

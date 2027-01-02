@@ -89,6 +89,7 @@ describe('workflow stop intent classifier', () => {
     '停止 太复杂了，停止',
     'wait, stop, stop',
     'hold on, stop, stop',
+    '好的，停一下，停一下',
   ])('classifies %j as stopped', (text) => {
     expect(isStopIntent(text)).toBe(true)
     expect(heldByUserForText(text)).toBe('stopped')
@@ -157,6 +158,8 @@ describe('workflow stop intent classifier', () => {
     '改成先看测试，停止',
     'save first, stop',
     'wait, save first, stop',
+    '好的，先保存，停止',
+    '任务，停下，停止',
     'finish the current file; stop',
     'change the button to blue, stop',
     '停止，先把日志保存好',
