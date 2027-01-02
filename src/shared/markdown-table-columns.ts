@@ -331,7 +331,7 @@ export function planTable(
       whole: cells.length > 0 && cells.every(isName),
       // Two pixels more than the estimate, since a column that turns out wider makes it slide.
       widestPx: Math.ceil(Math.max(nameWidth, widths.at(-1) ?? 0)) + 2,
-      usualPx: widths[Math.floor((widths.length - 1) * 0.6)] ?? 0,
+      usualPx: widths[Math.round((widths.length - 1) * 0.6)] ?? 0,
       picturePx: Math.max(0, ...measured.map((cell) => cell.picturePx)),
     }
   })
