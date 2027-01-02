@@ -8233,7 +8233,7 @@ export class BotManager {
     sessionId: string,
     blocks: UserContent[],
     sender?: { portId?: string; device?: FromDevice; language?: string },
-  ): Promise<void> {
+  ): Promise<void | false> {
     const { portId, device, language } = sender ?? {}
     return portId !== undefined || device !== undefined || language !== undefined
       ? this.deps.sessions.sendMessage(sessionId, blocks, sender)
@@ -17115,6 +17115,7 @@ export class BotManager {
           )) ||
           update.interrupted != null ||
           update.lastTurnEndedAt === null)
+      const pausedWait = prevStatus === 'paused' && plannedContinueAt !== null
       if (!interruptedIdle) {
         if (update.status === 'awaiting_permission' || update.permissionCount > 0) {
           delete request.continuesAt
@@ -17203,8 +17204,7 @@ export class BotManager {
             request.status = 'running'
             if (prevStatus === 'waiting_user') request.error = null
           }
-        } else if (update.status === 'failed') {
-          if (prevStatus === 'paused' && plannedContinueAt !== null) return
+        } else if (update.status === 'failed' && !pausedWait) {
           if (request.sessionId)
             this.clearTrackedWorkPermissionsSync(request.sessionId, 'cancelled')
           request.waitingTitle = null
@@ -17376,7 +17376,7 @@ export class BotManager {
       (request.status !== 'running' || isBotRequestWaitingLimit(request) || newlyArchived) &&
       this.releaseStartupAutoResumeSlot(request.id)
     const hadArchivedChildOutcomes = newlyArchived && this.requestChildHandoffs.delete(request.id)
-    await (notify?.(() => this.persistRequests()) ?? this.persistRequests())
+    const send = await (notify?.(async () => this.persistRequests()) ?? this.persistRequests())
     if (hadArchivedChildOutcomes) await this.persistHandoffs()
     this.syncMainDispatchCard(bot, request)
     this.emitRequest(request)
@@ -17394,6 +17394,7 @@ export class BotManager {
     if (releasedStartupSlot && this.hasQueuedResumeWork()) {
       void this.drainQueuedResumes()
     }
+    await send?.()
   }
 
   private wakeAfter(request: BotRequest): void {

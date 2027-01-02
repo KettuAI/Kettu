@@ -59,16 +59,15 @@ export function workStallNoticeText(
   request: BotRequest,
   options: {
     silentMs: number
-    signal: 'reply' | 'delivery' | 'reply_and_delivery' | 'limit'
+    signal: 'reply' | 'delivery' | 'reply_and_delivery'
     replyPreview: string | null
     lingeringTasks: readonly string[]
     redirected?: RedirectedChatNote
   },
 ): string {
-  if (options.signal === 'limit' && request.continuesAt) {
+  if (request.continuesAt && request.continuesAt > 0 && request.continuesAt <= 8.64e15) {
     const window = /\b(5[- ]hour|7[- ]day|weekly|daily|monthly)\b/i.exec(options.replyPreview ?? '')
-    return `[Bot work limit notice — sub-session waiting for quota reset]
-${options.redirected ? `The original chat ${options.redirected.title ? '"' + options.redirected.title + '" ' : ''}was ${options.redirected.reason}. This notice was redirected to the default chat.\n` : ''}[${request.id}] "${request.title}" on ${request.targetHostName} / ${request.projectName} (sessionId=${request.sessionId}, agentId=${request.agentId})
+    return `[Bot work limit notice — sub-session waiting for quota reset]\n${options.redirected ? formatRedirectedChatNote(options.redirected).replace('completion report', 'notice') + '\n' : ''}[${request.id}] "${request.title}" on ${request.targetHostName} / ${request.projectName} (sessionId=${request.sessionId}, agentId=${request.agentId})
 The ${window ? window[0] + ' ' : ''}usage limit was reached. Work is paused and will resume automatically at ${new Date(request.continuesAt).toISOString()}. Use switch_session_agent with another account to continue now, stop_session to cancel, or wait.`
   }
   const duration = formatStallDuration(options.silentMs)

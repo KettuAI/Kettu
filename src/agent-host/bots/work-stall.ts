@@ -3,7 +3,7 @@ import {
   isBotRequestWaitingLimit,
   type Bot,
   type BotRequest,
-  isActiveBotRequest,
+  isActiveBotRequest as isActive,
 } from '@shared/bots'
 import type { RoutineReportPolicy } from '@shared/routines'
 import type { FromSession } from '@shared/thread'
@@ -371,18 +371,17 @@ export class WorkStall {
   limitNotice(bot: Bot, r: BotRequest, state: Partial<import('@shared/bots').BotWorkSessionState>) {
     const { agentId, continuesAt: at, limitNoticeKey: prev } = r
     const key = `${state.lastTurnEndedAt ?? agentId}:${at}`
-    if (!at || prev === key || r.status !== 'running' || r.archivedAt || r.supersededBy) return
+    if (!at || at < 0 || at > 8.64e15 || prev === key || !isBotRequestWaitingLimit(r)) return
     r.limitNoticeKey = key
-    const replyPreview = state.limitWindow ?? state.error ?? null
+    const replyPreview = state.limitWindow?.trim() || state.error || null
     return async (save: () => Promise<void>) => {
-      const undo = () => r.limitNoticeKey === key && Object.assign(r, { limitNoticeKey: prev })
-      await save().catch((error) => {
-        undo()
-        throw error
-      })
+      const undo = () => (prev === undefined ? delete r.limitNoticeKey : (r.limitNoticeKey = prev))
+      const rollback = () => r.limitNoticeKey === key && undo() !== false
+      await save().catch((error) => Promise.reject(error).finally(rollback))
       const valid = () => r.agentId === agentId && r.limitNoticeKey === key && r.continuesAt === at
-      const data = { silentMs: 0, signal: 'limit' as const, replyPreview, lingeringTasks: [] }
-      await this.deliverWorkStallNotice(bot, r, data, { valid, retry: () => undo() && save() })
+      const data = { silentMs: 0, signal: 'reply' as const, replyPreview, lingeringTasks: [] }
+      const retry = () => rollback() && save().catch(() => {})
+      return () => this.deliverWorkStallNotice(bot, r, data, { valid, retry })
     }
   }
   /** Delivers a non-destructive stall notice for a still-running Bot work sub-session to its parent. */
@@ -391,20 +390,19 @@ export class WorkStall {
     request: BotRequest,
     details: {
       silentMs: number
-      signal: 'reply' | 'delivery' | 'reply_and_delivery' | 'limit'
+      signal: 'reply' | 'delivery' | 'reply_and_delivery'
       replyPreview: string | null
       lingeringTasks: readonly string[]
     },
     wait?: { valid(): boolean; retry(): Promise<void> | false },
   ): Promise<boolean> {
-    const live = (r = request) =>
-      !this.host.disposed() &&
-      this.host.bots.get(bot.id)?.paused === false &&
-      this.host.requests.get(r.id) === r &&
-      isActiveBotRequest(r) &&
-      !r.supersededBy &&
-      (!wait || wait.valid()) &&
-      (r.sessionId ? !this.host.isStoppingSession(r.targetHostId, r.sessionId) : false)
+    if (this.host.disposed()) return false
+    const h = this.host
+    const active = (r = request) => isActive(r) && !r.supersededBy && h.requests.get(r.id) === r
+    const open = (r = request) => !!r.sessionId && !h.isStoppingSession(r.targetHostId, r.sessionId)
+    const running = () => !h.disposed() && h.bots.get(bot.id)?.paused === false
+    const same = () => wait?.valid() ?? h.workStalls.get(request.id)?.stallNoticed === true
+    const live = (r = request) => active(r) && open(r) && running() && same()
     if (!live() || request.status !== 'running') return false
     const from: FromSession = {
       sessionId: request.sessionId ?? request.id,
@@ -491,7 +489,9 @@ export class WorkStall {
       sessionId: string,
       redirectNote?: RedirectedChatNote,
     ): Promise<void> => {
-      if (this.host.isStoppingSession(null, sessionId)) throw new Error('Chat is stopping')
+      const activeChat = () => h.isChatSessionActive(h.bots.get(bot.id)!, sessionId)
+      const isStillValid = () => live() && !h.isStoppingSession(null, sessionId) && activeChat()
+      if (!isStillValid()) throw new Error('Notice no longer valid')
       const text = workStallNoticeText(request, {
         ...details,
         ...(redirectNote ? { redirected: redirectNote } : {}),
@@ -501,10 +501,11 @@ export class WorkStall {
       if (isMain) this.host.mainTurns.arm(sessionId)
       try {
         const ok = await this.host.deps.sessions.sendMessage(sessionId, [{ type: 'text', text }], {
+          isStillValid,
           kettu: true,
           from,
         })
-        if (Object.is(ok, false)) throw new Error('Notice not queued')
+        if (ok === false) throw new Error('Notice not queued')
       } catch (error) {
         if (isMain) this.host.mainTurns.takeBackOther(sessionId, pushedOther)
         throw error
@@ -525,7 +526,6 @@ export class WorkStall {
       }
       const latestBot = this.host.bots.get(currentBot.id)
       const shouldFallback =
-        live() &&
         isSibling &&
         redirected === undefined &&
         latestBot !== undefined &&

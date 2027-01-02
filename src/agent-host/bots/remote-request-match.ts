@@ -24,7 +24,7 @@ export function parseRemoteRequestMatch(
       typeof rawState?.lastTurnEndedAt === 'number' ? rawState.lastTurnEndedAt : null,
     ...(rawState?.lastTurnReason !== undefined ? { lastTurnReason: rawState.lastTurnReason } : {}),
     ...(Number.isFinite(lastTurnContinuesAt) && { lastTurnContinuesAt }),
-    ...(typeof limitWindow === 'string' && limitWindow.trim() && { limitWindow }),
+    limitWindow: typeof limitWindow === 'string' ? limitWindow.trim() || undefined : undefined,
     workPending: rawState?.workPending === true,
     ...(rawState?.archivedAt !== undefined ? { archivedAt: rawState.archivedAt } : {}),
     ...(rawState?.pinnedAt !== undefined ? { pinnedAt: rawState.pinnedAt } : {}),

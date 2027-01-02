@@ -51,7 +51,6 @@ import type {
 import type { RenderedTurn } from '../carried-context'
 import type { Exec } from '../git/exec'
 import type { BotWorkActivitySnapshot } from '../sessions/thread-activity'
-import type { WorkReports } from '../sessions/work-reports'
 import type { BotWorkPermissionSnapshot } from '../sessions/deps'
 import type { LeavingBotChats, MovedBotChats } from '../sessions/moved-bot-chats'
 import type { ToolDelivery } from '../session-tools/types'
@@ -206,6 +205,7 @@ export interface BotSessionBridge {
     sessionId: string,
     content: UserContent[],
     options?: {
+      isStillValid?: () => boolean
       kettu?: true
       from?: FromSession
       channel?: FromChannel
@@ -213,7 +213,7 @@ export interface BotSessionBridge {
       portId?: string
       device?: FromDevice
     },
-  ): Promise<void>
+  ): Promise<void | false>
   /** Sends an inter-session prompt via the tool channel (supports steering/interrupting with `now`). */
   sendFromTool?(
     sessionId: string,
@@ -282,7 +282,7 @@ export interface BotSessionBridge {
    * Delivers a report that wakes a local session, within the sessions' report limits.
    * Returns false when the report was dropped (e.g. session archived or at its report limit).
    */
-  deliverReport?(...args: Parameters<WorkReports['deliverReport']>): Promise<boolean | void>
+  deliverReport?(...args: [string, string, FromSession, (() => boolean)?]): Promise<boolean | void>
   /** Shows a report in a session's thread without waking its agent, as when reports are paused. */
   showReport?(sessionId: string, text: string, from: FromSession): Promise<void>
   /**

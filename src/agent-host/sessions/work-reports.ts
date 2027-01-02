@@ -221,8 +221,8 @@ export class WorkReports {
   }
 
   /** Delivers the outcome of work handed to a Bot back to the session that handed it. */
-  async deliverBotReport(sessionId: string, text: string, from: FromSession): Promise<boolean> {
-    return this.deliverReport(sessionId, text, from)
+  deliverBotReport(id: string, text: string, from: FromSession, isStillValid?: () => boolean) {
+    return this.deliverReport(id, text, from, isStillValid)
   }
 
   /**

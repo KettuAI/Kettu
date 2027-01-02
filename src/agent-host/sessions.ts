@@ -18767,6 +18767,7 @@ export class SessionManager {
     device?: FromDevice,
     comments?: QueuedComments,
     options?: {
+      isStillValid?: () => boolean
       kettu?: true
       from?: FromSession
       language?: string
@@ -18800,6 +18801,7 @@ export class SessionManager {
     device?: FromDevice,
     comments?: QueuedComments,
     options?: {
+      isStillValid?: () => boolean
       kettu?: true
       from?: FromSession
       language?: string
@@ -18908,6 +18910,7 @@ export class SessionManager {
       const { status, queue, queuePaused } = live.thread.session
       // A prompt queued in a session being archived, closed or deleted would be lost with it.
       this.refuseIfClosing(sessionId)
+      if (options?.isStillValid?.() === false) return { itemId: null }
       if (
         canSend(status) &&
         !this.restarts.restartHoldsTurns(live) &&
@@ -26505,8 +26508,8 @@ export class SessionManager {
     return this.workReports.deliverWorkflowReport(sessionId, text, from)
   }
 
-  deliverBotReport(...args: Parameters<WorkReports['deliverReport']>): Promise<boolean> {
-    return this.workReports.deliverReport(...args)
+  deliverBotReport(...args: Parameters<WorkReports['deliverBotReport']>): Promise<boolean> {
+    return this.workReports.deliverBotReport(...args)
   }
 
   showBotReport(sessionId: string, text: string, from: FromSession): Promise<void> {

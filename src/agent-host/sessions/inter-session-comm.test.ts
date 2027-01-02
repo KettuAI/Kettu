@@ -31,6 +31,7 @@ import { SessionTools } from '../session-tools'
 import { combineReportTexts } from '../session-tools/reports'
 import type { SessionToolsDeps } from '../session-tools/types'
 import { SessionManager } from '../sessions'
+import { botSessions, type BotSessionsDeps } from '../host/bot-sessions'
 import { shouldDisableDefaultModeRequestUserInput } from './default-mode-questions'
 import type { SessionEvents } from './deps'
 import type { Live } from './live'
@@ -1223,6 +1224,33 @@ describe('independent inter-session communication channel', () => {
       expect(fake.cancels).toEqual([])
       fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
     })
+  })
+
+  it.each([true, false])('drops a stale Bot notice after revival (busy=%s)', async (busy) => {
+    const { sessions, fake } = setup(true)
+    await sessions.load()
+    const { id } = await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+    if (busy) {
+      await sessions.prompt(id, [{ type: 'text', text: 'First' }])
+      await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+    }
+    const bridge = botSessions({ sessions } as BotSessionsDeps)
+    const host = sessions as unknown as { reviveForSend(id: string): Promise<Live> }
+    const revive = host.reviveForSend.bind(host)
+    let valid = true
+    vi.spyOn(host, 'reviveForSend').mockImplementationOnce(async (sessionId) => {
+      const live = await revive(sessionId)
+      valid = false
+      return live
+    })
+    const sent = await bridge.sendMessage(id, [{ type: 'text', text: 'Notice' }], {
+      kettu: true,
+      from: { sessionId: 'work', title: 'Worker' },
+      isStillValid: () => valid,
+    })
+    expect(sent).toBe(false)
+    expect((await sessions.open(id)).session.queue).toEqual([])
+    expect(fake.prompts).toHaveLength(busy ? 1 : 0)
   })
 
   it('never marks human user prompts or user steers as interSession', async () => {

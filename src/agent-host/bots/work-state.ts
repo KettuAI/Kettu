@@ -48,7 +48,7 @@ export function workStateOf(summary: SessionSummary) {
     lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
     lastTurnReason: summary.lastTurn?.reason ?? null,
     ...(continuesAt !== null ? { lastTurnContinuesAt: continuesAt } : {}),
-    ...(summary.lastTurn?.limit && { limitWindow: summary.lastTurn.limit.label }),
+    limitWindow: summary.lastTurn?.limit?.label.trim() || undefined,
     workPending: summary.workPending === true,
     outsideTurns: true as const,
     ...(summary.botDroppedCalls ? { droppedCalls: summary.botDroppedCalls } : {}),

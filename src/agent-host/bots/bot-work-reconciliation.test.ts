@@ -628,6 +628,101 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       expect(notices[0]!.text).toContain(new Date(continuesAt).toISOString())
     })
 
+    it('rejects invalid reset dates and falls back to the error for a blank window', async () => {
+      const { manager, job, wait } = await start()
+      const request = await manager.dispatch(job)
+      const update = { ...wait, sessionId: request.sessionId!, limitWindow: '   ' }
+      const notices = () => fake.sent.filter((m) => m.from?.sessionId === request.sessionId)
+      for (const lastTurnContinuesAt of [-1, 0, 8.64e15 + 1]) {
+        await manager.onLocalSessionUpdate({ ...update, lastTurnContinuesAt })
+      }
+      expect(notices()).toHaveLength(0)
+      await manager.onLocalSessionUpdate(update)
+      expect(notices()).toHaveLength(1)
+      expect(notices()[0]!.text).toContain('5-hour usage limit')
+      expect(notices()[0]!.text).not.toContain('private-value')
+    })
+
+    it('persists and broadcasts a branch change on a paused worker with a planned retry', async () => {
+      const { manager, mainId, job, wait } = await start()
+      const request = await manager.dispatch(job)
+      const sessionId = request.sessionId!
+      const stop = { callerSessionId: mainId, targetHostId: null, sessionId, cascade: false }
+      const stopId = manager.beginSessionStop(stop)
+      await manager.finishSessionStop({ ...stop, stopId, sessionIds: [sessionId] })
+      const emit = vi.spyOn(manager['deps'], 'emit')
+      const branch = 'bot/updated'
+      await manager.onLocalSessionUpdate({ ...wait, sessionId, status: 'failed', branch })
+      const saved = await new BotStorage(tmpDir, () => {}).loadRequests()
+      const expected = { id: request.id, status: 'paused', branch }
+      expect(saved.find((r) => r.id === request.id)).toMatchObject(expected)
+      expect(emit).toHaveBeenCalledWith({
+        type: 'bot.request',
+        request: expect.objectContaining(expected),
+      })
+      expect(fake.sent.some((m) => m.from?.sessionId === sessionId)).toBe(false)
+    })
+
+    it.each(['chat', 'worker'])(
+      'releases the claim if the %s stops during chat revival',
+      async (target) => {
+        const { manager, job, mainId, wait } = await start()
+        const request = await manager.dispatch(job)
+        const sessionId = request.sessionId!
+        const update = { ...wait, sessionId }
+        const reviving = Promise.withResolvers<void>()
+        const resume = Promise.withResolvers<void>()
+        const send = vi.mocked(fake.bridge.sendMessage)
+        const checks: (boolean | undefined)[] = []
+        send.mockImplementationOnce(async (_id, _content, options) => {
+          checks.push(options?.isStillValid?.())
+          reviving.resolve()
+          await resume.promise
+          checks.push(options?.isStillValid?.())
+          return checks.at(-1) === false ? false : undefined
+        })
+        const pending = manager.onLocalSessionUpdate(update)
+        await reviving.promise
+        const stopId = manager.beginSessionStop({
+          callerSessionId: target === 'chat' ? sessionId : mainId,
+          targetHostId: null,
+          sessionId: target === 'chat' ? mainId : sessionId,
+          cascade: false,
+        })
+        resume.resolve()
+        await pending
+        manager.cancelSessionStop(stopId)
+        expect(checks).toEqual([true, false])
+        expect(manager['requests'].get(request.id)).not.toHaveProperty('limitNoticeKey')
+        await manager.onLocalSessionUpdate(update)
+        expect(fake.sent.filter((m) => m.from?.sessionId === sessionId)).toHaveLength(1)
+      },
+    )
+
+    it('broadcasts and drains before delivery and contains a failed retry write', async () => {
+      const { manager, job, wait } = await start()
+      const request = await manager.dispatch(job)
+      const update = { ...wait, sessionId: request.sessionId! }
+      const events = vi.spyOn(manager['deps'], 'emit')
+      const drain = vi.spyOn(
+        manager as unknown as { drainAfter(r: BotRequest): void },
+        'drainAfter',
+      )
+      const send = vi.mocked(fake.bridge.sendMessage).mockClear()
+      send.mockImplementationOnce(async () => {
+        vi.spyOn(manager['requestsWriter'], 'request').mockRejectedValueOnce(new Error('disk full'))
+        throw new Error('revive failed')
+      })
+      await expect(manager.onLocalSessionUpdate(update)).resolves.toBeUndefined()
+      const index = events.mock.calls.findIndex(([e]) => e.type === 'bot.request')
+      expect(index).toBeGreaterThanOrEqual(0)
+      expect(events.mock.invocationCallOrder[index]).toBeLessThan(send.mock.invocationCallOrder[0]!)
+      expect(drain).toHaveBeenCalledBefore(send)
+      expect(manager['requests'].get(request.id)).not.toHaveProperty('limitNoticeKey')
+      await manager.onLocalSessionUpdate(update)
+      expect(send).toHaveBeenCalledTimes(2)
+    })
+
     it('restores the previous quota notice key when saving the next wait fails', async () => {
       const { manager, job, wait } = await start()
       const { sessionId } = await manager.dispatch(job)
@@ -647,13 +742,23 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       const { sessionId } = await manager.dispatch(job)
       const send = vi.mocked(fake.bridge.sendMessage)
       if (mode === 'throw') send.mockRejectedValueOnce(new Error('unavailable'))
-      else send.mockImplementationOnce(async () => false as unknown as void)
+      else send.mockResolvedValueOnce(false)
       await manager.onLocalSessionUpdate({ ...wait, sessionId: sessionId! })
       await manager.dispose()
+      const saved = await new BotStorage(tmpDir, () => {}).loadRequests()
+      const pending = saved.find((r) => r.sessionId === sessionId)
+      expect(pending).toMatchObject({ status: 'running', continuesAt: wait.lastTurnContinuesAt })
+      expect(pending).not.toHaveProperty('limitNoticeKey')
       fake.workStates.set(sessionId!, wait)
       const restored = makeManager()
+      const startup = vi.spyOn(
+        restored as unknown as { runStartupRecovery(): Promise<void> },
+        'runStartupRecovery',
+      )
       await restored.load()
       await restored.workOf(job.botId)
+      // Startup can claim the wait before workOf, then finish broadcasting after it returns.
+      await startup.mock.results[0]!.value
       await restored.workOf(job.botId)
       expect(fake.sent.filter((m) => m.from?.sessionId === sessionId)).toHaveLength(1)
     })
