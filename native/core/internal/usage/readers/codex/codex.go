@@ -194,6 +194,9 @@ func list(scan *logs.Scan, folders []string) (files []*rollout, there bool, inco
 			path := filepath.Join(folder, entry.Name())
 			isFolder := entry.IsDir()
 			if !isFolder && logs.IsLink(entry) {
+				if levels <= 0 && rolloutName(entry.Name()) == "" {
+					continue
+				}
 				linkInfo, linkErr := os.Stat(path)
 				if linkErr != nil {
 					if !logs.IsMissing(linkErr) {
@@ -245,16 +248,20 @@ func list(scan *logs.Scan, folders []string) (files []*rollout, there bool, inco
 		}
 		info, err := os.Stat(path)
 		if err != nil {
-			raceZst := false
-			if !compressed && logs.IsMissing(err) {
-				_, raceZst = slices.BinarySearch(paths, plain+".zst")
-				if !raceZst {
-					if _, zstErr := os.Stat(plain + ".zst"); zstErr == nil || !logs.IsMissing(zstErr) {
-						raceZst = true
+			race := false
+			if logs.IsMissing(err) {
+				counterpart := plain + ".zst"
+				if compressed {
+					counterpart = plain
+				}
+				_, race = slices.BinarySearch(paths, counterpart)
+				if !race {
+					if _, cErr := os.Stat(counterpart); cErr == nil || !logs.IsMissing(cErr) {
+						race = true
 					}
 				}
 			}
-			if !logs.IsMissing(err) || raceZst {
+			if !logs.IsMissing(err) || race {
 				incomplete = true
 				scan.Log(logs.Warn, "Could not stat "+path+": "+err.Error())
 			}

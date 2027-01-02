@@ -366,15 +366,15 @@ async function listRolloutsInDir(
       stat(file, { bigint: true }).then(
         (info) => info,
         async (error: unknown) => {
-          const raceZst =
-            !file.endsWith('.zst') &&
+          const counterpart = file.endsWith('.zst') ? file.slice(0, -4) : `${file}.zst`
+          const race =
             isMissing(error) &&
-            (all.has(`${file}.zst`) ||
-              (await stat(`${file}.zst`).then(
+            (all.has(counterpart) ||
+              (await stat(counterpart).then(
                 () => true,
-                (zstErr: unknown) => !isMissing(zstErr),
+                (cErr: unknown) => !isMissing(cErr),
               )))
-          if (!isMissing(error) || raceZst) {
+          if (!isMissing(error) || race) {
             incomplete.value = true
             ctx.log('warn', `Cannot stat ${file}: ${message(error)}`)
           }
@@ -424,15 +424,15 @@ async function listRollouts(
       stat(file, { bigint: true }).then(
         (info) => info,
         async (error: unknown) => {
-          const raceZst =
-            !file.endsWith('.zst') &&
+          const counterpart = file.endsWith('.zst') ? file.slice(0, -4) : `${file}.zst`
+          const race =
             isMissing(error) &&
-            (all.has(`${file}.zst`) ||
-              (await stat(`${file}.zst`).then(
+            (all.has(counterpart) ||
+              (await stat(counterpart).then(
                 () => true,
-                (zstErr: unknown) => !isMissing(zstErr),
+                (cErr: unknown) => !isMissing(cErr),
               )))
-          if (!isMissing(error) || raceZst) {
+          if (!isMissing(error) || race) {
             incomplete.value = true
             ctx.log('warn', `Cannot stat ${file}: ${message(error)}`)
           }
@@ -482,6 +482,7 @@ async function addEntries(
       const full = path.join(dir, entry.name)
       let isDir = entry.isDirectory()
       if (!isDir && entry.isSymbolicLink()) {
+        if (levels <= 0 && !rolloutName(entry.name)) return
         const linkInfo = await stat(full).then(
           (info) => info,
           (error: unknown) => {
