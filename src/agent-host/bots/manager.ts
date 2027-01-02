@@ -10490,14 +10490,17 @@ export class BotManager {
     return request
   }
 
+  private isStarting(id: string): boolean {
+    return this.launching.has(id) || this.activeRequestStarts.has(id)
+  }
+
   /** Refuses to redo a task whose latest attempt runs or is starting. */
   private assertRetryable(retried: BotRequest): void {
     const taskId = botTaskIdOf(retried)
     for (const request of this.requests.values()) {
       if (request.supersededBy || request.botId !== retried.botId) continue
-      if (botTaskIdOf(request) !== taskId || BOT_TERMINAL_STATUSES.has(request.status)) continue
-      const starting = this.launching.has(request.id) || this.activeRequestStarts.has(request.id)
-      assertReplaceable(request, starting)
+      if (botTaskIdOf(request) !== taskId) continue
+      assertReplaceable(request, this.isStarting(request.id))
     }
   }
 
@@ -11725,6 +11728,7 @@ export class BotManager {
         this.disposed ||
         this.launching.get(request.id) !== attempt ||
         replaced() ||
+        request.archivedAt !== null ||
         request.targetHostId !== targetHostId ||
         request.status !== status
       return skipped
@@ -13001,6 +13005,11 @@ export class BotManager {
     return this.readWorkReply(request)
   }
 
+  private async archiveWorkSession(hostId: string | null, sessionId: string): Promise<void> {
+    if (hostId === null) await this.deps.sessions.archiveSession(sessionId).catch(() => {})
+    else await this.callRemote({ kind: 'archive_session', hostId, sessionId }).catch(() => {})
+  }
+
   /** Archives every finished (delivered/failed/cancelled/expired) work request for a Bot. */
   async archiveDone(botId: string): Promise<{ archived: number }> {
     await this.load()
@@ -13013,21 +13022,20 @@ export class BotManager {
       if (
         req.botId !== botId ||
         req.archivedAt !== null ||
+        this.isStarting(req.id) ||
         !BOT_TERMINAL_STATUSES.has(req.status)
       ) {
         continue
       }
       if (req.sessionId) {
-        await this.settleAllWorkPermissions(req.sessionId, 'cancelled')
-        if (req.targetHostId === null) {
-          await this.deps.sessions.archiveSession(req.sessionId).catch(() => {})
-        } else {
-          await this.callRemote({
-            kind: 'archive_session',
-            hostId: req.targetHostId,
-            sessionId: req.sessionId,
-          }).catch(() => {})
-        }
+        const { sessionId, targetHostId } = req
+        const generation = this.requestGenerationOf(req.id)
+        const restarted = () =>
+          this.isStarting(req.id) || this.requestGenerationOf(req.id) !== generation
+        await this.settleAllWorkPermissions(sessionId, 'cancelled')
+        if (restarted()) continue
+        await this.archiveWorkSession(targetHostId, sessionId)
+        if (restarted()) continue
       }
       this.heldAnswers.delete(req.id)
       clearWorkEscalationState(req)
@@ -13077,18 +13085,12 @@ export class BotManager {
     req.updatedAt = now
     if (req.sessionId) {
       await this.settleAllWorkPermissions(req.sessionId, 'cancelled')
+      await this.archiveWorkSession(req.targetHostId, req.sessionId)
       if (req.targetHostId === null) {
-        await this.deps.sessions.archiveSession(req.sessionId).catch(() => {})
         this.deps.sessions.resolveWorkAutoInbox?.([req.sessionId], {
           label: AGENT_INBOX_ARCHIVED_LABEL,
           outcome: 'Session archived',
         })
-      } else {
-        await this.callRemote({
-          kind: 'archive_session',
-          hostId: req.targetHostId,
-          sessionId: req.sessionId,
-        }).catch(() => {})
       }
     }
     await this.persistRequests()
@@ -13129,7 +13131,7 @@ export class BotManager {
           allowApplyFound: false,
         })
       }
-      if (req.archivedAt !== null) continue
+      if (req.archivedAt !== null || this.isStarting(id)) continue
       const dismissible =
         (BOT_TERMINAL_STATUSES.has(req.status) &&
           !(req.status === 'delivered' && botDeliveryWaits(req.delivery))) ||
@@ -13283,15 +13285,7 @@ export class BotManager {
         }
 
         // 归档残余工作会话，防止已清理任务的后台会话游离。
-        if (req.targetHostId === null) {
-          await this.deps.sessions.archiveSession(req.sessionId).catch(() => {})
-        } else {
-          await this.callRemote({
-            kind: 'archive_session',
-            hostId: req.targetHostId,
-            sessionId: req.sessionId,
-          }).catch(() => {})
-        }
+        await this.archiveWorkSession(req.targetHostId, req.sessionId)
       } else if (
         req.delivery &&
         botDeliveryWaits(req.delivery) &&
@@ -13438,7 +13432,7 @@ export class BotManager {
     // Validate before mutating: reject if any non-superseded record, child task, open work
     // permission, or live local work session is still active.
     for (const req of toDelete.values()) {
-      if (!req.supersededBy && !canDeleteBotRequest(req)) {
+      if (this.isStarting(req.id) || (!req.supersededBy && !canDeleteBotRequest(req))) {
         throw new HostError('restricted', t('session.botWork.deleteRunning'))
       }
       if (req.sessionId) {

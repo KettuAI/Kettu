@@ -9448,6 +9448,31 @@ describe('session tool attachments', () => {
     },
   )
 
+  it.each(['local', 'remote'])('excludes %s file errors from cold starts', async (where) => {
+    const h = await setup(onTestFinished)
+    const remote = where === 'remote'
+    const args = {
+      prompt: 'Go',
+      agent: 'codex',
+      report: false,
+      attachments: ['photo.png'],
+      ...(remote ? { host: 'other-host' } : {}),
+    }
+    const add = vi.spyOn(h.local, 'add')
+    for (let i = 0; i < 3; i++) {
+      if (remote) h.callHost.mockRejectedValueOnce({ code: 'timeout', message: 'Upload timed out' })
+      else add.mockRejectedValueOnce(new Error('ENOSPC'))
+      const result = await h.tools.call(caller, 'start_session', args)
+      expect(result.structuredContent).toMatchObject({ code: remote ? 'unavailable' : 'failed' })
+    }
+    expect(h.start).not.toHaveBeenCalled()
+    expect(h.received).toHaveLength(0)
+    const retry = await h.tools.call(caller, 'start_session', args)
+    expect(retry.isError, text(retry)).not.toBe(true)
+    if (remote) expect(h.received).toHaveLength(1)
+    else expect(h.start).toHaveBeenCalledOnce()
+  })
+
   it('reports storage errors and malformed upload replies as failures', async () => {
     const h = await setup(onTestFinished)
     const args = { id: 'child', text: 'Go', attachments: ['photo.png'] }

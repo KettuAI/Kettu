@@ -1820,6 +1820,10 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
   })
 
   it.each([
+    'Stream closed',
+    'Not connected',
+    'Host "Office Linux" is currently offline.',
+    'Host devbox offline',
     'Stream 42 is closed',
     'Stream 9 closed',
     'WebSocket is not open: readyState 3 (CLOSED)',

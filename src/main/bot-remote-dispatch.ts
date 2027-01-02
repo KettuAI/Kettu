@@ -500,8 +500,8 @@ export function isRemoteOfflineError(error: unknown, message: string): boolean {
   }
   // A closed stream or named peer is a transport failure. A missing store alone is not.
   return (
-    /^(?:offline|disconnected)$/i.test(message) ||
-    /\b(?:host(?: "[^"]+"| \S+)?|stream \S+|peer|transport|channel) (?:is |was )?(?:offline|disconnect(?:ed)?|closed|not open|not connected|not running)\b/i.test(
+    /^(?:offline|disconnected|not connected|stream (?:is )?closed)\.?$/i.test(message) ||
+    /\b(?:host(?: "[^"]+"| \S+)?|stream \S+|peer|transport|channel) (?:is |was )?(?:currently )?(?:offline|disconnect(?:ed)?|closed|not open|not connected|not running)\b/i.test(
       message,
     ) ||
     /\b(?:host(?: service)?|connection|(?:web)?socket|link|port|data lane) (?:is |was )?(?:offline|disconnected|closed|unavailable|not open|not connected|not running)\b/i.test(

@@ -3119,10 +3119,11 @@ export class SessionTools {
       this.assertStartNotCoolingDown(localFailureKey, {
         agentName: localAgentName,
       })
+      const content = batch ? await batch.message() : prompt
       try {
         started = await this.deps.start(ownerId, {
           ...(parentId === undefined ? {} : { parentId }),
-          prompt: batch ? await batch.message() : prompt,
+          prompt: content,
           ...(value === undefined ? {} : { title: value }),
           ...(agentId === undefined ? {} : { agentId }),
           ...(wanted === undefined ? {} : { mode: wanted }),
@@ -3660,6 +3661,7 @@ export class SessionTools {
 
     let catalog: Awaited<ReturnType<SessionDispatcher['listRemoteAgents']>>
     try {
+      if (params.batch) requireReachable(remoteHost)
       catalog = await dispatcher.listRemoteAgents(remoteHost.hostId!, params.askedAgent)
     } catch (error) {
       mapHostError(error, { host: remoteHost })
@@ -3800,9 +3802,9 @@ export class SessionTools {
       host: remoteHost,
     })
 
+    const content = await params.batch?.message(remoteHost.hostId)
     let created: SessionSummary
     try {
-      if (params.batch) requireReachable(remoteHost)
       const started = await dispatcher.startRemoteFromTool({
         originSessionId: ownerId,
         targetHost: remoteHost,
@@ -3811,7 +3813,7 @@ export class SessionTools {
         agentId: chosenAgent.id,
         agentName: chosenAgent.name,
         prompt: params.prompt,
-        content: await params.batch?.message(remoteHost.hostId),
+        content,
         ...(params.title ? { title: params.title } : {}),
         ...(Object.keys(options).length > 0 ? { options } : {}),
         ...(remotePermissionMode ? { permissionMode: remotePermissionMode } : {}),

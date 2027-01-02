@@ -6193,6 +6193,49 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
     ])
   })
 
+  it.each(['archiveRequests', 'archiveDone', 'deleteRequests', 'retryOf'] as const)(
+    'protects a terminal request from %s while retry uploads its files',
+    async (action) => {
+      const { manager, params, files, bridge, store } = await setupAttachments()
+      const waiting = await manager.dispatch({ ...devbox, ...params })
+      const { id } = await manager.cancelRequest(waiting.id)
+      online = true
+      let finish!: () => void
+      const upload = new Promise<HostBridgeAnswer>((resolve) => {
+        finish = () => resolve({ ok: true, data: files[0] })
+      })
+      bridge.mockReturnValueOnce(upload).mockResolvedValueOnce({ ok: true, data: files[1] })
+      const retry = manager.retryPending(id)
+      let work: BotRequest
+      try {
+        await vi.waitFor(() => expect(bridge).toHaveBeenCalledOnce())
+        if (action === 'archiveRequests') {
+          expect(await manager.archiveRequests([id])).toEqual({ requests: [] })
+        } else if (action === 'archiveDone') {
+          expect(await manager.archiveDone(params.botId)).toEqual({ archived: 0 })
+        } else if (action === 'deleteRequests') {
+          await expect(manager.deleteRequests([id])).rejects.toMatchObject({ code: 'restricted' })
+        } else {
+          await expect(
+            manager.dispatch({
+              ...devbox,
+              botId: params.botId,
+              retryOf: id,
+              title: 'Redo',
+              prompt: 'Go',
+            }),
+          ).rejects.toMatchObject({ code: 'conflict' })
+        }
+        for (const file of files) expect(store.view(file.id)).toEqual(file)
+      } finally {
+        finish()
+        work = await retry
+      }
+      expect(work).toMatchObject({ status: 'running', archivedAt: null })
+      expect(remoteCalls.filter((call) => call.kind === 'dispatch_session')).toHaveLength(1)
+    },
+  )
+
   it('keeps the retry slot and writer guard when a cancelled upload finishes late', async () => {
     online = true
     const { manager, params, files, bridge } = await setupAttachments(2)
