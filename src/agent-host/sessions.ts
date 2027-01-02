@@ -3956,6 +3956,8 @@ export class SessionManager {
       },
       optionsProgramSeen: (agentId, program) => deps.options?.setProgram(agentId, program),
       modelsNamed: (agentId, ids) => deps.options?.modelsNamed(agentId, ids),
+      seedPinnedModels: (agentId, models) => deps.options?.seedPinned(agentId, models),
+      clearCachedOptions: (agentId) => deps.options?.clearCachedConfig(agentId),
       optionsSeen: (agentId, config, folder, modelLevels, modelSpeeds, options) => {
         if (this.startOptions.isDegradedAgyConfig(agentId, config, { requireModelOption: true }))
           return

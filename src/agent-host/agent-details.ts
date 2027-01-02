@@ -444,10 +444,12 @@ export function configLocations(
       ]
     }
     case 'droid': {
-      const folder = p.join(home, '.factory')
+      const homeVar = platform === 'win32' ? 'USERPROFILE' : 'HOME'
+      const envHome = variable(homeVar)
+      const folder = chosen ?? p.join(envHome ?? home, '.factory')
       return layout(
         folder,
-        null,
+        !chosen && envHome && envHome !== home ? homeVar : null,
         { id: 'settings', candidates: [p.join(folder, 'settings.json')], env: null },
         'AGENTS.md',
       )

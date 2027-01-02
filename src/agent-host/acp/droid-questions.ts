@@ -509,3 +509,59 @@ export async function askDroidInCard(
   finish('cancelled')
   return { action: 'cancel' }
 }
+
+/**
+ * Handles a Factory Droid `elicitation/create` request across ACP v1 and ACP v2 connections,
+ * logging and declining unrecognized form schemas while converting unsupported question errors.
+ */
+export async function handleDroidElicitation(options: {
+  params: unknown
+  signal: AbortSignal
+  sessionId: string
+  target: SessionTarget
+  openAsks: {
+    run<T>(
+      params: unknown,
+      signal: AbortSignal,
+      ask: (signal: AbortSignal) => Promise<T>,
+    ): Promise<T>
+  }
+  fallbackToolCallId: string
+  agentName?: string
+  hooks: {
+    ignored(sessionId: string | null, what: string): void
+    log(level: 'info' | 'warn' | 'error', message: string, data?: Record<string, unknown>): void
+  }
+  onUnsupported(message: string): Error
+}): Promise<CreateElicitationResponse | null> {
+  let answer: CreateElicitationResponse | null
+  try {
+    answer = await options.openAsks.run(options.params, options.signal, (signal) =>
+      askDroidInCard(options.params, {
+        fallbackToolCallId: options.fallbackToolCallId,
+        target: options.target,
+        signal,
+        agentName: options.agentName,
+        log: (message) => options.hooks.log('info', message, { sessionId: options.sessionId }),
+      }),
+    )
+  } catch (error) {
+    if (error instanceof UnsupportedQuestionError) {
+      throw options.onUnsupported(error.message)
+    }
+    throw error
+  }
+  if (answer) return answer
+  if (record(options.params)?.mode === 'form') {
+    const info = describeDroidForm(options.params)
+    const detail = `unrecognized droid form elicitation (toolCallId=${info.toolCallId ?? 'none'}, keys=${info.keys.join(',') || 'none'})`
+    options.hooks.ignored(options.sessionId, detail)
+    options.hooks.log('warn', detail, {
+      sessionId: options.sessionId,
+      toolCallId: info.toolCallId,
+      keys: info.keys,
+    })
+    return { action: 'decline' }
+  }
+  return null
+}

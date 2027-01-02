@@ -251,7 +251,7 @@ export interface AgentSessionHooks {
     config?: readonly ConfigOption[]
   } | null
   /** Persists the external config fingerprint reflected in `agentId`'s cached options. */
-  optionsFingerprintSeen?(agentId: AgentId, fingerprint: string): void
+  optionsFingerprintSeen?(agentId: AgentId, fingerprint: string | null): void
   /** Persists the program `agentId`'s cached options were read from. */
   optionsProgramSeen?(agentId: AgentId, program: string): void
   /** The config options of a hidden session in `folder`, at the agent's own values. */
@@ -270,6 +270,10 @@ export interface AgentSessionHooks {
   ): void
   /** The ids of all models the agent's program names, while the kept options are a session's. */
   modelsNamed?(agentId: AgentId, ids: readonly string[]): void
+  /** Seeds initial pinned models from an external harness config when the user has none pinned yet. */
+  seedPinnedModels?(agentId: AgentId, models: readonly string[]): void
+  /** Clears cached native options and external config fingerprint while preserving user choices. */
+  clearCachedOptions?(agentId: AgentId): void
   /** Drops un-adopted prepared draft sessions for `agentId` before restarting an idle runtime. */
   dropPrepared?(agentId: AgentId): Promise<void>
   /** The agent's configuration folder was changed in Settings; it applies from its next start. */

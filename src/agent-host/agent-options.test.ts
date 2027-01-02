@@ -1515,4 +1515,99 @@ describe('AgentOptionsStore per-(agent, model) rememberedEfforts (#10227)', () =
       'ambig-a': 'high',
     })
   })
+
+  it('seeds external pinned models once and never re-pins after the user clears all pins', async () => {
+    const root = await tempFolder('kettu-agent-options-seed-pins-')
+    const open = () =>
+      new AgentOptionsStore({ file: agentOptionsFile(root, () => {}), changed: () => {} })
+
+    const store = open()
+    store.started('droid', [MODE_OPTION, AGY_MODEL_OPTION], '/repo')
+    store.seedPinned('droid', ['gemini-3.1-pro'])
+    expect(store.get('droid')?.pinned).toEqual(['gemini-3.1-pro'])
+
+    // User explicitly unpins the last model; subsequent seedPinned calls must not re-pin it.
+    store.pin('droid', 'gemini-3.1-pro', false)
+    expect(store.get('droid')?.pinned).toBeUndefined()
+    store.seedPinned('droid', ['gemini-3.1-pro'])
+    expect(store.get('droid')?.pinned).toBeUndefined()
+
+    // Persists across store reload and clearCachedConfig transitions.
+    store.clearCachedConfig('droid')
+    await store.flush()
+    const reloaded = open()
+    await reloaded.load()
+    reloaded.started('droid', [MODE_OPTION, AGY_MODEL_OPTION], '/repo')
+    reloaded.seedPinned('droid', ['gemini-3.1-pro'])
+    expect(reloaded.get('droid')?.pinned).toBeUndefined()
+
+    // Unpinning an already-unpinned model before initial seeding also persists `pinsSeeded` across reload.
+    const rootNoopUnpin = await tempFolder('kettu-agent-options-noop-unpin-')
+    const openNoop = () =>
+      new AgentOptionsStore({
+        file: agentOptionsFile(rootNoopUnpin, () => {}),
+        changed: () => {},
+      })
+    const beforeSeed = openNoop()
+    beforeSeed.started('droid', [MODE_OPTION, AGY_MODEL_OPTION], '/repo')
+    beforeSeed.pin('droid', 'gemini-3.1-pro', false)
+    await beforeSeed.flush()
+    const reloadedNoop = openNoop()
+    await reloadedNoop.load()
+    reloadedNoop.seedPinned('droid', ['gemini-3.1-pro'])
+    expect(reloadedNoop.get('droid')?.pinned).toBeUndefined()
+  })
+
+  it('preserves managed-provider levels and startMode on clearCachedConfig while skipping redundant saves', async () => {
+    const root = await tempFolder('kettu-agent-options-clear-managed-')
+    const backing = agentOptionsFile(root, () => {})
+    await mkdir(path.dirname(backing.file), { recursive: true })
+    await writeFile(
+      backing.file,
+      JSON.stringify({
+        version: 1,
+        agents: {
+          droid: {
+            config: [MODE_OPTION, AGY_MODEL_OPTION],
+            levels: { 'gemini-3.1-pro': EFFORT_A },
+            noLevels: ['native-no-level'],
+            remembered: {},
+            startMode: 'auto-low',
+            observedAt: 100,
+          },
+        },
+      }),
+    )
+    let saves = 0
+    const origSave = backing.save.bind(backing)
+    backing.save = (next) => {
+      saves++
+      origSave(next)
+    }
+    const store = new AgentOptionsStore({ file: backing, changed: () => {} })
+    await store.load()
+
+    // No-op clearCachedConfig on unknown agent does not trigger saveFile().
+    store.clearCachedConfig('opencode')
+    expect(saves).toBe(0)
+
+    const managedKey = encodeProviderModelChoice('relay', 'qwen-max')
+    const managedNoLevel = encodeProviderModelChoice('relay', 'plain')
+    store.providerLevelsSeen('droid', managedKey, EFFORT_A)
+    store.providerLevelsSeen('droid', managedNoLevel, null)
+    ;(store.get('droid') as { startMode?: string }).startMode = 'auto-low'
+    const savesBeforeClear = saves
+
+    store.clearCachedConfig('droid')
+    expect(saves).toBe(savesBeforeClear + 1)
+    const afterClear = store.get('droid')
+    expect(afterClear?.config).toEqual([])
+    expect(Object.keys(afterClear?.levels ?? {})).toEqual([managedKey])
+    expect(afterClear?.noLevels).toEqual([managedNoLevel])
+    expect(afterClear?.startMode).toBe('auto-low')
+
+    // Clearing again when only managed-provider levels remain skips saveFile().
+    store.clearCachedConfig('droid')
+    expect(saves).toBe(savesBeforeClear + 1)
+  })
 })

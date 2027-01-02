@@ -6,6 +6,7 @@ import type {
   ProviderBalance,
   ProviderCreateInput,
   ProviderEndpoints,
+  ProviderModel,
   ProviderPresetsState,
   ProviderRefreshBalancesInput,
   ProviderRefreshModelsInput,
@@ -43,6 +44,7 @@ export interface ProviderLibraryService {
   presets(options?: { refresh?: boolean }): Promise<ProviderPresetsState>
   create(input: ProviderCreateInput): Promise<ModelProvider>
   update(providerId: string, patch: ProviderUpdatePatch): Promise<ModelProvider>
+  mergeModels(providerId: string, incoming: readonly ProviderModel[]): Promise<ModelProvider>
   setKey(providerId: string, apiKey: string): Promise<ModelProvider>
   /** Uses the saved key with `endpoints`, the addresses the user was shown. */
   confirmKey(providerId: string, endpoints: ProviderEndpoints): Promise<ModelProvider>

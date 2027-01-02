@@ -998,6 +998,9 @@ export class AgentManager {
         if (this.has(slot.id)) await this.readZCodeSignIn(slot)
       }
     }
+    if (!uninstalled && h.def.id === 'droid' && effective.state === 'available') {
+      await this.usageLimits.droid.syncDetected(this.agentsOf(h), (id) => this.has(id))
+    }
     if (!uninstalled && h.def.id === 'antigravity') {
       for (const slot of this.agentsOf(h)) {
         if (this.has(slot.id)) await this.usageLimits.readSignInMethod(slot)
@@ -1243,6 +1246,8 @@ export class AgentManager {
         )
       } else if (slot.def.id === 'glm') {
         configuredChecks.push(this.readGlmSignIn(slot).catch(() => {}))
+      } else if (slot.def.id === 'droid') {
+        configuredChecks.push(this.usageLimits.droid.syncLocalConfig(slot).catch(() => {}))
       }
     }
     if (configuredChecks.length > 0) await Promise.all(configuredChecks)
@@ -1327,6 +1332,7 @@ export class AgentManager {
         if (!this.has(home.id)) continue
         if (h.def.id === 'glm') await this.readGlmSignIn(home)
         if (h.def.id === 'zcode') await this.readZCodeSignIn(home)
+        if (h.def.id === 'droid') await this.usageLimits.droid.syncLocalConfig(home)
         if (h.def.id === 'claude-code') await this.syncClaudeConfiguredAccount(home)
         if (h.def.id === 'codex') await this.syncCodexLocalAccount(home)
         this.emit(home)
@@ -1354,6 +1360,8 @@ export class AgentManager {
       } else if (slot.def.id === 'zcode' && (!prev || prev.configDir !== added.configDir)) {
         slot.zcodeConfigFingerprint = null
         await this.readZCodeSignIn(slot)
+      } else if (slot.def.id === 'droid' && (!prev || prev.configDir !== added.configDir)) {
+        await this.usageLimits.droid.syncLocalConfig(slot, { resetConfigDir: true })
       }
     }
     // Turning an agent off stops its process and deletes nothing.
@@ -1976,6 +1984,7 @@ export class AgentManager {
             ? { version: rememberedVersion, capabilities: remembered }
             : null
           slot.runtime = runtime
+          this.usageLimits.droid.noteRuntimeStarted(slot, mergedStartEnv)
           slot.startedAt = Date.now()
           slot.runtimeProgram = program
           slot.proxyRestartPending = false
@@ -5474,6 +5483,7 @@ export class AgentManager {
       account: (account) => {
         if (slot.runGeneration !== generation) return
         if (slot.def.id === 'codex' && (slot.codexRestartPending || runsOnOldAccount(slot))) return
+        if (this.usageLimits.droid.isRuntimeKeyStale(slot)) return
         this.setAccount(slot, account)
       },
       gatewayModels: async () => (await this.deps.gateways?.offered(agentId)) ?? null,
@@ -5543,33 +5553,7 @@ export class AgentManager {
           this.deps.diagnostics.log('warn', `${slot.name}: the plan limits read failed: ${message}`)
         })
       },
-      authState: (state) => {
-        if (state === 'authenticated' || state === 'not_required') {
-          slot.proxyAuthGuardSeq++
-          slot.proxySuppressedAuth = false
-          const before = accountSnapshot(slot)
-          slot.signIn = 'signed-in'
-          slot.credentialExpired = false
-          this.emit(slot)
-          if (accountIdentityChanged(before, accountSnapshot(slot))) {
-            this.usageLimits.resetLimitsBackoff(slot)
-            void this.hooks.accountChanged(slot.id)
-          }
-          return
-        }
-        if (state === 'unauthenticated') {
-          this.guardAuthFlip(slot, () => {
-            const before = accountSnapshot(slot)
-            slot.signIn = 'required'
-            slot.account = null
-            this.emit(slot)
-            if (accountIdentityChanged(before, accountSnapshot(slot))) {
-              this.usageLimits.resetLimitsBackoff(slot)
-              void this.hooks.accountChanged(slot.id)
-            }
-          })
-        }
-      },
+      authState: (state) => this.usageLimits.droid.handleAuthState(slot, generation, state),
       ignored: (sessionId, what) => diagnostics.ignored(agentId, sessionId, what),
       unresponsive: (reason) => {
         if (slot.runGeneration !== generation || this.stopped || slot.intentionalStop) return false
@@ -5593,6 +5577,7 @@ export class AgentManager {
         slot.accountRefused = true
         this.emit(slot)
       },
+      ...this.usageLimits.droid.hooks(slot),
       ...(slot.def.id === 'antigravity'
         ? {
             fetch: this.network.fetchFor(agentId),
@@ -6486,7 +6471,7 @@ export class AgentManager {
     await this.afterOpenings(slot)
     // A limits report running meanwhile reads them too.
     await limitsUnderWay(slot)?.catch(() => {})
-    if (slot.signIn === 'required') return null
+    if (slot.signIn === 'required' && slot.def.id !== 'droid') return null
     if (slot.def.id === 'antigravity' && this.usageLimits.antigravityBusy(slot)) {
       // Spawning a temporary hidden `agy acp` process in the shared `appDataDir` while active
       // turns or subagents are running triggers startup SQLite recovery on
@@ -6806,6 +6791,7 @@ export class AgentManager {
         const emptyDevinModels = slot.def.id === 'devin' && !hasModelOption(setup.config)
 
         try {
+          if (this.usageLimits.droid.isStaleRuntime(slot, runtime)) return null
           if (
             isKiro &&
             (isKiroCollapsedModelList(cachedConfig, effectiveConfig) ||
@@ -7183,6 +7169,8 @@ export class AgentManager {
       await this.stopProcess(slot)
     } else if (slot.def.id === 'codex') {
       codexSync = await syncCodexBeforeAccountRefresh(this.codexAuthSyncHost(), slot, afterSignIn)
+    } else if (slot.def.id === 'droid') {
+      await this.usageLimits.droid.syncLocalConfig(slot, { stopIdleOnChange: force })
     }
     let authStatusRead = false
     const skipStaleCodexAuthStatus =
@@ -8146,6 +8134,7 @@ export class AgentManager {
     slot.signIn = 'signed-in'
     slot.credentialExpired = false
     slot.accountRefused = false
+    this.usageLimits.droid.noteAuthenticated(slot)
     await this.usageLimits.syncAntigravityIdentity(slot)
     if (slot.def.id === 'codex') {
       await this.recordCodexRuntimeAuth(slot)
@@ -8331,6 +8320,7 @@ export class AgentManager {
     slot.account = null
     slot.claudeTokenIdentityAuthoritative = false
     slot.claudeAuthStatusOAuthToken = false
+    this.usageLimits.droid.resetCredentials(slot, { logout: true })
     slot.grokIdentityCache = null
     accountMoved(slot)
     processMoved(slot, this.hooks)
@@ -8340,6 +8330,7 @@ export class AgentManager {
     if (slot.def.id === 'codex') {
       slot.codexLastAuthCredHash = null
     }
+    if (slot.def.id === 'droid') await this.usageLimits.droid.onLogout(slot)
     if (slot.def.id === 'antigravity') {
       slot.agyStateEpoch++
       slot.agyUsesFileStorage = false
@@ -8672,6 +8663,7 @@ export class AgentManager {
     await this.credentialsChanged(slot)
     if (slot.def.id === 'opencode' && slot.runtime) await this.stopOrDeferOpenCode(slot)
     if (slot.def.id === 'glm') await this.readGlmSignIn(slot, { wasRequired })
+    if (slot.def.id === 'droid') await this.usageLimits.droid.onEnvChanged(slot)
     if (slot.def.id === 'claude-code') await this.syncClaudeConfiguredAccount(slot)
     if (slot.def.id === 'codex') await this.syncCodexLocalAccount(slot, { reconcileRuntime: true })
   }
@@ -9008,7 +9000,9 @@ export class AgentManager {
     slot.claudeAuthStatusOAuthToken = false
     slot.providersReadAt = 0
     slot.providersNextReadAt = 0
+    slot.balances = []
     slot.limits.clear()
+    this.usageLimits.droid.resetCredentials(slot)
     slot.limitsReadAt = 0
     this.usageLimits.resetLimitsBackoff(slot)
     this.usageLimits.clearLimitsError(slot)
@@ -9501,6 +9495,11 @@ export class AgentManager {
         })
       }
     }
+    if (this.has(agentId) && !signsInWithKeyOnly(agentId)) {
+      const runnable =
+        h.detection?.state === 'available' && (h.detection.spec !== null || this.running(slot))
+      this.usageLimits.droid.appendFallbackAuthMethods(slot, authMethods, runnable)
+    }
     const harnessSettings = this.deps.settings().agents[slot.def.id]
     const disabled = this.isDisabled(agentId)
     const uninstalled = harnessSettings?.uninstalled === true
@@ -9662,12 +9661,13 @@ export class AgentManager {
       ...(this.canClearCredentials(slot) ? { canClearCredentials: true } : {}),
       authMethods,
       canLogout:
-        (capabilities?.logout ?? false) ||
-        (agyOwnHome !== null && slot.agyTokenPresent) ||
-        (slot.def.id === 'zcode' &&
-          slot.signIn === 'signed-in' &&
-          h.detection?.state === 'available'),
-      account: slot.account,
+        !slot.account?.localConfig &&
+        ((capabilities?.logout ?? false) ||
+          (agyOwnHome !== null && slot.agyTokenPresent) ||
+          (slot.def.id === 'zcode' &&
+            slot.signIn === 'signed-in' &&
+            h.detection?.state === 'available')),
+      account: this.usageLimits.droid.accountForStatus(slot.account),
       ...(gateway ? { gateway } : {}),
       ...(slot.def.id === 'opencode'
         ? {

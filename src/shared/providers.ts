@@ -641,6 +641,8 @@ export interface DiscoveredConfigProvider {
   /** 若 Kettu 服务商库中已存在同地址条目，对应的服务商 ID 与名称。 */
   matchedProviderId?: string | null
   matchedProviderName?: string | null
+  /** Multi-model IDs extracted from a grouped external config entry (such as Droid customModels). */
+  modelIds?: readonly string[]
 }
 
 export interface ProviderDiscoverInput {

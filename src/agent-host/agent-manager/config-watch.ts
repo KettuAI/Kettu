@@ -8,6 +8,7 @@ import { validAgyModelChoices } from '../acp/agy-model'
 import type { OptionsRefresh } from '@shared/agent-host'
 import { resolveEffectiveAgentProxy, type HostSettings } from '@shared/settings'
 import type { AgentId, ConfigOption } from '@shared/thread'
+import { droidConfigWatchTargets } from '../acp/droid-config'
 import { hermesConfigWatchTargets } from '../acp/hermes-config'
 import { mergeInitConfig } from '../acp/init-models'
 import { dshAuthWatchTargets } from '../dsh/credentials'
@@ -113,6 +114,7 @@ export class ConfigWatch {
   readonly cursor: CursorModels
   /** Agents whose stale options are read once their turn comes. */
   private readonly staleSlots = new Set<Slot>()
+  private readonly droidConfigSync = new Map<AgentId, Promise<void>>()
   private staleReads = 0
   private listTimer: ReturnType<typeof setInterval> | null = null
 
@@ -350,7 +352,7 @@ export class ConfigWatch {
       this.host.stopped() ||
       this.host.isDisabled(agentId) ||
       this.host.isOfficialDisabled(agentId) ||
-      slot.signIn === 'required'
+      (slot.signIn === 'required' && slot.def.id !== 'droid')
     ) {
       return false
     }
@@ -459,7 +461,7 @@ export class ConfigWatch {
   shouldRefreshAfterSignIn(slot: Slot, runtime: AgentRuntime): boolean {
     if (slot.optionsRun) return false
     if (
-      (slot.def.id === 'codebuddy' || slot.def.id === 'devin') &&
+      (slot.def.id === 'codebuddy' || slot.def.id === 'devin' || slot.def.id === 'droid') &&
       runtime.connection.unpromptedSessions
     ) {
       return true
@@ -530,7 +532,7 @@ export class ConfigWatch {
       !this.host.has(agentId) ||
       this.host.stopped() ||
       this.host.isDisabled(agentId) ||
-      slot.signIn === 'required'
+      (slot.signIn === 'required' && slot.def.id !== 'droid')
     ) {
       return false
     }
@@ -626,6 +628,22 @@ export class ConfigWatch {
             () => {
               if (this.host.stopped() || this.host.isDisabled(slot.id)) return
               void this.onHermesConfigChanged(slot)
+            },
+            OPENCODE_WATCH_DEBOUNCE_MS,
+            (message) => this.host.deps.diagnostics.log('warn', `${slot.name}: ${message}`),
+          )
+          this.openCodeWatchers.set(slot.id, unwatch)
+        }
+        continue
+      }
+      if (slot.def.id === 'droid') {
+        const targets = droidConfigWatchTargets(this.host.usageLimits.droid.configOptions(slot))
+        if (targets.length > 0) {
+          const unwatch = watchSettings(
+            targets,
+            () => {
+              if (this.host.stopped() || this.host.isDisabled(slot.id)) return
+              void this.onDroidConfigChanged(slot).catch(() => {})
             },
             OPENCODE_WATCH_DEBOUNCE_MS,
             (message) => this.host.deps.diagnostics.log('warn', `${slot.name}: ${message}`),
@@ -894,6 +912,27 @@ export class ConfigWatch {
     if (slot.signIn === 'required') return
     if (!slot.runtime && !this.host.hooks().optionsKnown(slot.id)) return
     await this.host.readOptions(slot.id)
+  }
+
+  private onDroidConfigChanged(slot: Slot): Promise<void> {
+    const prev = this.droidConfigSync.get(slot.id) ?? Promise.resolve()
+    const run = prev
+      .catch(() => {})
+      .then(async () => {
+        if (this.host.stopped() || !this.host.has(slot.id) || this.host.isDisabled(slot.id)) return
+        await this.host.usageLimits.droid.syncLocalConfig(slot, { stopIdleOnChange: true })
+        if (this.host.stopped() || !this.host.has(slot.id) || this.host.isDisabled(slot.id)) return
+        if ((slot.signIn as string) === 'required') return
+        if (!slot.runtime && !this.host.hooks().optionsKnown(slot.id)) return
+        await this.host.readOptions(slot.id)
+      })
+      .finally(() => {
+        if (this.droidConfigSync.get(slot.id) === run) {
+          this.droidConfigSync.delete(slot.id)
+        }
+      })
+    this.droidConfigSync.set(slot.id, run)
+    return run
   }
 
   private async onZCodeProviderConfigChanged(slot: Slot): Promise<void> {

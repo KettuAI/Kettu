@@ -2223,6 +2223,7 @@
     "signInRow": "Sign-in",
     "signInRowHint": "The harness signs in itself, in a terminal; Kettu never sees the credentials.",
     "signInAgain": "Sign in again in terminal",
+    "localConfigSignInHint": "Using local custom models. Sign in to {{name}} to use its official models.",
     "antigravity": {
       "addDescription": "Each agent gets its own isolated directory, sign-in state and quota.",
       "addFooterGuarantee": "File isolation · 0600 · zero outbound API calls",

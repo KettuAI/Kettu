@@ -1,6 +1,7 @@
 import type { ConfigOption } from '@shared/thread'
-import type { SessionOptions } from '../connection'
+import type { SessionOptions, SessionTarget } from '../connection'
 import { mergeConfig } from '../session-updates'
+import type { DroidSessionConfig } from './droid-config'
 
 /** Effort suffixes `agy acp` groups under a base model ID with a separate `thought_level` option. */
 const AGY_GROUPED_EFFORT_SUFFIXES: ReadonlySet<string> = new Set([
@@ -91,6 +92,9 @@ export async function applyOpenedProviderModel(params: {
   options: SessionOptions
   gemini: boolean
   agy?: boolean
+  droid?: DroidSessionConfig
+  getTarget?: () => SessionTarget | undefined
+  isBusy?: () => boolean
   setModel: (
     optionId: string,
     model: string,
@@ -98,23 +102,33 @@ export async function applyOpenedProviderModel(params: {
   ) => Promise<ConfigOption[]>
   log: (level: 'info' | 'warn' | 'error', message: string) => void
 }): Promise<ConfigOption[]> {
+  const baseConfig = params.droid
+    ? await params.droid.onSessionOpened(
+        params.sessionId,
+        params.config,
+        params.options,
+        params.setModel,
+        params.getTarget,
+        params.isBusy,
+      )
+    : params.config
   const target = providerModelTarget(params.options.providerLaunch, params.gemini)
-  if (!target) return params.config
-  const modelOption = params.config.find(isProviderModelOption)
+  if (!target) return baseConfig
+  const modelOption = baseConfig.find(isProviderModelOption)
   if (!modelOption) {
     if (target.required) {
       throw new Error(providerModelRefusal(target.wanted, null))
     }
-    return params.config
+    return baseConfig
   }
-  if (modelOption.value === target.wanted) return params.config
+  if (modelOption.value === target.wanted) return baseConfig
 
   const isAgy =
     params.agy === true ||
     Boolean(params.options.providerLaunch?.env.AGY_LLM_GATEWAY_MODELS?.trim())
   const grouped = isAgy ? resolveGroupedAgyTarget(target.wanted, modelOption) : null
   if (grouped) {
-    let current = params.config
+    let current = baseConfig
     if (modelOption.value !== grouped.baseModel) {
       try {
         current = mergeConfig(

@@ -8,6 +8,7 @@ import type {
   ProviderEndpoints,
   ProviderModel,
   ProviderPreset,
+  ProviderProtocol,
 } from '@shared/providers'
 import type { ProviderLibraryService } from './index'
 import { withoutSensitiveHeaders } from './library'
@@ -25,6 +26,7 @@ export interface ImportProviderPayload {
     name?: string
     contextWindow?: number | null
     reasoning?: boolean
+    protocols?: readonly ProviderProtocol[]
   }[]
 }
 
@@ -43,20 +45,30 @@ export interface ProviderLibraryPort {
   readProviderKey(providerId: string): Promise<string | null>
   /** 将发现或迁移得到的服务商写入模型服务商库并返回新视图。 */
   importProvider(input: ImportProviderPayload): Promise<ModelProvider>
+  /** Merges newly discovered models into an existing matched provider without altering existing models. */
+  mergeProviderModels?(
+    providerId: string,
+    models: NonNullable<ImportProviderPayload['models']>,
+  ): Promise<ModelProvider>
   /** 订阅底层服务商库变更，便于 OpenCode 等进程级配置镜像保持同步。 */
   onProvidersChanged?(listener: () => void): () => void
 }
 
-function toCreateInput(input: ImportProviderPayload): ProviderCreateInput {
-  const models: ProviderModel[] | undefined = input.models?.map((m) => ({
+function toImportedModels(models: NonNullable<ImportProviderPayload['models']>): ProviderModel[] {
+  return models.map((m) => ({
     id: m.id,
     ...(m.name ? { name: m.name } : {}),
     contextWindow: m.contextWindow ?? null,
     ...(m.reasoning !== undefined ? { reasoning: m.reasoning } : {}),
+    ...(m.protocols?.length ? { protocols: [...m.protocols] } : {}),
     price: null,
     enabled: true,
     source: 'custom',
   }))
+}
+
+function toCreateInput(input: ImportProviderPayload): ProviderCreateInput {
+  const models = input.models ? toImportedModels(input.models) : undefined
   return {
     name: input.name,
     ...(input.presetId ? { presetId: input.presetId } : {}),
@@ -101,6 +113,9 @@ export function createHostProviderLibraryPort(
     },
     async importProvider(input) {
       return library.create(toCreateInput(input))
+    },
+    async mergeProviderModels(providerId, incoming) {
+      return usableView(await library.mergeModels(providerId, toImportedModels(incoming)))
     },
     ...(onChange ? { onProvidersChanged: onChange } : {}),
   }

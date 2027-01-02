@@ -214,7 +214,8 @@ import {
   describeAgyForm,
   OpenAsks,
 } from '../agy-questions'
-import { DROID_ELICITATION, askDroidInCard, describeDroidForm } from '../droid-questions'
+import { DroidSessionConfig } from '../droid-config'
+import { DROID_ELICITATION, handleDroidElicitation } from '../droid-questions'
 import { OMP_AUTO_MODE } from '../omp-access'
 import {
   OMP_ELICITATION,
@@ -651,6 +652,7 @@ export class AcpV2Connection implements AgentConnection {
   /** Deduplicates concurrent pre-prompt or pre-option CodeBuddy initial model sync requests. */
   private readonly codebuddySyncInFlight = new Map<string, Promise<CodebuddyModelSyncResult>>()
   private readonly openAsks = new OpenAsks()
+  private readonly droidConfig = new DroidSessionConfig(() => this.hooks)
   private ompElicitationSeq = 0
   private droidElicitationSeq = 0
   private version: string | null = null
@@ -930,35 +932,18 @@ export class AcpV2Connection implements AgentConnection {
           }
         }
         if (this.droid && asked && typeof sessionId === 'string') {
-          let answer
-          try {
-            answer = await this.openAsks.run(ctx.params, ctx.signal, (signal) =>
-              askDroidInCard(ctx.params, {
-                fallbackToolCallId: `droid-elicit-${++this.droidElicitationSeq}`,
-                target: asked,
-                signal,
-                agentName: this.hooks.name,
-                log: (message) => hooks.log('info', message, { sessionId }),
-              }),
-            )
-          } catch (error) {
-            if (error instanceof UnsupportedQuestionError) {
-              throw RequestError.invalidParams(undefined, error.message)
-            }
-            throw error
-          }
+          const answer = await handleDroidElicitation({
+            params: ctx.params,
+            signal: ctx.signal,
+            sessionId,
+            target: asked,
+            openAsks: this.openAsks,
+            fallbackToolCallId: `droid-elicit-${++this.droidElicitationSeq}`,
+            agentName: this.hooks.name,
+            hooks,
+            onUnsupported: (msg) => RequestError.invalidParams(undefined, msg),
+          })
           if (answer) return toV2ElicitationResponse(answer)
-          if (ctx.params.mode === 'form') {
-            const info = describeDroidForm(ctx.params)
-            const detail = `unrecognized droid form elicitation (toolCallId=${info.toolCallId ?? 'none'}, keys=${info.keys.join(',') || 'none'})`
-            hooks.ignored(sessionId, detail)
-            hooks.log('warn', detail, {
-              sessionId,
-              toolCallId: info.toolCallId,
-              keys: info.keys,
-            })
-            return { action: 'decline' as const }
-          }
         }
         const page = requestUrlElicitation(ctx.params)
         const signIn = page ? this.signInRequests.get(page.requestId) : undefined
@@ -1011,6 +996,7 @@ export class AcpV2Connection implements AgentConnection {
       ...(hooks.requestLog ? { log: hooks.requestLog } : {}),
     })
     void this.connection.closed.then(() => {
+      this.droidConfig.clear()
       this.agyStreamRetry?.stop()
       this.rejectAllActivePrompts()
       this.agySystemStrippers.clear()
@@ -1077,11 +1063,19 @@ export class AcpV2Connection implements AgentConnection {
     })
   }
 
-  private mapConfig(options: Parameters<typeof mapV2Config>[0]): ConfigOption[] {
+  private mapConfig(
+    options: Parameters<typeof mapV2Config>[0],
+    sid?: string,
+    opts?: SessionOptions,
+  ): ConfigOption[] {
     const mapped = mapV2Config(options)
     if (this.cursor) return normalizeCursorConfig(mapped, this.cursorBooleanSelects)
     if (this.agy) return sanitizeAgyModelChoices(mapped)
     if (this.devin) return nameDevinModels(mapped, this.devinEfforts)
+    if (this.droid) {
+      if (sid && opts) this.droidConfig.noteSessionOptions(sid, opts)
+      return this.droidConfig.filter(mapped, sid)
+    }
     return mapped
   }
 
@@ -1092,7 +1086,7 @@ export class AcpV2Connection implements AgentConnection {
     run: SessionRunState,
   ) {
     if (SessionUpdate.isConfigOptionUpdate(update)) {
-      const mapped = this.mapConfig(update.configOptions)
+      const mapped = this.mapConfig(update.configOptions, sessionId)
       if (!this.isReplayInProgress(sessionId, run)) {
         this.syncFullAccessState(sessionId, mapped, 'preserve')
       }
@@ -1940,6 +1934,7 @@ export class AcpV2Connection implements AgentConnection {
   register(sessionId: string, target: SessionTarget): void {
     this.targets.set(sessionId, target)
     this.unregistered.delete(sessionId)
+    if (this.droid) this.droidConfig.onTargetRegistered(sessionId)
     const run = this.runOf(sessionId)
     if (run.setupCommands !== null) {
       const commands = run.setupCommands
@@ -1978,6 +1973,7 @@ export class AcpV2Connection implements AgentConnection {
     this.codebuddyUnsyncedModels.delete(sessionId)
     this.codebuddySyncedModels.delete(sessionId)
     this.codebuddySyncInFlight.delete(sessionId)
+    this.droidConfig.forgetSession(sessionId)
     this.unregistered.add(sessionId)
     if (this.unregistered.size > CLOSED_SESSIONS) {
       this.unregistered.delete(this.unregistered.values().next().value!)
@@ -2029,6 +2025,7 @@ export class AcpV2Connection implements AgentConnection {
     this.codebuddyUnsyncedModels.clear()
     this.codebuddySyncedModels.clear()
     this.codebuddySyncInFlight.clear()
+    this.droidConfig.clear()
     this.acpMetrics.stop()
     this.terminals.clearAll()
     this.connection.close()
@@ -2932,6 +2929,14 @@ export class AcpV2Connection implements AgentConnection {
    * (`acpModel`, and `GEMINI_MODEL` for Gemini CLI) when the harness reports a different default
    * after `session/new` / `load` / `resume` / `fork`.
    */
+  private finalizeSetupConfig(sid: string, config: ConfigOption[], options: SessionOptions): void {
+    if (!options.hidden) {
+      this.rememberAgyMode(sid, config)
+      this.syncFullAccessState(sid, config, options.fullAccess === true ? 'enable' : 'clear')
+    }
+    this.noteCodebuddyUnsyncedModel(sid, config, options)
+  }
+
   private openedProviderModel(
     sessionId: string,
     config: ConfigOption[],
@@ -2943,6 +2948,12 @@ export class AcpV2Connection implements AgentConnection {
       options,
       gemini: this.gemini,
       agy: this.agy,
+      ...(this.droid ? { droid: this.droidConfig } : {}),
+      getTarget: () => this.targets.get(sessionId),
+      isBusy: () => {
+        const r = this.runs.get(sessionId)
+        return Boolean(r?.activePrompt || r?.pendingPrompt || r?.agentTurnActive)
+      },
       setModel: (optionId, model) => this.setConfigOption(sessionId, optionId, model),
       log: (level, message) => this.hooks.log(level, message),
     })
@@ -2992,25 +3003,18 @@ export class AcpV2Connection implements AgentConnection {
     this.recordAndApplySetupCommands(response.sessionId, response.availableCommands)
     const ensuredConfig = await this.ensureAgyModelForSession(
       response.sessionId,
-      this.mapConfig(response.configOptions),
+      this.mapConfig(response.configOptions, response.sessionId, options),
       {
         applyRemote: options.hidden !== 'options' && options.hidden !== 'limits',
         requireModelOption: !options.hidden,
       },
     )
     const config = await this.openedProviderModel(response.sessionId, ensuredConfig, options)
-    if (!options.hidden) {
-      this.rememberAgyMode(response.sessionId, config)
-      this.syncFullAccessState(
-        response.sessionId,
-        config,
-        options.fullAccess === true ? 'enable' : 'clear',
-      )
-    }
-    this.noteCodebuddyUnsyncedModel(response.sessionId, config, options)
+    this.finalizeSetupConfig(response.sessionId, config, options)
     return {
       sessionId: response.sessionId,
       config,
+      ...this.droidConfig.levelsFor(this.droid, response.configOptions, response.sessionId),
     }
   }
 
@@ -3032,6 +3036,7 @@ export class AcpV2Connection implements AgentConnection {
     run.lastIdleSignature = null
     run.backgroundToolCalls.clear()
     run.replay = { expected: true, sawComplete: false }
+    if (this.droid) this.droidConfig.noteSessionOptions(sessionId, options)
     const hadSkillCwd = this.agySkillCwds.has(sessionId)
     if (this.agy) {
       this.agySkillCwds.set(sessionId, cwd)
@@ -3079,15 +3084,11 @@ export class AcpV2Connection implements AgentConnection {
     this.recordAndApplySetupCommands(sessionId, response.availableCommands)
     const ensuredConfig = await this.ensureAgyModelForSession(
       sessionId,
-      this.mapConfig(response.configOptions),
+      this.mapConfig(response.configOptions, sessionId, options),
       { applyRemote: options.hidden !== 'options' && options.hidden !== 'limits' },
     )
     const config = await this.openedProviderModel(sessionId, ensuredConfig, options)
-    if (!options.hidden) {
-      this.rememberAgyMode(sessionId, config)
-      this.syncFullAccessState(sessionId, config, options.fullAccess === true ? 'enable' : 'clear')
-    }
-    this.noteCodebuddyUnsyncedModel(sessionId, config, options)
+    this.finalizeSetupConfig(sessionId, config, options)
     return { config }
   }
 
@@ -3105,6 +3106,7 @@ export class AcpV2Connection implements AgentConnection {
     const run = this.runOf(sessionId)
     run.lastIdleSignature = null
     run.backgroundToolCalls.clear()
+    if (this.droid) this.droidConfig.noteSessionOptions(sessionId, options)
     const hadSkillCwd = this.agySkillCwds.has(sessionId)
     if (this.agy) {
       this.agySkillCwds.set(sessionId, cwd)
@@ -3147,18 +3149,14 @@ export class AcpV2Connection implements AgentConnection {
       : undefined
     const ensuredConfig = await this.ensureAgyModelForSession(
       sessionId,
-      this.mapConfig(response.configOptions),
+      this.mapConfig(response.configOptions, sessionId, options),
       {
         applyRemote: options.hidden !== 'options' && options.hidden !== 'limits',
         preferredModel: previousModel,
       },
     )
     const config = await this.openedProviderModel(sessionId, ensuredConfig, options)
-    if (!options.hidden) {
-      this.rememberAgyMode(sessionId, config)
-      this.syncFullAccessState(sessionId, config, options.fullAccess === true ? 'enable' : 'clear')
-    }
-    this.noteCodebuddyUnsyncedModel(sessionId, config, options)
+    this.finalizeSetupConfig(sessionId, config, options)
     return { config }
   }
 
@@ -3277,7 +3275,7 @@ export class AcpV2Connection implements AgentConnection {
       response.sessionId,
       await this.ensureAgyModelForSession(
         response.sessionId,
-        this.mapConfig(response.configOptions),
+        this.mapConfig(response.configOptions, response.sessionId, options),
         {
           applyRemote: options.hidden !== 'options' && options.hidden !== 'limits',
           preferredModel: sourceModel,
@@ -3295,18 +3293,11 @@ export class AcpV2Connection implements AgentConnection {
         config = [...config, { ...sourceMode, value: HELD_MODE, pending: undefined }]
       }
     }
-    if (!options.hidden) {
-      this.rememberAgyMode(response.sessionId, config)
-      this.syncFullAccessState(
-        response.sessionId,
-        config,
-        options.fullAccess === true ? 'enable' : 'clear',
-      )
-    }
-    this.noteCodebuddyUnsyncedModel(response.sessionId, config, options)
+    this.finalizeSetupConfig(response.sessionId, config, options)
     return {
       sessionId: response.sessionId,
       config,
+      ...this.droidConfig.levelsFor(this.droid, response.configOptions, response.sessionId),
     }
   }
 
@@ -3410,6 +3401,7 @@ export class AcpV2Connection implements AgentConnection {
     this.codebuddyUnsyncedModels.delete(sessionId)
     this.codebuddySyncedModels.delete(sessionId)
     this.codebuddySyncInFlight.delete(sessionId)
+    this.droidConfig.forgetSession(sessionId)
     this.terminals.clearSession(sessionId)
     this.clearChildrenOf(sessionId)
     this.gooseCalls.delete(sessionId)
@@ -3515,7 +3507,17 @@ export class AcpV2Connection implements AgentConnection {
     return { pending, settled }
   }
 
-  async prompt(
+  prompt(
+    sessionId: string,
+    prompt: readonly PromptBlock[],
+    sent?: (ref: string) => void,
+  ): Promise<PromptResult> {
+    return this.runPrompt(sessionId, prompt, sent).finally(() => {
+      if (this.droid) this.droidConfig.onPromptEnd(sessionId)
+    })
+  }
+
+  private async runPrompt(
     sessionId: string,
     prompt: readonly PromptBlock[],
     sent?: (ref: string) => void,
@@ -3523,9 +3525,7 @@ export class AcpV2Connection implements AgentConnection {
     if (this.unprompted.has(sessionId)) {
       throw new Error(`${this.hooks.name ?? 'The agent'}'s hidden sessions are never prompted`)
     }
-    if (this.agy && this.agyHidden.has(sessionId)) {
-      this.agyDirtyHidden.add(sessionId)
-    }
+    if (this.agy && this.agyHidden.has(sessionId)) this.agyDirtyHidden.add(sessionId)
     const run = this.runOf(sessionId)
     if (this.agy || (this.codebuddy && this.codebuddyUnsyncedModels.has(sessionId))) {
       const { pending, settled } = this.beginPendingPrompt(run)
@@ -3957,7 +3957,7 @@ export class AcpV2Connection implements AgentConnection {
     if (isCodebuddyModelSwitch) {
       this.markCodebuddyModelSynced(sessionId)
     }
-    let mapped = this.mapConfig(response.configOptions)
+    let mapped = this.mapConfig(response.configOptions, sessionId)
     if (this.agy) {
       if (isAgyModelSwitch) {
         const { config: clampedConfig, clamped } = clampConfigThoughtLevel(mapped)

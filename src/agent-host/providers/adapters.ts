@@ -67,6 +67,8 @@ import {
   validateSecretToken,
 } from './backup'
 import { buildAcpProviderLaunch, type ProviderUserContext } from './acp-launch'
+import { scanDroidDiscoveredProviders } from './droid-discovery'
+import type { ImportProviderPayload, ProviderPresetHint } from './port'
 import type { ProviderDaemon } from './hermes-gateway'
 import {
   codexWindow,
@@ -83,7 +85,6 @@ import {
   PROVIDER_EXTENSION_SOURCE,
   PROVIDER_EXTENSION_VARIABLE,
 } from './provider-extension'
-import type { ProviderPresetHint } from './port'
 
 /** Claude Code 用于自定义模型服务商的环境变量列表。 */
 export const CLAUDE_PROVIDER_ENV_KEYS = [
@@ -280,6 +281,8 @@ export interface DiscoveredSecret {
   discovered: DiscoveredConfigProvider
   /** 从配置文件现读的原始密钥/令牌，仅在 Host 导入加密库时使用，绝不下发前端。 */
   key: string | null
+  /** Multi-model entries extracted from a single external provider config (e.g. Droid `customModels`). */
+  models?: ImportProviderPayload['models']
 }
 
 function pathMod(platform: Platform): path.PlatformPath {
@@ -2174,6 +2177,10 @@ export async function scanDiscoveredProvidersWithSecrets(
       }
       break
     }
+
+    case 'droid':
+      results.push(...(await scanDroidDiscoveredProviders(ctx, home)))
+      break
 
     default:
       break

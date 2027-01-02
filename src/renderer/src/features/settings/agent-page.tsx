@@ -312,6 +312,8 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
   const wsl = useHostPlatformsStore((s) => hostWslDistroById(s, hostId) !== null)
   const signInMethods = orderSignInMethods(status.authMethods, { remote, wsl })
   const terminalSignIn = signInMethods.find((m) => m.type === 'terminal' && m.command)
+  const localConfigAccount = status.account?.localConfig === true
+  const agentSignIns = signInMethods.filter((m) => m.type === 'agent' && !(remote && !m.delegated))
   // Only what the agent reported: the group goes when none of its rows has anything to show.
   const accountLabel = status.account?.kind === 'none' ? '' : (status.account?.label ?? '')
   const hasAccountRows =
@@ -321,6 +323,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
     !!status.isolation ||
     status.authMethods.some((m) => m.type === 'env' && (m.envVars?.length ?? 0) > 0) ||
     !!terminalSignIn ||
+    (localConfigAccount && agentSignIns.length > 0) ||
     (status.canLogout && status.signIn === 'signed-in')
   const signInPage = useSignInPage(hostId, status.id)
 
@@ -377,7 +380,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
         {(!officialDisabled || accountExpanded) &&
           !providerMode &&
           !providersSuffice &&
-          r.kind === 'sign-in' &&
+          (r.kind === 'sign-in' || (localConfigAccount && signInPage !== null)) &&
           (status.authMethods.length > 0 || isAntigravity || status.credentialExpired) && (
             <div>
               <SignInNotice
@@ -576,6 +579,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                     )}
                   {(isAntigravity ||
                     terminalSignIn ||
+                    (localConfigAccount && agentSignIns.length > 0) ||
                     (status.canLogout && status.signIn === 'signed-in')) && (
                     <RowFrame
                       text={
@@ -588,7 +592,9 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                                     ? 'agents.antigravity.signInHintFile'
                                     : 'agents.antigravity.signInHintKeychain',
                                 )
-                              : t('agents.signInRowHint')
+                              : localConfigAccount && !terminalSignIn
+                                ? t('agents.localConfigSignInHint', { name: status.harnessName })
+                                : t('agents.signInRowHint')
                           }
                         />
                       }
@@ -618,15 +624,32 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                               : 'agents.antigravity.signInButton',
                           )}
                         </SetButton>
+                      ) : terminalSignIn?.command ? (
+                        <SetButton
+                          icon={<Icon icon={ComputerTerminal01Icon} size={14} />}
+                          onClick={() => signInTerminal(status, terminalSignIn.command!, hostId)}
+                        >
+                          {t('agents.signInAgain')}
+                        </SetButton>
                       ) : (
-                        terminalSignIn?.command && (
+                        localConfigAccount &&
+                        !status.disabled &&
+                        agentSignIns.map((method) => (
                           <SetButton
-                            icon={<Icon icon={ComputerTerminal01Icon} size={14} />}
-                            onClick={() => signInTerminal(status, terminalSignIn.command!, hostId)}
+                            key={method.id}
+                            variant="primary"
+                            disabled={busy}
+                            title={method.description}
+                            onClick={() =>
+                              act(async () => {
+                                setCredentialsClearedFor(null)
+                                await signInAgent(hostId, status.id, method.id)
+                              })
+                            }
                           >
-                            {t('agents.signInAgain')}
+                            {method.name}
                           </SetButton>
-                        )
+                        ))
                       )}
                     </RowFrame>
                   )}

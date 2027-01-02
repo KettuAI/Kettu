@@ -6105,4 +6105,116 @@ describe('DualAcpConnection protocol negotiation', () => {
       conn.close()
     }
   })
+
+  it('filters Factory Droid no-plan customModels on ACP v2 open and restores official choices on plan promotion', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-v2-droid-'))
+    try {
+      await mkdir(path.join(root, '.factory'), { recursive: true })
+      await writeFile(
+        path.join(root, '.factory', 'settings.json'),
+        JSON.stringify({
+          customModels: [
+            {
+              id: 'custom:v2-relay',
+              model: 'deepseek-v3',
+              displayName: 'V2 Relay DeepSeek',
+              baseUrl: 'https://relay.example.com/v1',
+              provider: 'generic-chat-completion-api',
+            },
+          ],
+        }),
+        'utf8',
+      )
+
+      const setOptionCalls: Array<{ configId: string; value: string }> = []
+      const initialConfigOptions = [
+        {
+          configId: 'model',
+          name: 'Model',
+          category: 'model' as const,
+          type: 'select' as const,
+          currentValue: 'claude-opus-4-6',
+          options: [
+            { value: 'claude-opus-4-6', name: 'Claude Opus 4.6' },
+            { value: 'gpt-5.4', name: 'GPT-5.4' },
+            { value: 'custom:v2-relay', name: 'deepseek-v3' },
+          ],
+        },
+      ]
+      const app = v2Agent({ name: 'droid-v2-custom-models' })
+        .onRequest(v2Methods.agent.initialize, () => ({
+          protocolVersion: 2,
+          info: { name: 'droid', version: '1.42.0' },
+          capabilities: { session: {} },
+        }))
+        .onRequest(v2Methods.agent.session.new, () => ({
+          sessionId: 'droid-v2-s1',
+          configOptions: initialConfigOptions,
+        }))
+        .onRequest(v2Methods.agent.session.setConfigOption, (ctx) => {
+          const params = ctx.params as { configId: string; value: string }
+          setOptionCalls.push({ configId: params.configId, value: params.value })
+          return {
+            configOptions: [
+              {
+                ...initialConfigOptions[0]!,
+                currentValue: params.value,
+              },
+            ],
+          }
+        })
+        .onRequest(v2Methods.agent.session.close, () => ({}))
+
+      let hasPlan = false
+      let reconciler: (() => Promise<void>) | null = null
+      const state = makeTarget()
+      const { hooks } = makeHooks({
+        agentId: 'droid',
+        name: 'Factory Droid',
+        home: root,
+        env: { HOME: root, USERPROFILE: root },
+        platform: process.platform as 'win32' | 'darwin' | 'linux',
+        hasDroidPlan: () => hasPlan,
+        registerDroidReconciler: (fn) => {
+          reconciler = fn
+          return () => {
+            if (reconciler === fn) reconciler = null
+          }
+        },
+      })
+
+      const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+      try {
+        await conn.initialize('2.0.0')
+        const opened = await conn.newSession('/repo')
+        // No-plan open filters choices to customModels and auto-switches away from official model.
+        expect(setOptionCalls).toEqual([{ configId: 'model', value: 'custom:v2-relay' }])
+        expect(opened.config.find((o) => o.category === 'model')?.value).toBe('custom:v2-relay')
+        expect(
+          opened.config.find((o) => o.category === 'model')?.choices?.map((c) => c.value),
+        ).toEqual(['custom:v2-relay'])
+
+        // Attach target with opened config, then promote plan and trigger live reconciliation.
+        state.target.apply({
+          patches: [{ op: 'session.update', changes: { config: opened.config } }],
+          effects: [],
+        })
+        conn.register(opened.sessionId, state.target)
+        hasPlan = true
+        expect(reconciler).not.toBeNull()
+        await reconciler!()
+        expect(
+          state
+            .thread()
+            .session.config.find((o) => o.category === 'model')
+            ?.choices?.map((c) => c.value),
+        ).toEqual(['claude-opus-4-6', 'gpt-5.4', 'custom:v2-relay'])
+      } finally {
+        conn.close()
+      }
+      expect(reconciler).toBeNull()
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
 })

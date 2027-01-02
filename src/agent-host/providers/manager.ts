@@ -58,8 +58,10 @@ import {
 import { noteLightLaunch, runLightLaunch, type LightLaunchParams } from './light-launches'
 import type { ProviderUserContext } from './acp-launch'
 import {
+  canReuseProviderForMerge,
   managedProviderKey,
   resolveManagedModelBinding,
+  shouldSuppressBoundDiscoveredProvider,
   stripManagedProviderPrefix,
   validateModelId,
 } from './backup'
@@ -1507,7 +1509,9 @@ export class AgentProviderManager {
       ...this.discoverMatching(agentId),
     })
     const boundIds = new Set(this.getConfig(agentId).bindings.map((b) => b.providerId))
-    return found.filter((item) => !item.matchedProviderId || !boundIds.has(item.matchedProviderId))
+    return found.filter(
+      (item) => !shouldSuppressBoundDiscoveredProvider(item, boundIds, existingProviders),
+    )
   }
 
   /** 只读扫描所有支持模型服务商的智能体配置目录并按文件与条目去重。 */
@@ -1529,7 +1533,7 @@ export class AgentProviderManager {
         ...this.discoverMatching(agentId),
       }).catch(() => [])
       for (const item of found) {
-        if (item.matchedProviderId && boundIds.has(item.matchedProviderId)) continue
+        if (shouldSuppressBoundDiscoveredProvider(item, boundIds, existingProviders)) continue
         const dedupKey = `${item.sourceFile}\0${item.id}`
         if (seen.has(dedupKey)) continue
         seen.add(dedupKey)
@@ -1549,10 +1553,7 @@ export class AgentProviderManager {
     return this.deps.backups.restore(agentId, backupId)
   }
 
-  /**
-   * 将只读发现的配置条目导入到 Kettu 服务商库（并默认绑定至该智能体）。
-   * 绝不修改或删除用户的原始配置文件，同时完整保留本机反代的令牌、authKind 与 headers。
-   */
+  /** Imports a read-only discovered provider entry without modifying user config files. */
   async importDiscoveredProvider(params: {
     agentId: AgentId
     discoveredId: string
@@ -1578,10 +1579,16 @@ export class AgentProviderManager {
 
     const { discovered, key } = found
     let provider: ModelProvider
-    if (discovered.matchedProviderId) {
-      const existing = await this.port.getProvider(discovered.matchedProviderId)
-      if (!existing) throw new Error('Matched provider no longer exists')
-      provider = existing
+    const existing = discovered.matchedProviderId
+      ? await this.port.getProvider(discovered.matchedProviderId)
+      : null
+    if (discovered.matchedProviderId && !existing)
+      throw new Error('Matched provider no longer exists')
+    if (existing && (!found.models?.length || canReuseProviderForMerge(existing, discovered))) {
+      provider =
+        found.models?.length && this.port.mergeProviderModels
+          ? await this.port.mergeProviderModels(existing.id, found.models)
+          : existing
     } else {
       provider = await this.port.importProvider({
         name: freeProviderName(
@@ -1595,20 +1602,24 @@ export class AgentProviderManager {
         ...(discovered.headers && Object.keys(discovered.headers).length > 0
           ? { headers: discovered.headers }
           : {}),
-        ...(discovered.model
-          ? {
-              models: [
-                {
-                  id: discovered.model,
-                  name: discovered.model,
-                  ...(discovered.contextWindow ? { contextWindow: discovered.contextWindow } : {}),
-                },
-                ...(discovered.fastModel && discovered.fastModel !== discovered.model
-                  ? [{ id: discovered.fastModel, name: discovered.fastModel }]
-                  : []),
-              ],
-            }
-          : {}),
+        ...(found.models?.length
+          ? { models: found.models }
+          : discovered.model
+            ? {
+                models: [
+                  {
+                    id: discovered.model,
+                    name: discovered.model,
+                    ...(discovered.contextWindow
+                      ? { contextWindow: discovered.contextWindow }
+                      : {}),
+                  },
+                  ...(discovered.fastModel && discovered.fastModel !== discovered.model
+                    ? [{ id: discovered.fastModel, name: discovered.fastModel }]
+                    : []),
+                ],
+              }
+            : {}),
       })
     }
 

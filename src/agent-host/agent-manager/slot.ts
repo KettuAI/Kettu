@@ -22,6 +22,7 @@ import type { AgentRun, ExitInfo } from '../agent-process'
 import type { Provider as DshRoute } from '../dsh/credentials'
 import type { ClaudeConfigSnapshot } from '../claude/config-fingerprint'
 import type { CodexAuthSnapshot, CodexCatalogSnapshot } from '../codex/originator'
+import type { ParsedDroidSettings } from '../acp/droid-config'
 import type { GlobalInstall, InstallPlan } from '../binary-install'
 import type { AgentDefinition, AgentProtocol, Detection, LaunchSpec } from '../catalog'
 import type { AgentInit } from '../connection'
@@ -477,6 +478,40 @@ export class Slot {
   optionsFailures = 0
   /** Last observed Hermes `config.yaml` mtime/size fingerprint reflected in cached options. */
   hermesConfigFingerprint: string | null = null
+  /** Last observed Factory Droid `.factory/settings.json` stat fingerprint reflected in cached options. */
+  droidConfigFingerprint: string | null = null
+  /** Last observed count of non-synthetic `customModels` in Factory Droid `.factory/settings.json`. */
+  droidCustomModelsCount = 0
+  /** Latest parsed Factory Droid `.factory/settings.json` snapshot for synchronous ACP filtering. */
+  droidParsedSettings: ParsedDroidSettings | null = null
+  /** Serialized JSON of the last Droid settings applied to `slot`'s cached options state. */
+  droidAppliedSettingsJson: string | null = null
+  /** `.factory/settings.json` fingerprint read when live session options were last observed. */
+  droidObservedSettingsFp: string | null = null
+  /** Timestamp of the most recent successful Droid options read or custom-models import. */
+  droidOptionsReadAt = 0
+  /** Custom model IDs last applied/merged into `slot`'s cached `AgentOptions` catalog. */
+  droidAppliedCustomIds: ReadonlySet<string> = new Set()
+  /** SHA-256 hash of `FACTORY_API_KEY` (or `''` for keyless) under which `droidNoPlanConfirmed` was recorded. */
+  droidConfirmedNoPlanKey: string | null = null
+  /** SHA-256 hash of `FACTORY_API_KEY` active when Droid reported `authenticated` (`''` for OAuth-only). */
+  droidAuthenticatedKeyToken: string | null = null
+  /** SHA-256 hash of `FACTORY_API_KEY` passed into the running Droid subprocess (`''` if keyless; `null` when stopped). */
+  droidRuntimeKeyToken: string | null = null
+  /** Last observed non-empty `FACTORY_API_KEY` SHA-256 hash so key removal invalidates key-backed cached catalogs. */
+  droidLastFactoryKeyToken = ''
+  /** Monotonic counter bumped when `syncDroidLocalConfig` installs a cached catalog so older queued observations are discarded. */
+  droidCatalogSeq = 0
+  /** Monotonic ticket counter allocated before every Droid settings read to order snapshot writes. */
+  droidSettingsSeq = 0
+  /** Highest `droidSettingsSeq` ticket committed to `slot` so older overlapping reads are discarded. */
+  droidSettingsCommittedSeq = 0
+  /** Monotonic counter bumped on runtime Droid auth transitions so queued usage updates never override newer auth events. */
+  droidAuthEpoch = 0
+  /** Live ACP connection callbacks notified when `.factory/settings.json` or plan status changes. */
+  readonly droidReconcilers = new Set<() => Promise<void>>()
+  /** True once Factory Droid has been confirmed to have no active Factory subscription plan. */
+  droidNoPlanConfirmed = false
   /** Last observed ZCode `provider_config.json` stat fingerprint reflected in cached options. */
   zcodeConfigFingerprint: string | null = null
   /** Last observed binary/version fingerprint reflected in cached options for generic agents. */

@@ -20,6 +20,10 @@ export interface SignInPlace {
   fetch?: typeof globalThis.fetch
   /** Runs the harness so it renews its own token; Kettu never refreshes one itself. */
   renew?: () => Promise<void>
+  /** True when the slot holds established plan usage or an authenticated subscription account. */
+  hasKnownPlan?: boolean
+  /** Optional user-selected config folder override for this agent slot. */
+  chosenConfigDir?: string | null
 }
 
 export interface StoredSignInReader {

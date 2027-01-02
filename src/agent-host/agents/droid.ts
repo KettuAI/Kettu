@@ -1,9 +1,11 @@
+import { DROID_OPTIONS_FRESHNESS } from '../agent-manager/options-freshness'
 import type { AgentDefinition } from '../catalog'
 
 export const DROID: AgentDefinition = {
   id: 'droid',
   name: 'Factory Droid',
   registryId: 'factory-droid',
+  optionsFreshness: DROID_OPTIONS_FRESHNESS,
   launch: {
     kind: 'package',
     package: 'droid',

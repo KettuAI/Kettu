@@ -135,6 +135,7 @@ import {
   readGrokCliUsage as readGrokCliUsageHelper,
   type GrokCliHost,
 } from './harness-auth-sync'
+import * as droidSync from './droid-config-sync'
 import { liveSessionCount, runInHiddenSession, withHiddenSession } from './hidden-activity'
 import {
   accountMoved,
@@ -983,12 +984,12 @@ export class UsageLimits {
       return
     const now = Date.now()
     const epoch = slot.accountEpoch
+    const ctx = droidSync.droidStoredSignInContext(this.host, slot)
     let usage: VendorUsage
     try {
       usage = await reader.read({
-        env: this.host.deps.env.agentEnv(slot.id),
+        ...ctx.place,
         fetch: this.host.network().fetchFor(slot.id),
-        home: this.host.deps.homeDir ?? os.homedir(),
         platform: this.host.deps.platform,
         now,
         ...(slot.def.id === 'cursor'
@@ -1000,7 +1001,7 @@ export class UsageLimits {
           : {}),
       })
     } catch (error) {
-      if (readForOther(slot, epoch)) return
+      if (readForOther(slot, epoch) || ctx.keyChanged()) return
       if (awaitsRun(slot, error, now)) return this.host.emit(slot)
       if (error instanceof KeychainRefused) {
         throw new HostError('agent_error', t('agent.keychainRefused', { agent: slot.name }))
@@ -1013,8 +1014,8 @@ export class UsageLimits {
       }
       throw this.limitsError(slot, error)
     }
-    if (readForOther(slot, epoch)) return
-    this.applyVendorUsage(slot, usage, now)
+    if (readForOther(slot, epoch) || ctx.keyChanged()) return
+    this.applyVendorUsage(slot, usage, now, ctx.applyOptions)
   }
 
   /**
@@ -1169,6 +1170,12 @@ export class UsageLimits {
     this.host.hooks().optionsFingerprintSeen?.(slot.id, read.fingerprint)
     return config
   }
+
+  readonly droid = droidSync.createDroidLimitsFacade(() => this.host, {
+    signedOut: (s, opts) => this.signedOut(s, opts),
+    refreshLimits: (id, opts) => this.refreshLimits(id, opts),
+    resetLimitsBackoff: (s) => this.resetLimitsBackoff(s),
+  })
 
   zcodeConfigContext(slot: Slot): { env: Env; home: string; platform: Platform } {
     const rawEnv = this.host.startEnv(slot)
@@ -2675,6 +2682,8 @@ export class UsageLimits {
       slot,
       () => {
         const before = accountSnapshot(slot)
+        slot.authenticatedRun = null
+        slot.droidAuthenticatedKeyToken = null
         slot.signIn = 'required'
         slot.credentialExpired = false
         slot.account = null
@@ -2701,11 +2710,12 @@ export class UsageLimits {
     slot: Slot,
     usage: VendorUsage,
     now: number,
-    options?: { skipOptionsRefresh?: boolean; dropLimits?: boolean },
+    options?: droidSync.ApplyVendorUsageOptions,
   ): void {
     if (this.host.isOfficialDisabled(slot.id)) return
     const wasRequired = slot.signIn === 'required'
     const beforeAccount = slot.account
+    const prevDroidFlag = slot.def.id === 'droid' ? droidSync.droidPlanFlag(this.host, slot) : null
     const beforeLimits = [...slot.limits.values()]
     if (usage.limits.length > 0 || usage.balances.length > 0) {
       slot.agyLimitsReason = null
@@ -2772,6 +2782,7 @@ export class UsageLimits {
         : mergeReadLimits([...slot.limits.values()], usage.limits, now)
     slot.limits = new Map(nextLimits.map((item) => [item.window, item]))
     if (slot.def.id === 'cursor') this.syncCursorExtraUsage(slot, usage, now)
+    this.droid.afterVendorUsage(slot, usage, prevDroidFlag, options?.droidRead)
     this.host.emit(slot)
     if (wasRequired) this.host.hooks().signedIn(slot.id)
     if (!options?.skipOptionsRefresh) {

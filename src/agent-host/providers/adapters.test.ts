@@ -2860,3 +2860,472 @@ describe('Claude models on the Anthropic protocol of Pi', () => {
     expect(await readPiUserCompat(ctx, 'relay')).toBeUndefined()
   })
 })
+
+describe('Factory Droid customModels discovery', () => {
+  it('discovers and groups customModels, preserves path case, and extracts header-only credentials', async () => {
+    const root = await makeTempDir()
+    const factoryDir = path.join(root, '.factory')
+    await mkdir(factoryDir, { recursive: true })
+    await writeFile(
+      path.join(factoryDir, 'settings.json'),
+      JSON.stringify(
+        {
+          customModels: [
+            {
+              id: 'custom:relay-a',
+              model: 'grok-4.20',
+              displayName: 'Grok 4.20',
+              baseUrl: 'https://relay.example.com/v1/',
+              apiKey: '${DROID_RELAY_KEY}',
+              provider: 'openai',
+              maxContextLimit: 200_000,
+              extraArgs: { reasoning: { effort: 'high' } },
+            },
+            {
+              id: 'custom:relay-b',
+              model: 'gpt-5.2-codex',
+              displayName: 'GPT-5.2 Codex',
+              baseUrl: 'https://RELAY.EXAMPLE.COM/v1',
+              apiKey: '${DROID_RELAY_KEY}',
+              provider: 'openai',
+              maxContextLimit: 400_000,
+            },
+            {
+              id: 'custom:case-route',
+              model: 'tenant-model',
+              displayName: 'Tenant Route',
+              baseUrl: 'https://relay.example.com/V1',
+              apiKey: '${DROID_RELAY_KEY}',
+              provider: 'openai',
+            },
+            {
+              id: 'custom:header-only',
+              model: 'claude-sonnet-4-6',
+              displayName: 'Claude Sonnet 4.6',
+              baseUrl: 'https://hdr-proxy.example.com',
+              provider: 'anthropic',
+              extraHeaders: {
+                Authorization: 'Bearer sk-header-only-9876',
+                'X-Proxy-Source': 'local',
+              },
+            },
+            {
+              id: 'custom:official-factory',
+              model: 'factory-internal',
+              baseUrl: 'https://api.factory.ai/v1',
+              apiKey: 'fk-official-0000',
+              provider: 'openai',
+            },
+            {
+              id: 'custom:kettu-1234abcd',
+              model: 'ephemeral',
+              baseUrl: 'https://temp.example.com/v1',
+              apiKey: 'sk-temp-0000',
+              provider: 'generic-chat-completion-api',
+            },
+          ],
+          sessionDefaultSettings: {
+            model: 'custom:relay-b',
+          },
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    )
+
+    const ctx = {
+      agentId: 'droid' as const,
+      harnessId: 'droid' as const,
+      env: { DROID_RELAY_KEY: 'sk-env-relay-4321' },
+      platform: process.platform as 'win32' | 'darwin' | 'linux',
+      home: root,
+    }
+    expect(terminalConfigPath(ctx)).toBeNull()
+
+    const scanned = await scanDiscoveredProvidersWithSecrets({
+      ...ctx,
+      presets: [],
+      existingProviders: [],
+    })
+    expect(scanned).toHaveLength(3)
+
+    const relay = scanned[0]!
+    expect(relay.key).toBe('sk-env-relay-4321')
+    expect(relay.discovered).toMatchObject({
+      id: 'droid:custom:relay-a',
+      protocol: 'responses',
+      baseUrl: 'https://relay.example.com/v1',
+      authKind: 'bearer',
+      keyFound: true,
+      keyLast4: '4321',
+      isLocal: false,
+      model: 'gpt-5.2-codex',
+      contextWindow: 400_000,
+    })
+    expect(relay.models).toEqual([
+      {
+        id: 'gpt-5.2-codex',
+        name: 'GPT-5.2 Codex',
+        contextWindow: 400_000,
+        protocols: ['responses'],
+      },
+      {
+        id: 'grok-4.20',
+        name: 'Grok 4.20',
+        contextWindow: 200_000,
+        reasoning: true,
+        protocols: ['responses'],
+      },
+    ])
+
+    // Distinct path case `/V1` stays in its own discovered group instead of merging into `/v1`.
+    expect(scanned[1]?.discovered).toMatchObject({
+      id: 'droid:custom:case-route',
+      baseUrl: 'https://relay.example.com/V1',
+      model: 'tenant-model',
+    })
+
+    // Header-only Bearer credential is extracted into `key` so the imported provider launches cleanly.
+    const headerOnly = scanned[2]!
+    expect(headerOnly.key).toBe('sk-header-only-9876')
+    expect(headerOnly.discovered).toMatchObject({
+      id: 'droid:custom:header-only',
+      protocol: 'anthropic',
+      baseUrl: 'https://hdr-proxy.example.com',
+      authKind: 'bearer',
+      keyFound: true,
+      keyLast4: '9876',
+      headers: { 'X-Proxy-Source': 'local' },
+      model: 'claude-sonnet-4-6',
+    })
+    expect(headerOnly.discovered.headers).toEqual({ 'X-Proxy-Source': 'local' })
+  })
+
+  it('tracks original customModels rawIndex and rejects embedded URL credentials or unsupported auth headers without leaking secrets', async () => {
+    const root = await makeTempDir()
+    const factoryDir = path.join(root, '.factory')
+    await mkdir(factoryDir, { recursive: true })
+    await writeFile(
+      path.join(factoryDir, 'settings.json'),
+      JSON.stringify({
+        customModels: [
+          {
+            id: 'custom:disabled-0',
+            model: 'skip-me',
+            enabled: false,
+            baseUrl: 'https://disabled.example.com/v1',
+          },
+          {
+            id: 'custom:url-creds-1',
+            model: 'leak-attempt',
+            baseUrl: 'https://admin:super%ZZsecret999@evil.example.com/v1',
+            apiKey: 'sk-ignored-0000',
+            provider: 'openai',
+          },
+          {
+            id: 'custom:query-creds-2',
+            model: 'query-leak',
+            baseUrl: 'https://query.example.com/v1?api_key=qs-secret-7777',
+            provider: 'openai',
+          },
+          {
+            id: 'custom:basic-auth-3',
+            model: 'basic-only',
+            baseUrl: 'https://basic.example.com/v1',
+            provider: 'openai',
+            extraHeaders: {
+              Authorization: 'Basic dXNlcjpwYXNz',
+            },
+          },
+          {
+            id: 'custom:bare-auth-4',
+            model: 'bare-token',
+            baseUrl: 'https://bare.example.com/v1',
+            provider: 'openai',
+            extraHeaders: {
+              Authorization: 'dummy-token',
+            },
+          },
+          {
+            id: 'custom:dual-header-5',
+            model: 'dual-header',
+            baseUrl: 'https://dual.example.com/v1',
+            provider: 'openai',
+            extraHeaders: {
+              Authorization: 'Bearer sk-primary-1111',
+              'x-api-key': 'sk-secondary-2222',
+            },
+          },
+          {
+            id: 'custom:cookie-only-6',
+            model: 'cookie-only',
+            baseUrl: 'https://cookie.example.com/v1',
+            provider: 'openai',
+            extraHeaders: {
+              Cookie: 'sid=cookie-only-secret',
+            },
+          },
+          {
+            id: 'custom:valid-7',
+            model: 'qwen-max',
+            index: 0,
+            authMode: 'x-api-key',
+            baseUrl: 'https://safe.example.com/v1',
+            apiKey: 'sk-safe-5555',
+            provider: 'generic-chat-completion-api',
+            extraHeaders: {
+              'x-api-key': 'sk-safe-5555',
+              'X-Custom-Tag': 'team-a',
+              'X-Env-Ref': '${SHOULD_NOT_EXPAND_SECRET}',
+            },
+          },
+          {
+            id: 'custom:bearer-env-8',
+            model: 'claude-proxy',
+            baseUrl: 'https://bearer-env.example.com',
+            provider: 'anthropic',
+            extraHeaders: {
+              Authorization: 'Bearer ${HDR_BEARER_ENV_KEY}',
+              'X-Trace-Mode': 'enabled',
+            },
+          },
+          {
+            id: 'custom:apikey-plus-basic-9',
+            model: 'conflict-auth',
+            baseUrl: 'https://conflict.example.com/v1',
+            apiKey: 'sk-valid-key-0000',
+            provider: 'openai',
+            extraHeaders: {
+              Authorization: 'Basic dXNlcjpwYXNz',
+            },
+          },
+          {
+            id: 'custom:dual-unresolved-10',
+            model: 'dual-unset',
+            baseUrl: 'https://dual-unset.example.com/v1',
+            provider: 'openai',
+            extraHeaders: {
+              Authorization: 'Bearer ${UNSET_BEARER_A}',
+              'x-api-key': '${UNSET_XAPI_B}',
+            },
+          },
+          {
+            id: 'custom:unset-anthropic-11',
+            model: 'claude-unset',
+            baseUrl: 'https://unset-anthropic.example.com',
+            apiKey: '${UNSET_ANTHROPIC_ENV_KEY}',
+            provider: 'anthropic',
+          },
+          {
+            id: 'custom:dual-auth-cookie-12',
+            model: 'dual-cookie',
+            baseUrl: 'https://dual-cookie.example.com/v1',
+            apiKey: 'sk-primary-5555',
+            provider: 'generic-chat-completion-api',
+            extraHeaders: {
+              Authorization: 'Bearer sk-duplicate-header-secret',
+              Cookie: 'sid=cookie-secret',
+            },
+          },
+        ],
+      }),
+      'utf8',
+    )
+
+    const scanned = await scanDiscoveredProvidersWithSecrets({
+      agentId: 'droid',
+      harnessId: 'droid',
+      env: {
+        SHOULD_NOT_EXPAND_SECRET: 'expanded-custom-header-secret-0000',
+        HDR_BEARER_ENV_KEY: 'sk-hdr-bearer-env-8888',
+      },
+      platform: process.platform as 'win32' | 'darwin' | 'linux',
+      home: root,
+      presets: [],
+      existingProviders: [],
+    })
+
+    expect(scanned).toHaveLength(3)
+    const item = scanned[0]!
+    expect(item.discovered.authKind).toBe('x-api-key')
+    expect(item.discovered.endpointField).toBe('customModels[7].baseUrl')
+    expect(item.discovered.modelField).toBe('customModels[7].model')
+    expect(item.discovered.keyField).toBe('customModels[7].apiKey')
+    expect(item.discovered.headers).toEqual({
+      'X-Custom-Tag': 'team-a',
+      'X-Env-Ref': '${SHOULD_NOT_EXPAND_SECRET}',
+    })
+    const serialized = JSON.stringify(scanned.map((s) => s.discovered))
+    expect(serialized).not.toContain('super%ZZsecret999')
+    expect(serialized).not.toContain('qs-secret-7777')
+    expect(serialized).not.toContain('sk-duplicate-header-secret')
+    expect(serialized).not.toContain('cookie-secret')
+    expect(serialized).not.toContain('expanded-custom-header-secret-0000')
+    expect(serialized).not.toContain('sk-hdr-bearer-env-8888')
+
+    const bearerEnv = scanned[1]!
+    expect(bearerEnv.key).toBe('sk-hdr-bearer-env-8888')
+    expect(bearerEnv.discovered.authKind).toBe('bearer')
+    expect(bearerEnv.discovered.headers).toEqual({ 'X-Trace-Mode': 'enabled' })
+
+    const unsetAnthropic = scanned[2]!
+    expect(unsetAnthropic.key).toBeNull()
+    expect(unsetAnthropic.discovered.authKind).toBe('x-api-key')
+    expect(unsetAnthropic.discovered.keyFound).toBe(false)
+    expect(unsetAnthropic.discovered.keyField).toBe(
+      'UNSET_ANTHROPIC_ENV_KEY (customModels[11].apiKey)',
+    )
+
+    // Repeated `model` names without `id` across distinct endpoints reach discovery with distinct IDs.
+    await writeFile(
+      path.join(factoryDir, 'settings.json'),
+      JSON.stringify({
+        customModels: [
+          {
+            model: 'qwen-shared',
+            baseUrl: 'https://endpoint-a.example.com/v1',
+            apiKey: 'sk-endpoint-a-1111',
+            provider: 'generic-chat-completion-api',
+          },
+          {
+            model: 'qwen-shared',
+            baseUrl: 'https://endpoint-b.example.com/v1',
+            apiKey: 'sk-endpoint-b-2222',
+            provider: 'generic-chat-completion-api',
+          },
+        ],
+      }),
+      'utf8',
+    )
+    const dupScanned = await scanDiscoveredProvidersWithSecrets({
+      agentId: 'droid',
+      harnessId: 'droid',
+      env: {},
+      platform: process.platform as 'win32' | 'darwin' | 'linux',
+      home: root,
+      presets: [],
+      existingProviders: [],
+    })
+    expect(dupScanned).toHaveLength(2)
+    expect(dupScanned.map((s) => s.discovered.id)).toEqual([
+      'droid:custom:qwen-shared-0',
+      'droid:custom:qwen-shared-1',
+    ])
+    expect(dupScanned.map((s) => s.discovered.baseUrl)).toEqual([
+      'https://endpoint-a.example.com/v1',
+      'https://endpoint-b.example.com/v1',
+    ])
+
+    // Explicit `custom:m#2` colliding with generated `#suffix` from duplicate explicit `custom:m`,
+    // case-insensitive custom header grouping, invalid whitespace apiKey, invalid model ID, and
+    // `${UNSET}` apiKey + header token.
+    await writeFile(
+      path.join(factoryDir, 'settings.json'),
+      JSON.stringify({
+        customModels: [
+          {
+            id: 'custom:m#2',
+            model: 'm',
+            baseUrl: 'https://ep-explicit.example.com/v1',
+            apiKey: 'sk-ep-explicit-1111',
+            provider: 'generic-chat-completion-api',
+          },
+          {
+            id: 'custom:m',
+            model: 'm',
+            baseUrl: 'https://ep-first.example.com/v1',
+            apiKey: 'sk-ep-first-2222',
+            provider: 'generic-chat-completion-api',
+          },
+          {
+            id: 'custom:m',
+            model: 'm',
+            baseUrl: 'https://ep-second.example.com/v1',
+            apiKey: 'sk-ep-second-3333',
+            provider: 'generic-chat-completion-api',
+          },
+          {
+            model: 'tenant-m1',
+            baseUrl: 'https://ep-tenant.example.com/v1',
+            apiKey: 'sk-tenant-4444',
+            provider: 'generic-chat-completion-api',
+            extraHeaders: { 'X-Tenant': 'alpha' },
+          },
+          {
+            model: 'tenant-m2',
+            baseUrl: 'https://ep-tenant.example.com/v1',
+            apiKey: 'sk-tenant-4444',
+            provider: 'generic-chat-completion-api',
+            extraHeaders: { 'x-tenant': 'alpha' },
+          },
+          {
+            model: 'bad-space-key',
+            baseUrl: 'https://ep-bad-key.example.com/v1',
+            apiKey: 'sk invalid space',
+            provider: 'generic-chat-completion-api',
+          },
+          {
+            model: 'unset-with-header',
+            baseUrl: 'https://ep-unset-hdr.example.com/v1',
+            apiKey: '${UNSET_PRIMARY_API_KEY}',
+            provider: 'generic-chat-completion-api',
+            extraHeaders: { Authorization: 'Bearer sk-secondary-9999' },
+          },
+          {
+            model: 'bad\u0007control-model',
+            baseUrl: 'https://ep-bad-model.example.com/v1',
+            apiKey: 'sk-valid-key-7777',
+            provider: 'generic-chat-completion-api',
+          },
+          {
+            model: 'valid-after-bad',
+            baseUrl: 'https://ep-bad-model.example.com/v1',
+            apiKey: 'sk-valid-key-7777',
+            provider: 'generic-chat-completion-api',
+          },
+          {
+            model: 'bad\u0007solo-model',
+            baseUrl: 'https://ep-bad-solo.example.com/v1',
+            apiKey: 'sk-valid-key-8888',
+            provider: 'generic-chat-completion-api',
+          },
+          {
+            model: 'bare-auth-env',
+            baseUrl: 'https://ep-bare-auth.example.com/v1',
+            provider: 'generic-chat-completion-api',
+            extraHeaders: { Authorization: '${UNSET_BARE_AUTH_ENV}' },
+          },
+          {
+            model: 'overlong-url-model',
+            baseUrl: `https://ep-overlong.example.com/${'a'.repeat(2050)}`,
+            apiKey: 'sk-overlong-9999',
+            provider: 'generic-chat-completion-api',
+          },
+        ],
+      }),
+      'utf8',
+    )
+    const collisionScanned = await scanDiscoveredProvidersWithSecrets({
+      agentId: 'droid',
+      harnessId: 'droid',
+      env: {},
+      platform: process.platform as 'win32' | 'darwin' | 'linux',
+      home: root,
+      presets: [],
+      existingProviders: [],
+    })
+    expect(collisionScanned).toHaveLength(5)
+    expect(collisionScanned.map((s) => s.discovered.id)).toEqual([
+      'droid:custom:m#2',
+      'droid:custom:m',
+      'droid:custom:m#3',
+      'droid:custom:tenant-m1-0',
+      'droid:custom:valid-after-bad-0',
+    ])
+    expect(collisionScanned[3]?.discovered.modelIds).toEqual(['tenant-m1', 'tenant-m2'])
+    expect(collisionScanned[4]?.discovered.model).toBe('valid-after-bad')
+    expect(collisionScanned[4]?.discovered.modelIds).toEqual(['valid-after-bad'])
+    expect(collisionScanned[4]?.discovered.modelField).toBe('customModels[8].model')
+  })
+})

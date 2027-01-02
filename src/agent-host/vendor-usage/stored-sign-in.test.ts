@@ -14,6 +14,7 @@ import { readClineUsage } from './cline'
 import { codebuddyCredentialFile, codebuddyLogoutMarkerFile } from '../codebuddy/credentials'
 import { parseCursorAbout, parseDpapiEnvelope, readCursorUsage, type CursorPlace } from './cursor'
 import { decodePowerShellSecretResponse } from './cursor-windows'
+import { readFactoryLimits } from './droid'
 import { parseKiroUsage, readKiroUsage } from './kiro'
 import { storedSignInReader } from './readers'
 import {
@@ -1442,5 +1443,124 @@ describe('Kiro CLI credits', () => {
     expect(error).not.toBeInstanceOf(RenewalDueError)
     expect((error as Error).message).toMatch(/Run Kiro CLI once/)
     expect((error as Error).message).not.toContain(SECRET)
+  })
+})
+
+describe('Factory Droid stored usage and no-plan customModels fallback', () => {
+  const dirs: string[] = []
+
+  afterEach(async () => {
+    while (dirs.length > 0) {
+      await rm(dirs.pop()!, { recursive: true, force: true })
+    }
+  })
+
+  it('returns authoritativeEmpty for confirmed no-plan customModels while preserving established plan usage', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-droid-usage-'))
+    dirs.push(dir)
+    const unsent = reply('{}')
+    const hostPlatform = process.platform as 'win32' | 'darwin' | 'linux'
+    const homeVar = hostPlatform === 'win32' ? 'USERPROFILE' : 'HOME'
+
+    // Without FACTORY_API_KEY and without customModels, throws noFactoryKey.
+    await expect(
+      readFactoryLimits({ env: {}, home: dir, platform: hostPlatform, now: 1_000, fetch: unsent }),
+    ).rejects.toThrow(UsageReadError)
+    expect(unsent).not.toHaveBeenCalled()
+
+    await mkdir(path.join(dir, '.factory'), { recursive: true })
+    await writeFile(
+      path.join(dir, '.factory', 'settings.json'),
+      JSON.stringify({
+        customModels: [
+          {
+            id: 'custom:grok-1',
+            model: 'grok-4.20',
+            baseUrl: 'https://relay.example.com/v1',
+            provider: 'openai',
+          },
+        ],
+      }),
+      'utf8',
+    )
+
+    // When `hasKnownPlan` is true, missing FACTORY_API_KEY still throws instead of erasing known usage.
+    await expect(
+      readFactoryLimits({
+        env: { [homeVar]: '/other-home' },
+        home: dir,
+        platform: hostPlatform,
+        now: 1_000,
+        fetch: unsent,
+        hasKnownPlan: true,
+      }),
+    ).rejects.toThrow(UsageReadError)
+
+    // Explicit `home` (and `chosenConfigDir`) are honored without env HOME/USERPROFILE overriding `home`.
+    const noKeyUsage = await readFactoryLimits({
+      env: { [homeVar]: '/other-home' },
+      home: dir,
+      platform: hostPlatform,
+      now: 1_000,
+      fetch: unsent,
+    })
+    expect(noKeyUsage).toEqual({ limits: [], balances: [], authoritativeEmpty: true })
+    expect(unsent).not.toHaveBeenCalled()
+
+    // With FACTORY_API_KEY returning recognized empty plan windows, marks `billingQueried: true`.
+    const emptyPlanFetch = reply(JSON.stringify({ limits: { standard: {} } }))
+    const emptyPlanUsage = await readFactoryLimits({
+      env: { FACTORY_API_KEY: SECRET },
+      home: dir,
+      platform: hostPlatform,
+      now: 1_000,
+      fetch: emptyPlanFetch,
+    })
+    expect(emptyPlanUsage).toEqual({
+      limits: [],
+      balances: [],
+      authoritativeEmpty: true,
+      billingQueried: true,
+    })
+
+    // Unrecognized / malformed billing responses (including non-numeric window values or unknown
+    // non-null plan tiers) throw UsageReadError rather than misclassifying as no-plan.
+    for (const badPayload of [
+      { unexpected: 'gateway-error' },
+      { limits: { standard: { fiveHour: { usedPercent: 'unavailable' } } } },
+      { limits: { enterprise: { daily: { usedPercent: 5 } } } },
+      { extraUsageBalanceCents: 'invalid' },
+    ]) {
+      await expect(
+        readFactoryLimits({
+          env: { FACTORY_API_KEY: SECRET },
+          home: dir,
+          platform: hostPlatform,
+          now: 1_000,
+          fetch: reply(JSON.stringify(badPayload)),
+        }),
+      ).rejects.toThrow(UsageReadError)
+    }
+
+    // With FACTORY_API_KEY returning active plan windows, reports plan limits normally.
+    const activePlanFetch = reply(
+      JSON.stringify({
+        limits: {
+          standard: {
+            fiveHour: { usedPercent: 42, windowEnd: '2026-12-31T00:00:00.000Z' },
+          },
+        },
+      }),
+    )
+    const activeUsage = await readFactoryLimits({
+      env: { FACTORY_API_KEY: SECRET, [homeVar]: dir },
+      home: dir,
+      platform: hostPlatform,
+      now: 1_000,
+      fetch: activePlanFetch,
+    })
+    expect(activeUsage.limits).toHaveLength(1)
+    expect(activeUsage.limits[0]).toMatchObject({ window: 'five_hour', usedPercent: 42 })
+    expect(activeUsage.authoritativeEmpty).toBeUndefined()
   })
 })
