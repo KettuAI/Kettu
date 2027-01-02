@@ -43,6 +43,8 @@ import { tempFolder } from '../testing/temp'
 import { cursorAuthWatchTargets } from '../vendor-usage/cursor'
 import { claudeAuthWatchTargets } from './claude-auth-sync'
 import { codebuddyAuthWatchTargets, openCodeConnectedAccountsKey } from './harness-auth-sync'
+import type { UsageLimits } from './limits'
+import type { Slot } from './slot'
 
 const BASE_CAPS: AgentInit['capabilities'] = {
   loadSession: true,
@@ -484,11 +486,14 @@ describe('Batch 2 harness auth and config sync', () => {
     expect(h.agents.status('claude-code').limits[0]?.usedPercent).toBe(34)
   })
 
-  it('heals isolated Antigravity same-email renewal after expiry, preserves unchanged expired token, and stops idle process on token deletion', async () => {
+  it.each([0, 1])('heals isolated Antigravity (%i)', async (active) => {
+    let liveCount = 0
     const workDir = path.join(await tempFolder('kettu-agy-own-'), 'work')
     const h = await createProcessHarness({
       def: ANTIGRAVITY,
       version: '1.5.32',
+      liveSessions: () => liveCount,
+      runProgram: vi.fn().mockRejectedValue(new Error('unexpected usage probe')),
       addedAgents: [
         {
           id: 'antigravity~work',
@@ -559,13 +564,26 @@ describe('Batch 2 harness auth and config sync', () => {
     expect(h.agents.status('antigravity~work').credentialExpired).toBeUndefined()
     expect(h.stops()).toBe(1)
 
-    // Re-launch, then externally delete the token file -> list() flips to required and stops idle agy.
+    // Limits observe deletion before list(); only an active user session keeps its process.
     await h.agents.ensureReady('antigravity~work')
+    const slot = (h.agents as unknown as { slot(id: string): Slot }).slot('antigravity~work')
+    const limits = (h.agents as unknown as { usageLimits: UsageLimits }).usageLimits
+    await limits.syncAntigravityIdentity(slot)
+    const release = vi.spyOn(limits, 'releaseAfterAntigravitySwitch')
+    slot.limitsReadAt = Date.now()
+    liveCount = active
     await rm(antigravityTokenFile(workDir, h.platform), { force: true })
+    await h.agents.refreshLimits('antigravity~work')
+    expect(h.stops()).toBe(active ? 1 : 2)
+    expect(Boolean(slot.runtime)).toBe(active === 1)
     await h.agents.list()
     expect(h.agents.status('antigravity~work').signIn).toBe('required')
     expect(h.agents.status('antigravity~work').account).toBeNull()
-    expect(h.stops()).toBe(2)
+    await h.agents.refreshLimits('antigravity~work')
+    await h.agents.list()
+    expect(release).toHaveBeenCalledTimes(1)
+    expect(h.stops()).toBe(active ? 1 : 2)
+    expect(h.launches()).toBe(2)
   })
 
   it('heals default Antigravity from required when a fresh local file token appears externally', async () => {

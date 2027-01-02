@@ -342,7 +342,8 @@ export class UsageLimits {
     if (inCooldown && slot.def.id === 'antigravity') {
       // Check read-only local files/logs before honoring the cooldown so an external `agy` account
       // switch invalidates cached limits immediately without spawning `agy` when unchanged.
-      await this.syncAntigravityIdentity(slot)
+      const sync = await this.syncAntigravityIdentity(slot)
+      if (sync.accountSwitched) await this.releaseAfterAntigravitySwitch(slot)
       if (slot.limitsRun) return slot.limitsRun
       if (slot.signIn === 'required') {
         this.clearAntigravityLimitsDeferred(slot)
@@ -363,7 +364,8 @@ export class UsageLimits {
     }
     if (!force && this.shouldDeferAntigravityUsage(slot)) {
       if (!inCooldown && slot.def.id === 'antigravity' && !this.host.ownHome(slot)) {
-        await this.syncAntigravityIdentity(slot)
+        const sync = await this.syncAntigravityIdentity(slot)
+        if (sync.accountSwitched) await this.releaseAfterAntigravitySwitch(slot)
         if (slot.limitsRun) return slot.limitsRun
         if (slot.signIn === 'required' || this.antigravityHasNoPlan(slot)) {
           this.clearAntigravityLimitsDeferred(slot)

@@ -2037,7 +2037,18 @@ export class AgentManager {
           if (connection.isClosed) {
             throw new AgentRequestError('closed', 'The agent connection closed')
           }
-          void this.usageLimits.readSignInMethod(slot)
+          // Stopping waits for slot.starting, so keep this outside the startup promise.
+          void this.usageLimits
+            .syncAntigravityIdentity(slot)
+            .then(async (sync) => {
+              if (!sync.accountSwitched) return
+              await slot.starting?.catch(() => {})
+              if (slot.runtime !== runtime) return
+              await this.usageLimits.releaseAfterAntigravitySwitch(slot)
+            })
+            .catch((error: unknown) => {
+              diagnostics.log('warn', [slot.name, agentError(error).message].join(': '))
+            })
           await this.configWatch.recordStartupInitOptions(slot, runtime)
           diagnostics.event(agentId, 'ready', init.version ?? undefined)
           this.emit(slot)
