@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { PluginTableAsk, PluginTableAsks } from '@shared/plugin-page'
 import type {
@@ -96,13 +96,19 @@ export function usePluginView(
 ) {
   const { t, i18n } = useTranslation('plugin-views')
   const { language } = i18n
+  const [nav, setNav] = useState<ViewStack>(() => ({ entries: [first], version: 0 }))
+  const viewPlace = useMemo<PluginViewPlace>(() => {
+    if (nav.entries.length === 1) return place
+    // A slot's subject belongs to its root; opened views keep only the surrounding context.
+    const { sessionId, projectPath } = place
+    return { sessionId, projectPath }
+  }, [place, nav.entries.length])
   const requestRef = useRef(request)
-  const placeRef = useRef(place)
+  const placeRef = useRef(viewPlace)
   useEffect(() => {
     requestRef.current = request
-    placeRef.current = place
+    placeRef.current = viewPlace
   })
-  const [nav, setNav] = useState<ViewStack>(() => ({ entries: [first], version: 0 }))
   const stack = nav.entries
   const entry = stack[stack.length - 1]!
   const navVersion = nav.version
@@ -356,6 +362,7 @@ export function usePluginView(
 
   return {
     entry,
+    place: viewPlace,
     depth: stack.length,
     state,
     refreshing,

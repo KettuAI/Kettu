@@ -215,7 +215,7 @@ function OpenView({
           hostId={hostId}
           pluginId={pluginId}
           entry={view.entry}
-          place={place}
+          place={view.place}
           fit={fit}
         />
       ) : (
