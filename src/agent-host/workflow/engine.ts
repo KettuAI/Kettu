@@ -7396,8 +7396,23 @@ export class TaskEngine implements TaskSessionHooks {
       putBack(task, step.id)
       reopenEndedTask(task, this.now())
 
+      const reached = forwardReach(task.workflow, step.id)
+      const hasPendingJoin = (laneId: string): boolean =>
+        task.rounds.some(
+          (round) =>
+            LIVE.has(round.state) &&
+            round.merge !== null &&
+            reached.has(round.stepId) &&
+            this.isDescendantLane(task, laneId, round.lane),
+        )
       const isReusableLane = (id: string): boolean =>
-        task.lanes.some((l) => l.id === id && (l.id === MAIN || l.state === 'open'))
+        task.lanes.some(
+          (lane) =>
+            lane.id === id &&
+            (lane.id === MAIN ||
+              lane.state === 'open' ||
+              (lane.state === 'merged' && lane.worktree !== null && hasPendingJoin(lane.id))),
+        )
       const prevRound = task.rounds.findLast((r) => r.stepId === step.id)
       const currentWaiting = task.waiting.find((w) => w.stepId === step.id)
       const waitingArrivals = currentWaiting ? currentWaiting.arrivals.filter(isReusableLane) : []
@@ -7417,7 +7432,7 @@ export class TaskEngine implements TaskSessionHooks {
         reuseArrivals.push(MAIN)
       }
 
-      if (!passed) this.stopFrom(task, step.id, '', reuseArrivals)
+      if (!passed) this.changes.restart(task, step.id, reuseArrivals)
       for (const arrival of reuseArrivals) {
         this.activate(task, step.id, arrival, {
           retryNote: text || null,
