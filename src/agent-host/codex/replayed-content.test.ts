@@ -94,3 +94,13 @@ it.each(['plain.txt', 'guide(2).txt', 'a((1)).txt'])(
     ])
   },
 )
+
+it('keeps prose after a link with unmatched opening brackets', () => {
+  const uri = 'file:///repo/%5B%5Bdraft'
+  const after = ' prose ]](file:///other)'
+  const text = `[@[[draft](${uri})${after}`
+  expect(parseReplayedText(text, 'u', [], { patches: [], effects: [] })).toMatchObject([
+    { ref: { attachment: { name: '[[draft', uri, sent: 'linked' } } },
+    { text: after },
+  ])
+})
