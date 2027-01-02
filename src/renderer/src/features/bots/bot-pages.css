@@ -1458,6 +1458,7 @@
   outline: none;
 }
 .kbw-chat:has(> .kbw-chat__btn:focus-visible) {
+  z-index: 1;
   outline: var(--border-width-focus) solid var(--focus-ring-color);
   outline-offset: 1px;
 }
