@@ -370,7 +370,7 @@ export class SettingsTools {
       ) {
         throw new Refusal(`${item.name} can no longer be undone here.`)
       }
-      const now = this.valueOf(row, snapshot, facts) ?? null
+      const now = this.valueOf(row, snapshot, facts, ctx) ?? null
       if (!sameValue(now, item.to.value)) {
         throw new StaleUndo(`${item.place} › ${item.name} changed again since.`)
       }
@@ -378,20 +378,21 @@ export class SettingsTools {
       else if (row.entry.store === 'memory') memoryItems.push({ row, to: item.from.value })
       else changes.push({ row, to: item.from.value })
     }
-    await this.applyAll(filePatches(changes, snapshot.file), plugins, memoryItems)
+    await this.applyAll(filePatches(changes, snapshot.file, ctx), plugins, memoryItems)
   }
 
   /** Applies what the rows are to hold, to the settings file, plugin records, and memory routing. */
   private applyItems(
     items: { row: Row; to: SettingScalar }[],
     snapshot: SettingsSnapshot,
+    ctx?: CatalogContext,
   ): Promise<void> {
     const plugins = items.filter(({ row }) => row.entry.store === 'plugin')
     const memoryItems = items.filter(({ row }) => row.entry.store === 'memory')
     const changes = items.filter(
       ({ row }) => row.entry.store !== 'plugin' && row.entry.store !== 'memory',
     )
-    return this.applyAll(filePatches(changes, snapshot.file), plugins, memoryItems)
+    return this.applyAll(filePatches(changes, snapshot.file, ctx), plugins, memoryItems)
   }
 
   /** Applies the file's patches, plugin settings, and memory backend routing settings. */
@@ -400,7 +401,8 @@ export class SettingsTools {
     plugins: { row: Row; to: SettingScalar }[],
     memoryItems: { row: Row; to: SettingScalar }[] = [],
   ): Promise<void> {
-    if (patches.length > 0) await this.deps.apply(mergePatches(patches))
+    const merged = mergePatches(patches)
+    if (Object.keys(merged).length > 0) await this.deps.apply(merged)
     for (const { row, to } of plugins) {
       const at = row.item!.indexOf(':')
       await this.deps.setPluginSetting(row.item!.slice(0, at), row.item!.slice(at + 1), to)
@@ -551,8 +553,9 @@ export class SettingsTools {
     row: Row,
     snapshot: SettingsSnapshot,
     facts: SettingFacts,
+    ctx?: CatalogContext,
   ): SettingScalar | undefined {
-    if (row.entry.get) return row.entry.get(snapshot.file, row.item)
+    if (row.entry.get) return row.entry.get(snapshot.file, row.item, ctx)
     const fact = facts[toolId(row.id, row.item)]
     return fact === undefined ? undefined : fact
   }
@@ -677,7 +680,7 @@ export class SettingsTools {
     const name = this.nameOf(row, ctx, t)
     const english = this.nameOf(row, ctx, en)
     const place = this.place(row, ctx, t)
-    const value = this.valueOf(row, snapshot, facts)
+    const value = this.valueOf(row, snapshot, facts, ctx)
     const text = this.valueText(row, value, ctx, t)
     const access = this.access(row, snapshot.file, plugin)
     const limit = plugin ? pluginAccess(entry) : 'open'
@@ -855,7 +858,7 @@ export class SettingsTools {
           continue
         }
       }
-      const from = this.valueOf(row, snapshot, facts) ?? null
+      const from = this.valueOf(row, snapshot, facts, ctx) ?? null
       if (sameValue(from, coerced.value)) {
         unchanged.push(`${place} › ${name}`)
         continue
@@ -896,7 +899,7 @@ export class SettingsTools {
     const askAlways = items.some(({ row, from, to }) => asksAlways(row.entry, from, to))
     if (direct || (this.deps.directAccess(caller.sessionId) && !askAlways)) {
       try {
-        await this.applyItems(items, snapshot)
+        await this.applyItems(items, snapshot, ctx)
       } catch (error) {
         throw new Refusal(`Nothing was changed: ${(error as Error).message}`)
       }
@@ -910,6 +913,12 @@ export class SettingsTools {
         already,
         line !== null,
       )
+    }
+    const fileItems = items.filter(({ row }) => !row.entry.store)
+    try {
+      filePatches(fileItems, snapshot.file, ctx)
+    } catch (error) {
+      throw new Refusal(`Nothing was changed: ${(error as Error).message}`)
     }
     const card = this.deps.ask(caller.sessionId, { items: items.map(({ item }) => item) })
     if (!card) throw new Refusal('This session is not open, so it shows no card.')
@@ -941,7 +950,8 @@ export class SettingsTools {
       return reply(text, { changed: false })
     }
     try {
-      await this.applyItems(items, await this.deps.read())
+      const next = await this.deps.read()
+      await this.applyItems(items, next, this.context(next, await this.deps.local()))
     } catch (error) {
       const message = (error as Error).message
       this.deps.settle(sessionId, entryId, { kind: 'failed', message })
@@ -989,10 +999,14 @@ export class SettingsTools {
 function filePatches(
   changes: readonly { row: Row; to: SettingScalar }[],
   file: SettingsFile,
+  ctx?: CatalogContext,
 ): SettingsPatch[] {
   let current = file
-  return changes.map(({ row, to }) => {
-    const patch = row.entry.patch!(to, current, row.item)
+  const ordered = [...changes].sort(
+    (a, b) => Number(a.row.id === 'agents.at-limit') - Number(b.row.id === 'agents.at-limit'),
+  )
+  return ordered.map(({ row, to }) => {
+    const patch = row.entry.patch!(to, current, row.item, ctx)
     current = mergePatches([current as unknown as SettingsPatch, patch]) as unknown as SettingsFile
     return patch
   })
