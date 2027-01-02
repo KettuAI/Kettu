@@ -13,7 +13,13 @@ import { sendCommand, sendEvent } from './events'
 import { buildGitMenuItem, takeGitMenuStateForInstall } from './git-menu'
 import { t } from './i18n'
 import { liveContents } from './live-contents'
-import { currentWindow, isDevToolsWindow, isHiddenOnClose, isScreenWindow } from './window'
+import {
+  currentWindow,
+  isDevToolsWindow,
+  isHiddenOnClose,
+  isPanelWindow,
+  isScreenWindow,
+} from './window'
 
 export interface MenuDeps {
   checkForUpdates(): void
@@ -34,6 +40,8 @@ export interface MenuDeps {
   reloadWindow?(window: BrowserWindow | null): void
   /** Restarts Kettu through the main quit/restart flow. */
   restart?(): void
+  /** Hides the focused menu bar panel (macOS Cmd+W while the panel has focus). */
+  hidePanel?(): void
   reportProblem(): void
 }
 
@@ -214,6 +222,10 @@ export function installMenu(deps: MenuDeps): void {
           click: (_item, win) => {
             if (win && (isDevToolsWindow(win) || isScreenWindow(win))) {
               win.close()
+              return
+            }
+            if (win instanceof BrowserWindow && isPanelWindow(win)) {
+              deps.hidePanel?.()
               return
             }
             toCurrentWindow(
