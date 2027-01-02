@@ -5554,9 +5554,6 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
         // User switches model while sessions.prepare is still in flight; effort pick is cleared.
         mod.setOption(null, 'codebuddy', 'model', 'minimax-m4')
-        useAgentOptionsStore.setState((s) => ({
-          picks: { ...s.picks, codebuddy: { model: 'minimax-m4' } },
-        }))
         pendingPrepare.resolve(makePreparedSummary('inflight-p1', 'codebuddy', prepared))
         await opening
 
@@ -5607,6 +5604,122 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(mod.touchedOptionsOf(null, 'codebuddy')?.has('mode')).toBeFalsy()
         expect(mod.touchedOptionsOf(null, 'codebuddy')?.has('thought_level')).toBe(true)
         expect(useAgentOptionsStore.getState().prepared?.summary?.id).toBe('wt-p2')
+
+        hostMock.mockResolvedValueOnce(undefined)
+        mod.discardPrepared()
+      })
+
+      it('does not bump optionWriteGen in openPrepared and leak mode across concurrent create', async () => {
+        const { useAgentOptionsStore, picksOf } = await import('./agent-options')
+        const mod = await import('@renderer/features/session/new-session/prepared')
+        const modeOption: ConfigOption = {
+          id: 'mode',
+          name: 'Permission',
+          category: 'mode',
+          type: 'select',
+          value: 'default',
+          choices: [
+            { value: 'default', name: 'Default' },
+            { value: 'bypassPermissions', name: 'Bypass' },
+          ],
+        }
+        const configWithMode = [...entry.config, modeOption]
+        useAgentOptionsStore.setState({
+          byId: { codebuddy: { ...entry, config: configWithMode } },
+          picks: {},
+          prepared: null,
+        })
+        const pendingPrepare = deferred<ReturnType<typeof makePreparedSummary>>()
+        hostMock.mockReturnValueOnce(pendingPrepare.promise)
+        const opening = mod.prepare(target)
+
+        // User sets Full Access while prepare is still opening, then sends immediately.
+        mod.setOption(null, 'codebuddy', 'mode', 'bypassPermissions')
+        const snap = mod.snapshotDraftOptions(null, 'codebuddy')
+
+        // prepare resolves before sessions.create completes.
+        hostMock.mockResolvedValueOnce(undefined)
+        pendingPrepare.resolve(
+          makePreparedSummary('race-p1', 'codebuddy', [
+            ...entry.config,
+            { ...modeOption, value: 'bypassPermissions' },
+          ]),
+        )
+        await opening
+
+        // sessions.create finishes and clears owned draft flags; next draft must not inherit Full Access.
+        mod.sessionStarted(null, 'codebuddy', 'race-session', null, snap)
+        expect(mod.touchedOptionsOf(null, 'codebuddy')?.has('mode')).toBeFalsy()
+        hostMock.mockResolvedValueOnce(undefined)
+        mod.discardPrepared()
+        expect(picksOf(useAgentOptionsStore.getState(), null, 'codebuddy')?.mode).toBeUndefined()
+      })
+
+      it('records nonRememberedOptions on same-model early return before prepare resolves', async () => {
+        const { useAgentOptionsStore } = await import('./agent-options')
+        const mod = await import('@renderer/features/session/new-session/prepared')
+        useAgentOptionsStore.setState({
+          byId: { codebuddy: entry },
+          picks: {},
+          prepared: null,
+        })
+        const pendingPrepare = deferred<ReturnType<typeof makePreparedSummary>>()
+        hostMock.mockReturnValueOnce(pendingPrepare.promise)
+        const opening = mod.prepare(target)
+
+        // Programmatic remember:false pick of the default model arrives while prepare has no summary yet.
+        mod.setOption(null, 'codebuddy', 'model', model.value, { remember: false })
+
+        hostMock.mockResolvedValueOnce(undefined)
+        pendingPrepare.resolve(
+          makePreparedSummary('nr-p1', 'codebuddy', [{ ...model, value: 'minimax-m4' }, effort]),
+        )
+        await opening
+        await vi.advanceTimersByTimeAsync(0)
+        expect(hostMock).toHaveBeenCalledWith('sessions.setConfigOption', {
+          sessionId: 'nr-p1',
+          optionId: 'model',
+          value: model.value,
+          remember: false,
+        })
+
+        // A subsequent user pick of the same model clears remember: false.
+        hostMock.mockResolvedValueOnce(undefined)
+        mod.setOption(null, 'codebuddy', 'model', model.value)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(hostMock).toHaveBeenLastCalledWith('sessions.setConfigOption', {
+          sessionId: 'nr-p1',
+          optionId: 'model',
+          value: model.value,
+        })
+
+        hostMock.mockResolvedValueOnce(undefined)
+        mod.discardPrepared()
+      })
+
+      it('matches retry snapshot values against liveConfig when picks is empty', async () => {
+        const { useAgentOptionsStore } = await import('./agent-options')
+        const mod = await import('@renderer/features/session/new-session/prepared')
+        useAgentOptionsStore.setState({ byId: { codebuddy: entry }, picks: {}, prepared: null })
+        hostMock.mockResolvedValueOnce(
+          makePreparedSummary('live-snap', 'codebuddy', [model, { ...effort, value: 'high' }]),
+        )
+        await mod.prepare(target)
+        mod.setOption(null, 'codebuddy', 'thought_level', 'high', { sendToPrepared: false })
+        // Simulate settled pick cleared while liveConfig still reports thought_level = high.
+        useAgentOptionsStore.setState({ picks: {} })
+
+        const mismatch = mod.snapshotDraftOptions(null, 'codebuddy', {
+          options: { thought_level: 'enabled' },
+          picks: undefined,
+        })
+        expect(mismatch.size).toBe(0)
+
+        const match = mod.snapshotDraftOptions(null, 'codebuddy', {
+          options: { thought_level: 'high' },
+          picks: undefined,
+        })
+        expect([...match.keys()]).toEqual(['thought_level'])
 
         hostMock.mockResolvedValueOnce(undefined)
         mod.discardPrepared()

@@ -121,15 +121,21 @@ function bumpOptionWriteGen(hostId: string | null, agentId: AgentId, optionId: s
   optionWriteGen.set(setKey(hostId, agentId, optionId), ++nextOptionWriteGen)
 }
 
-function markTouchedOption(hostId: string | null, agentId: AgentId, optionId: string): void {
+function markTouchedOption(
+  hostId: string | null,
+  agentId: AgentId,
+  optionId: string,
+  bumpGen = true,
+): void {
   const key = agentKey(hostId, agentId)
   let ids = touchedDraftOptions.get(key)
   if (!ids) {
     ids = new Set()
     touchedDraftOptions.set(key, ids)
   }
+  const already = ids.has(optionId)
   ids.add(optionId)
-  bumpOptionWriteGen(hostId, agentId, optionId)
+  if (bumpGen || !already) bumpOptionWriteGen(hostId, agentId, optionId)
 }
 
 function unmarkTouchedOption(hostId: string | null, agentId: AgentId, optionId: string): void {
@@ -347,7 +353,7 @@ function flushPicks(
           settlePick(hostId, agentId, id, prev)
         }
       } else {
-        markTouchedOption(hostId, agentId, id)
+        markTouchedOption(hostId, agentId, id, false)
         pickOption(hostId, agentId, id, carried)
       }
     }
@@ -531,7 +537,7 @@ async function openPrepared(
     for (const [optionId, value] of Object.entries(picks ?? {})) {
       if (isDraftOnlyPick(t.hostId, t.agentId, optionId, value)) continue
       if (latestPicks?.[optionId] === value) {
-        markTouchedOption(t.hostId, t.agentId, optionId)
+        markTouchedOption(t.hostId, t.agentId, optionId, false)
       }
       // Let flushPicks retry a supported effort the agent did not apply during prepare.
       const option = summary.prepared.config.find((o) => o.id === optionId)
@@ -687,7 +693,7 @@ export function receivePrepared(summary: SessionSummary, hostId: string | null):
   const heldConfig = held?.prepared?.config
   const heldModel = heldConfig?.find((o) => o.category === 'model')?.value
   const nextModel = liveConfig?.find((o) => o.category === 'model')?.value
-  if (held && held.id !== summary.id) {
+  if (held && liveConfig) {
     const state = useAgentOptionsStore.getState()
     const picks = picksOf(state, hostId, summary.agentId)
     const effortIds = effortOptionIdsOf(state, hostId, summary.agentId)
@@ -698,7 +704,7 @@ export function receivePrepared(summary: SessionSummary, hostId: string | null):
       if (picks?.[id] !== undefined) continue
       if (
         heldModel !== nextModel ||
-        heldConfig?.find((o) => o.id === id)?.value !== liveConfig?.find((o) => o.id === id)?.value
+        heldConfig?.find((o) => o.id === id)?.value !== liveConfig.find((o) => o.id === id)?.value
       ) {
         unmarkTouchedOption(hostId, summary.agentId, id)
       }
@@ -923,7 +929,10 @@ export function setOption(
       sendOption(hostId, agentId, optionId, value, options?.remember)
       return
     }
-    if (!preparedFor(state, hostId, agentId)?.summary) pickOption(hostId, agentId, optionId, value)
+    if (!preparedFor(state, hostId, agentId)?.summary) {
+      if (options?.remember === false) nonRememberedOptions.set(optKey, value)
+      pickOption(hostId, agentId, optionId, value)
+    }
     return
   }
   if (options?.remember === false) nonRememberedOptions.set(optKey, value)
@@ -1074,6 +1083,7 @@ function sendOption(
           const latestLive = latest.summary.prepared.config.find((o) => o.id === optionId)
           if (!latestLive || latestLive.value !== value) {
             unmarkTouchedOption(hostId, agentId, optionId)
+            if (nonRememberedOptions.get(key) === value) nonRememberedOptions.delete(key)
             optionWriteGen.delete(key)
           }
         }
