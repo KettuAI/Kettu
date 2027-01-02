@@ -28,7 +28,7 @@ import {
   type ChangeByteErrors,
   type RawByteLines,
 } from './change-bytes'
-import { blobSide, DIFF_SIDE_LIMIT, sha256Hex } from './details'
+import { checkoutSide, DIFF_SIDE_LIMIT, sha256Hex } from './details'
 import { failureText, type Exec } from './exec'
 import {
   assertRenameOldPathsSafe,
@@ -317,7 +317,7 @@ export async function preparePartialFile(
     if (headMode !== null && headMode !== '100644' && headMode !== '100755') {
       throw PARTIAL_ERRORS.notRegularFile(partial.path)
     }
-    const oldSide = await blobSide(exec, root, 'HEAD', oldName, true)
+    const oldSide = await checkoutSide(exec, root, 'HEAD', oldName)
     if (oldSide.tooLarge) throw PARTIAL_ERRORS.tooLarge(partial.path)
     if (oldSide.binary) throw PARTIAL_ERRORS.binary(partial.path)
     if (oldSide.present && oldSide.bytes) {
@@ -787,7 +787,7 @@ async function syncPartialRealIndex(
     return
   }
 
-  const indexSide = await blobSide(exec, root, ':0', prepared.path, true)
+  const indexSide = await checkoutSide(exec, root, ':0', prepared.path)
   if (!indexSide.present || indexSide.binary || indexSide.tooLarge || !indexSide.bytes) return
 
   const mergedBytes = mergeStagedWithPartialCommit(prepared, indexSide.bytes)

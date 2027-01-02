@@ -887,6 +887,34 @@ export function parsePorcelainFiles(output: string): PorcelainFiles {
   return { files, submodules, stagedDeletedWithUntracked, stagedDeletedUntrackedCandidates }
 }
 
+export interface HeadFile {
+  oid: string
+  /** Six octal digits: `100644` and `100755` are files, `120000` is a symbolic link. */
+  mode: string
+}
+
+/**
+ * The file `path` is in `HEAD`, as `git status --porcelain=v2 -z --untracked-files=all` tells:
+ * null when `HEAD` has no file there, undefined when the output does not say.
+ */
+export function headFileOf(output: string, path: string): HeadFile | null | undefined {
+  const records = output.split('\0')
+  let untracked = false
+  for (let i = 0; i < records.length; i++) {
+    const record = records[i]!
+    if (record === `? ${path}`) untracked = true
+    // A file renamed in the index is still in `HEAD`, and a new one may have its old name.
+    else if (record.startsWith('2 ') && records[++i] === path) return undefined
+    // 1 XY sub mH mI mW hH hI path
+    else if (record.startsWith('1 ') && fieldsAfter(record, 8) === path) {
+      const fields = record.split(' ', 8)
+      const mode = fields[3]!
+      return mode.startsWith('1') && mode !== '160000' ? { oid: fields[6]!, mode } : null
+    }
+  }
+  return untracked ? null : undefined
+}
+
 export interface PorcelainEntries {
   /** The git records of the changed tracked paths, each with the original path of a rename. */
   records: string[]

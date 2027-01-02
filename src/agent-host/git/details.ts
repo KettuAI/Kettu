@@ -26,7 +26,7 @@ import {
   passedOverIn,
   type EncodingChoice,
 } from '../text-encoding/decode'
-import { expectOk, GIT_TIMEOUT_MS, type Exec, type ExecResult } from './exec'
+import { CommandError, expectOk, GIT_TIMEOUT_MS, type Exec, type ExecResult } from './exec'
 import {
   parseAuthoredLog,
   parseCommitHeader,
@@ -34,9 +34,15 @@ import {
   parseNumstat,
   parsePorcelainFiles,
   withLineCounts,
+  type HeadFile,
   type PorcelainFiles,
 } from './parse'
-import { countUntrackedFileLines, UNTRACKED_LINE_COUNT_LIMIT } from './untracked-lines'
+import type { ChangedRead } from './status'
+import {
+  countUntrackedFileLines,
+  UNTRACKED_LINE_COUNT_LIMIT,
+  type UntrackedLineCacheEntry,
+} from './untracked-lines'
 
 /** A side of a diff larger than this is not sent. */
 export const DIFF_SIDE_LIMIT = 1024 * 1024
@@ -100,6 +106,10 @@ export interface ReadChangesOptions {
   lineCounts?: boolean
   /** Repository root used to resolve untracked paths when `cwd` is a nested subdirectory. */
   repoRoot?: string
+  /** What the last status read of these files, which then answers instead of git. */
+  read?: ChangedRead | null
+  /** The line counts of untracked files that the last status kept. */
+  untrackedLines?: Map<string, UntrackedLineCacheEntry>
 }
 
 /** The working tree's changed files against `HEAD`, at most 500 by default, and which are submodules. */
@@ -112,37 +122,22 @@ export async function readChanges(
   const limit = options?.limit === undefined ? CHANGES_LIMIT : options.limit
   const includeLineCounts = options?.lineCounts ?? true
   const repoRoot = options?.repoRoot ?? cwd
-  const [status, numbers] = await Promise.all([
-    git(exec, cwd, ['status', '--porcelain=v2', '-z', '--untracked-files=all']),
-    unborn || !includeLineCounts
-      ? null
-      : git(exec, cwd, ['diff', '--no-ext-diff', '-z', '-M', '--numstat', 'HEAD', '--']),
-  ])
+  const read = options?.read ?? (await readChanged(exec, cwd, !unborn && includeLineCounts))
   const { files, submodules, stagedDeletedWithUntracked, stagedDeletedUntrackedCandidates } =
-    parsePorcelainFiles(expectOk('git status', status).stdout)
+    parsePorcelainFiles(read.porcelain)
   const listed = limit === null ? files : files.slice(0, limit)
 
-  let stagedNumbers: ExecResult | null = null
+  let { numstat } = read
   if (
     unborn &&
     includeLineCounts &&
     listed.some((file) => file.status !== 'untracked' && file.status !== 'conflicted')
   ) {
-    stagedNumbers = await git(exec, cwd, [
-      'diff',
-      '--no-ext-diff',
-      '-z',
-      '-M',
-      '--numstat',
-      '--cached',
-      '--',
-    ])
+    const staged = ['diff', '--no-ext-diff', '-z', '-M', '--numstat', '--cached', '--']
+    numstat = expectOk('git diff', await git(exec, cwd, staged)).stdout
   }
 
-  const diffNumbers = numbers ?? stagedNumbers
-  let resultFiles = diffNumbers
-    ? withLineCounts(listed, parseNumstat(expectOk('git diff', diffNumbers).stdout))
-    : listed
+  let resultFiles = numstat ? withLineCounts(listed, parseNumstat(numstat)) : listed
 
   if (includeLineCounts) {
     let totalUntracked = 0
@@ -159,7 +154,9 @@ export async function readChanges(
         )
         .map((file) => file.path)
       if (untrackedPaths.length > 0) {
-        const counts = await countUntrackedFileLines(repoRoot, untrackedPaths)
+        const counts = await countUntrackedFileLines(repoRoot, untrackedPaths, {
+          cache: options?.untrackedLines,
+        })
         resultFiles = resultFiles.map((file) => {
           if (file.status !== 'untracked' || submodules.has(file.path)) return file
           const lines = counts.get(file.path)
@@ -174,6 +171,19 @@ export async function readChanges(
     submodules,
     stagedDeletedWithUntracked,
     stagedDeletedUntrackedCandidates,
+  }
+}
+
+async function readChanged(exec: Exec, cwd: string, lineCounts: boolean): Promise<ChangedRead> {
+  const [status, numbers] = await Promise.all([
+    git(exec, cwd, ['status', '--porcelain=v2', '-z', '--untracked-files=all']),
+    lineCounts
+      ? git(exec, cwd, ['diff', '--no-ext-diff', '-z', '-M', '--numstat', 'HEAD', '--'])
+      : null,
+  ])
+  return {
+    porcelain: expectOk('git status', status).stdout,
+    numstat: numbers ? expectOk('git diff', numbers).stdout : '',
   }
 }
 
@@ -220,47 +230,142 @@ const bytesSide = (bytes: Buffer): Side => ({
 
 const bytesOf = (result: ExecResult): Buffer => result.stdoutBytes ?? Buffer.from(result.stdout)
 
-// A blob that does not exist at `rev`, or a non-blob object such as a directory's `tree` or a
-// submodule's `commit` gitlink, is a missing side. `checkout` gives the blob as a checkout writes
-// it, with its line endings converted, so it compares with the working tree; LFS objects stay
-// pointers rather than being downloaded.
-export async function blobSide(
+interface ObjectInfo {
+  oid: string
+  type: string
+  size: number
+}
+
+const OBJECT_RE = /^([0-9a-f]{40,64}) (\S+) (\d+)$/
+/** More than the line git writes before an object's contents. */
+const OBJECT_LINE_MAX = 256
+
+/** What each of `names` is, such as `HEAD:a.txt`, asked of one git; null for one that is missing. */
+async function lookUp(
+  exec: Exec,
+  cwd: string,
+  names: readonly string[],
+): Promise<Array<ObjectInfo | null>> {
+  const asked = await Promise.all(
+    names.map(async (name) => {
+      // Git reads one name a line, so a name with a line break is given by its object.
+      if (!/[\r\n]/.test(name)) return name
+      const found = await git(exec, cwd, ['rev-parse', '--verify', '--quiet', name])
+      if (found.failure !== null) expectOk('git rev-parse', found)
+      return found.code === 0 ? found.stdout.trim() : null
+    }),
+  )
+  const given = asked.filter((name) => name !== null)
+  if (given.length === 0) return names.map(() => null)
+  const result = await exec('git', ['cat-file', '--batch-check'], {
+    cwd,
+    timeoutMs: GIT_TIMEOUT_MS,
+    stdin: given.map((name) => `${name}\n`).join(''),
+  })
+  if (result.failure !== null) expectOk('git cat-file', result)
+  const lines = result.stdout.split('\n')
+  let line = 0
+  return asked.map((name) => {
+    const match = name === null ? null : OBJECT_RE.exec(lines[line++] ?? '')
+    return match && { oid: match[1]!, type: match[2]!, size: Number(match[3]) }
+  })
+}
+
+/** The contents of `blobs`, all read by one git. */
+async function readBlobs(exec: Exec, cwd: string, blobs: readonly ObjectInfo[]): Promise<Buffer[]> {
+  if (blobs.length === 0) return []
+  const result = await exec('git', ['cat-file', '--batch'], {
+    cwd,
+    timeoutMs: GIT_TIMEOUT_MS,
+    bytes: true,
+    maxBuffer: blobs.reduce((sum, blob) => sum + blob.size + OBJECT_LINE_MAX, 0),
+    stdin: blobs.map((blob) => `${blob.oid}\n`).join(''),
+  })
+  const bytes = bytesOf(expectOk('git cat-file', result))
+  let at = 0
+  return blobs.map((blob) => {
+    const start = bytes.indexOf(0x0a, at) + 1
+    at = start + blob.size + 1
+    if (start === 0 || at > bytes.length) throw new CommandError('git cat-file', result)
+    return bytes.subarray(start, at - 1)
+  })
+}
+
+/**
+ * The two files of these names, such as `HEAD:a.txt`, as git stores them. One that does not exist, or
+ * is no blob, as a directory's `tree` or a submodule's `commit`, is a missing side.
+ */
+async function storedSides(
+  exec: Exec,
+  cwd: string,
+  names: readonly [string, string],
+  limit = DIFF_SIDE_LIMIT,
+): Promise<[Side, Side]> {
+  const found = await lookUp(exec, cwd, names)
+  const fits = found
+    .filter((it) => it !== null)
+    .filter(({ type, size }) => type === 'blob' && size <= limit)
+  const read = await readBlobs(exec, cwd, fits)
+  const sideOf = (it: ObjectInfo | null): Side => {
+    if (it?.type !== 'blob') return MISSING
+    return it.size > limit ? TOO_LARGE : bytesSide(read[fits.indexOf(it)]!)
+  }
+  return [sideOf(found[0]!), sideOf(found[1]!)]
+}
+
+/**
+ * The file at `rev` as a checkout writes it, with its line endings converted, so that it compares
+ * with the working tree; LFS objects stay pointers rather than being downloaded.
+ */
+export async function checkoutSide(
   exec: Exec,
   cwd: string,
   rev: string,
   path: string,
-  checkout = false,
   limit = DIFF_SIDE_LIMIT,
 ): Promise<Side> {
-  const spec = `${rev}:${path}`
-  const type = await git(exec, cwd, ['cat-file', '-t', spec])
-  if (type.failure !== null) expectOk('git cat-file', type)
-  if (type.code !== 0 || type.stdout.trim() !== 'blob') return MISSING
-  const size = await git(exec, cwd, ['cat-file', '-s', spec])
-  if (size.failure !== null) expectOk('git cat-file', size)
-  if (size.code !== 0) return MISSING
-  const rawSize = size.stdout.trim()
-  const bytes = rawSize === '' ? Number.NaN : Number(rawSize)
-  if (!Number.isFinite(bytes) || bytes < 0) return MISSING
-  if (bytes > limit) return TOO_LARGE
-  const blob = expectOk(
-    'git cat-file',
-    checkout
-      ? await exec('git', ['cat-file', '--filters', spec], {
-          cwd,
-          timeoutMs: GIT_TIMEOUT_MS,
-          bytes: true,
-          maxBuffer: BLOB_MAX_BUFFER,
-          env: { GIT_LFS_SKIP_SMUDGE: '1' },
-        })
-      : await exec('git', ['cat-file', 'blob', spec], {
-          cwd,
-          timeoutMs: GIT_TIMEOUT_MS,
-          bytes: true,
-          maxBuffer: BLOB_MAX_BUFFER,
-        }),
-  )
-  return bytesSide(bytesOf(blob))
+  const name = `${rev}:${path}`
+  const [found] = await lookUp(exec, cwd, [name])
+  if (found?.type !== 'blob') return MISSING
+  if (found.size > limit) return TOO_LARGE
+  const blob = await exec('git', ['cat-file', '--filters', name], {
+    cwd,
+    timeoutMs: GIT_TIMEOUT_MS,
+    bytes: true,
+    maxBuffer: BLOB_MAX_BUFFER,
+    env: { GIT_LFS_SKIP_SMUDGE: '1' },
+  })
+  return bytesSide(bytesOf(expectOk('git cat-file', blob)))
+}
+
+/** `checkoutSide` of a file in `HEAD` whose object is known, which takes a single git. */
+async function headSide(
+  exec: Exec,
+  cwd: string,
+  path: string,
+  head: HeadFile | null | undefined,
+  limit = DIFF_SIDE_LIMIT,
+): Promise<Side> {
+  if (head === null) return MISSING
+  // Git reads `<object> <path>` lines here, and applies no filter to a symbolic link.
+  if (!head || !head.mode.startsWith('100') || /^[ \t]|[\r\n]/.test(path)) {
+    return checkoutSide(exec, cwd, 'HEAD', path, limit)
+  }
+  const result = await exec('git', ['cat-file', '--batch', '--filters'], {
+    cwd,
+    timeoutMs: GIT_TIMEOUT_MS,
+    bytes: true,
+    maxBuffer: BLOB_MAX_BUFFER,
+    env: { GIT_LFS_SKIP_SMUDGE: '1' },
+    stdin: `${head.oid} ${path}\n`,
+  })
+  const bytes = bytesOf(result)
+  const end = bytes.subarray(0, OBJECT_LINE_MAX).indexOf(0x0a)
+  // The size is the one before the filters, and known even when git was stopped for writing more.
+  const found = OBJECT_RE.exec(bytes.toString('latin1', 0, Math.max(end, 0)))
+  if (found && Number(found[3]) > limit) return TOO_LARGE
+  expectOk('git cat-file', result)
+  return found ? bytesSide(bytes.subarray(end + 1, -1)) : MISSING
 }
 
 /** The start of the file at `rev`, or in the working tree when that is null. */
@@ -467,7 +572,7 @@ async function readBoundedPatch(
  * The two sides of a file's change: `HEAD` against the working tree when `ref` is null, else
  * `ref` against `baseRef` (or its first parent when `baseRef` is null). `oldPath` names the file
  * before a rename. The text is only for showing: each side is decoded from its own encoding, or
- * from the one of `choice`.
+ * from the one of `choice`. `head` is the file in `HEAD` when that is known, null when it has none.
  */
 export async function readFileDiff(
   exec: Exec,
@@ -479,20 +584,23 @@ export async function readFileDiff(
   choice: EncodingChoice = NO_CHOICE,
   baseRef: string | null = null,
   toWorkingTree = false,
+  head?: HeadFile | null,
 ): Promise<FileDiff> {
   insideRoot(root, path)
   if (oldPath !== null) insideRoot(root, oldPath)
   const oldName = oldPath ?? path
   const workingTree = ref === null || toWorkingTree
   const oldRev = ref === null ? 'HEAD' : toWorkingTree ? ref : (baseRef ?? `${ref}^`)
-  const [oldSide, newSide] = await Promise.all([
-    ref === null
-      ? unborn
-        ? MISSING
-        : blobSide(exec, root, 'HEAD', oldName, true)
-      : blobSide(exec, root, oldRev, oldName, toWorkingTree),
-    workingTree ? diskSide(root, path) : blobSide(exec, root, ref, path),
-  ])
+  const [oldSide, newSide] = workingTree
+    ? await Promise.all([
+        ref !== null
+          ? checkoutSide(exec, root, ref, oldName)
+          : unborn
+            ? MISSING
+            : headSide(exec, root, oldName, head),
+        diskSide(root, path),
+      ])
+    : await storedSides(exec, root, [`${oldRev}:${oldName}`, `${ref}:${path}`])
   const decoded = decodeSides(oldSide.bytes ?? NOTHING, newSide.bytes ?? NOTHING, choice)
   const binary =
     oldSide.binary || newSide.binary || decoded.before === null || decoded.after === null
@@ -590,21 +698,19 @@ export async function readDiffImages(
   if (oldPath !== null) insideRoot(root, oldPath)
   const oldName = oldPath ?? path
   const workingTree = ref === null || toWorkingTree
-  const [oldSide, newSide] = await Promise.all([
-    ref === null && unborn
-      ? MISSING
-      : blobSide(
-          exec,
-          root,
-          ref === null ? 'HEAD' : toWorkingTree ? ref : (baseRef ?? `${ref}^`),
-          oldName,
-          workingTree,
-          DIFF_IMAGE_LIMIT,
-        ),
-    workingTree
-      ? diskSide(root, path, undefined, DIFF_IMAGE_LIMIT)
-      : blobSide(exec, root, ref, path, false, DIFF_IMAGE_LIMIT),
-  ])
+  const [oldSide, newSide] = workingTree
+    ? await Promise.all([
+        ref === null && unborn
+          ? MISSING
+          : checkoutSide(exec, root, ref ?? 'HEAD', oldName, DIFF_IMAGE_LIMIT),
+        diskSide(root, path, undefined, DIFF_IMAGE_LIMIT),
+      ])
+    : await storedSides(
+        exec,
+        root,
+        [`${baseRef ?? `${ref}^`}:${oldName}`, `${ref}:${path}`],
+        DIFF_IMAGE_LIMIT,
+      )
   const before = imageSide(oldSide)
   const after = imageSide(newSide)
   if (before === 'unreadable' || after === 'unreadable' || (!before && !after)) return null
