@@ -305,6 +305,31 @@ describe('step tool discovery without bridge fallback (#14371)', () => {
     expect(h.sent).toHaveLength(0)
   })
 
+  it('fails a subsequent interactive user turn when step tools go missing', async () => {
+    const h = await start(INTERACTIVE_STEP)
+    const title = vi.spyOn(
+      h.engine as unknown as { maybeGenerateStepTitle(): void },
+      'maybeGenerateStepTitle',
+    )
+    h.engine.turnEnded('step-s1', endTurn('step-s1', ready))
+    await settle()
+    expect(h.engine.get(h.task.id).rounds[0]?.awaitingUser).toBe(true)
+
+    h.engine.turnEnded('step-s1', {
+      ...endTurn('step-s1', missing),
+      byUser: true,
+      output: 'I cannot call report_step in this session.',
+    })
+    await settle()
+    const round = h.engine.get(h.task.id).rounds[0]!
+    expect(round.stuck).toMatchObject({
+      reason: 'start_failed',
+      detail: expect.stringContaining('did not list report_step'),
+    })
+    expect(round.awaitingUser).toBeFalsy()
+    expect(title).not.toHaveBeenCalled()
+  })
+
   it('does not use a missing-tool error as the step title source', async () => {
     const h = await start()
     const title = vi.spyOn(

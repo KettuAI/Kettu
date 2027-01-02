@@ -189,6 +189,10 @@ export function settleUserTurnEnd(
       return
     }
   }
+  if (turn.stepToolError && !structured && round.state === 'working') {
+    host.stickMcpDisconnected(task, round, turn.stepToolError)
+    return
+  }
   if (interactiveWorking) {
     if (isStopIntent(userText)) {
       host.holdByUser(round, 'stopped')
