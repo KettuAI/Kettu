@@ -325,6 +325,74 @@ describe('the worktrees of parallel branches', { timeout: 60_000 }, () => {
     expect(saves).toBe(0)
   })
 
+  it('returns false from stillWanted when a merged lane changes to abandoned mid-removal (#14761)', async () => {
+    const merged = worktree('merged-to-abandoned')
+    const record = task(lane('l1', merged, 'merged'))
+    const tasks = new Map([[record.id, record]])
+    let stillWantedResult: boolean | undefined
+    const gated = new BranchWorktrees({
+      worktrees: () => ({
+        remove: async (_target, branch, _expected, stillWanted) => {
+          expect(branch).toBe('delete')
+          record.lanes[0]!.state = 'abandoned'
+          stillWantedResult = stillWanted?.()
+          return {
+            removed: false,
+            kept: [{ repo, path: merged.path, why: 'failed', message: 'cancelled' }],
+          }
+        },
+        inspect: async () => {
+          throw new Error('Not inspected')
+        },
+      }),
+      tasks,
+      locked: async (run) => run(),
+      save: () => {
+        saves += 1
+      },
+      log: () => {},
+    })
+
+    await gated.clean(record)
+
+    expect(stillWantedResult).toBe(false)
+    expect(record.lanes[0]!.state).toBe('abandoned')
+    expect(saves).toBe(0)
+  })
+
+  it('settles lane 1 in memory before lane 2 finishes removal while saving once (#14761)', async () => {
+    const first = worktree('first')
+    const second = worktree('second')
+    const record = task(lane('l1', first, 'abandoned'), lane('l2', second, 'abandoned'))
+    const tasks = new Map([[record.id, record]])
+    let lane1StateDuringLane2: string | undefined
+    const gated = new BranchWorktrees({
+      worktrees: () => ({
+        remove: async (target) => {
+          if (target.record.path === second.path) {
+            lane1StateDuringLane2 = record.lanes[0]!.state
+          }
+          return { removed: true }
+        },
+        inspect: async () => {
+          throw new Error('Not inspected')
+        },
+      }),
+      tasks,
+      locked: async (run) => run(),
+      save: () => {
+        saves += 1
+      },
+      log: () => {},
+    })
+
+    await gated.clean(record)
+
+    expect(lane1StateDuringLane2).toBe('removed')
+    expect(record.lanes.map((l) => l.state)).toEqual(['removed', 'removed'])
+    expect(saves).toBe(1)
+  })
+
   describe('left when the task is deleted (#10204)', () => {
     const stay = (list: TaskLeftWorktree[]) =>
       list.map((entry) => ({

@@ -61,7 +61,6 @@ import {
   type TaskView,
   type TaskLeftWorktree,
   type TaskWorktreeRemoved,
-  wayForward,
 } from '@shared/workflow'
 import {
   isWorkflowStepSystemPromptTitle,
@@ -132,7 +131,13 @@ import {
   recoverStrandedEnding,
   syncUserEndMergeOnBoot,
 } from './end-merge'
-import { cutOf, firstStep, FlowChanges, type ChangeOptions } from './flow-changes'
+import {
+  cutOf,
+  firstStep,
+  FlowChanges,
+  isFinishedArrival,
+  type ChangeOptions,
+} from './flow-changes'
 import type { TaskGit } from './git'
 import { parseWorkflow } from './format'
 import { arrowKey, forwardReach, outcomeOf, stepOf } from './graph'
@@ -1241,7 +1246,11 @@ export class TaskEngine implements TaskSessionHooks {
         Object.values(task.pins).forEach(repoint)
         Object.values(task.ahead).forEach((held) => repoint(held.by))
         task.workflow.steps.forEach(repoint)
-        for (const round of task.rounds) if (!round.hostId) repoint(round.by)
+        for (const round of task.rounds) {
+          if (!round.hostId) repoint(round.by)
+          for (const e of round.cutBeside ?? [])
+            Object.values(e.ahead ?? {}).forEach((h) => repoint(h.by))
+        }
         if (moved) this.save(task, { touchUpdatedAt: false })
       }
     })
@@ -6668,7 +6677,7 @@ export class TaskEngine implements TaskSessionHooks {
         }
         beside.push({
           stepId: round.stepId,
-          arrivals: [round.lane, ...(round.merge?.lanes ?? [])],
+          arrivals: [...new Set([round.lane, ...(round.merge?.lanes ?? [])])],
           ...(cut ? { cut } : {}),
           ...(Object.keys(ahead).length > 0 ? { ahead } : {}),
           ...(!cut && round.launch ? { launch: structuredClone(round.launch) } : {}),
@@ -6720,33 +6729,7 @@ export class TaskEngine implements TaskSessionHooks {
           (laneId) => (waiting.stepId === target || laneAffected(laneId)) && !isOwnLane(laneId),
         )
         if (droppedBeside.length > 0) {
-          const finishedArrival =
-            !waiting.heldAtStart &&
-            !waiting.launch &&
-            droppedBeside.every((laneId) => {
-              const fromRound = task.rounds.some((r) => {
-                if (
-                  r.state !== 'done' ||
-                  r.notRedone ||
-                  (r.lane !== laneId && !(r.merge?.lanes.includes(laneId) ?? false))
-                ) {
-                  return false
-                }
-                const doneStep = stepOf(task.workflow, r.stepId)
-                const outcome = doneStep ? outcomeOf(doneStep, r.outcome ?? '') : undefined
-                return outcome
-                  ? landing(task.workflow, task.skipped ?? [], outcome.to).includes(waiting.stepId)
-                  : false
-              })
-              if (fromRound) return true
-              return Object.entries(passedBefore).some(([passedId, passed]) => {
-                if (!passed.arrivals.includes(laneId)) return false
-                const way = wayForward(task.workflow, passedId)
-                return way
-                  ? landing(task.workflow, task.skipped ?? [], way.to).includes(waiting.stepId)
-                  : false
-              })
-            })
+          const finishedArrival = isFinishedArrival(task, waiting, droppedBeside, passedBefore)
           beside.push({
             stepId: waiting.stepId,
             arrivals: droppedBeside,

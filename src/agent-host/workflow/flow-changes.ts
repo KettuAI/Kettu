@@ -144,6 +144,40 @@ function count(task: TaskRecord, stepId: string, outcome: string, by: 1 | -1): v
   else delete task.arrows[key]
 }
 
+/** True when every dropped sibling arrival was already completed or passed before being cut. */
+export function isFinishedArrival(
+  task: TaskRecord,
+  waiting: WaitingRecord,
+  droppedBeside: readonly string[],
+  passedBefore: Readonly<Record<string, PassedStep>>,
+): boolean {
+  if (waiting.heldAtStart || waiting.launch || waiting.blocked || waiting.picker || waiting.cut) {
+    return false
+  }
+  return droppedBeside.every((laneId) => {
+    const fromRound = task.rounds.some((r) => {
+      if (r.notRedone) return false
+      if (r.stepId === waiting.stepId && r.lane === laneId && r.merge !== null) return true
+      if (r.state !== 'done' || (r.lane !== laneId && !r.merge?.lanes.includes(laneId))) {
+        return false
+      }
+      const doneStep = stepOf(task.workflow, r.stepId)
+      const outcome = doneStep ? outcomeOf(doneStep, r.outcome ?? '') : undefined
+      return outcome
+        ? landing(task.workflow, task.skipped ?? [], outcome.to).includes(waiting.stepId)
+        : false
+    })
+    if (fromRound) return true
+    return Object.entries(passedBefore).some(([passedId, passed]) => {
+      if (!passed.arrivals.includes(laneId)) return false
+      const way = wayForward(task.workflow, passedId)
+      return way
+        ? landing(task.workflow, task.skipped ?? [], way.to).includes(waiting.stepId)
+        : false
+    })
+  })
+}
+
 export class FlowChanges {
   /** The tasks whose left out steps are about to be passed. */
   private readonly due = new Set<string>()
@@ -633,8 +667,7 @@ export class FlowChanges {
         }
         if (lane) this.reopenAncestors(task, lane)
       }
-      if (terminal) delete round.cutBeside
-      else this.restoreCutBeside(task, round)
+      if (!terminal) this.restoreCutBeside(task, round)
       count(task, stepId, before.name, -1)
       count(task, stepId, outcome.name, 1)
       round.changed = { from: round.changed?.from ?? before.name, note: note?.trim() || null }
@@ -740,7 +773,7 @@ export class FlowChanges {
           existing.userInput = structuredClone(entry.userInput)
         }
         if (entry.launch && !existing.launch) existing.launch = structuredClone(entry.launch)
-        if (entry.launch) existing.heldAtStart = true
+        existing.heldAtStart = true
       } else {
         task.waiting.push({
           stepId: entry.stepId,

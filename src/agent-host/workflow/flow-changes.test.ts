@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
+import { encodeProviderModelChoice } from '@shared/agent-providers'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import { canFinishEarly } from '@shared/task-steps'
 import type { StepState, TaskStart, TaskView, WorkflowDefaultStepAgent } from '@shared/workflow'
@@ -2269,7 +2270,161 @@ describe("changing a finished step's outcome", () => {
     await h2.change('front', 'Drop')
     expect(h2.view().status).toBe('dropped')
     expect(h2.record().rounds.find((r) => r.stepId === 'back')?.state).toBe('stopped')
-    expect(h2.record().rounds.find((r) => r.stepId === 'front')?.cutBeside).toBeUndefined()
+    // Retained across terminal switches so changing away from !dropped can still restore siblings.
+    expect(h2.record().rounds.find((r) => r.stepId === 'front')?.cutBeside).toBeDefined()
+  })
+
+  it('refuses reopening via removedLaneBranch when no cutBeside lives under the removed ancestor (#14761)', async () => {
+    const nested = flow({
+      plan: {
+        arrows: [
+          ['Done', ['front', 'back']],
+          ['End', '!done'],
+        ],
+      },
+      front: { arrows: [['Done', 'join']] },
+      back: { arrows: [['Done', ['p', 'q']]] },
+      p: {
+        arrows: [
+          ['Done', 'innerjoin'],
+          ['Back to the plan', 'plan', 1],
+        ],
+      },
+      q: { arrows: [['Done', 'innerjoin']] },
+      innerjoin: { arrows: [['Done', 'join']] },
+      join: { arrows: [['Done', '!done']] },
+    })
+
+    const h = await open({ workflow: nested })
+    await h.start()
+    await h.report('plan', 'Done')
+    const backLaneId = h.record().rounds.find((r) => r.stepId === 'back')!.lane
+    await h.report('back', 'Done')
+    await h.report('p', 'Back to the plan')
+    await h.report('plan', 'End')
+    expect(h.view().status).toBe('done')
+
+    // Clear cutBeside on p so removedCutBesideBranch() returns null, and mark p's lane kept so
+    // laneAfterEnd keeps p's lane and removedLaneBranch() walks p -> back.
+    const pRound = h.record().rounds.find((r) => r.stepId === 'p')!
+    delete pRound.cutBeside
+    const pLane = h.record().lanes.find((l) => l.id === pRound.lane)!
+    pLane.state = 'abandoned'
+    pLane.kept = [{ repo: '/repo', path: pLane.worktree!.path, why: 'uncommitted', count: 1 }]
+    const backLane = h.record().lanes.find((l) => l.id === backLaneId)!
+    backLane.state = 'removed'
+    const backBranch = backLane.worktree!.branch
+    const h2 = await h.again()
+
+    const refused = h2.change('p', 'Done')
+    await expect(refused).rejects.toMatchObject({ code: 'conflict' })
+    await expect(refused).rejects.toThrow(backBranch)
+  })
+
+  it('keeps a blocked downstream sibling waiting step held on restore (#14761)', async () => {
+    const chain = flow({
+      plan: { arrows: [['Done', ['front', 'back1']]] },
+      front: {
+        arrows: [
+          ['Done', 'join'],
+          ['Back to the plan', 'plan', 1],
+        ],
+      },
+      back1: { arrows: [['Done', 'back2']] },
+      back2: { arrows: [['Done', 'join']] },
+      join: { arrows: [['Done', '!done']] },
+    })
+    const h = await open({
+      workflow: chain,
+      agents: () => [agent('claude-code'), agent('codex', { missing: true })],
+    })
+    await h.start({ pins: { back2: { agentId: 'codex', model: 'opus', effort: null } } })
+    await h.report('plan', 'Done')
+    await h.report('back1', 'Done')
+    expect(h.record().waiting.find((w) => w.stepId === 'back2')?.blocked).toBeTruthy()
+
+    await h.report('front', 'Back to the plan')
+    await h.change('front', 'Done')
+
+    const restored = h.record().waiting.find((w) => w.stepId === 'back2')
+    expect(restored?.heldAtStart).toBe(true)
+  })
+
+  it('still restores a sibling when switching from !dropped back to Done (#14761)', async () => {
+    const withTerminal = flow({
+      plan: {
+        arrows: [
+          ['Done', ['front', 'back']],
+          ['End', '!done'],
+        ],
+      },
+      front: {
+        arrows: [
+          ['Done', 'join'],
+          ['Back to the plan', 'plan', 1],
+          ['Drop', '!dropped'],
+        ],
+      },
+      back: { arrows: [['Done', 'join']] },
+      join: { arrows: [['Done', '!done']] },
+    })
+
+    const h = await open({ workflow: withTerminal })
+    await h.start()
+    await h.report('plan', 'Done')
+    await h.report('front', 'Back to the plan')
+    await h.change('front', 'Drop')
+    expect(h.view().status).toBe('dropped')
+    expect(h.record().rounds.find((r) => r.stepId === 'front')?.cutBeside).toBeDefined()
+
+    await h.change('front', 'Done')
+    expect(h.view().status).toBe('running')
+    expect(h.round('back')?.state).toBe('working')
+    expect(h.round('back')?.heldByUser).toBe('stopped')
+  })
+
+  it('migrates round.cutBeside[*].ahead[*].by in moveProvider() (#14761)', async () => {
+    const parallel = flow({
+      plan: { arrows: [['Done', ['front', 'back']]] },
+      front: { arrows: [['Done', 'join']] },
+      back: { arrows: [['Done', 'join']] },
+      join: { arrows: [['Done', '!done']] },
+    })
+    const from = encodeProviderModelChoice('openai', 'gpt-5')
+    const to = encodeProviderModelChoice('openai-moved', 'gpt-5')
+    const h = await open({ workflow: parallel })
+    await h.start()
+    await h.report('plan', 'Done')
+    const frontRound = h.record().rounds.find((r) => r.stepId === 'front')!
+    frontRound.cutBeside = [
+      {
+        stepId: 'back',
+        arrivals: ['back~1'],
+        ahead: {
+          join: {
+            by: { agentId: 'claude-code', model: from, effort: null },
+            pickedBy: {
+              kind: 'agent',
+              stepId: 'back',
+              roundId: 'r-1',
+              agentId: 'claude-code',
+            },
+            reason: 'fit',
+            roundId: 'r-1',
+          },
+        },
+        sentBack: null,
+        retryNote: null,
+      },
+    ]
+    const h2 = await h.again()
+    await h2.engine.moveProvider({ fromId: 'openai', toId: 'openai-moved' })
+    const migrated = h2.record().rounds.find((r) => r.stepId === 'front')!
+    expect(migrated.cutBeside?.[0]?.ahead?.join?.by).toEqual({
+      agentId: 'claude-code',
+      model: to,
+      effort: null,
+    })
   })
 })
 

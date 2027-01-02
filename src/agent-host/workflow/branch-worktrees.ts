@@ -220,19 +220,20 @@ export class BranchWorktrees {
   async clean(task: TaskRecord): Promise<void> {
     const worktrees = this.host.worktrees()
     if (!worktrees) return
-    const done: { lane: LaneRecord; result: BranchRemoval }[] = []
+    let changed = false
     for (const lane of [...task.lanes]) {
       const target = await this.host.locked(() => {
         if (task.status === 'running' || lane.id === MAIN || !lane.worktree) return null
         if (lane.state !== 'merged' && lane.state !== 'abandoned') return null
         return {
           record: lane.worktree,
+          state: lane.state,
           branch: lane.state === 'merged' ? ('delete' as const) : ('keep' as const),
         }
       })
       if (!target) continue
       const stillWanted = (): boolean =>
-        task.status !== 'running' && (lane.state === 'merged' || lane.state === 'abandoned')
+        task.status !== 'running' && lane.state === target.state && lane.worktree === target.record
       const result = await this.remove(
         worktrees,
         task,
@@ -241,22 +242,17 @@ export class BranchWorktrees {
         target.branch,
         stillWanted,
       )
-      if (result) done.push({ lane, result })
+      if (!result) continue
+      await this.host.locked(() => {
+        if (this.host.tasks.get(task.id) !== task) return
+        if (!result.removed && (task.status === 'running' || lane.state !== target.state)) return
+        changed = this.settle(lane, result) || changed
+      })
     }
-    if (done.length === 0) return
+    if (!changed) return
     await this.host.locked(() => {
       if (this.host.tasks.get(task.id) !== task) return
-      let changed = false
-      for (const { lane, result } of done) {
-        if (
-          !result.removed &&
-          (task.status === 'running' || (lane.state !== 'merged' && lane.state !== 'abandoned'))
-        ) {
-          continue
-        }
-        changed = this.settle(lane, result) || changed
-      }
-      if (changed) this.host.save(task)
+      this.host.save(task)
     })
   }
 
