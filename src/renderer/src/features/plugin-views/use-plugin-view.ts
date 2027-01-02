@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { PluginTableAsk, PluginTableAsks } from '@shared/plugin-page'
+import { scopePluginViewPlace } from '@shared/plugin-views'
 import type {
   PluginFormValues,
   PluginViewAction,
@@ -97,19 +98,15 @@ export function usePluginView(
   const { t, i18n } = useTranslation('plugin-views')
   const { language } = i18n
   const [nav, setNav] = useState<ViewStack>(() => ({ entries: [first], version: 0 }))
-  const viewPlace = useMemo<PluginViewPlace>(() => {
-    if (nav.entries.length === 1) return place
-    // A slot's subject belongs to its root; opened views keep only the surrounding context.
-    const { sessionId, projectPath } = place
-    return { sessionId, projectPath }
-  }, [place, nav.entries.length])
+  const stack = nav.entries
+  const isRoot = stack.length === 1
+  const viewPlace = useMemo(() => scopePluginViewPlace(place, isRoot), [place, isRoot])
   const requestRef = useRef(request)
-  const placeRef = useRef(viewPlace)
+  const placeRef = useRef(place)
   useEffect(() => {
     requestRef.current = request
-    placeRef.current = viewPlace
+    placeRef.current = place
   })
-  const stack = nav.entries
   const entry = stack[stack.length - 1]!
   const navVersion = nav.version
   const [shown, setShown] = useState<Shown | null>(null)
@@ -143,7 +140,12 @@ export function usePluginView(
   }, [])
 
   const readOnce = useCallback(
-    async (target: ViewEntry, targetVersion: number, quiet: boolean): Promise<Read> => {
+    async (
+      target: ViewEntry,
+      targetVersion: number,
+      isRoot: boolean,
+      quiet: boolean,
+    ): Promise<Read> => {
       const mine = ++newest.current
       reading.current = mine
       owed.current = false
@@ -157,7 +159,7 @@ export function usePluginView(
           pluginId,
           viewId: target.view,
           params: target.params,
-          ...placeRef.current,
+          ...scopePluginViewPlace(placeRef.current, isRoot),
           ...(Object.keys(asks).length > 0 ? { tables: asks } : {}),
           ...(known.length > 0 ? { known } : {}),
           locale: currentLocale(),
@@ -192,11 +194,11 @@ export function usePluginView(
   /** Reads the view, then sees to what was said to have changed while the read was under way. */
   const read = useCallback(
     async (target: ViewEntry, targetVersion: number, quiet = false): Promise<Read> => {
-      const outcome = await readOnce(target, targetVersion, quiet)
+      const outcome = await readOnce(target, targetVersion, isRoot, quiet)
       if (outcome !== 'late' && owed.current && mounted.current) refreshRef.current()
       return outcome
     },
-    [readOnce],
+    [readOnce, isRoot],
   )
 
   useEffect(() => {
@@ -331,7 +333,7 @@ export function usePluginView(
           pluginId,
           viewId: entry.view,
           params: entry.params,
-          ...placeRef.current,
+          ...scopePluginViewPlace(placeRef.current, isRoot),
           action: action.id,
           ...extra,
           locale: currentLocale(),
@@ -357,7 +359,7 @@ export function usePluginView(
         }
       }
     },
-    [pluginId, entry, navVersion, open, reload, t],
+    [pluginId, entry, navVersion, isRoot, open, reload, t],
   )
 
   return {
