@@ -710,6 +710,7 @@
     "delegateAgentsHint": "Starts a child session",
     "assignModelEntry": "Assign agent & model",
     "assignModelEntryHint": "Pick computer, agent, model, thinking level, or mode",
+    "recentAssignments": "Recent assignments",
     "assignModelGroup": "Assign agent & model",
     "assignModelGroupHint": "↵ insert · → customize",
     "openModelPicker": "Customize in agent & model picker",

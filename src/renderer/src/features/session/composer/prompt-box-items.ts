@@ -177,7 +177,8 @@ export function popoverItemKey(
   if (isBotRow(item)) return `bot:${item.bot.id}`
   if (isHostRow(item)) return `host:${item.host.key}`
   if (isModelCandidateRow(item)) {
-    return `model:${item.candidate.agentId}:${item.candidate.modelId}`
+    const { agentId, modelId, defaultEffort } = item.candidate
+    return `model:${agentId}\0${modelId}\0${defaultEffort ?? ''}`
   }
   if (isProjectSessionRow(item)) {
     return `session:${item.session.clientHostId ?? ''}:${item.session.sessionId}`

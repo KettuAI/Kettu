@@ -677,6 +677,7 @@
     "delegateAgentsHint": "启动子会话",
     "assignModelEntry": "指派智能体与模型",
     "assignModelEntryHint": "选择电脑、智能体、模型、思考深度与权限模式",
+    "recentAssignments": "最近指派",
     "assignModelGroup": "指派智能体与模型",
     "assignModelGroupHint": "↵ 直接插入 · → 展开面板",
     "openModelPicker": "在模型面板中调整",
