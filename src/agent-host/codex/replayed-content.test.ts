@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { parseReplayedText } from '../replayed-content'
+import { parseReplayedText, upgradeContext } from '../replayed-content'
 import { userInputs } from './turn-helpers'
 
 it('replays embedded and linked files with delimiters in their names', () => {
@@ -144,13 +144,35 @@ it.each([
   ])
 })
 
-it('keeps an unmatched closing parenthesis in an inline filename', () => {
+it.each(['1)%20archive', '1)%20archive/subdir'])('matches a separate context under %s', (dir) => {
+  const uri = `file:///repo/${dir}/notes.txt`
+  const parts = parseReplayedText(`[@notes.txt](${uri})`, 'u', [], { patches: [], effects: [] })
+  expect.soft(parts).toMatchObject([{ ref: { attachment: { uri, sent: 'linked' } } }])
+  expect(upgradeContext(parts ?? [], `<context ref="${uri}">sample</context>`)).toMatchObject([
+    { ref: { attachment: { uri, sent: 'embedded' } } },
+  ])
+})
+
+it.each([
+  ' (compare backup/notes.txt)',
+  '[docs](https://example.org/notes.txt)',
+  '(backup/notes.txt)',
+])('keeps text after an alias ending in the same basename: %s', (after) => {
+  const uri = 'file:///repo/other.txt'
+  const text = `[@notes.txt](${uri})${after}`
+  expect(parseReplayedText(text, 'u', [], { patches: [], effects: [] })).toMatchObject([
+    { ref: { attachment: { uri } } },
+    { text: after },
+  ])
+})
+
+it.each([' here', '/other'])('keeps an unmatched closing parenthesis before %s', (after) => {
   const uri = 'file:///repo/1)%20notes.txt'
-  const text = `See [@1) notes.txt](${uri}) here`
+  const text = `See [@1) notes.txt](${uri})${after}`
   expect(parseReplayedText(text, 'u', [], { patches: [], effects: [] })).toMatchObject([
     { text: 'See ' },
     { ref: { attachment: { uri } } },
-    { text: ' here' },
+    { text: after },
   ])
 })
 

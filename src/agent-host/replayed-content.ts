@@ -92,7 +92,18 @@ function fileUri(rest: string, wrapped: boolean, label: string, first: string): 
       const end = outer ? i - 1 : i
       fallback = /\s|\[/.test(rest.slice(first.length, end)) ? first : rest.slice(0, end)
     }
-    if (fallback && (matched < 0 || name[matched] !== ')')) break
+    if (fallback && (matched < 0 || name[matched] !== ')')) {
+      // A ')' may belong to a directory. Skip to the last path separator
+      // without crossing into prose, a parenthetical aside or another link.
+      let lastSlash = -1
+      for (let j = i + 1; j < rest.length && !/[\s[(<]/.test(rest[j]!); j++) {
+        if (rest[j] === '/') lastSlash = j
+      }
+      if (lastSlash < 0) break
+      i = lastSlash
+      from = i + 1
+      matched = 0
+    }
     if (depth > 0) depth--
   }
   return fallback ?? first
