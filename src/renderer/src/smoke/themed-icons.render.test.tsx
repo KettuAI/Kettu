@@ -159,9 +159,9 @@ it('works standalone without ThemeUiIconsProvider using one shared store subscri
 
 it('finds a drawing by every name it is exported under', () => {
   const drawing: unknown[] = []
-  registerThemeIcon(drawing, 'ClaudeFreeIcons')
-  registerThemeIcon(drawing, 'ClaudeIcon')
-  expect(themeIconByName('ClaudeFreeIcons')).toBe(drawing)
-  expect(themeIconByName('ClaudeIcon')).toBe(drawing)
-  expect(themeIconNameOf(drawing)).toBe('ClaudeFreeIcons')
+  registerThemeIcon(drawing, 'TestAliasFreeIcons')
+  registerThemeIcon(drawing, 'TestAliasIcon')
+  expect(themeIconByName('TestAliasFreeIcons')).toBe(drawing)
+  expect(themeIconByName('TestAliasIcon')).toBe(drawing)
+  expect(themeIconNameOf(drawing)).toBe('TestAliasFreeIcons')
 })
