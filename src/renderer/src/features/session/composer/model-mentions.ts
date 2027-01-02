@@ -300,14 +300,15 @@ export function resolveModelMentionMetadata(input: {
         providerView: { providerId: providerChoice.providerId, model: providerChoice.modelId },
         providerRecord: providers.find((p) => p.id === providerChoice.providerId),
         knownLevels: agentOptions?.levels,
-        ignoreUnscopedEffort: true,
+        ignoreCachedEffort: true,
         fallbackOption: undefined,
         pickedValue: rawEffort || undefined,
       })
     : botPickerLevelsOn(agentOptions, modelId)
   let effort = providerChoice ? null : rawEffort
   let effortLabel: string | null = null
-  if (effortOpt) {
+  // An empty string clears the level. A null pick lets the model choose its default.
+  if (effortOpt && rawEffort !== '') {
     const dial = dialStops(effortOpt, effort ?? (effortOpt.value as string | undefined))
     const activeStop = dial.stops.find((s) => s.value === (effort ?? dial.shown))
     if (activeStop && !(providerChoice && activeStop.isDefault)) {

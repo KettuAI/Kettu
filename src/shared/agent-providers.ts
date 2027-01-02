@@ -1573,8 +1573,8 @@ export interface ResolveProviderEffortParams {
   providerView: SessionProviderView | null
   providerRecord: EffortProvider | undefined
   knownLevels: Readonly<Record<string, ConfigOption>> | undefined
-  /** Reuse choices keyed only by model id without inheriting another source's selection. */
-  ignoreUnscopedEffort?: boolean
+  /** Assignments reuse the available levels but only carry an explicit pick from the draft. */
+  ignoreCachedEffort?: boolean
   fallbackOption: SelectConfigOption | undefined
   pickedValue: string | undefined
   rememberedEfforts?: Readonly<Record<string, string>>
@@ -1633,7 +1633,7 @@ export function resolveProviderEffortOption({
   providerView,
   providerRecord,
   knownLevels,
-  ignoreUnscopedEffort = false,
+  ignoreCachedEffort = false,
   fallbackOption,
   pickedValue,
   rememberedEfforts,
@@ -1655,7 +1655,8 @@ export function resolveProviderEffortOption({
     hasUsableEffortChoices(fallbackOption) && fallbackOption.value !== undefined
       ? String(fallbackOption.value)
       : undefined
-  const effectivePicked = pickedValue ?? (rememberedEfforts ? undefined : fallbackValue)
+  const effectivePicked =
+    pickedValue ?? (ignoreCachedEffort || rememberedEfforts ? undefined : fallbackValue)
   let resolved: SelectConfigOption | undefined
   // These take the levels Kettu starts them with, not what they listed for an official model.
   if (
@@ -1674,7 +1675,7 @@ export function resolveProviderEffortOption({
       const carried = effectivePicked ? carriedEffort(levels, effectivePicked) : null
       const value =
         carried ??
-        (ignoreUnscopedEffort && harnessId !== 'opencode'
+        (ignoreCachedEffort
           ? defaultProviderEffort(harnessId, modelMeta, levels)
           : String(known.value))
       resolved = normalizeEffortOption({ ...known, value })
@@ -1711,7 +1712,7 @@ export function resolveProviderEffortOption({
         built?.type === 'select' && built.choices ? (built as SelectConfigOption) : undefined
     }
   }
-  if (pickedValue !== undefined) return resolved
+  if (ignoreCachedEffort || pickedValue !== undefined) return resolved
   const key = encodeProviderModelChoice(providerView.providerId, providerView.model)
   const restored = applyRememberedEffort(resolved, rememberedEfforts, key)
   if (groupedAntigravityBaseId && restored === resolved) {
@@ -1733,7 +1734,7 @@ export function resolvePickerEffortOption({
   providerView,
   providerRecord,
   knownLevels,
-  ignoreUnscopedEffort,
+  ignoreCachedEffort,
   fallbackOption,
   pickedValue,
   rememberedEfforts,
@@ -1747,7 +1748,7 @@ export function resolvePickerEffortOption({
     providerView,
     providerRecord,
     knownLevels,
-    ignoreUnscopedEffort,
+    ignoreCachedEffort,
     fallbackOption: effectiveFallback,
     pickedValue,
     rememberedEfforts: isBotMode ? undefined : rememberedEfforts,

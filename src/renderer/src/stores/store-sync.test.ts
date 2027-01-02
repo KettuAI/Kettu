@@ -18691,14 +18691,14 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     async function setup(agentId: AgentId = 'codex') {
       const chips = await import('@renderer/features/session/composer/model-mentions')
       const { encodeProviderModelChoice } = await import('@shared/agent-providers')
-      const level: ConfigOption = {
+      const level = {
         type: 'select',
         id: 'effort',
         category: 'thought_level',
         name: 'Effort',
         value: 'high',
-        choices: ['low', 'medium', 'high'].map((value) => ({ value, name: value })),
-      }
+        choices: ['Low', 'Medium', 'High'].map((name) => ({ value: name.toLowerCase(), name })),
+      } satisfies ConfigOption
       type ModelProvider = import('@shared/providers').ModelProvider
       const model = { enabled: true, source: 'custom', contextWindow: null, price: null } as const
       const provider: Pick<ModelProvider, 'id' | 'name' | 'endpoints' | 'models'> = {
@@ -18722,7 +18722,13 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           agentOptions: {
             agentId,
             config: [level],
-            levels: { shared: level },
+            levels: {
+              shared: level,
+              [choice('shared')]: {
+                ...level,
+                choices: [{ value: 'default', name: 'Default' }, ...level.choices],
+              },
+            },
             remembered: {},
             observedAt: 1,
           },
@@ -18757,27 +18763,34 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
     it('does not store an empty effort or label', async () => {
       const { choice, resolve } = await setup()
-      for (const target of [resolve('shared', ''), resolve(choice('plain'), '')]) {
+      for (const target of [
+        resolve('shared', ''),
+        resolve(choice('plain'), ''),
+        resolve(choice('shared'), ''),
+      ]) {
         expect(target.effort).toBeUndefined()
         expect(target.effortLabel).toBeUndefined()
       }
     })
 
-    it('clears the previous level on a return to the provider default', async () => {
+    it.each(['listed', 'shared'])('keeps Default after reopening OpenCode model %s', async (id) => {
       const { chips, choice, resolve } = await setup('opencode')
-      const model = choice('listed')
+      const model = choice(id)
       const high = resolve(model, 'high')
       expect(high).toMatchObject({ effort: 'high', effortLabel: 'High' })
-      expect(resolve(model).effort).toBeUndefined()
-      const draft = 'provider-default'
+      const draft = 'provider-default-' + id
       const token = chips.addDraftModelMention(draft, '', high)!
-      const id = chips.draftModelMentions(draft)[0]!.id
-      const updated = chips.updateDraftModelMention(draft, id, resolve(model, 'default'))!
-      expect(updated).toMatchObject({ id, modelId: model, providerId: 'atlas' })
+      const chipId = chips.draftModelMentions(draft)[0]!.id
+      const updated = chips.updateDraftModelMention(draft, chipId, resolve(model, 'default'))!
+      expect(updated).toMatchObject({ id: chipId, modelId: model, providerId: 'atlas' })
       expect(updated.effort).toBeUndefined()
       expect(updated.effortLabel).toBeUndefined()
+      const reopened = resolve(updated.modelId, updated.effort ?? null)
+      const saved = chips.updateDraftModelMention(draft, chipId, reopened)!
+      expect(saved.effort).toBeUndefined()
+      expect(saved.effortLabel).toBeUndefined()
       const { serializeModelMentionsPrompt } = await import('@shared/model-mentions')
-      expect(serializeModelMentionsPrompt(token, [updated])).not.toContain('effort')
+      expect(serializeModelMentionsPrompt(token, [saved])).not.toContain('effort')
     })
   })
 
