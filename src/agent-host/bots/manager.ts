@@ -17376,7 +17376,7 @@ export class BotManager {
       (request.status !== 'running' || isBotRequestWaitingLimit(request) || newlyArchived) &&
       this.releaseStartupAutoResumeSlot(request.id)
     const hadArchivedChildOutcomes = newlyArchived && this.requestChildHandoffs.delete(request.id)
-    await Promise.try(() => this.persistRequests()).catch((e) => Promise.reject(e).finally(n?.undo))
+    await (async () => this.persistRequests())().catch((e) => Promise.reject(e).finally(n?.undo))
     if (hadArchivedChildOutcomes) await this.persistHandoffs()
     this.syncMainDispatchCard(bot, request)
     this.emitRequest(request)

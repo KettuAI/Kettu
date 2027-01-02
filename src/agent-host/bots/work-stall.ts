@@ -378,7 +378,7 @@ export class WorkStall {
     const undo = (k = 'limitNoticeKey' as const) => r[k] === key && (p ? (r[k] = p) : delete r[k])
     const valid = () => r.agentId === agentId && r.limitNoticeKey === key && r.continuesAt === at
     const data = { silentMs: 0, signal: 'reply' as const, replyPreview, lingeringTasks: [] }
-    const retry = () => !!undo() && Promise.try(save).catch(() => {})
+    const retry = () => !!undo() && (async () => save())().catch(() => {})
     return { undo, send: () => this.deliverWorkStallNotice(bot, r, data, { valid, retry }) }
   }
   /** Delivers a non-destructive stall notice for a still-running Bot work sub-session to its parent. */
