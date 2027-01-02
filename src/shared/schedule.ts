@@ -434,14 +434,20 @@ function dayMatches(cron: Cron, civil: Civil, day: number): boolean {
   return cron.domStar || cron.dowStar ? dom && dow : dom || dow
 }
 
-function candidateRuns(cron: Cron, civil: Civil, timeZone: string): ScheduledRun[] {
-  const runs: ScheduledRun[] = []
+function* candidateRuns(
+  cron: Cron,
+  civil: Civil,
+  timeZone: string,
+  offset: number | null,
+): Generator<ScheduledRun> {
+  const midnight = Date.UTC(civil.year, civil.month - 1, civil.day)
   for (const hour of cron.hours) {
     for (const minute of cron.minutes) {
-      runs.push(resolveCivil(timeZone, { ...civil, hour, minute }))
+      yield offset === null
+        ? resolveCivil(timeZone, { ...civil, hour, minute })
+        : { at: midnight + (hour * 60 + minute) * MINUTE - offset, shift: null }
     }
   }
-  return runs
 }
 
 function nextOnce(at: string, after: number, until: number, timeZone: string): ScheduledRun[] {
@@ -681,9 +687,9 @@ function cronOccurrences(
   for (let day = start; day <= end; day++) {
     const civil = civilOfDay(day)
     if (!dayMatches(cron, civil, day)) continue
-    const offset = day === start || day === end ? null : constantDayOffset(timeZone, day)
-    if (offset === null) {
-      for (const run of candidateRuns(cron, civil, timeZone)) {
+    const offset = constantDayOffset(timeZone, day)
+    if (offset === null || day === start || day === end) {
+      for (const run of candidateRuns(cron, civil, timeZone, offset)) {
         if (run.at <= floor || run.at > until || run.at <= lastAt) continue
         first ??= run
         last = run
