@@ -1120,27 +1120,105 @@ describe('Antigravity degraded mode-only session/new protection (#6524)', () => 
     expect(snap.session.config.find((o) => o.category === 'model')?.value).toBe('gemini-4-neon')
   })
 
-  it('ignores degraded mode-only Antigravity configs from optionsSeen and retry rebuilds without wiping cached models', async () => {
+  it('rejects an interactive start if the retry still has no model table (#13646)', async () => {
     const optionsStore = await seededOptionsStore()
-    let modeOnlyRebuild = true
+    const h = createHarness({
+      optionsStore,
+      onNewSession: (attempt) => ({
+        config: attempt === 1 ? AGY_OMITTED_MODEL_CONFIG() : [],
+      }),
+      onPrompt: async () => ({ stopReason: 'end_turn', tokens: null, models: [] }),
+    })
+    await h.sessions.load()
+
+    await expect(
+      h.sessions.create({
+        agentId: 'antigravity',
+        projectPath: '/repo',
+        prompt: [{ type: 'text', text: 'Interactive start' }],
+      }),
+    ).rejects.toMatchObject({
+      code: 'agent_error',
+      message: expect.stringMatching(/plan model not specified|valid model/i),
+    })
+    expect(h.newSessionCount()).toBe(2)
+    expect(h.closedSessionIds).toEqual(['acp-agy-1', 'acp-agy-2'])
+    expect(h.counts().promptCount).toBe(0)
+    expect(h.sessions.list()).toEqual([])
+    expect(optionsStore.get('antigravity')?.config).toEqual(AGY_HEALTHY_CONFIG())
+    expect(optionsStore.rememberedOf('antigravity')).toEqual({ model: 'gemini-4-neon' })
+  })
+
+  it.each([
+    { during: 'initial newSession', attempts: 1 },
+    { during: 'retry ensureReady', attempts: 1 },
+    { during: 'retry newSession', attempts: 2 },
+  ])('discards mode-only sessions on shutdown during $during', async ({ during, attempts }) => {
+    const h = createHarness({
+      onNewSession: (attempt) => {
+        if (during !== 'retry ensureReady' && attempt === attempts) h.sessions.shutdown()
+        return { config: AGY_OMITTED_MODEL_CONFIG() }
+      },
+      onPrompt: async () => ({ stopReason: 'end_turn', tokens: null, models: [] }),
+    })
+    await h.sessions.load()
+    const ensureReady = h.agents.ensureReady.bind(h.agents)
+    vi.spyOn(h.agents, 'ensureReady').mockImplementation(async (agentId) => {
+      if (during === 'retry ensureReady' && h.newSessionCount() === 1) h.sessions.shutdown()
+      return ensureReady(agentId)
+    })
+
+    await expect(
+      h.sessions.create({
+        agentId: 'antigravity',
+        projectPath: '/repo',
+        options: { model: 'gemini-4-neon' },
+        prompt: [{ type: 'text', text: 'Interrupted start' }],
+      }),
+    ).rejects.toMatchObject({ code: 'agent_error' })
+    await h.sessions.startsSettled()
+    expect(h.newSessionCount()).toBe(attempts)
+    expect(h.closedSessionIds).toEqual(['acp-agy-1', 'acp-agy-2'].slice(0, attempts))
+    expect(h.sessions.list()).toEqual([])
+    expect(h.storedThreads.size).toBe(0)
+  })
+
+  it('recycles both mode-only attempts when a model is explicitly requested without a cache', async () => {
+    const recycleUnhealthy = vi.fn(async () => {})
+    const h = createHarness({
+      closeSession: false,
+      recycleUnhealthy,
+      onNewSession: () => ({ config: AGY_OMITTED_MODEL_CONFIG() }),
+      onPrompt: async () => ({ stopReason: 'end_turn', tokens: null, models: [] }),
+    })
+    await h.sessions.load()
+
+    await expect(
+      h.sessions.create({
+        agentId: 'antigravity',
+        projectPath: '/repo',
+        options: { model: 'gemini-4-neon' },
+      }),
+    ).rejects.toMatchObject({ code: 'agent_error' })
+    expect(h.newSessionCount()).toBe(2)
+    expect(recycleUnhealthy).toHaveBeenCalledTimes(2)
+    expect(h.sessions.list()).toEqual([])
+  })
+
+  it('ignores degraded mode-only Antigravity configs from optionsSeen and retry rebuilds without wiping cached models', async () => {
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, () => {}),
+      changed: () => {},
+    })
     const h = createHarness({
       closeSession: true,
       optionsStore,
       timings: { agyPoisonRetryBackoffMs: [] },
-      onNewSession: (attempt) => {
-        if (modeOnlyRebuild) {
-          return {
-            sessionId: `acp-degraded-${attempt}`,
-            config: AGY_OMITTED_MODEL_CONFIG(),
-            poisoned: true,
-          }
-        }
-        return {
-          sessionId: `acp-healthy-${attempt}`,
-          config: AGY_HEALTHY_CONFIG(),
-          poisoned: false,
-        }
-      },
+      onNewSession: (attempt) => ({
+        sessionId: `acp-degraded-${attempt}`,
+        config: AGY_OMITTED_MODEL_CONFIG(),
+        poisoned: true,
+      }),
       onResume: () => ({ config: AGY_OMITTED_MODEL_CONFIG(), poisoned: true }),
       onPrompt: async () => {
         throw new AgentRequestError(
@@ -1151,7 +1229,9 @@ describe('Antigravity degraded mode-only session/new protection (#6524)', () => 
     })
     await h.sessions.load()
 
-    // 1. Degraded hidden-probe optionsSeen callback must never overwrite cached models.
+    // Start before the first healthy probe so the session still needs a model on retry.
+    const created = await h.sessions.create({ agentId: 'antigravity', projectPath: '/repo' })
+    h.agents.hooks.optionsSeen('antigravity', AGY_HEALTHY_CONFIG(), '/repo')
     h.agents.hooks.optionsSeen('antigravity', AGY_OMITTED_MODEL_CONFIG(), '/repo')
     expect(
       optionsStore.get('antigravity')?.config.find((o) => o.category === 'model')?.choices,
@@ -1159,11 +1239,6 @@ describe('Antigravity degraded mode-only session/new protection (#6524)', () => 
 
     // 2. Retry rebuild when newSession still returns mode-only discards the degraded setup and
     //    preserves the cached model list.
-    const created = await h.sessions.create({
-      agentId: 'antigravity',
-      projectPath: '/repo',
-      options: { model: 'gemini-4-neon' },
-    })
     await h.sessions.prompt(created.id, [{ type: 'text', text: 'Fails while degraded' }])
     await vi.waitFor(() => {
       expect(h.sessions.summary(created.id).lastTurn?.reason).toBe('failed')
@@ -1178,6 +1253,5 @@ describe('Antigravity degraded mode-only session/new protection (#6524)', () => 
     expect(
       optionsStore.get('antigravity')?.config.find((o) => o.category === 'model')?.choices,
     ).toEqual([{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }])
-    modeOnlyRebuild = false
   })
 })
