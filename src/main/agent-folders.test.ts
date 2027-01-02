@@ -331,7 +331,9 @@ describe('AgentFolders.remove', () => {
       '"permanent" must be a boolean',
     )
   })
+})
 
+describe('AgentFolders.add', () => {
   it('adds an isolated Grok agent folder and rejects picking the default ~/.grok folder', async () => {
     const store = await SettingsStore.load(dataDir)
     const trash = vi.fn<(folder: string) => Promise<void>>()

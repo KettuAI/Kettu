@@ -248,7 +248,9 @@ describe('Grok initialize _meta.modelState options discovery (#13475)', () => {
     await h.agents.readOptions('grok')
     expect(h.seen.newSessions).toBe(0)
   })
+})
 
+describe('Grok multi-account GROK_HOME scoping', () => {
   it('scopes grok-device-login command with GROK_HOME for an added Grok agent', async () => {
     const dir = await tempFolder('kettu-grok-multi-login-')
     const addedDir = path.join(dir, 'grok-work')
