@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm'
 import { describe, expect, it, vi } from 'vitest'
 import { SurfaceControls } from '@shared/control'
 import { BrowserCdp, MAX_PAGE_HEIGHT, MAX_SHOT_SIDE, SCREENSHOT_JPEG_QUALITY } from './cdp'
@@ -101,6 +102,39 @@ function makeCdp(target: FakeCdpTarget) {
 }
 
 const wait = () => ({ deadline: Date.now() + 5_000, waiting: () => {} })
+
+it.each([0, 1, 2, 3, -1])('limits covered click retries to two frames (%i)', async (covered) => {
+  const target = new FakeCdpTarget()
+  const send = target.sendCommand.bind(target)
+  let checks = 0
+  const rect = { x: 0, y: 0, width: 10, height: 10 }
+  const node = { getBoundingClientRect: () => rect, contains: () => false }
+  const scope = {
+    node,
+    requestAnimationFrame: (done: () => void) => (covered < 0 ? 0 : setTimeout(done, 0)),
+    window: { innerWidth: 100, innerHeight: 100 },
+    document: { elementsFromPoint: () => [checks++ < covered || covered < 0 ? {} : node] },
+  }
+  Object.assign(scope, { setTimeout, clearTimeout, cancelAnimationFrame: clearTimeout })
+  target.sendCommand = async <T>(method: string, params: Record<string, unknown> = {}) => {
+    if (method === 'DOM.resolveNode') return { object: { objectId: 'button' } } as T
+    if (method === 'Accessibility.getFullAXTree') return { nodes: [] } as T
+    if (method === 'Runtime.callFunctionOn') {
+      if (String(params.functionDeclaration).startsWith('async')) {
+        expect(params.awaitPromise).toBe(true)
+      }
+      const value = await runInNewContext('(' + params.functionDeclaration + ').call(node)', scope)
+      return { result: { value } } as T
+    }
+    return send<T>(method, params)
+  }
+  const cdp = makeCdp(target)
+  Reflect.get(cdp, 'pages').get('tab-1').snapshot = { nav: 0, refs: new Map([['e1', 1]]) }
+  const result = await cdp.call('s1', 'browser_click', { ref: 'e1' }, wait()).catch((e) => e)
+  expect(checks).toBe(covered < 0 ? 3 : Math.min(covered + 1, 3))
+  expect(target.sent.some((s) => s.method.startsWith('Input.'))).toBe(covered >= 0 && covered < 3)
+  if (covered < 0 || covered > 2) expect(result.message).toContain('covered by')
+})
 
 describe('BrowserCdp browser_take_screenshot', () => {
   it('captures viewport screenshots as JPEG with quality 85 and returns imageMimeType', async () => {

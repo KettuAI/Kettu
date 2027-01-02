@@ -1839,6 +1839,7 @@ export class BrowserCdp {
       functionDeclaration: source,
       arguments: args.map((value) => ({ value })),
       returnByValue: true,
+      awaitPromise: true,
     })
     if (result.exceptionDetails) {
       throw new ToolFailure(
@@ -1869,7 +1870,7 @@ export class BrowserCdp {
     }>(
       sessionId,
       backend,
-      `function () {
+      `async function hitTest(retries = 2) {
         const rect = this.getBoundingClientRect()
         if (rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0, covered: null, inside: false }
         const cx = rect.x + rect.width / 2
@@ -1944,6 +1945,18 @@ export class BrowserCdp {
           const id = at.id ? '#' + at.id : ''
           const text = (at.innerText || at.textContent || '').trim().slice(0, 60)
           covered = text ? name + id + ' "' + text + '"' : name + id
+        }
+        if (covered !== null && retries > 0) {
+          await new Promise(resolve => {
+            const finish = () => {
+              clearTimeout(timer)
+              cancelAnimationFrame(frame)
+              resolve()
+            }
+            const timer = setTimeout(finish, 500)
+            const frame = requestAnimationFrame(() => setTimeout(finish, 0))
+          })
+          return hitTest.call(this, retries - 1)
         }
         return { x, y, covered, inside }
       }`,
