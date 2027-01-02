@@ -47,6 +47,7 @@ export interface RoutineResultsHost {
 /** The result in messages a channel takes, split between lines, with `more` last when some is left out. */
 export function resultMessages(text: string, more: string): string[] {
   const size = BOT_CHANNEL_SEND_MAX_BODY_CHARS
+  const truncatedSize = size - more.length - 2
   const messages: string[] = []
   let rest = text.trim()
   while (rest !== '') {
@@ -55,7 +56,7 @@ export function resultMessages(text: string, more: string): string[] {
       messages.push(rest)
       break
     }
-    const room = last ? size - more.length - 2 : size
+    const room = last ? truncatedSize : size
     const line = rest.lastIndexOf('\n', room)
     let end = line > room / 2 ? line : room
     // Never between the two halves of one character, such as an emoji.
@@ -74,7 +75,10 @@ export function resultMessages(text: string, more: string): string[] {
     const start = whitespace.lastIndexOf('\n') + 1
     // The indentation and at least one whole character must fit together.
     const firstWidth = content.codePointAt(0)! > 0xffff ? 2 : 1
-    rest = start > 0 && whitespace.length - start + firstWidth <= size ? tail.slice(start) : content
+    const nextLimit =
+      messages.length === RESULT_MESSAGES - 1 && tail.length - start > size ? truncatedSize : size
+    rest =
+      start > 0 && whitespace.length - start + firstWidth <= nextLimit ? tail.slice(start) : content
   }
   return messages
 }
