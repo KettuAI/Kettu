@@ -2044,7 +2044,7 @@ export class AgentManager {
               if (!sync.accountSwitched) return
               await slot.starting?.catch(() => {})
               if (slot.runtime !== runtime) return
-              await this.usageLimits.releaseAfterAntigravitySwitch(slot)
+              await this.usageLimits.releaseAfterAntigravitySwitch(slot, runtime)
             })
             .catch((error: unknown) => {
               diagnostics.log('warn', [slot.name, agentError(error).message].join(': '))
