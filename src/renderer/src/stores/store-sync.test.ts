@@ -4666,6 +4666,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
       it('releases an ignored effort when the host sends no confirmation', async () => {
         const { useAgentOptionsStore, picksOf } = await import('./agent-options')
+        const { startValues } = await import('@renderer/features/session/new-session/start-options')
         const mod = await import('@renderer/features/session/new-session/prepared')
         useAgentOptionsStore.setState({ byId: { codebuddy: entry }, picks: {}, prepared: null })
         hostMock.mockResolvedValueOnce(makePreparedSummary('silent', 'codebuddy', prepared))
@@ -4674,6 +4675,10 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         await mod.settleOptions(null, 'codebuddy')
         await vi.advanceTimersByTimeAsync(5000)
         expect(picksOf(useAgentOptionsStore.getState(), null, 'codebuddy')).toBeUndefined()
+        expect(mod.touchedOptionsOf(null, 'codebuddy')?.has('thought_level')).toBeFalsy()
+        expect(
+          startValues(entry, {}, { prepared, touched: mod.touchedOptionsOf(null, 'codebuddy') }),
+        ).toEqual(picks)
       })
 
       it('flushes effort after model on recovery even when the old model already matches', async () => {
@@ -4925,7 +4930,9 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         const preparedC = [{ ...multiModel, value: 'model-c' }, multiEffort]
         const preparedB = [{ ...multiModel, value: 'model-b' }, multiEffort]
         // Untouched prepared on model-c and unsupported-fallback model-b both omit thought_level.
-        expect(startValues(multiEntry, { model: 'model-c' }, { prepared: entry.config })).toEqual({
+        expect(
+          startValues(multiEntry, { model: 'model-c' }, { prepared: multiEntry.config }),
+        ).toEqual({
           model: 'model-c',
         })
         expect(startValues(multiEntry, {}, { prepared: preparedC })).toEqual({ model: 'model-c' })
@@ -5480,6 +5487,129 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           picksOf(useAgentOptionsStore.getState(), null, 'codebuddy')?.thought_level,
         ).toBeUndefined()
         mod.claimPreparedForCreate(null, 'codebuddy', 'fail-p1')
+      })
+
+      it('filters retry draft option snapshots so a newer draft keeps its flags', async () => {
+        const { useAgentOptionsStore, picksOf } = await import('./agent-options')
+        const mod = await import('@renderer/features/session/new-session/prepared')
+        const modeOption: ConfigOption = {
+          id: 'mode',
+          name: 'Permission',
+          category: 'mode',
+          type: 'select',
+          value: 'default',
+          choices: [
+            { value: 'default', name: 'Default' },
+            { value: 'bypassPermissions', name: 'Bypass' },
+          ],
+        }
+        const configWithMode = [...entry.config, modeOption]
+        useAgentOptionsStore.setState({
+          byId: { codebuddy: { ...entry, config: configWithMode } },
+          picks: {},
+          prepared: null,
+        })
+        hostMock.mockResolvedValueOnce(makePreparedSummary('retry-p1', 'codebuddy', configWithMode))
+        await mod.prepare(target)
+
+        // Newer draft sets mode = bypassPermissions and thought_level = high.
+        mod.setOption(null, 'codebuddy', 'mode', 'bypassPermissions', { sendToPrepared: false })
+        mod.setOption(null, 'codebuddy', 'thought_level', 'high', { sendToPrepared: false })
+
+        // Retrying an older failed send that only carried mode = default must not clear newer flags.
+        const retrySnap = mod.snapshotDraftOptions(null, 'codebuddy', {
+          options: { mode: 'default' },
+          picks: picksOf(useAgentOptionsStore.getState(), null, 'codebuddy'),
+        })
+        expect(retrySnap.size).toBe(0)
+        mod.sessionStarted(null, 'codebuddy', 'retried-session', null, retrySnap)
+        expect(mod.touchedOptionsOf(null, 'codebuddy')?.has('mode')).toBe(true)
+        expect(mod.touchedOptionsOf(null, 'codebuddy')?.has('thought_level')).toBe(true)
+
+        // Retrying a send whose thought_level matches the current draft only claims that option.
+        const matchingSnap = mod.snapshotDraftOptions(null, 'codebuddy', {
+          options: { mode: 'default', thought_level: 'high' },
+          picks: picksOf(useAgentOptionsStore.getState(), null, 'codebuddy'),
+        })
+        expect([...matchingSnap.keys()]).toEqual(['thought_level'])
+        mod.sessionStarted(null, 'codebuddy', 'retried-session-2', null, matchingSnap)
+        expect(mod.touchedOptionsOf(null, 'codebuddy')?.has('mode')).toBe(true)
+        expect(mod.touchedOptionsOf(null, 'codebuddy')?.has('thought_level')).toBeFalsy()
+
+        hostMock.mockResolvedValueOnce(undefined)
+        mod.discardPrepared()
+      })
+
+      it('does not re-mark thought_level when model changes while prepare is in flight', async () => {
+        const { useAgentOptionsStore } = await import('./agent-options')
+        const mod = await import('@renderer/features/session/new-session/prepared')
+        useAgentOptionsStore.setState({
+          byId: { codebuddy: entry },
+          picks: { codebuddy: { model: 'hy4std', thought_level: 'high' } },
+          prepared: null,
+        })
+        const pendingPrepare = deferred<ReturnType<typeof makePreparedSummary>>()
+        hostMock.mockReturnValueOnce(pendingPrepare.promise)
+        const opening = mod.prepare(target)
+
+        // User switches model while sessions.prepare is still in flight; effort pick is cleared.
+        mod.setOption(null, 'codebuddy', 'model', 'minimax-m4')
+        useAgentOptionsStore.setState((s) => ({
+          picks: { ...s.picks, codebuddy: { model: 'minimax-m4' } },
+        }))
+        pendingPrepare.resolve(makePreparedSummary('inflight-p1', 'codebuddy', prepared))
+        await opening
+
+        expect(mod.touchedOptionsOf(null, 'codebuddy')?.has('thought_level')).toBeFalsy()
+        hostMock.mockResolvedValueOnce(undefined)
+        mod.discardPrepared()
+      })
+
+      it('clears owned P1 flags when P2 replaces P1 during a worktree or role create', async () => {
+        const { useAgentOptionsStore } = await import('./agent-options')
+        const mod = await import('@renderer/features/session/new-session/prepared')
+        const modeOption: ConfigOption = {
+          id: 'mode',
+          name: 'Permission',
+          category: 'mode',
+          type: 'select',
+          value: 'default',
+          choices: [
+            { value: 'default', name: 'Default' },
+            { value: 'bypassPermissions', name: 'Bypass' },
+          ],
+        }
+        const configWithMode = [...entry.config, modeOption]
+        useAgentOptionsStore.setState({
+          byId: { codebuddy: { ...entry, config: configWithMode } },
+          picks: {},
+          prepared: null,
+        })
+        hostMock.mockResolvedValueOnce(makePreparedSummary('wt-p1', 'codebuddy', configWithMode))
+        await mod.prepare(target)
+
+        // Draft touches mode = bypassPermissions on P1, then captures snapshot at send time.
+        mod.setOption(null, 'codebuddy', 'mode', 'bypassPermissions', { sendToPrepared: false })
+        const snap = mod.snapshotDraftOptions(null, 'codebuddy')
+
+        // Mid-flight, P2 replaces P1 and the user sets thought_level on P2.
+        mod.receivePrepared(
+          {
+            ...makePreparedSummary('wt-p2', 'codebuddy', configWithMode),
+            bot: null,
+          },
+          null,
+        )
+        mod.setOption(null, 'codebuddy', 'thought_level', 'high', { sendToPrepared: false })
+
+        // Worktree/role create with expectedPreparedId = 'wt-p1' completes.
+        mod.sessionStarted(null, 'codebuddy', 'wt-session', 'wt-p1', snap)
+        expect(mod.touchedOptionsOf(null, 'codebuddy')?.has('mode')).toBeFalsy()
+        expect(mod.touchedOptionsOf(null, 'codebuddy')?.has('thought_level')).toBe(true)
+        expect(useAgentOptionsStore.getState().prepared?.summary?.id).toBe('wt-p2')
+
+        hostMock.mockResolvedValueOnce(undefined)
+        mod.discardPrepared()
       })
     })
 

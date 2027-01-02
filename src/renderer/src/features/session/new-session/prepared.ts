@@ -24,6 +24,7 @@ import {
   settlePick,
   useAgentOptionsStore,
   type FirstRead,
+  type OptionValues,
   type PreparedState,
 } from '@renderer/stores/agent-options'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
@@ -158,13 +159,30 @@ export type DraftOptionsSnapshot = ReadonlyMap<string, number>
 export function snapshotDraftOptions(
   hostId: string | null,
   agentId: AgentId,
+  filter?: {
+    options: OptionValues | null | undefined
+    picks?: OptionValues | null
+  },
 ): DraftOptionsSnapshot {
   const out = new Map<string, number>()
   const key = agentKey(hostId, agentId)
   const prefix = `${key}\0`
+  const liveConfig = filter
+    ? preparedFor(useAgentOptionsStore.getState(), hostId, agentId)?.summary?.prepared?.config
+    : undefined
+  const matchesFilter = (optionId: string): boolean => {
+    if (!filter) return true
+    if (!filter.options || !Object.prototype.hasOwnProperty.call(filter.options, optionId)) {
+      return false
+    }
+    const currentValue =
+      filter.picks?.[optionId] ?? liveConfig?.find((o) => o.id === optionId)?.value
+    return currentValue === filter.options[optionId]
+  }
   const touched = touchedDraftOptions.get(key)
   if (touched) {
     for (const optionId of touched) {
+      if (!matchesFilter(optionId)) continue
       out.set(optionId, optionWriteGen.get(setKey(hostId, agentId, optionId)) ?? 0)
     }
   }
@@ -172,7 +190,7 @@ export function snapshotDraftOptions(
     for (const fullKey of map.keys()) {
       if (!fullKey.startsWith(prefix)) continue
       const optionId = fullKey.slice(prefix.length)
-      if (!out.has(optionId)) {
+      if (!out.has(optionId) && matchesFilter(optionId)) {
         out.set(optionId, optionWriteGen.get(fullKey) ?? 0)
       }
     }
@@ -508,9 +526,13 @@ async function openPrepared(
       opening: false,
       error: null,
     })
+    runDeferredSettles()
+    const latestPicks = picksOf(useAgentOptionsStore.getState(), t.hostId, t.agentId)
     for (const [optionId, value] of Object.entries(picks ?? {})) {
       if (isDraftOnlyPick(t.hostId, t.agentId, optionId, value)) continue
-      markTouchedOption(t.hostId, t.agentId, optionId)
+      if (latestPicks?.[optionId] === value) {
+        markTouchedOption(t.hostId, t.agentId, optionId)
+      }
       // Let flushPicks retry a supported effort the agent did not apply during prepare.
       const option = summary.prepared.config.find((o) => o.id === optionId)
       if (option?.category === 'thought_level' && option.value !== value) {
@@ -589,8 +611,10 @@ export function claimPreparedForCreate(
 ): void {
   const current = preparedFor(useAgentOptionsStore.getState(), hostId, agentId)
   if (!current) {
-    clearTouchedOptions(hostId, agentId)
-    clearDraftOptionFlags(hostId, agentId)
+    if (preparedId === null) {
+      clearTouchedOptions(hostId, agentId)
+      clearDraftOptionFlags(hostId, agentId)
+    }
     return
   }
   if (preparedId !== null ? current.summary?.id !== preparedId : !current.opening) return
@@ -624,7 +648,7 @@ export function sessionStarted(
       currentId !== sessionId &&
       (expectedPreparedId === null || currentId !== expectedPreparedId)
     ) {
-      if (expectedPreparedId === null) {
+      if (expectedPreparedId === null || ownedDraftOptions !== undefined) {
         clearOwnedDraftOptions(hostId, agentId, ownedDraftOptions)
       }
       return
@@ -663,7 +687,7 @@ export function receivePrepared(summary: SessionSummary, hostId: string | null):
   const heldConfig = held?.prepared?.config
   const heldModel = heldConfig?.find((o) => o.category === 'model')?.value
   const nextModel = liveConfig?.find((o) => o.category === 'model')?.value
-  if (held && held.id !== summary.id && heldModel !== nextModel) {
+  if (held && held.id !== summary.id) {
     const state = useAgentOptionsStore.getState()
     const picks = picksOf(state, hostId, summary.agentId)
     const effortIds = effortOptionIdsOf(state, hostId, summary.agentId)
@@ -671,7 +695,13 @@ export function receivePrepared(summary: SessionSummary, hostId: string | null):
       if (option.category === 'thought_level') effortIds.add(option.id)
     }
     for (const id of effortIds) {
-      if (picks?.[id] === undefined) unmarkTouchedOption(hostId, summary.agentId, id)
+      if (picks?.[id] !== undefined) continue
+      if (
+        heldModel !== nextModel ||
+        heldConfig?.find((o) => o.id === id)?.value !== liveConfig?.find((o) => o.id === id)?.value
+      ) {
+        unmarkTouchedOption(hostId, summary.agentId, id)
+      }
     }
   }
   if (liveConfig) {
@@ -1024,18 +1054,32 @@ function sendOption(
     ) {
       return
     }
-    const settle = (): void => {
-      const latest = useAgentOptionsStore.getState().prepared
-      if (gen !== preparedGen || latestSet.get(key) !== seq || latest?.summary?.id !== sessionId) {
-        if (deferredSettles.get(key) === settle) deferredSettles.delete(key)
-        return
+    const makeSettle = (fromFallback: boolean): (() => void) => {
+      const runner = (): void => {
+        const latest = useAgentOptionsStore.getState().prepared
+        if (
+          gen !== preparedGen ||
+          latestSet.get(key) !== seq ||
+          latest?.summary?.id !== sessionId
+        ) {
+          if (deferredSettles.get(key) === runner) deferredSettles.delete(key)
+          return
+        }
+        if (latest.opening) {
+          deferredSettles.set(key, runner)
+          return
+        }
+        if (deferredSettles.get(key) === runner) deferredSettles.delete(key)
+        if (fromFallback && latest.summary?.prepared?.config) {
+          const latestLive = latest.summary.prepared.config.find((o) => o.id === optionId)
+          if (!latestLive || latestLive.value !== value) {
+            unmarkTouchedOption(hostId, agentId, optionId)
+            optionWriteGen.delete(key)
+          }
+        }
+        settlePick(hostId, agentId, optionId, value)
       }
-      if (latest.opening) {
-        deferredSettles.set(key, settle)
-        return
-      }
-      if (deferredSettles.get(key) === settle) deferredSettles.delete(key)
-      settlePick(hostId, agentId, optionId, value)
+      return runner
     }
     // The RPC returns void. Bound the wait for a summary if the agent silently clamps a pick.
     const config = state.prepared?.summary?.prepared?.config
@@ -1049,8 +1093,8 @@ function sendOption(
       (live?.category === 'model' && live.value !== value) ||
       (effort && (target !== undefined || live?.value !== value))
     ) {
-      setTimeout(settle, 3000)
-    } else settle()
+      setTimeout(makeSettle(true), 3000)
+    } else makeSettle(false)()
   })
   optionQueues.set(sessionId, setting)
   sets.set(setting, { hostId, agentId, optionId, gen })

@@ -555,7 +555,11 @@ export async function createSession(
   })
   // 记录本次发起时的临时选项与 worktree slug 快照，防止并发新建下一个会话后被误清。
   const submittedPicks = picksOf(useAgentOptionsStore.getState(), hostId, agentId)
-  const submittedDraftOptions = snapshotDraftOptions(hostId, agentId)
+  const submittedDraftOptions = snapshotDraftOptions(
+    hostId,
+    agentId,
+    retriedMessageId !== null ? { options, picks: submittedPicks } : undefined,
+  )
   // A retry's are those it was sent with; one the user made since is for the next session.
   const picksSnapshot = submittedPicks
     ? Object.fromEntries(
