@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { replyCardsPrompt, type ReplyCardMode } from '@shared/reply-cards'
 import type { ConfigOption } from '@shared/thread'
 import type { AgentManager } from './agents'
 import { deliveryContext } from './bots/delivery'
@@ -1625,5 +1626,267 @@ describe('Bot frozen prompt prefix validation on upgrade and resume (#6863)', ()
     const leakedUserCall = resumeCalls.get('acp-user-leaked')![0]!
     expect(leakedUserCall.botContext).toBeUndefined()
     expect(leakedUserCall.systemPromptAppend ?? '').not.toContain('<kettu-bot-work>')
+  })
+
+  it('refreshes frozen prefixes holding current or legacy reply-cards prompts when replyCards is off while keeping bot_main context and ignoring memory quotes', async () => {
+    const repoDir = path.join(dir, 'repo-reply-cards')
+    await mkdir(repoDir, { recursive: true })
+    const prefixDir = path.join(dir, 'state', 'prompt-prefixes')
+    const store = new PromptPrefixStore(prefixDir, { log })
+
+    const legacyV1Cards =
+      'Draw cards right in your reply: a fenced `ui` block is shown as one. First its settings, one per line, then its data as a Markdown table.'
+    const currentCards = replyCardsPrompt('auto')
+    const userLegacyPayload: PromptPrefixPayload = {
+      memory: { text: '<kettu-memory>mem-v1</kettu-memory>' },
+      botContext: null,
+      systemPromptAppend: `<kettu-guide>\nYou are working in Kettu.\n\n${legacyV1Cards}\n</kettu-guide>\n\n<kettu-memory>mem-v1</kettu-memory>`,
+    }
+    const botMainCardsPayload: PromptPrefixPayload = {
+      memory: { text: '<kettu-memory>bot-mem-v1</kettu-memory>' },
+      botContext: MAIN_BOT_CONTEXT,
+      systemPromptAppend: `<kettu-guide>\nYou are working in Kettu.\n\n${currentCards}\n</kettu-guide>\n\n<kettu-memory>bot-mem-v1</kettu-memory>\n\n${MAIN_BOT_CONTEXT}`,
+    }
+    const diagramCardsPayload: PromptPrefixPayload = {
+      memory: null,
+      botContext: null,
+      systemPromptAppend: `<diagram-note>\nWrite Mermaid or SVG.\n\n${currentCards}\n</diagram-note>`,
+    }
+    const memoryQuotePayload: PromptPrefixPayload = {
+      memory: { text: `<kettu-memory>Note: ${legacyV1Cards}</kettu-memory>` },
+      botContext: null,
+      systemPromptAppend: `<kettu-guide>\nYou are working in Kettu.\n</kettu-guide>\n\n<kettu-memory>Note: ${legacyV1Cards}</kettu-memory>`,
+    }
+
+    const [
+      { hash: userLegacyHash },
+      { hash: botMainHash },
+      { hash: diagramHash },
+      { hash: quoteHash },
+    ] = await Promise.all([
+      store.put(userLegacyPayload),
+      store.put(botMainCardsPayload),
+      store.put(diagramCardsPayload),
+      store.put(memoryQuotePayload),
+    ])
+
+    let replyCards: ReplyCardMode = 'auto'
+    const resumeCalls = new Map<string, SessionOptions[]>()
+    const connection = {
+      isClosed: false,
+      systemPromptAppend: true,
+      ownInstructions: false,
+      closed: new Promise<void>(() => {}),
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      resumeSession: vi.fn(async (sid: string, _cwd: string, options: SessionOptions) => {
+        const list = resumeCalls.get(sid) ?? []
+        list.push(options)
+        resumeCalls.set(sid, list)
+        return { config: [] }
+      }),
+      closeSession: vi.fn(async () => {}),
+      prompt: vi.fn(async () => ({ stopReason: 'end_turn' as const, tokens: null })),
+      cancel: async () => {},
+    }
+    const runtime = {
+      agentId: 'antigravity' as const,
+      kettu: true,
+      init: { capabilities: { resumeSession: true, closeSession: true, mcpHttp: true } },
+      connection,
+      harnessVersion: '1.5.20',
+    }
+
+    const seed = sessionsFile(dir, log)
+    seed.save({
+      version: 1,
+      sessions: [
+        makeRecord(repoDir, {
+          id: 'user-legacy-cards',
+          agentId: 'antigravity',
+          origin: 'user',
+          acpSessionId: 'acp-user-legacy',
+          systemPromptSentTo: 'acp-user-legacy',
+          promptPrefixRef: { acpSessionId: 'acp-user-legacy', hash: userLegacyHash },
+        }),
+        makeRecord(repoDir, {
+          id: 'bot-main-cards',
+          agentId: 'antigravity',
+          origin: 'bot_main',
+          bot: { botId: 'bot-ops', role: 'main', botName: 'Ops', botHandle: 'ops' },
+          acpSessionId: 'acp-bot-cards',
+          promptPrefixRef: { acpSessionId: 'acp-bot-cards', hash: botMainHash },
+        }),
+        makeRecord(repoDir, {
+          id: 'user-memory-quote',
+          agentId: 'antigravity',
+          origin: 'user',
+          acpSessionId: 'acp-memory-quote',
+          systemPromptSentTo: 'acp-memory-quote',
+          promptPrefixRef: { acpSessionId: 'acp-memory-quote', hash: quoteHash },
+        }),
+      ],
+    })
+    await seed.flush()
+
+    const sessions = new SessionManager({
+      platform: 'darwin',
+      agents: {
+        has: () => true,
+        assertEnabled: () => {},
+        runningConfig: () => null,
+        environmentConfig: () => null,
+        sessionsChanged: () => {},
+        restoreConfig: (_agentId: string, config: ConfigOption[]) => config,
+        status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+        whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+        runtime: () => runtime,
+        ensureReady: async () => runtime,
+        name: () => 'Antigravity',
+        signedIn: () => {},
+        authRequired: () => {},
+        hasContext: () => false,
+        refreshLimits: async () => {},
+      } as unknown as AgentManager,
+      projects: {
+        list: () => [{ path: repoDir, name: 'repo', addedAt: 1, lastOpenedAt: 1 }],
+        find: (p: string) =>
+          p === repoDir ? { path: repoDir, name: 'repo', addedAt: 1, lastOpenedAt: 1 } : undefined,
+        resolveDirectory: async (folder: string) => folder,
+        add: async () => {},
+      } as unknown as Projects,
+      scratch: { contains: () => false } as unknown as ScratchFolders,
+      file: sessionsFile(dir, log),
+      returned: returnedFile(dir, log),
+      portOpen: () => false,
+      threads: makeMemoryThreads(),
+      reportsDir: path.join(dir, 'reports'),
+      diagnostics: new Diagnostics(),
+      git: () => null,
+      events: new Proxy({} as SessionEvents, { get: () => () => {} }),
+      settings: () => ({ startModes: {}, replyCards }) as never,
+      timings: { releaseHiddenMs: 20, releaseShownMs: 20, releaseUnusedMs: 20 },
+      memory: {
+        enabled: true,
+        index: async () => '<kettu-memory>mem-rebuilt</kettu-memory>',
+        save: async () => ({ id: 'm1', written: true }),
+        remove: async () => false,
+        undo: async () => false,
+      } as unknown as SessionManagerDeps['memory'],
+      botMainContext: async () => MAIN_BOT_CONTEXT,
+      mcp: {
+        servers: () => [{ type: 'http', name: 'kettu', url: 'http://127.0.0.1:1/mcp' }],
+        library: () => [],
+        detached: () => {},
+        turnEnded: () => {},
+        guide: () => {
+          const cards = replyCardsPrompt(replyCards)
+          return cards ? `You are working in Kettu.\n\n${cards}` : 'You are working in Kettu.'
+        },
+      } as unknown as SessionManagerDeps['mcp'],
+    })
+    managers.push(sessions)
+    await sessions.load()
+    await sessions.flush()
+
+    type InternalApi = {
+      frozenPrefixes: {
+        loadFrozenPromptPrefix(
+          record: SessionRecord,
+          freshPrefix: boolean,
+        ): Promise<PromptPrefixPayload | null>
+      }
+      attachOptions(
+        sessionId: string,
+        record: SessionRecord,
+        rt: typeof runtime,
+      ): Promise<SessionOptions>
+    }
+    const internal = sessions as unknown as InternalApi
+
+    // 1. While replyCards is 'auto', the legacy frozen prefix stays intact byte-for-byte.
+    const autoCheckRecord = makeRecord(repoDir, {
+      id: 'offline-auto',
+      agentId: 'antigravity',
+      origin: 'user',
+      acpSessionId: 'acp-auto',
+      promptPrefixRef: { acpSessionId: 'acp-auto', hash: userLegacyHash },
+    })
+    expect(await internal.frozenPrefixes.loadFrozenPromptPrefix(autoCheckRecord, false)).toEqual(
+      userLegacyPayload,
+    )
+
+    // 2. Switching replyCards to 'off' drops stale prefixes on <diagram-note>, cloned fork records,
+    //    normal long sessions, and Bot main sessions, while keeping memory-only quotes untouched.
+    replyCards = 'off'
+
+    const diagramRecord = makeRecord(repoDir, {
+      id: 'offline-diagram',
+      agentId: 'antigravity',
+      origin: 'user',
+      acpSessionId: 'acp-diagram',
+      promptPrefixRef: { acpSessionId: 'acp-diagram', hash: diagramHash },
+    })
+    expect(await internal.frozenPrefixes.loadFrozenPromptPrefix(diagramRecord, false)).toBeNull()
+    expect(diagramRecord.promptPrefixRef).toBeUndefined()
+
+    const legacySnapshotRecord = makeRecord(repoDir, {
+      id: 'offline-legacy-snapshot',
+      agentId: 'antigravity',
+      origin: 'user',
+      acpSessionId: 'acp-legacy-snap',
+      promptPrefixSnapshot: {
+        acpSessionId: 'acp-legacy-snap',
+        ...userLegacyPayload,
+      },
+    })
+    expect(
+      await internal.frozenPrefixes.loadFrozenPromptPrefix(legacySnapshotRecord, false),
+    ).toBeNull()
+    expect(legacySnapshotRecord.promptPrefixSnapshot).toBeUndefined()
+
+    const forkClone = makeRecord(repoDir, {
+      id: 'user-legacy-cards',
+      agentId: 'antigravity',
+      origin: 'user',
+      acpSessionId: 'acp-user-legacy',
+      promptPrefixRef: { acpSessionId: 'acp-user-legacy', hash: userLegacyHash },
+    })
+    const forkAttach = await internal.attachOptions(forkClone.id, forkClone, runtime)
+    expect(forkAttach.systemPromptAppend).not.toContain('Draw cards right in your reply')
+
+    await sessions.prompt('user-legacy-cards', [{ type: 'text', text: 'Continue plain' }])
+    await vi.waitFor(() => expect(sessions.summary('user-legacy-cards').status).toBe('closed'))
+    const userCall = resumeCalls.get('acp-user-legacy')![0]!
+    expect(userCall.systemPromptAppend).toContain(
+      '<kettu-guide>\nYou are working in Kettu.\n</kettu-guide>',
+    )
+    expect(userCall.systemPromptAppend).not.toContain('Draw cards right in your reply')
+    expect(userCall.systemPromptAppend).not.toContain('ui chart')
+
+    await sessions.prompt('bot-main-cards', [{ type: 'text', text: 'Continue bot main' }])
+    await vi.waitFor(() => expect(sessions.summary('bot-main-cards').status).toBe('closed'))
+    const botCall = resumeCalls.get('acp-bot-cards')![0]!
+    expect(botCall.systemPromptAppend).toContain(MAIN_BOT_CONTEXT)
+    expect(botCall.systemPromptAppend).not.toContain('Default to plain Markdown')
+    expect(botCall.systemPromptAppend).not.toContain('ui chart')
+
+    await sessions.prompt('user-memory-quote', [{ type: 'text', text: 'Check memory quote' }])
+    await vi.waitFor(() => expect(sessions.summary('user-memory-quote').status).toBe('closed'))
+    const quoteCall = resumeCalls.get('acp-memory-quote')![0]!
+    expect(quoteCall.systemPromptAppend).toBe(memoryQuotePayload.systemPromptAppend)
+
+    // 3. Re-frozen clean hashes persist on disk and hit the cache on subsequent resumes.
+    await sessions.flush()
+    const saved = JSON.parse(await readFile(path.join(dir, 'state', 'sessions.json'), 'utf8')) as {
+      sessions: SessionRecord[]
+    }
+    const savedUser = saved.sessions.find((s) => s.id === 'user-legacy-cards')!
+    expect(savedUser.promptPrefixRef?.hash).toBeDefined()
+    expect(savedUser.promptPrefixRef?.hash).not.toBe(userLegacyHash)
+    expect(savedUser.replyCardsState).toEqual({ acpSessionId: 'acp-user-legacy', state: 'off' })
+    const savedQuote = saved.sessions.find((s) => s.id === 'user-memory-quote')!
+    expect(savedQuote.replyCardsState).toEqual({ acpSessionId: 'acp-memory-quote', state: 'never' })
   })
 })

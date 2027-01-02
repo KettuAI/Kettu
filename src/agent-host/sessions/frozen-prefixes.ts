@@ -1,5 +1,6 @@
 // The frozen start of a prompt, kept so that a resumed session still hits the cache.
 
+import { leadingGuideReplyCards } from '@shared/reply-cards'
 import { harnessOf } from '@shared/thread'
 import type { AgentRuntime } from '../agent-manager/deps'
 import type { SessionOptions } from '../connection'
@@ -36,6 +37,16 @@ export interface FrozenPrefixesHost {
 /** Keeps, reads and clears the frozen prompt prefixes. */
 export class FrozenPrefixes {
   constructor(private readonly host: FrozenPrefixesHost) {}
+
+  private isPayloadCompatible(record: SessionRecord, payload: PromptPrefixPayload): boolean {
+    if (!isFrozenPromptPrefixCompatible(record, payload)) return false
+    const on = leadingGuideReplyCards(payload.systemPromptAppend)
+    if (on === null) return true
+    const recorded = record.replyCardsState?.acpSessionId === record.acpSessionId
+    if (!recorded && this.host.records.get(record.id) === record)
+      record.replyCardsState = { acpSessionId: record.acpSessionId, state: on ? 'on' : 'never' }
+    return !on || this.host.deps.settings().replyCards !== 'off'
+  }
 
   referencedPromptPrefixHashes(): Set<string> {
     const hashes = new Set<string>()
@@ -81,7 +92,7 @@ export class FrozenPrefixes {
         if (
           record.acpSessionId !== '' &&
           snapshot.acpSessionId === record.acpSessionId &&
-          isFrozenPromptPrefixCompatible(record, snapshot)
+          this.isPayloadCompatible(record, snapshot)
         ) {
           toMigrate.push({ record, snapshot })
         } else {
@@ -167,7 +178,7 @@ export class FrozenPrefixes {
     if (ref && ref.acpSessionId === record.acpSessionId) {
       const payload = await this.host.promptPrefixes.get(ref.hash)
       if (payload) {
-        if (isFrozenPromptPrefixCompatible(record, payload)) return payload
+        if (this.isPayloadCompatible(record, payload)) return payload
         // Stale or role/worktree-mismatched prefix (e.g. legacy Bot worktree/role cache on an
         // in-place session): drop it so this attach rebuilds and re-freezes a valid prefix.
         this.clearPromptPrefix(record)
@@ -187,7 +198,7 @@ export class FrozenPrefixes {
           ? { systemPromptAppend: legacy.systemPromptAppend }
           : {}),
       }
-      if (isFrozenPromptPrefixCompatible(record, payload)) return payload
+      if (this.isPayloadCompatible(record, payload)) return payload
       this.clearPromptPrefix(record)
       if (this.host.records.get(record.id) === record) this.host.saveIndex(record.id)
       return null
@@ -253,6 +264,11 @@ export class FrozenPrefixes {
     runtime?: AgentRuntime | null,
   ): void {
     if (attach.systemPromptAppend) record.systemPromptSentTo = sessionId
+    const conn = runtime?.connection
+    if (conn?.systemPromptAppend || (conn?.ownInstructions && !attach.promptAhead)) {
+      const on = leadingGuideReplyCards(attach.systemPromptAppend) ?? !!attach.replyCardsEnabled
+      record.replyCardsState = { acpSessionId: sessionId, state: on ? 'on' : 'never' }
+    }
     this.freezePromptPrefix(
       record,
       attach,

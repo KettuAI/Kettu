@@ -6024,6 +6024,9 @@ export class AgentHost {
       this.tasks.recheck()
     }
     this.sessions.settingsChanged(previous, next)
+    if ((previous.replyCards === 'off') !== (next.replyCards === 'off')) {
+      void this.artifactService.notifyBuiltinConfigChanged()
+    }
     if (previous.autoResumeAfterUpdate !== next.autoResumeAfterUpdate) {
       this.sessions.autoResumeAfterUpdateSettingChanged(
         next.autoResumeAfterUpdate ?? DEFAULT_SETTINGS.general.autoResumeAfterUpdate,

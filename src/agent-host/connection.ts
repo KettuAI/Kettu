@@ -825,6 +825,7 @@ export interface SessionOptions {
    * `newSession` takes it.
    */
   systemPromptAppend?: string
+  replyCardsEnabled?: boolean
   /**
    * The session starts in full access, for an agent that takes it only as its process starts:
    * agy's flag, which would otherwise cost a restart right after `session/new`.

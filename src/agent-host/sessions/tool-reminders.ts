@@ -4,6 +4,8 @@
 // not show it. What tools a turn had is logged, to tell an agent without them from one that did
 // not think of them.
 
+import { leadingGuideReplyCards, type ReplyCardMode } from '@shared/reply-cards'
+import { DEFAULT_SETTINGS } from '@shared/settings'
 import { SSH_LIST_SERVERS } from '../ssh/tools'
 import type { PromptBlock } from '../connection'
 import type { Live } from './live'
@@ -18,6 +20,12 @@ export interface GivenTools {
 
 type Reason = 'compaction' | 'resume'
 
+const CARD_NOTES: Record<ReplyCardMode, string> = {
+  off: 'reply cards are turned off. Reply in plain Markdown only and do not output fenced `ui` blocks.',
+  auto: 'reply cards are back on (automatic). You may use fenced `ui` cards again when data or a choice calls for one.',
+  ask: 'reply cards are set to on-request. Use a fenced `ui` card only when the user explicitly asks for one.',
+}
+
 const REMINDER = [
   '<kettu-tools>',
   'A note from Kettu, not from the user: this conversation was compacted or reopened. ' +
@@ -30,11 +38,14 @@ export interface ToolRemindersHost {
   /** Null for a session whose agent was not given Kettu's tools. */
   given(sessionId: string): GivenTools | null
   log(message: string): void
+  replyCards?(): ReplyCardMode
+  persist?(live: Live): void
 }
 
 export class ToolReminders {
   /** What the next message is to be told for, and whether the one being sent tells it. */
   private readonly due = new WeakMap<Live, { reason: Reason; told: boolean }>()
+  private readonly cards = new WeakMap<Live, { id: string; next: 'never' | 'on' | ReplyCardMode }>()
 
   constructor(private readonly host: ToolRemindersHost) {}
 
@@ -43,11 +54,31 @@ export class ToolReminders {
     this.due.set(live, { reason, told: false })
   }
 
+  private withCards(live: Live, wire: PromptBlock[], slash: boolean, ahead: string): PromptBlock[] {
+    this.cards.delete(live)
+    const id = live.record.acpSessionId
+    if (!id || live.record.origin === 'subagent') return wire
+    const wanted = this.host.replyCards?.() ?? DEFAULT_SETTINGS.general.replyCards
+    const aheadCards = leadingGuideReplyCards(ahead)
+    if (aheadCards !== null) {
+      this.cards.set(live, { id, next: wanted === 'off' && !aheadCards ? 'never' : 'on' })
+      return wire
+    }
+    const current =
+      live.record.replyCardsState?.acpSessionId === id ? live.record.replyCardsState.state : 'on'
+    const due = current === 'on' ? wanted === 'off' : current !== 'never' && current !== wanted
+    if (slash || !due) return wire
+    this.cards.set(live, { id, next: wanted })
+    const text = `<kettu-cards>\nA note from Kettu, not from the user: ${CARD_NOTES[wanted]} Do not reply to this note.\n</kettu-cards>\n\n`
+    return [{ type: 'text', text }, ...wire]
+  }
+
   /**
    * The message with the reminder ahead of it, when one is due. A command stays as it is and
    * leaves it to the next message; `ahead`, Kettu's guide sent again, can stand for it.
    */
   with(live: Live, wire: PromptBlock[], slash = opensWithSlash(wire), ahead = ''): PromptBlock[] {
+    wire = this.withCards(live, wire, slash, ahead)
     const due = this.due.get(live)
     if (!due) return wire
     due.told = false
@@ -62,6 +93,12 @@ export class ToolReminders {
   /** The agent took the message `with` last made. */
   sent(live: Live): void {
     if (this.due.get(live)?.told) this.due.delete(live)
+    const card = this.cards.get(live)
+    this.cards.delete(live)
+    if (card && live.record.acpSessionId === card.id) {
+      live.record.replyCardsState = { acpSessionId: card.id, state: card.next }
+      this.host.persist?.(live)
+    }
   }
 
   /** A turn's prompt goes out: `sent`, with a line in the log on the tools its agent has. */

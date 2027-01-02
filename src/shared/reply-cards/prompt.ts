@@ -21,6 +21,10 @@ const INTRO =
   'the exception: only when what the user asked for is itself data to look at or a choice to make, ' +
   'and its cells stay short.'
 
+const LEGACY_CARD_PREFIX =
+  /(?:Draw cards right in your reply: a fenced `ui` block|Default to plain Markdown\. Most replies need zero cards\. Only draw a fenced `ui` card)/
+const LEADING_GUIDE = /^\s*<(kettu-guide|diagram-note)>([\s\S]*?)<\/\1>/
+
 const BUILT_IN = [
   'answers a question about data with four or more numbers to compare, or a trend: ui chart (kind: bar, column, line, area, stacked, share, scatter)',
   'answers a question about figures with 2 to 4 short numbers, never sentences: ui stats (Name | Value | Change)',
@@ -79,4 +83,12 @@ export function replyCardsPrompt(
         'interactive control, and the reply'
   const end = mode === 'auto' ? RULES_AUTO : RULES_ASK
   return `${INTRO}\n${use}\n${list}\n${end}\n\n${EXAMPLE}`
+}
+
+export const hasReplyCardsPrompt = (text: string): boolean =>
+  text.includes(INTRO) || LEGACY_CARD_PREFIX.test(text)
+
+export const leadingGuideReplyCards = (text: string | null | undefined): boolean | null => {
+  const guide = text ? LEADING_GUIDE.exec(text)?.[2] : undefined
+  return guide === undefined ? null : hasReplyCardsPrompt(guide)
 }

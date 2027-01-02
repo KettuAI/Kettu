@@ -1322,6 +1322,8 @@ export class SessionManager {
   private readonly toolReminders = new ToolReminders({
     given: (sessionId) => this.deps.mcp?.given?.(sessionId) ?? null,
     log: (message) => this.deps.diagnostics.log('info', message),
+    replyCards: () => this.deps.settings().replyCards ?? DEFAULT_SETTINGS.general.replyCards,
+    persist: (live) => this.persist(live),
   })
   private readonly mcpBridgeFallback = new McpBridgeFallback()
   /** Which sessions of a routine's old runs stay. */
@@ -9443,6 +9445,8 @@ export class SessionManager {
     }
     const project = await this.projectGate.projectState(sessionId, record)
     const projectHooks = this.projectGate.projectHooksGate(sessionId)
+    const cardsAtOpen =
+      (this.deps.settings().replyCards ?? DEFAULT_SETTINGS.general.replyCards) !== 'off'
     const ownRaw = this.kettuServers(sessionId, record, runtime, freshPrefix)
     if (!options?.aside) this.mcpBridgeFallback.noteHanded(sessionId, ownRaw)
     const own =
@@ -9666,6 +9670,7 @@ export class SessionManager {
       ...(this.deps.botTools?.leavesOwnOut(record) ? { leaveOwnOut: true as const } : {}),
       ...(additionalDirectories.length > 0 ? { additionalDirectories } : {}),
       ...(append ? { systemPromptAppend: append } : {}),
+      ...(!options?.aside && reached && cardsAtOpen ? { replyCardsEnabled: true } : {}),
       ...(this.suggestions.wantsPromptSuggestions(record) ? { suggestions: true } : {}),
       ...(agySuggestRoute !== undefined ? { agySuggestRoute } : {}),
       ...(codexSuggestRoute !== undefined ? { codexSuggestRoute } : {}),
@@ -21441,6 +21446,11 @@ export class SessionManager {
 
   /** Reconciles live sessions after host settings change. */
   settingsChanged(previous: HostSettings, next: HostSettings): void {
+    const fallbackCards = DEFAULT_SETTINGS.general.replyCards
+    if ((previous.replyCards ?? fallbackCards) !== (next.replyCards ?? fallbackCards))
+      for (const live of [...this.live.values()])
+        if (live.prepared && !live.prepared.adopting)
+          void this.preparedSessions.dropPrepared(live).catch(() => {})
     applySessionSettingsChanged(
       previous,
       next,
