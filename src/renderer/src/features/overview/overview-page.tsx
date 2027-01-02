@@ -181,6 +181,9 @@ export default function OverviewPage() {
     [selectItem, selectedKey, rememberDoneVisit],
   )
 
+  // One function for every render, or each row would be drawn again with the page.
+  const handleRequestStop = useCallback((item: OverviewWorkItem) => setStopTargets([item]), [])
+
   const handleSelectStep = useCallback(
     (item: OverviewWorkItem, stepId: string) => {
       rememberDoneVisit(item)
@@ -536,7 +539,7 @@ export default function OverviewPage() {
                                 onSelectStep={handleSelectStep}
                                 onTogglePick={togglePicked}
                                 onToggleSubs={toggleSubs}
-                                onRequestStop={(target) => setStopTargets([target])}
+                                onRequestStop={handleRequestStop}
                                 onRequestDelete={setDeleteTarget}
                               />
                             ))}
@@ -580,7 +583,7 @@ export default function OverviewPage() {
                               onSelectStep={handleSelectStep}
                               onTogglePick={togglePicked}
                               onToggleSubs={toggleSubs}
-                              onRequestStop={(target) => setStopTargets([target])}
+                              onRequestStop={handleRequestStop}
                               onRequestDelete={setDeleteTarget}
                             />
                           ))}
@@ -614,7 +617,7 @@ export default function OverviewPage() {
                 selectItem(null)
               }}
               onOpenInboxSender={handleOpenInboxSender}
-              onRequestStop={(target) => setStopTargets([target])}
+              onRequestStop={handleRequestStop}
             />
           )}
 
