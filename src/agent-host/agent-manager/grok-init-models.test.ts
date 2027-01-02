@@ -14,6 +14,7 @@ import { AgentManager } from '../agents'
 import { GROK } from '../agents/grok'
 import { Diagnostics } from '../diagnostics'
 import type { AgentDriver } from '../driver'
+import { quotePosix } from '../quote'
 import { EnvironmentService } from '../shell-env'
 import type { JsonFile } from '../storage'
 import { tempFolder } from '../testing/temp'
@@ -246,5 +247,77 @@ describe('Grok initialize _meta.modelState options discovery (#13475)', () => {
     // Background readOptions also reads initialize modelState when hidden sessions are unsupported.
     await h.agents.readOptions('grok')
     expect(h.seen.newSessions).toBe(0)
+  })
+})
+
+describe('Grok multi-account GROK_HOME scoping', () => {
+  it('scopes grok-device-login command with GROK_HOME for an added Grok agent', async () => {
+    const dir = await tempFolder('kettu-grok-multi-login-')
+    const addedDir = path.join(dir, 'grok-work')
+    const program = path.join(dir, 'grok')
+    const settings = {
+      ...DEFAULT_SETTINGS,
+      initialSetupDone: true,
+      agents: { grok: { enabled: true } },
+      addedAgents: [{ id: 'grok~work', name: 'Work', configDir: addedDir, created: true }],
+    } as unknown as HostSettings
+
+    const agents = new AgentManager({
+      catalog: [GROK],
+      platform: 'darwin',
+      nodeRuntime: { command: process.execPath, env: {} },
+      appVersion: '0.2.4',
+      env: new EnvironmentService({
+        platform: 'darwin',
+        nodeRuntime: { command: process.execPath, env: {} },
+        baseEnv: { PATH: dir, HOME: dir },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({ nodeVersion: '24.0.0', npmPath: null, nodePath: process.execPath }),
+      }),
+      diagnostics: new Diagnostics(),
+      detect: async () => ({
+        state: 'available',
+        spec: {
+          command: program,
+          args: ['agent', 'stdio'],
+          env: {},
+          shell: false,
+          display: { command: program, args: ['agent', 'stdio'], env: {} },
+        },
+        adapter: null,
+        cli: { path: program, version: '1.0.122', variable: null, problem: null },
+      }),
+      launcher: {
+        launch: () => {
+          throw new Error('should not launch')
+        },
+      },
+      drivers: {},
+      settings: () => settings,
+      reportsDir: path.join(dir, 'reports'),
+      adaptersDir: dir,
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+    cleanups.push(() => agents.stopAll())
+
+    await agents.list()
+    const addedDevice = agents
+      .status('grok~work')
+      .authMethods.find((method) => method.id === 'grok-device-login')
+    expect(addedDevice?.command).toContain(`GROK_HOME=${quotePosix(addedDir)}`)
+    expect(addedDevice?.command).toContain('login --device-auth')
+
+    const defaultDevice = agents
+      .status('grok')
+      .authMethods.find((method) => method.id === 'grok-device-login')
+    expect(defaultDevice?.command).not.toContain('GROK_HOME=')
   })
 })

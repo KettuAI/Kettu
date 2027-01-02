@@ -163,6 +163,7 @@ export const MULTI_AGENT_HARNESSES: readonly HarnessId[] = [
   'deepseek',
   'codebuddy',
   'antigravity',
+  'grok',
   'zcode',
   'kiro',
   'trae',

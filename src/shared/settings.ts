@@ -942,6 +942,7 @@ export const CONFIG_VARIABLES: Partial<Record<HarnessId, string>> = {
   codex: 'CODEX_HOME',
   deepseek: 'DSH_HOME',
   codebuddy: 'CODEBUDDY_CONFIG_DIR',
+  grok: 'GROK_HOME',
   zcode: 'ZCODE_DATA_BASE_DIR',
   kiro: 'KIRO_HOME',
   trae: 'TRAE_HOME',

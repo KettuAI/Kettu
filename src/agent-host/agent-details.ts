@@ -420,7 +420,7 @@ export function configLocations(
       )
     }
     case 'grok': {
-      const moved = variable('GROK_HOME')
+      const moved = chosen ?? variable('GROK_HOME')
       const folder = moved ?? p.join(home, '.grok')
       return layout(
         folder,

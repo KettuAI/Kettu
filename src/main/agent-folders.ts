@@ -38,6 +38,7 @@ const DEFAULT_FOLDERS: Partial<Record<HarnessId, { folder: string; name: string 
   'claude-code': { folder: '.claude', name: 'Claude Code' },
   codex: { folder: '.codex', name: 'Codex' },
   codebuddy: { folder: '.codebuddy', name: 'Codebuddy Code' },
+  grok: { folder: '.grok', name: 'Grok' },
 }
 
 /** Brief backoff delays on Windows while exiting child processes release directory handles. */
