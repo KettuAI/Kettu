@@ -2,7 +2,7 @@
 // queue that Settings > Updates and the sidebar's card share, so all of them show the same state.
 
 import type { AgentStatus } from '@shared/agent-host'
-import { updateAgents } from '@shared/agent-update-offer'
+import { retryRoute, updateAgents } from '@shared/agent-update-offer'
 import {
   isTargetHarness,
   parseFleetHarnessKey,
@@ -69,10 +69,8 @@ export function retryHarnessUpdate(
   hostId: string | null,
   status: AgentStatus,
 ): void {
-  const { task } = status
-  const cli = task?.kind === 'update' ? task.method : status.cli?.update
   const { agentId } = updateTarget(agents, hostId, status)
-  retryFleetHarnessUpdate(hostId, agentId, cli ? 'cli' : 'package')
+  retryFleetHarnessUpdate(hostId, agentId, retryRoute(status))
 }
 
 /** Puts a failed update away, here and in the sidebar's card. */

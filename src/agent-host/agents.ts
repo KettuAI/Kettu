@@ -4259,6 +4259,7 @@ export class AgentManager {
         },
         (message) => t('agent.updateFailed', { agent: h.def.name, message }),
         h.cliMethod,
+        'cli',
       )
       return
     }
@@ -4297,6 +4298,7 @@ export class AgentManager {
       },
       (message) => t('agent.updateFailed', { agent: h.def.name, message }),
       h.cliMethod,
+      'cli',
     )
     // An SDK target that waited for a newer CLI may run on this one.
     if (this.targeted(h)) void this.autoUpdate(h)
@@ -4937,12 +4939,13 @@ export class AgentManager {
     work: (signal: AbortSignal, onOutput: (text: string) => void) => Promise<void>,
     failure: (message: string) => string,
     method: AgentTask['method'] = null,
+    updateRoute: AgentTask['updateRoute'] = kind === 'update' ? 'package' : undefined,
   ): Promise<void> {
     // Nothing installs once the quit has begun, as though cancelled at once.
     if (this.stopped) return
     const abort = new AbortController()
     h.taskOutput.clear()
-    h.task = { kind, state: 'running', command, method, error: null }
+    h.task = { kind, state: 'running', command, method, updateRoute, error: null }
     h.taskAbort = abort
     this.emit(this.home(h))
     const run = (async () => {
@@ -4957,7 +4960,7 @@ export class AgentManager {
         const message = failure((error as Error).message)
         this.deps.diagnostics.event(h.def.id, `${kind} failed`, message)
         const network = isDownloadError(error) ? { network: true } : {}
-        h.task = { kind, state: 'failed', command, method, error: message, ...network }
+        h.task = { kind, state: 'failed', command, method, updateRoute, error: message, ...network }
         const busy = kind === 'update' && error instanceof HostError && error.code === 'busy'
         throw new HostError(busy ? 'busy' : 'agent_error', message, { agentId: h.def.id })
       } finally {

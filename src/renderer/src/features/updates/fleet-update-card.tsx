@@ -781,7 +781,7 @@ export function FleetUpdateCard() {
                             retryFleetHarnessUpdate(
                               item.hostId,
                               item.agentId,
-                              item.failure?.retry ?? 'package',
+                              item.failure?.retry ?? null,
                             )
                           }
                         >

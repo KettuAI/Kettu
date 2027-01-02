@@ -1,6 +1,11 @@
 import type { AgentStatus, AgentTask } from '@shared/agent-host'
 import type { AgentId, HarnessId } from '@shared/thread'
-import { updateAgents, updateOffer, type AgentUpdateOffer } from '@shared/agent-update-offer'
+import {
+  retryRoute,
+  updateAgents,
+  updateOffer,
+  type AgentUpdateOffer,
+} from '@shared/agent-update-offer'
 
 export { updateOffer, type AgentUpdateOffer }
 
@@ -25,7 +30,7 @@ export interface HarnessFailure {
   harnessId: HarnessId
   name: string
   error: string
-  retry: AgentUpdateRoute
+  retry: AgentUpdateRoute | null
   /** The command that ran and its last lines; null when the request failed before running. */
   command: string | null
   output: string[]
@@ -95,10 +100,9 @@ function failureOf(
 ): Pick<HarnessFailure, 'error' | 'retry' | 'command' | 'output' | 'network'> | null {
   const { task } = status
   if (task?.kind === 'update' && task.state === 'failed') {
-    // An update with a route is the program's own.
     return {
       error: task.error ?? task.command,
-      retry: task.method ? 'cli' : 'package',
+      retry: retryRoute(status),
       command: task.command,
       output: task.progress,
       ...(task.network ? { network: true } : {}),
@@ -107,7 +111,7 @@ function failureOf(
   if (!task && error?.kind === 'update') {
     return {
       error: error.message,
-      retry: status.cli?.update ? 'cli' : 'package',
+      retry: retryRoute(status),
       command: null,
       output: [],
     }

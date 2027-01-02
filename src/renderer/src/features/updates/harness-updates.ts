@@ -12,6 +12,7 @@ import {
 } from '@shared/fleet-harness-updates'
 import { hostDisplayName } from '@shared/remote/hosts'
 import { harnessOf, type AgentId } from '@shared/thread'
+import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import { hostListed } from '@renderer/app/host-sessions'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import {
@@ -55,7 +56,7 @@ function hostLabelOf(hostId: string | null): string {
 }
 
 /** The route a retry takes, which a failed update names, by `(hostId, agentId)` key. */
-const retries = new Map<string, FleetHarnessRoute>()
+const retries = new Map<string, FleetHarnessRoute | null>()
 /** Targets explicitly forced via "Update now", skipping remote pre-flight idle deferral. */
 const forcedRuns = new Set<string>()
 /** In-flight `agents.cancelTask` RPCs keyed by `(hostId, harnessId)` to coalesce rapid clicks. */
@@ -199,9 +200,26 @@ async function runFleetHarnessUpdate(
   if (!control.isActive()) return
   const agents = useAgentsStore.getState()
   const status = agentsOn(agents, hostId).byId[agentId]
-  const offer = status ? updateOffer(status) : null
-  const route = retries.get(key) ?? (offer ? offerRoute(offer) : null)
+  const retry = retries.get(key)
   retries.delete(key)
+  const offer = status ? updateOffer(status, retry) : null
+  const route = offer ? offerRoute(offer) : null
+  if (retry !== undefined && !offer) {
+    const task = status?.task
+    if (task && (task.kind !== 'update' || task.state !== 'failed')) return
+    closeFleetHarnessFailure(hostId, agentId)
+    openHostSettingsItem(hostId, 'harnesses', harnessOf(agentId))
+    return
+  }
+  if (retry === 'cli' && offer?.command && status?.task?.command !== offer.command) {
+    const confirmed = await confirmCommands(programCommandsForTargets([target]))
+    if (!control.isActive()) return
+    const current = agentsOn(useAgentsStore.getState(), hostId).byId[agentId]
+    if (!confirmed || !current || updateOffer(current, retry)?.command !== offer.command) {
+      settleBatchEntry(hostId, agentId)
+      return
+    }
+  }
 
   // Gone by its turn, as when it installed another way meanwhile.
   if (route) {
@@ -298,7 +316,7 @@ export function updateFleetHarnesses(targets: readonly FleetHarnessTarget[]): vo
     for (const { hostId, agentId } of eligible) {
       const key = fleetHarnessKey(hostId, agentId)
       const status = agentsOn(agents, hostId).byId[agentId]
-      const offer = status ? updateOffer(status) : null
+      const offer = status ? updateOffer(status, retries.get(key)) : null
       const at = next.findIndex((e) => e.key === key)
       const entry: FleetHarnessBatchEntry | null = offer
         ? {
@@ -431,15 +449,15 @@ export function fleetHarnessHostClosed(hostId: string): void {
 export function retryFleetHarnessUpdate(
   hostId: string | null,
   agentId: AgentId,
-  route: FleetHarnessRoute,
+  route: FleetHarnessRoute | null,
 ): void {
-  if (!isTargetHostOnline(hostId)) return
+  if (!isTargetHostOnline(hostId) || queue.isInstalling(hostId, agentId)) return
   retries.set(fleetHarnessKey(hostId, agentId), route)
   updateFleetHarnesses([{ hostId, agentId }])
 }
 
 /** Retries a failed local harness update. */
-export function retryHarnessUpdate(agentId: AgentId, route: AgentUpdateRoute): void {
+export function retryHarnessUpdate(agentId: AgentId, route: AgentUpdateRoute | null): void {
   retryFleetHarnessUpdate(null, agentId, route)
 }
 

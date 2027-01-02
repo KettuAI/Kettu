@@ -75,7 +75,7 @@ function makeAgent(
     updateSkipped: false,
     update: null,
     cli: null,
-    package: { name: harnessId, version: '1.0.0' },
+    package: null,
     release: null,
     task: null,
     ...overrides,
@@ -88,6 +88,7 @@ function makeHarnessWithOffer(
   overrides: Partial<AgentStatus> = {},
 ): AgentStatus {
   return makeAgent(id, harnessId, {
+    package: { name: harnessId, version: '1.0.0', installed: true },
     update: { adapterVersion: '2.0.0', cliVersion: '2.0.0' },
     ...overrides,
   })
