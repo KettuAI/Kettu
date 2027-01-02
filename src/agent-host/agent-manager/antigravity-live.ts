@@ -84,6 +84,7 @@ function tryChildReadyRetry(limits: UsageLimits, slot: Slot, epoch: number): boo
   slot.agyLiveHeldUntil = 0
   queueMicrotask(() => {
     if (slot.accountEpoch !== epoch || !limits.canRetryAntigravityChildReady(slot)) return
+    // Stays in-process over ACP while busy; may fall back to `agy usage` if already idle.
     void limits.refreshLimits(slot.id, { background: true, skipCooldown: true }).catch(() => {})
   })
   return true

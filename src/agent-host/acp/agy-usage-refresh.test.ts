@@ -1668,7 +1668,7 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
       let attempt3 = 0
       const read3 = vi.fn(async (): Promise<PlanLimit[] | null> => {
         attempt3++
-        return attempt3 <= 3 ? null : [makeLimit(44)]
+        return attempt3 === 4 ? [makeLimit(44)] : null
       })
       const runProgram3 = vi.fn(async (): Promise<ProgramRun> => {
         const output = new TextRing(4096)
@@ -1720,12 +1720,15 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
         expect(m3.status('antigravity').limits[0]?.usedPercent).toBe(44)
       })
 
-      // Case 4: shutdown suppresses any late liveLimitsReady signal.
+      // Case 4: shutdown suppresses a liveLimitsReady signal while a retry is otherwise eligible.
+      clock += 5 * 60_000
+      await m3.refreshLimits('antigravity')
+      expect(read3).toHaveBeenCalledTimes(5)
       await m3.stopAll()
       hooks3!.liveLimitsReady!()
       await new Promise((resolve) => setTimeout(resolve, 20))
-      expect(read3).toHaveBeenCalledTimes(4)
-      expect(runProgram).not.toHaveBeenCalled()
+      expect(read3).toHaveBeenCalledTimes(5)
+      expect(runProgram3).toHaveBeenCalledTimes(1)
     } finally {
       nowSpy.mockRestore()
     }
