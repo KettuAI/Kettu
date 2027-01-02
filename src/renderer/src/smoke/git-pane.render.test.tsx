@@ -476,8 +476,7 @@ it('ends Amend once HEAD is pushed, and puts back what it loaded over', async ()
   const after = async (step: () => unknown, pushed = false) => {
     const head = { ...status(APP).head, pushed }
     act(() => useGitStore.setState({ status: { [APP]: { ...status(APP), head } } }))
-    act(() => void step())
-    await settle()
+    await act(async () => void (await step()))
     return useGitStore.getState().box[APP]
   }
   const load = () => git.loadAmendMessage(APP, 'a'.repeat(40), { force: true })

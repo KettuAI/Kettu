@@ -323,6 +323,7 @@ import {
   EMPTY_PULL_REQUEST_FORM,
   forgetHostGit,
   generateCommitMessage,
+  leaveAmend,
   pullRequestDraftBranch,
   pullRequestDraftTarget,
   pullRequestFormKey,
@@ -2406,7 +2407,8 @@ describe('generateCommitMessage with existing or cleared text (#11317)', () => {
 
     // 3. Text is still present in the box when AI write is triggered.
     editCommitBoxMessage(repo, 'manual wip note')
-    updateCommitBox(repo, { aside: 'old draft' })
+    updateCommitBox(repo, { aside: 'old draft', amendHead: 'a' })
+    hostMock.mockImplementationOnce(async () => (leaveAmend(repo), [changedFile('a.ts')]))
     expect(useGitStore.getState().box[repo]?.edited).toBe(true)
 
     generated = 'fix: replace existing text'

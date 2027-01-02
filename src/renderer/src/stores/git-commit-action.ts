@@ -46,9 +46,8 @@ export function editCommitBoxMessage(projectPath: string, message: string): void
 export function leaveAmend(projectPath: string, change: Partial<CommitBox> = {}): void {
   const box = useGitStore.getState().box[projectPath]
   if (!box || box.amendHead === null) return
-  const message = box.edited ? box.message : (box.aside ?? '')
-  const edited = message.trim() !== ''
-  updateCommitBox(projectPath, { message, edited, amendHead: null, aside: null, ...change })
+  const back = box.edited ? {} : { message: box.aside ?? '', edited: !!box.aside?.trim() }
+  updateCommitBox(projectPath, { ...back, amendHead: null, aside: null, ...change })
 }
 
 function loadSavedCommitActions(): Record<string, CommitAction> {
