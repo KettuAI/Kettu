@@ -47,6 +47,7 @@ export interface RoutineResultsHost {
 /** The result in messages a channel takes, split between lines, with `more` last when some is left out. */
 export function resultMessages(text: string, more: string): string[] {
   const size = BOT_CHANNEL_SEND_MAX_BODY_CHARS
+  const truncatedSize = size - more.length - 2
   const messages: string[] = []
   let rest = text.trim()
   while (rest !== '') {
@@ -55,19 +56,28 @@ export function resultMessages(text: string, more: string): string[] {
       messages.push(rest)
       break
     }
-    const room = last ? size - more.length - 2 : size
+    const room = last ? truncatedSize : size
     const line = rest.lastIndexOf('\n', room)
     let end = line > room / 2 ? line : room
     // Never between the two halves of one character, such as an emoji.
-    const code = rest.charCodeAt(end - 1)
-    if (code >= 0xd800 && code <= 0xdbff) end--
+    if (rest.codePointAt(end - 1)! > 0xffff) end--
     const part = rest.slice(0, end).trimEnd()
     if (last) {
       messages.push(`${part}\n\n${more}`)
       break
     }
     messages.push(part)
-    rest = rest.slice(end).trimStart()
+    // Skip blank lines, but keep indentation after the last line break.
+    const tail = rest.slice(end)
+    const content = tail.trimStart()
+    const whitespace = tail.slice(0, tail.length - content.length)
+    const start = whitespace.lastIndexOf('\n') + 1
+    // The indentation and at least one whole character must fit together.
+    const firstWidth = content.codePointAt(0)! > 0xffff ? 2 : 1
+    const nextLimit =
+      messages.length === RESULT_MESSAGES - 1 && tail.length - start > size ? truncatedSize : size
+    rest =
+      start > 0 && whitespace.length - start + firstWidth <= nextLimit ? tail.slice(start) : content
   }
   return messages
 }
@@ -156,6 +166,7 @@ export class RoutineResults {
         channelKey: to.channelKey,
         chatId: to.chatId,
         payload: { ...(sent.length === 0 ? { title } : {}), body },
+        routineContinuation: sent.length > 0,
         callerSessionId: run.sessionId,
         knownChats: botChats(host.bots.get(to.botId)!),
       })

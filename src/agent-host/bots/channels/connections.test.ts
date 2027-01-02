@@ -1188,6 +1188,26 @@ describe('Per-Bot channel connections', () => {
       return devId
     }
 
+    it('forwards routine indentation and counts it toward the body limit', async () => {
+      await setupPairedDevBot()
+      onProactiveSendImpl = async () => ({ answers: [{ ok: true, messageId: '1' }], errors: [] })
+      const send = (body: string, routineContinuation = true) =>
+        manager.sendProactive({
+          botId: 'bot-dev',
+          channelKey: TG_KEY,
+          chatId: 'dm-owner',
+          routineContinuation,
+          payload: { body },
+        })
+      const body = '    update()\n    finish()'
+      expect(await send('   ')).toMatchObject({ code: 'invalid' })
+      expect(await send(body)).toMatchObject({ ok: true })
+      expect(proactiveSends[0]?.payload).toMatchObject({ payload: { body } })
+      expect(await send(' ' + 'x'.repeat(4000))).toMatchObject({ code: 'invalid' })
+      expect(await send(body, false)).toMatchObject({ ok: true })
+      expect(proactiveSends[1]?.payload).toMatchObject({ payload: { body: body.trim() } })
+    })
+
     it('lists only paired owner DMs and joined groups, delivers structured botChannel.send, and enforces strict allowlist', async () => {
       const devId = await setupPairedDevBot()
 
