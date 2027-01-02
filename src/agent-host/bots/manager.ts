@@ -13109,56 +13109,61 @@ export class BotManager {
     const now = this.now()
     const updated: BotRequest[] = []
     const affectedBots = new Set<string>()
-    const seen = new Set<string>()
-    for (const id of requestIds) {
-      if (seen.has(id)) continue
-      seen.add(id)
-      const req = this.requests.get(id)
-      if (!req || req.archivedAt !== null) continue
-      if (req.targetHostId !== null && req.sessionId && !BOT_TERMINAL_STATUSES.has(req.status)) {
-        await this.remoteReconciler.reconcileRemoteRequest(req, {
-          force: true,
-          allowApplyFound: false,
-        })
+    try {
+      for (const id of new Set(requestIds)) {
+        const req = this.requests.get(id)
+        if (!req || req.archivedAt !== null) continue
+        if (req.targetHostId !== null && req.sessionId && !BOT_TERMINAL_STATUSES.has(req.status)) {
+          await this.remoteReconciler.reconcileRemoteRequest(req, {
+            force: true,
+            allowApplyFound: false,
+          })
+        }
+        if (req.archivedAt !== null) continue
+        const dismissible =
+          (BOT_TERMINAL_STATUSES.has(req.status) &&
+            !(req.status === 'delivered' && botDeliveryWaits(req.delivery))) ||
+          req.status === 'approval_timeout'
+        if (!dismissible) continue
+        this.heldAnswers.delete(req.id)
+        const clearedEsc = clearWorkEscalationState(req)
+        req.archivedAt = now
+        updated.push(req)
+        this.failures.dismiss(req)
+        req.updatedAt = now
+        this.dropPendingReport(req.botId, req.id)
+        affectedBots.add(req.botId)
+        const bot = this.bots.get(req.botId)
+        if (bot && clearedEsc) this.syncMainDispatchCard(bot, req)
+        this.emitRequest(req)
+        if (req.sessionId) await this.settleAllWorkPermissions(req.sessionId, 'cancelled')
+        this.refreshReleaseForRequest(bot, req)
       }
-      if (req.archivedAt !== null) continue
-      const dismissible =
-        (BOT_TERMINAL_STATUSES.has(req.status) &&
-          !(req.status === 'delivered' && botDeliveryWaits(req.delivery))) ||
-        req.status === 'approval_timeout'
-      if (!dismissible) continue
-      this.heldAnswers.delete(req.id)
-      const clearedEsc = clearWorkEscalationState(req)
-      req.archivedAt = now
-      if (req.sessionId) await this.settleAllWorkPermissions(req.sessionId, 'cancelled')
-      this.failures.dismiss(req)
-      req.updatedAt = now
-      this.dropPendingReport(req.botId, req.id)
-      updated.push(req)
-      affectedBots.add(req.botId)
-      const bot = this.bots.get(req.botId)
-      if (bot && clearedEsc) this.syncMainDispatchCard(bot, req)
-      this.emitRequest(req)
-      this.refreshReleaseForRequest(bot, req)
-    }
-    if (updated.length > 0) {
-      const dismissedWorkSessions = updated
-        .filter((req) => req.targetHostId === null && req.sessionId !== null)
-        .map((req) => req.sessionId!)
-      if (dismissedWorkSessions.length > 0) {
-        this.deps.sessions.resolveWorkAutoInbox?.(dismissedWorkSessions, {
-          label: AGENT_INBOX_ARCHIVED_LABEL,
-          outcome: 'Session archived',
-        })
+      if (updated.length > 0) {
+        const dismissedWorkSessions = updated
+          .filter((req) => req.targetHostId === null && req.sessionId !== null)
+          .map((req) => req.sessionId!)
+        if (dismissedWorkSessions.length > 0) {
+          this.deps.sessions.resolveWorkAutoInbox?.(dismissedWorkSessions, {
+            label: AGENT_INBOX_ARCHIVED_LABEL,
+            outcome: 'Session archived',
+          })
+        }
+        await this.persistRequests()
+        for (const req of updated) {
+          await this.reconcileHandoffsForRequest(req, { allowSettle: true })
+        }
+        for (const botId of affectedBots) {
+          const bot = this.bots.get(botId)
+          if (bot) await this.emitBotChanged(bot)
+        }
       }
-      await this.persistRequests()
-      for (const req of updated) {
-        await this.reconcileHandoffsForRequest(req, { allowSettle: true })
-      }
-      for (const botId of affectedBots) {
-        const bot = this.bots.get(botId)
-        if (bot) await this.emitBotChanged(bot)
-      }
+    } catch (error) {
+      if (updated.length === 0) throw error
+      // Undo needs the exact IDs changed by this call even when a later step fails.
+      const code = isHostError(error) ? error.code : 'internal'
+      const message = error instanceof Error ? error.message : String(error)
+      throw new HostError(code, message, { archivedRequestIds: updated.map((req) => req.id) })
     }
     return { requests: updated }
   }

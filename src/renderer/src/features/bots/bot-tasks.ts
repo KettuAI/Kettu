@@ -33,6 +33,7 @@ import {
   type BotChat,
   type BotRequest,
 } from '@shared/bots'
+import { PortRequestError } from '@shared/port-rpc'
 
 /** How far back the done list reaches. */
 export const BOT_DONE_DAYS = 7
@@ -163,6 +164,31 @@ export async function forEachBotArchiveBatch(
     }
   }
   if (failure) throw failure.error
+}
+
+export async function archiveBotTaskBatches(
+  ids: readonly string[],
+  archive: (batch: readonly string[]) => Promise<BotRequest[]>,
+): Promise<{ archivedIds: string[]; failure?: { error: unknown } }> {
+  const archivedIds: string[] = []
+  try {
+    await forEachBotArchiveBatch(ids, async (batch) => {
+      try {
+        const archived = await archive(batch)
+        archivedIds.push(...archived.map((request) => request.id))
+      } catch (error) {
+        if (error instanceof PortRequestError) {
+          const data = error.data as { archivedRequestIds?: string[] } | undefined
+          const changed = new Set(data?.archivedRequestIds)
+          archivedIds.push(...batch.filter((id) => changed.has(id)))
+        }
+        throw error
+      }
+    })
+    return { archivedIds }
+  } catch (error) {
+    return { archivedIds, failure: { error } }
+  }
 }
 
 /** Coarse failure reason bucket used to summarize not-done jobs in the bottom dock bar. */

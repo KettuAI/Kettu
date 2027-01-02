@@ -175,6 +175,7 @@ import {
   canArchiveBotRequest,
   dockLeadStatus,
   expiryHoursLeft,
+  archiveBotTaskBatches,
   forEachBotArchiveBatch,
   formatNotDoneSummary,
   hasUndeliveredWorktree,
@@ -936,11 +937,17 @@ function useTaskActions(
     ids: string[],
     handoffIds: string[],
     interruptions: BotInterruptions,
+    failure?: { error: unknown },
   ) => {
-    const count = ids.length + handoffIds.length || Object.keys(interruptions).length
+    const count = ids.length + handoffIds.length
+    if (count === 0 && failure) throw failure.error
     if (count === 0) return
-    const message = count > 1 ? t('tasks.dismissedNotDone', { count }) : t('tasks.dismissedOne')
-    toast(message, {
+    const message = failure
+      ? errorMessage(failure.error)
+      : count > 1
+        ? t('tasks.dismissedNotDone', { count })
+        : t('tasks.dismissedOne')
+    const undo = {
       label: t('tasks.undo'),
       icon: Undo02Icon,
       onClick: () =>
@@ -953,7 +960,8 @@ function useTaskActions(
             await setBotTasksDismissed(bot.id, dayStart, handoffIds, interruptions, false)
           }
         }),
-    })
+    }
+    toast(message, undo, failure ? { tone: 'warning' } : undefined)
   }
   return {
     busy,
@@ -993,16 +1001,13 @@ function useTaskActions(
         : {}
       const key = count === 1 && ids.length === 1 ? ids[0]! : 'archive-all'
       act(key, async () => {
-        const archivedIds: string[] = []
-        try {
-          await forEachBotArchiveBatch(ids, async (batch) => {
-            const archived = await archiveRequests(bot.id, batch)
-            archivedIds.push(...archived.map((item) => item.id))
-          })
-        } finally {
-          await setBotTasksDismissed(bot.id, dayStart, handoffIds, interruptions, true)
-          showDismissUndoToast(archivedIds, handoffIds, interruptions)
-        }
+        const { archivedIds, failure } = await archiveBotTaskBatches(ids, (batch) =>
+          archiveRequests(bot.id, batch),
+        )
+        const acknowledged =
+          !failure && (archivedIds.length || handoffIds.length) ? interruptions : {}
+        await setBotTasksDismissed(bot.id, dayStart, handoffIds, acknowledged, true)
+        showDismissUndoToast(archivedIds, handoffIds, acknowledged, failure)
       })
     },
     deliver: (request, action) => act(request.id, () => answerDelivery(request, action)),
