@@ -11,6 +11,7 @@ import path from 'node:path'
 import { agyTakesGateway, antigravityCatalogEffortLevels } from '@shared/agent-providers'
 import { splitGeminiEndpoint } from '@shared/providers'
 import {
+  AGY_APP_DATA_DIRS,
   AGY_APP_DATA_DIR_FLAG,
   DEFAULT_AGY_APP_DATA_DIR,
   resolveAgyAppDataDirInGeminiDir,
@@ -45,7 +46,10 @@ const SESSION_DIRS: readonly string[] = [
   'media_cas',
 ]
 
-function sessionMirror(source: string, appDataDir: string): PrivateRunMirror {
+function sessionMirror(
+  source: string,
+  appDataDir: (typeof AGY_APP_DATA_DIRS)[number] = DEFAULT_AGY_APP_DATA_DIR,
+): PrivateRunMirror {
   return {
     source,
     at: GEMINI_FOLDER,
@@ -64,14 +68,19 @@ export async function scopeAgyProviderLaunch(
   launch: ProviderProcessLaunch,
   sessionId: string,
 ): Promise<ProviderProcessLaunch> {
-  const source = launch.mirrors?.find((mirror) => mirror.at === GEMINI_FOLDER)?.source
-  if (!source) throw new Error('Antigravity provider launch has no Gemini session mirror')
-  const appDataDir = await resolveAgyAppDataDirInGeminiDir(sessionId, source)
+  const { mirrors } = launch
+  const gemini = mirrors?.find((mirror) => mirror.at === GEMINI_FOLDER)
+  if (!mirrors || !gemini)
+    throw new Error('Antigravity provider launch has no Gemini session mirror')
+  const resolved = await resolveAgyAppDataDirInGeminiDir(sessionId, gemini.source, true)
+  const appDataDir = AGY_APP_DATA_DIRS.find((store) => store === resolved)
   return appDataDir && appDataDir !== DEFAULT_AGY_APP_DATA_DIR
     ? {
         ...launch,
         args: [...(launch.args ?? []), AGY_APP_DATA_DIR_FLAG, appDataDir],
-        mirrors: [sessionMirror(source, appDataDir)],
+        mirrors: mirrors.map((mirror) =>
+          mirror === gemini ? sessionMirror(gemini.source, appDataDir) : mirror,
+        ),
       }
     : launch
 }
@@ -205,7 +214,7 @@ export function antigravity(input: AcpProviderLaunchInput): AcpProviderLaunch {
       AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1',
     },
     args: ['--gemini-dir', path.posix.join(PRIVATE_DIR_TOKEN, GEMINI_FOLDER)],
-    mirrors: [sessionMirror(geminiFolder(user), DEFAULT_AGY_APP_DATA_DIR)],
+    mirrors: [sessionMirror(geminiFolder(user))],
     acpModel: input.model,
   }
 }

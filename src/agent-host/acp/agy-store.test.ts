@@ -1,7 +1,7 @@
 // Per-session Antigravity (`agy`) app_data_dir resolution from conversation_summaries.db and
 // trajectory files under `<home>/.gemini/<appDataDir>/conversations/`.
 
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -26,6 +26,7 @@ import {
   readAgyAnnotationTitle,
   readAgyConversationMeta,
   resolveAgyAppDataDir,
+  resolveAgyAppDataDirInGeminiDir,
   resolveAgyAppDataDirSync,
   SESSION_ARGS_META,
   SESSION_ARGS_PENDING_META,
@@ -187,22 +188,39 @@ describe('resolveAgyAppDataDir', () => {
     expect(await agyAppDataDirOverride('../work-ide-1', accountHome)).toBeNull()
   })
 
+  it('treats a non-directory store as absent', async () => {
+    const home = await makeHome()
+    const gemini = agyGeminiDir(home)
+    await writeTrajectory(home, IDE_AGY_APP_DATA_DIR, 'session')
+    await writeFile(path.join(gemini, DEFAULT_AGY_APP_DATA_DIR), 'not a directory')
+    expect(await resolveAgyAppDataDirInGeminiDir('session', gemini, true)).toBe(
+      IDE_AGY_APP_DATA_DIR,
+    )
+    expect(await resolveAgyAppDataDirInGeminiDir('absent', gemini, true)).toBeNull()
+  })
+
   it.skipIf(process.platform === 'win32')(
-    'checks every store before surfacing an unreadable directory',
+    'checks legacy trajectories after a filesystem error',
     async () => {
       const home = await makeHome()
-      const denied = path.join(home, '.gemini', DEFAULT_AGY_APP_DATA_DIR, 'conversations')
-      await mkdir(denied, { recursive: true })
-      await writeTrajectory(home, IDE_AGY_APP_DATA_DIR, 'readable-session')
-      await chmod(denied, 0)
-      try {
-        expect(await resolveAgyAppDataDir('readable-session', home)).toBe(IDE_AGY_APP_DATA_DIR)
-        await expect(resolveAgyAppDataDir('missing-session', home)).rejects.toMatchObject({
-          code: 'EACCES',
-        })
-      } finally {
-        await chmod(denied, 0o700)
+      const gemini = agyGeminiDir(home)
+      const conversations = path.join(gemini, DEFAULT_AGY_APP_DATA_DIR, 'conversations')
+      await writeTrajectory(home, DEFAULT_AGY_APP_DATA_DIR, 'legacy', '.pb')
+      await writeTrajectory(home, IDE_AGY_APP_DATA_DIR, 'desktop', '.db')
+      for (const id of ['legacy', 'desktop', 'unreadable']) {
+        const file = path.join(conversations, `${id}.db`)
+        await symlink(file, file)
       }
+      expect(await resolveAgyAppDataDirInGeminiDir('legacy', gemini, true)).toBe(
+        DEFAULT_AGY_APP_DATA_DIR,
+      )
+      expect(await resolveAgyAppDataDirInGeminiDir('desktop', gemini, true)).toBe(
+        IDE_AGY_APP_DATA_DIR,
+      )
+      await expect(
+        resolveAgyAppDataDirInGeminiDir('unreadable', gemini, true),
+      ).rejects.toHaveProperty('code', 'ELOOP')
+      expect(await resolveAgyAppDataDir('unreadable', home)).toBeNull()
     },
   )
 

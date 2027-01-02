@@ -10,13 +10,13 @@ import type { AgentDefinition } from '../catalog'
 import { STOP_TIMINGS } from '../agent-process'
 import type { ConnectionHooks } from '../connection'
 import type { AgentTransport, DriverContext, HostedDriver, ProcessDriver } from '../driver'
-import { deleteEnv, getEnv, type Env } from '../find-command'
+import { deleteEnv, type Env } from '../find-command'
 import { FolderConnections, type ProviderProcessLaunch } from '../folder-connections'
 import { OmpRequestLog } from '../omp/request-log'
 import { scopeAgyProviderLaunch } from '../providers/acp-launch-antigravity'
 import { stopHermesGateway, type ProviderDaemon } from '../providers/hermes-gateway'
 import { createPrivateRun, type PrivateRun } from '../providers/private-run'
-import { agyGeminiDir, resolveAgyAppDataDirInGeminiDir } from './agy-store'
+import { resolveAgyAppDataDirInGeminiDir } from './agy-store'
 import type { AcpHooks } from './connection'
 import { createAcpStderrTracker, ensureBinaryDirOnPath } from './crow-mcp'
 import { DualAcpConnection } from './negotiate'
@@ -466,14 +466,7 @@ export const ACP_PROVIDERS_DRIVER: HostedDriver = {
         ? createAcpStderrTracker(child.stderr, { platform, env: launchEnv })
         : undefined
       const geminiDir =
-        harnessOf(context.def.id) === 'antigravity'
-          ? (geminiDirFromArgs(args) ??
-            agyGeminiDir(
-              context.home ??
-                getEnv(launchEnv, platform === 'win32' ? 'USERPROFILE' : 'HOME', platform),
-              platform,
-            ))
-          : undefined
+        harnessOf(context.def.id) === 'antigravity' ? geminiDirFromArgs(args) : undefined
       const connection = connect(
         { kind: 'stdio', stdin: child.stdin!, stdout: child.stdout! },
         {
@@ -487,7 +480,8 @@ export const ACP_PROVIDERS_DRIVER: HostedDriver = {
               ...(geminiDir
                 ? {
                     agyGeminiDir: geminiDir,
-                    agyAppDataDir: (id: string) => resolveAgyAppDataDirInGeminiDir(id, geminiDir),
+                    agyAppDataDir: (id: string) =>
+                      resolveAgyAppDataDirInGeminiDir(id, geminiDir, options.hooks !== undefined),
                   }
                 : {}),
               ...(stderr ? { stderr } : {}),

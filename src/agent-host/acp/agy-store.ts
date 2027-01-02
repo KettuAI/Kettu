@@ -97,33 +97,27 @@ function trajectoryPaths(sessionId: string, appDataDir: string, geminiDir: strin
 }
 
 /** Whether a `.db` or legacy `.pb` trajectory file exists for `sessionId` under `appDataDir`. */
-export async function hasAgyTrajectory(
+export function hasAgyTrajectory(
   sessionId: string,
   appDataDir: string,
   home = os.homedir(),
 ): Promise<boolean> {
-  const candidates = trajectoryPaths(sessionId, appDataDir, agyGeminiDir(home))
-  for (const file of candidates) {
-    try {
-      if ((await stat(file)).isFile()) return true
-    } catch {
-      // Missing or unreadable candidate; check the next extension.
-    }
-  }
-  return false
+  return hasAgyTrajectoryInGeminiDir(sessionId, appDataDir, agyGeminiDir(home))
 }
 
-export async function hasAgyTrajectoryInGeminiDir(
+async function hasAgyTrajectoryInGeminiDir(
   sessionId: string,
   appDataDir: string,
   geminiDir: string,
+  onError?: (error: unknown) => void,
 ): Promise<boolean> {
   const candidates = trajectoryPaths(sessionId, appDataDir, geminiDir)
   for (const file of candidates) {
     try {
       if ((await stat(file)).isFile()) return true
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') onError?.(error)
     }
   }
   return false
@@ -195,7 +189,7 @@ export async function readAgyAnnotationTitle(
  * (`<home>/.gemini/<appDataDir>/conversation_summaries.db`) in read-only mode.
  * Returns null when the file, table, column, or row is absent or unreadable.
  */
-export async function readAgyConversationMeta(
+export function readAgyConversationMeta(
   sessionId: string,
   home = os.homedir(),
   appDataDir = DEFAULT_AGY_APP_DATA_DIR,
@@ -235,7 +229,7 @@ async function readAgyConversationMetaInGeminiDir(
  * 3. When the CLI DB is absent, locked, or has no row for the session, check trajectory presence
  *    across known product stores on disk, then fall back to non-default summary databases.
  */
-export async function resolveAgyAppDataDir(
+export function resolveAgyAppDataDir(
   sessionId: string,
   home = os.homedir(),
 ): Promise<string | null> {
@@ -246,19 +240,18 @@ export async function resolveAgyAppDataDir(
 export async function resolveAgyAppDataDirInGeminiDir(
   sessionId: string,
   geminiDir: string,
+  provider = false,
 ): Promise<string | null> {
   if (!isSafeAgySessionId(sessionId)) return null
   let discoveryError: unknown
-  const hasTrajectory = async (appDataDir: string): Promise<boolean> => {
-    try {
-      return await hasAgyTrajectoryInGeminiDir(sessionId, appDataDir, geminiDir)
-    } catch (error) {
+  const hasTrajectory = (appDataDir: string) =>
+    hasAgyTrajectoryInGeminiDir(sessionId, appDataDir, geminiDir, (error) => {
       discoveryError ??= error
-      return false
-    }
-  }
+    })
+  const allowedDir = (dir: string | null | undefined) =>
+    dir && (!provider || AGY_APP_DATA_DIRS.some((store) => store === dir)) ? dir : null
   const meta = await readAgyConversationMetaInGeminiDir(sessionId, geminiDir)
-  const fromDb = meta?.appDataDir ?? null
+  const fromDb = allowedDir(meta?.appDataDir)
   if (fromDb !== null && (await hasTrajectory(fromDb))) return fromDb
   for (const candidate of AGY_APP_DATA_DIRS) {
     if (candidate !== fromDb && (await hasTrajectory(candidate))) return candidate
@@ -267,9 +260,9 @@ export async function resolveAgyAppDataDirInGeminiDir(
   for (const candidate of AGY_APP_DATA_DIRS) {
     if (candidate === DEFAULT_AGY_APP_DATA_DIR) continue
     const candidateMeta = await readAgyConversationMetaInGeminiDir(sessionId, geminiDir, candidate)
-    if (candidateMeta !== null) return candidateMeta.appDataDir ?? candidate
+    if (candidateMeta !== null) return allowedDir(candidateMeta.appDataDir) ?? candidate
   }
-  if (discoveryError) throw discoveryError
+  if (provider && discoveryError) throw discoveryError
   return null
 }
 
