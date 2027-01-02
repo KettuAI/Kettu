@@ -26,7 +26,10 @@ export function appendContent(
 // An attachment target ends the label even if later prose could balance its opening brackets.
 const LINK_LABEL =
   /(?:[^[\]\r\n]|\[(?:[^[\]\r\n]|\[[^[\]\r\n]*\](?!\((?:file|data):))*\](?!\((?:file|data):))*|[^\]\r\n]*/
-const FILE_LINK = new RegExp(String.raw`\[@(${LINK_LABEL.source})\]\(([^)\r\n]+)\)`, 'g')
+const FILE_LINK = new RegExp(
+  String.raw`\[@(${LINK_LABEL.source})\]\((data:image/[^;,\r\n)]+;base64,[A-Za-z0-9+/=\s]+|[^)\r\n]+)\)`,
+  'g',
+)
 const EMBEDDED_URI = /^((?:(?!\[@)[^\r\n])+?)\)(?=\s*<context ref="\1">)/
 const CONTEXT_AFTER = /^\s*<context ref="([^"]*)">[\s\S]*?<\/context>/
 const CONTEXT_ONLY = /^\s*<context ref="([^"]*)">[\s\S]*?<\/context>\s*$/

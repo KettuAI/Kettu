@@ -163,3 +163,15 @@ it('keeps a balanced alias target when prose precedes the outer close', () => {
     { text: ' and notes) now' },
   ])
 })
+
+it('replays a multiline image without spanning lines in file links', () => {
+  const before = 'See [@file](file:///repo/fi\nle) and '
+  const text = `${before}[@photo.png](data:image/png;base64,AAAA\nBBBB) here`
+  const out = { patches: [], effects: [] }
+  expect(parseReplayedText(text, 'u', [], out)).toMatchObject([
+    { text: before },
+    { ref: { attachment: { type: 'image', name: 'photo.png', mimeType: 'image/png' } } },
+    { text: ' here' },
+  ])
+  expect(out.effects).toMatchObject([{ kind: 'replayImage', data: 'AAAA\nBBBB' }])
+})
