@@ -61,14 +61,24 @@ export interface BranchGraphRefsSnapshot {
   localOnlyOids: ReadonlySet<string> | null
 }
 
-function git(
+async function git(
   exec: Exec,
   cwd: string,
   args: readonly string[],
   timeoutMs = GIT_TIMEOUT_MS,
   signal?: AbortSignal,
 ): Promise<ExecResult> {
-  return exec('git', args, { cwd, timeoutMs, ...(signal ? { signal } : {}) })
+  const options = { cwd, timeoutMs, ...(signal ? { signal } : {}) }
+  const result = await exec('git', args, options)
+  if (result.failure !== null || result.code !== 128) return result
+
+  // Git before 2.37 rejects --since-as-filter. Keep its previous date filtering.
+  const since = args.find((arg) => arg.startsWith('--since-as-filter='))
+  const fatal = result.stderr.trimEnd().split('\n').at(-1)
+  if (!since || fatal !== `fatal: unrecognized argument: ${since}`) return result
+  if (signal?.aborted) return { ...result, code: null, failure: 'killed' }
+  const fallback = args.map((arg) => arg.replace(/^--since-as-filter=/, '--since='))
+  return exec('git', fallback, options)
 }
 
 function clampInt(value: number, min: number, max: number): number {
