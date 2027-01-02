@@ -1947,15 +1947,30 @@ export class BrowserCdp {
           covered = text ? name + id + ' "' + text + '"' : name + id
         }
         if (covered !== null && retries > 0) {
-          await new Promise(resolve => {
-            const finish = () => {
-              clearTimeout(timer)
-              cancelAnimationFrame(frame)
-              resolve()
-            }
-            const timer = setTimeout(finish, 500)
-            const frame = requestAnimationFrame(() => setTimeout(finish, 0))
-          })
+          let timer = 0
+          let frame = 0
+          let task = 0
+          let done = false
+          try {
+            await new Promise(resolve => {
+              const finish = () => {
+                if (done) return
+                done = true
+                resolve()
+              }
+              timer = setTimeout(finish, 500)
+              if (!done) {
+                frame = requestAnimationFrame(() => {
+                  if (!done) task = setTimeout(finish, 0)
+                })
+              }
+            })
+          } finally {
+            done = true
+            clearTimeout(timer)
+            clearTimeout(task)
+            cancelAnimationFrame(frame)
+          }
           return hitTest.call(this, retries - 1)
         }
         return { x, y, covered, inside }
@@ -1974,6 +1989,7 @@ export class BrowserCdp {
       )
     }
     const { x, y } = spot
+    await this.gate(sessionId)
     this.deps.acted?.(sessionId, { x, y }, true)
     await this.send(sessionId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
     const clicks = double ? 2 : 1
