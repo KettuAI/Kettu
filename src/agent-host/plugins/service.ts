@@ -1629,6 +1629,10 @@ export class PluginsService {
     return Object.values(this.data?.plugins ?? {}).some((record) => record.recall !== undefined)
   }
 
+  heldRecall(id: string) {
+    return this.data?.plugins[id]?.recall
+  }
+
   /** The fingerprint of the package in place, which names a plugin that no listing names. */
   async fingerprint(id: string): Promise<string> {
     return this.recalls.fingerprint(await this.readRecord(id))

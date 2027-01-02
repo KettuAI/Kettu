@@ -69,7 +69,8 @@ import {
   type AgentToPluginHost,
   type PluginDeadline,
 } from '@shared/plugin-host'
-import type { InstalledKettuPlugin } from '@shared/plugins'
+import { recallText } from '@shared/plugin-recalls'
+import { pluginItem, type InstalledKettuPlugin } from '@shared/plugins'
 import { authorOfCaller, pluginOfCaller } from '@shared/plugin-caller'
 import { createRedactor, type Redactor } from '@shared/log/redact'
 import { writeReport } from '@shared/log/report-bundle'
@@ -7722,8 +7723,12 @@ export class AgentHost {
       if (check.state === 'connected') this.namedCounts.answered(server.id)
       return check
     }
-    if (this.missingGit.blocks(server.id)) {
-      const detail = t('plugins.gitRecovery')
+    const owner = pluginItem(server.id)
+    const recall = owner && this.plugins.heldRecall(owner.pluginId)
+    if (recall || this.missingGit.blocks(server.id)) {
+      const detail = recall
+        ? t('plugins.recalled', { reason: recallText(recall.reason, this.settings.locale) })
+        : t('plugins.gitRecovery')
       return Promise.resolve(changed({ state: 'error', reason: 'cannot-connect', detail }))
     }
     const going = this.mcpChecking.get(server.id)

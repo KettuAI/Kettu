@@ -123,6 +123,7 @@ async function host(
   const counted: string[] = []
   // What the host is told of a plugin's settings and removal, and the secrets its store holds.
   const told = {
+    switches: [] as boolean[][],
     removed: [] as string[],
     settings: [] as string[],
     secrets: [] as string[],
@@ -197,6 +198,7 @@ async function host(
     editSettings: async (edit) => {
       if (edit.skills) settings.skills = applyListEdit(settings.skills, edit.skills)
       if (edit.servers) settings.servers = applyListEdit(settings.servers, edit.servers)
+      told.switches.push([...settings.skills, ...settings.servers].map((item) => item.on))
     },
     keepSkill: (id, name, files) => skills.keepFiles(id, name, files),
     recovery: { skills, workflows: library },
@@ -1291,12 +1293,17 @@ it.each(['skill', 'server', 'settled', 'rollback'])(
     await h.plugins.holdRecalled()
     if (scenario === 'settled') await h.plugins.applyRecalls()
     expect(h.plugins.on(id)).toBe(false)
+    h.told.switches.length = 0
     if (scenario === 'rollback') await h.plugins.rollBack(id)
     else {
       const [pending] = await h.plugins.checkUpdates(id)
       await h.plugins.applyUpdate(id, pending!.availableUpdate!.revision)
     }
     expect(await h.plugins.view(id)).toMatchObject({ enabled: true, recall: null })
+    expect(h.told.switches).toEqual([
+      [false, false],
+      [skillOn, !skillOn],
+    ])
     expect(h.settings.skills[0]!.on).toBe(skillOn)
     expect(h.settings.servers[0]!.on).toBe(!skillOn)
   },
