@@ -13,10 +13,18 @@ import { DesktopLocalSyncAdapter } from './local-adapter'
 import { ConfigSyncManager } from './manager'
 import { FakeVault } from './testing/fakes'
 
-const tempDirs: string[] = []
+const cleanups: Array<() => Promise<void>> = []
 
 afterEach(async () => {
-  for (const dir of tempDirs.splice(0)) await rm(dir, { recursive: true, force: true })
+  let firstError: unknown
+  for (const cleanup of cleanups.splice(0).reverse()) {
+    try {
+      await cleanup()
+    } catch (error) {
+      firstError ??= error
+    }
+  }
+  if (firstError !== undefined) throw firstError
 })
 
 interface Project {
@@ -43,7 +51,7 @@ async function computer(
   repo: string | null,
 ) {
   const dataDir = await mkdtemp(join(tmpdir(), 'kettu-deletions-'))
-  tempDirs.push(dataDir)
+  cleanups.push(() => rm(dataDir, { recursive: true, force: true }))
   const project: Project = { path, name: 'app' }
   const projects = [project]
   const root = join(dataDir, 'memory')
@@ -72,6 +80,8 @@ async function computer(
     deps,
     read: (): Promise<HostSyncSnapshot | null> => bridge.readSnapshot(),
   }
+  const settings = await SettingsStore.load(dataDir)
+  cleanups.push(() => settings.flush())
   const manager = new ConfigSyncManager({
     accountId: 'acc',
     deviceId,
@@ -80,7 +90,7 @@ async function computer(
     backend: shared.vault,
     adapter: new DesktopLocalSyncAdapter({
       userDataPath: dataDir,
-      settings: await SettingsStore.load(dataDir),
+      settings,
       agentHost: {
         readSnapshot: () => host.read(),
         applyChanges: (request) => bridge.applyChanges(request),
@@ -90,6 +100,7 @@ async function computer(
     requireExecutableGate: false,
     now: shared.now,
   })
+  cleanups.push(() => manager.dispose())
   const scope = () => ({ layer: 'project' as const, project: project.path })
   return {
     manager,
