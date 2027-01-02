@@ -365,7 +365,13 @@ async function listRolloutsInDir(
     kept.map((file) =>
       stat(file, { bigint: true }).then(
         (info) => info,
-        () => null,
+        (error: unknown) => {
+          if (!isMissing(error) || all.has(`${file}.zst`)) {
+            incomplete.value = true
+            ctx.log('warn', `Cannot stat ${file}: ${message(error)}`)
+          }
+          return null
+        },
       ),
     ),
   )
@@ -409,7 +415,13 @@ async function listRollouts(
     kept.map((file) =>
       stat(file, { bigint: true }).then(
         (info) => info,
-        () => null,
+        (error: unknown) => {
+          if (!isMissing(error) || all.has(`${file}.zst`)) {
+            incomplete.value = true
+            ctx.log('warn', `Cannot stat ${file}: ${message(error)}`)
+          }
+          return null
+        },
       ),
     ),
   )
@@ -452,12 +464,21 @@ async function addEntries(
   await Promise.all(
     entries.map(async (entry) => {
       const full = path.join(dir, entry.name)
-      const isDir = entry.isSymbolicLink()
-        ? await stat(full).then(
-            (info) => info.isDirectory(),
-            () => false,
-          )
-        : entry.isDirectory()
+      let isDir = entry.isDirectory()
+      if (!isDir && entry.isSymbolicLink()) {
+        const linkInfo = await stat(full).then(
+          (info) => info,
+          (error: unknown) => {
+            if (!isMissing(error)) {
+              incomplete.value = true
+              ctx.log('warn', `Cannot stat ${full}: ${message(error)}`)
+            }
+            return null
+          },
+        )
+        if (!linkInfo) return
+        isDir = linkInfo.isDirectory()
+      }
       if (!isDir) {
         if (rolloutName(entry.name)) paths.push(full)
         return

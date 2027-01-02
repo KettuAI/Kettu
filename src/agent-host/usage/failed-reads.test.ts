@@ -301,4 +301,64 @@ describe('forked rollouts with compressed parents', () => {
       }
     },
   )
+
+  it('prefers the plain copy when .jsonl and .jsonl.zst coexist in the same folder', async () => {
+    const parentText = start(PARENT) + count(1, 10)
+    const plain = rollout(PARENT, parentText, false)
+    utimesSync(plain, afterFork, afterFork)
+    const compressed = rollout(PARENT, parentText, true)
+    utimesSync(compressed, afterFork, afterFork)
+    rollout(
+      FORKS[0],
+      forkedStart(FORKS[0], 60, { forked_from_id: PARENT }) + count(1, 10) + count(65, 25, 15),
+      true,
+    )
+    const { rows, logs, scan } = scanner(createCodexReader())
+
+    await scan()
+
+    expect(logs.some((m) => m.includes('has not been written up to the fork yet'))).toBe(true)
+    expect(rows.map((row) => row.sessionId)).toEqual([PARENT])
+  })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'defers settling a compressed parent when a sibling rollout cannot be stat-ed',
+    async () => {
+      const parentFile = rollout(PARENT, start(PARENT) + count(1, 10), true)
+      utimesSync(parentFile, afterFork, afterFork)
+      rollout(
+        FORKS[0],
+        forkedStart(FORKS[0], 60, { forked_from_id: PARENT }) + count(1, 10) + count(65, 25, 15),
+        true,
+      )
+      const siblingDir = path.join(home, '.codex', 'sessions', '2026', '12', '19')
+      mkdirSync(siblingDir, { recursive: true })
+      const siblingId = '01950000-0000-7000-8000-000000000099'
+      writeFileSync(
+        path.join(siblingDir, `rollout-2026-12-19T10-00-00-${siblingId}.jsonl`),
+        start(siblingId) + count(1, 10),
+      )
+      const { rows, logs, scan } = scanner(createCodexReader())
+
+      chmodSync(siblingDir, 0o444)
+      try {
+        await scan()
+        expect(logs.some((m) => m.includes('Cannot stat'))).toBe(true)
+        expect(
+          logs.some((m) =>
+            m.includes('cannot be confirmed while a session folder could not be listed'),
+          ),
+        ).toBe(true)
+        expect(rows.map((row) => row.sessionId)).toEqual([PARENT])
+      } finally {
+        chmodSync(siblingDir, 0o755)
+      }
+
+      await scan()
+      expect(rows).toHaveLength(3)
+      expect(rows.find((row) => row.sessionId === PARENT)?.input).toBe(10)
+      expect(rows.find((row) => row.sessionId === FORKS[0])?.input).toBe(15)
+      expect(rows.find((row) => row.sessionId === siblingId)?.input).toBe(10)
+    },
+  )
 })

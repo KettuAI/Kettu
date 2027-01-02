@@ -192,7 +192,18 @@ func list(scan *logs.Scan, folders []string) (files []*rollout, there bool, inco
 	walk = func(folder string, entries []os.DirEntry, levels int) {
 		for _, entry := range entries {
 			path := filepath.Join(folder, entry.Name())
-			isFolder := entry.IsDir() || (logs.IsLink(entry) && logs.IsFolder(path))
+			isFolder := entry.IsDir()
+			if !isFolder && logs.IsLink(entry) {
+				linkInfo, linkErr := os.Stat(path)
+				if linkErr != nil {
+					if !logs.IsMissing(linkErr) {
+						incomplete = true
+						scan.Log(logs.Warn, "Could not stat "+path+": "+linkErr.Error())
+					}
+					continue
+				}
+				isFolder = linkInfo.IsDir()
+			}
 			if !isFolder {
 				if rolloutName(entry.Name()) != "" {
 					paths = append(paths, path)
@@ -232,8 +243,16 @@ func list(scan *logs.Scan, folders []string) (files []*rollout, there bool, inco
 		if _, both := slices.BinarySearch(paths, plain); compressed && both {
 			continue
 		}
+		_, hasZst := slices.BinarySearch(paths, plain+".zst")
 		info, err := os.Stat(path)
-		if err != nil || !info.Mode().IsRegular() {
+		if err != nil {
+			if !logs.IsMissing(err) || (!compressed && hasZst) {
+				incomplete = true
+				scan.Log(logs.Warn, "Could not stat "+path+": "+err.Error())
+			}
+			continue
+		}
+		if !info.Mode().IsRegular() {
 			continue
 		}
 		name := rolloutName(filepath.Base(path))
