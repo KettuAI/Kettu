@@ -335,12 +335,15 @@ import { Answers, answersFile, specDigest } from './mcp-router/answers'
 import { McpRouter } from './mcp-router/router'
 import { McpCalls } from './mcp-router/calls'
 import {
+  definitionOf,
+  MAX_SERVER_TOOLS,
   PROJECT_SERVER,
   ToolChanges,
   toolGuard,
   toolsFile,
   trustedSource,
 } from './mcp-router/tool-changes'
+import { canonicalJson } from '@shared/mcp-tool-schema'
 import type { CodexRequest } from './codex/rpc'
 import { OwnPluginsService } from './marketplace/own-plugins'
 import { MarketSkillsService, skillFor, skillsCatalogFile } from './marketplace/skills'
@@ -7500,6 +7503,17 @@ export class AgentHost {
     const going = this.mcpChecking.get(server.id)
     if (going) return going
     const changed = (check: McpCheck): McpCheck => {
+      if (
+        check.state === 'error' &&
+        (check.reason === 'exited' || check.reason === 'command-not-found')
+      ) {
+        this.mcpAnswers.stale(server.id, ['tools/list'])
+      } else if (check.state === 'connected' && check.tools === 0) {
+        const cached = this.mcpAnswers.get(server.id, specDigest(server.spec))?.lists['tools/list']
+        if (Array.isArray(cached?.tools) && cached.tools.length > 0) {
+          this.mcpAnswers.stale(server.id, ['tools/list'])
+        }
+      }
       this.mcpCheckStates.set(server.id, check)
       this.hub.broadcast({ type: 'market.mcpCheckChanged', serverId: server.id, check })
       if (check.state === 'connected') this.namedCounts.answered(server.id)
@@ -7523,7 +7537,10 @@ export class AgentHost {
           publicFetch: this.publicNet,
           declaredLocal: this.plugins.declaresLocal(server),
           log: (level, message) => this.diagnostics.log(level, message),
-          listed: (tools) => this.mcpToolChanges.seen(server.id, tools, 'list'),
+          listed: (tools) => {
+            this.staleMcpToolsIfChanged(server, tools)
+            this.mcpToolChanges.seen(server.id, tools, 'list')
+          },
         }),
       )
       .then(changed, () => changed({ state: 'error', reason: 'cannot-connect' }))
@@ -7886,8 +7903,41 @@ export class AgentHost {
     })
   }
 
+  /** Clears cached `tools/list` when a full server check sees a different tool list. */
+  private staleMcpToolsIfChanged(server: MarketServer, tools: readonly unknown[]): void {
+    const cached = this.mcpAnswers.get(server.id, specDigest(server.spec))?.lists['tools/list']
+    if (!cached) return
+    if (cached.nextCursor === undefined) {
+      if (!Array.isArray(cached.tools) || canonicalJson(cached.tools) !== canonicalJson(tools)) {
+        this.mcpAnswers.stale(server.id, ['tools/list'])
+      }
+      return
+    }
+    const defMap = (items: readonly unknown[]): Record<string, unknown> =>
+      Object.fromEntries(
+        items.slice(0, MAX_SERVER_TOOLS).flatMap((item) => {
+          const def = definitionOf(item)
+          return def ? [[def.name, def] as const] : []
+        }),
+      )
+    const after = defMap(tools)
+    const before = this.mcpToolChanges.latest(server.id)
+    const pageStale =
+      !Array.isArray(cached.tools) ||
+      cached.tools.some((tool) => {
+        const def = definitionOf(tool)
+        if (!def) return false
+        const kept = Object.hasOwn(after, def.name) ? after[def.name] : undefined
+        return kept === undefined || canonicalJson(kept) !== canonicalJson(def)
+      })
+    if (pageStale || before === null || canonicalJson(defMap(before)) !== canonicalJson(after)) {
+      this.mcpAnswers.stale(server.id, ['tools/list'])
+    }
+  }
+
   /** A server's tools differ from what was accepted in another way: clients and agents hear. */
   private mcpToolsChanged(serverId: string): void {
+    if (!this.mcpRouter.isListing) this.mcpAnswers.stale(serverId, ['tools/list'])
     const server = this.tellMcpToolChanges(serverId)
     if (!server || toolGuard(server) !== 'hold') return
     this.mcpRouter.heldChanged(serverId)
