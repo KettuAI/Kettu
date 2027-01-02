@@ -8,10 +8,12 @@ const KEY = 'kettu.dismissed-bot-tasks'
 
 export type BotInterruptions = Record<string, number>
 
+type AcknowledgedInterruptions = Record<string, number | number[]>
+
 interface BotDismissals {
   dayStart: number
   handoffs: string[]
-  interruptions: BotInterruptions
+  interruptions: AcknowledgedInterruptions
 }
 
 type DismissalsByBot = Record<string, BotDismissals>
@@ -45,16 +47,18 @@ export function useDismissedHandoffs(botId: string, dayStart: number): string[] 
 
 export function unacknowledgedBotInterruptions(
   tree: readonly SessionNode[],
-  dismissed?: BotInterruptions,
+  dismissed?: AcknowledgedInterruptions,
 ): BotInterruptions {
   const interruptions: BotInterruptions = {}
   const collect = (nodes: readonly SessionNode[]) => {
     for (const node of nodes) {
       const { id, archivedAt, interrupted } = node.summary
       if (archivedAt != null) continue
+      const acknowledged = dismissed?.[id]
       if (
         interrupted &&
-        dismissed?.[id] !== interrupted.at &&
+        acknowledged !== interrupted.at &&
+        !(Array.isArray(acknowledged) && acknowledged.includes(interrupted.at)) &&
         classifyCollapsedFolderSession(node) === 'interrupted'
       ) {
         interruptions[id] = interrupted.at
@@ -67,13 +71,13 @@ export function unacknowledgedBotInterruptions(
 }
 
 // Acknowledgments are scoped to a session and interruption time so later interruptions still show.
-export function setBotTasksDismissed(
+export async function setBotTasksDismissed(
   botId: string,
   dayStart: number,
   handoffIds: readonly string[],
   interrupted: BotInterruptions,
   dismissed: boolean,
-): void {
+): Promise<void> {
   const interruptEntries = Object.entries(interrupted)
   if (handoffIds.length === 0 && interruptEntries.length === 0) return
   pendingChanges.push((byBot, today) => {
@@ -87,12 +91,22 @@ export function setBotTasksDismissed(
     }
     const interruptions = { ...previous?.interruptions }
     for (const [id, at] of interruptEntries) {
-      if (dismissed) interruptions[id] = Math.max(interruptions[id] ?? at, at)
-      else if (interruptions[id] === at) delete interruptions[id]
+      // Times identify occurrences; a host clock can move back between interruptions.
+      const kept = interruptions[id]
+      const times = new Set(Array.isArray(kept) ? kept : kept === undefined ? [] : [kept])
+      if (dismissed) times.add(at)
+      else times.delete(at)
+      if (times.size > 0) interruptions[id] = [...times]
+      else delete interruptions[id]
     }
     byBot[botId] = { dayStart: today, handoffs: [...handoffs], interruptions }
   })
-  const byBot = readDismissals()
-  if (writeJson(KEY, byBot)) pendingChanges.length = 0
-  useBotTaskDismissals.setState({ byBot })
+  const save = () => {
+    const byBot = readDismissals()
+    if (writeJson(KEY, byBot)) pendingChanges.length = 0
+    useBotTaskDismissals.setState({ byBot })
+  }
+  // Serialize the read and write together when several windows share this storage.
+  if (navigator.locks) await navigator.locks.request(KEY, save)
+  else save()
 }

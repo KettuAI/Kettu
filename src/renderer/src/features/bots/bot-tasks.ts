@@ -9,6 +9,7 @@ import {
   type BotDelivery,
   type BotDeliveryStuck,
 } from '@shared/bot-delivery'
+import { BOT_REQUEST_ARCHIVE_BATCH_LIMIT } from '@shared/bot-paging'
 import {
   isBotRequestCompletedToday,
   isBotRequestNotDone,
@@ -146,6 +147,22 @@ export function canArchiveBotRequest(request: BotRequest): boolean {
   if (request.archivedAt !== null) return false
   if (request.status === 'delivered') return false
   return ended(request)
+}
+
+export async function forEachBotArchiveBatch(
+  ids: readonly string[],
+  run: (batch: readonly string[]) => Promise<void>,
+): Promise<void> {
+  let failure: { error: unknown } | undefined
+  const limit = BOT_REQUEST_ARCHIVE_BATCH_LIMIT
+  for (let offset = 0; offset < ids.length; offset += limit) {
+    try {
+      await run(ids.slice(offset, offset + limit))
+    } catch (error) {
+      failure ??= { error }
+    }
+  }
+  if (failure) throw failure.error
 }
 
 /** Coarse failure reason bucket used to summarize not-done jobs in the bottom dock bar. */

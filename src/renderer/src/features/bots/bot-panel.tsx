@@ -175,6 +175,7 @@ import {
   canArchiveBotRequest,
   dockLeadStatus,
   expiryHoursLeft,
+  forEachBotArchiveBatch,
   formatNotDoneSummary,
   hasUndeliveredWorktree,
   hasUsableBotSession,
@@ -862,8 +863,6 @@ function chatName(chat: Pick<BotChat, 'kind' | 'title'>, t: T): string {
   return chat.kind === 'main' ? t('chats.main') : t('chats.untitled')
 }
 
-type DismissUndoKind = 'notDone' | 'single'
-
 function CopyDialog({
   bot,
   request,
@@ -896,8 +895,7 @@ interface TaskActions {
   moveTargets(request: BotRequest): BotHostTarget[]
   archive(
     requests: readonly BotRequest[],
-    kind?: DismissUndoKind,
-    options?: { handoffIds: string[]; dismissInterruptions?: boolean },
+    options?: { handoffIds?: string[]; dismissInterruptions?: boolean },
   ): void
   deliver(request: BotRequest, action: BotDeliveryAction): void
   open(request: BotRequest): void
@@ -938,20 +936,22 @@ function useTaskActions(
     ids: string[],
     handoffIds: string[],
     interruptions: BotInterruptions,
-    kind: DismissUndoKind,
   ) => {
-    const count = ids.length + handoffIds.length
-    const message =
-      kind === 'notDone' && count > 1
-        ? t('tasks.dismissedNotDone', { count })
-        : t('tasks.dismissedOne')
+    const count = ids.length + handoffIds.length || Object.keys(interruptions).length
+    if (count === 0) return
+    const message = count > 1 ? t('tasks.dismissedNotDone', { count }) : t('tasks.dismissedOne')
     toast(message, {
       label: t('tasks.undo'),
       icon: Undo02Icon,
       onClick: () =>
         act('undo', async () => {
-          await unarchiveRequests(bot.id, ids)
-          setBotTasksDismissed(bot.id, dayStart, handoffIds, interruptions, false)
+          try {
+            await forEachBotArchiveBatch(ids, async (batch) => {
+              await unarchiveRequests(bot.id, batch)
+            })
+          } finally {
+            await setBotTasksDismissed(bot.id, dayStart, handoffIds, interruptions, false)
+          }
         }),
     })
   }
@@ -981,7 +981,7 @@ function useTaskActions(
       targets
         .filter((target) => hostReachable(target) && target.hostId !== request.targetHostId)
         .map((target) => ({ ...target, name: resolveTargetName(target.hostId, target.name) })),
-    archive: (items, kind, { handoffIds, dismissInterruptions } = { handoffIds: [] }) => {
+    archive: (items, { handoffIds = [], dismissInterruptions } = {}) => {
       const ids = items.filter(canArchiveBotRequest).map((item) => item.id)
       const count = ids.length + handoffIds.length
       if (count === 0) return
@@ -993,15 +993,15 @@ function useTaskActions(
         : {}
       const key = count === 1 && ids.length === 1 ? ids[0]! : 'archive-all'
       act(key, async () => {
-        const archived = await archiveRequests(bot.id, ids)
-        setBotTasksDismissed(bot.id, dayStart, handoffIds, interruptions, true)
-        if (archived.length > 0 || handoffIds.length > 0) {
-          showDismissUndoToast(
-            archived.map((item) => item.id),
-            handoffIds,
-            interruptions,
-            kind ?? (archived.length > 1 ? 'notDone' : 'single'),
-          )
+        const archivedIds: string[] = []
+        try {
+          await forEachBotArchiveBatch(ids, async (batch) => {
+            const archived = await archiveRequests(bot.id, batch)
+            archivedIds.push(...archived.map((item) => item.id))
+          })
+        } finally {
+          await setBotTasksDismissed(bot.id, dayStart, handoffIds, interruptions, true)
+          showDismissUndoToast(archivedIds, handoffIds, interruptions)
         }
       })
     },
@@ -1480,7 +1480,7 @@ function NotDoneRow({
             disabled={busy}
             aria-label={t('tasks.dismiss')}
             title={t('tasks.dismiss')}
-            onClick={() => actions.archive([request], 'notDone')}
+            onClick={() => actions.archive([request])}
           >
             <Glyph icon={Cancel01Icon} size={13} />
           </Button>
@@ -1524,7 +1524,8 @@ function NotDoneDock({
           onDismiss={
             offline
               ? undefined
-              : () => actions.archive([], 'notDone', { handoffIds: [item.handoff.id] })
+              : () =>
+                  actions.archive([], { handoffIds: [item.handoff.id], dismissInterruptions: true })
           }
         />
       )
@@ -1602,7 +1603,7 @@ function NotDoneDock({
                 disabled={busy}
                 aria-label={t('tasks.dismiss')}
                 title={t('tasks.dismiss')}
-                onClick={() => actions.archive([request], 'notDone')}
+                onClick={() => actions.archive([request], { dismissInterruptions: true })}
               >
                 <Glyph icon={Cancel01Icon} size={13} />
               </Button>
@@ -1618,8 +1619,7 @@ function NotDoneDock({
   )
   const handoffIds = items.flatMap((item) => (item.kind === 'handoff' ? [item.handoff.id] : []))
   const canDismissAll = !offline && archivable.length + handoffIds.length > 0
-  const dismissAll = () =>
-    actions.archive(archivable, 'notDone', { handoffIds, dismissInterruptions: true })
+  const dismissAll = () => actions.archive(archivable, { handoffIds, dismissInterruptions: true })
   const busyAll = actions.busy !== null
   const lead = dockLeadStatus(items)
   const summary = formatNotDoneSummary(items, t)
