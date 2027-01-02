@@ -799,6 +799,41 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       expect(notices[0]!.text).toContain(new Date(next.lastTurnContinuesAt).toISOString())
     })
 
+    it.each(['worker', 'parent'])(
+      'retries after the %s stop during persistence is cancelled',
+      async (target) => {
+        const { manager, mainId, job, wait } = await start()
+        const parent = await manager.dispatch({ ...job, projectPath: '', workspace: true })
+        const child = await manager.dispatch({ ...job, parentSessionId: parent.sessionId! })
+        const update = { ...wait, sessionId: child.sessionId! }
+        const saving = Promise.withResolvers<void>()
+        const resume = Promise.withResolvers<void>()
+        const writer = manager['requestsWriter']
+        const persist = writer.request.bind(writer)
+        vi.spyOn(writer, 'request').mockImplementationOnce(async (...args) => {
+          await persist(...args)
+          saving.resolve()
+          await resume.promise
+        })
+        const pending = manager.onLocalSessionUpdate(update)
+        await saving.promise
+        const stop = manager.beginSessionStop({
+          callerSessionId: mainId,
+          targetHostId: null,
+          sessionId: target === 'worker' ? child.sessionId! : parent.sessionId!,
+          cascade: false,
+        })
+        resume.resolve()
+        await pending
+        expect(fake.reports).toHaveLength(0)
+        expect(manager['requests'].get(child.id)).not.toHaveProperty('limitNoticeKey')
+        manager.cancelSessionStop(stop)
+        await manager.onLocalSessionUpdate(update)
+        await manager.onLocalSessionUpdate(update)
+        expect(fake.reports).toHaveLength(1)
+      },
+    )
+
     it('rechecks a parent stopped while reviving it for a quota notice', async () => {
       const { manager, mainId, job, wait } = await start()
       const parent = await manager.dispatch({ ...job, projectPath: '', workspace: true })
@@ -815,7 +850,10 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       deliver.mockImplementationOnce(async (sessionId, text, from, valid) => {
         reviving.resolve()
         await resume.promise
-        if (valid && !valid()) return false
+        if (valid && !valid()) {
+          manager.cancelSessionStop(stopId)
+          return false
+        }
         fake.reports.push({ sessionId, text, from })
         return true
       })
@@ -824,8 +862,9 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       const stopId = manager.beginSessionStop(stop)
       resume.resolve()
       await saving
-      await manager.finishSessionStop({ ...stop, stopId, sessionIds: [stop.sessionId] })
       expect(fake.reports).toEqual([])
+      await manager.onLocalSessionUpdate({ ...wait, sessionId: child.sessionId! })
+      expect(fake.reports).toHaveLength(1)
     })
 
     it('drops a wait that resumed while the parent was reviving', async () => {
@@ -907,6 +946,12 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       await manager.setPaused(job.botId, true)
       await manager.onLocalSessionUpdate({ ...wait, sessionId: paused.sessionId! })
       expect(fake.sent.filter((m) => m.text.includes('[Bot work limit notice'))).toEqual([])
+      expect(manager['requests'].get(silent.id)?.limitNoticeKey).toBeTruthy()
+      expect(manager['requests'].get(paused.id)).not.toHaveProperty('limitNoticeKey')
+      await manager.setPaused(job.botId, false)
+      await manager.onLocalSessionUpdate({ ...wait, sessionId: paused.sessionId! })
+      await manager.onLocalSessionUpdate({ ...wait, sessionId: paused.sessionId! })
+      expect(fake.sent.filter((m) => m.from?.sessionId === paused.sessionId)).toHaveLength(1)
     })
 
     it.each([true, false])(

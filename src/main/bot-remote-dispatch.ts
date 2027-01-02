@@ -12,7 +12,7 @@ import {
   type SessionSummary,
   type SessionSummaryResult,
 } from '@shared/agent-host'
-import { isQuotaLimitLastTurn } from '@shared/at-limit'
+import { isQuotaLimitLastTurn, limitLabel } from '@shared/at-limit'
 import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
 import {
   botProjectBasename,
@@ -844,7 +844,7 @@ function remoteSessionState(summary: SessionSummary): BotWorkSessionState {
     lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
     lastTurnReason: summary.lastTurn?.reason ?? null,
     ...(continuesAt !== null ? { lastTurnContinuesAt: continuesAt } : {}),
-    limitWindow: summary.lastTurn?.limit?.label.trim() || undefined,
+    limitWindow: limitLabel(summary.lastTurn?.limit?.label),
     workPending: summary.workPending === true,
     ...workerOfSummary(summary),
     ...(summary.botOutsideOnly ? { outsideOnly: true as const } : {}),
@@ -1127,7 +1127,7 @@ export function botRemoteSessionUpdateEvent(
     lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
     lastTurnReason: summary.lastTurn?.reason ?? null,
     ...(continuesAt !== null ? { lastTurnContinuesAt: continuesAt } : {}),
-    limitWindow: summary.lastTurn?.limit?.label.trim() || undefined,
+    limitWindow: limitLabel(summary.lastTurn?.limit?.label),
     ...workerOfSummary(summary),
     ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
     ...(summary.botDeliveryAt !== undefined ? { deliveryAt: summary.botDeliveryAt } : {}),

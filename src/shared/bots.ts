@@ -3067,8 +3067,8 @@ export type BotRemoteEvent =
       lastTurnEndedAt?: number | null
       /** Terminal reason of the last turn, distinguishing stopped/cancelled turns from completed ones. */
       lastTurnReason?: StopReason | 'failed' | 'limit' | null
+      /** Planned automatic continuation time (ms) when `lastTurnReason === 'limit'`. */
       lastTurnContinuesAt?: number | null
-      limitWindow?: string
       /** Persisted host-restart interruption marker on the session, when unresolved. */
       interrupted?: SessionInterrupted | null
       /** When the work session last reported its change ready to deliver. */
@@ -3102,7 +3102,6 @@ export interface BotWorkSessionState extends BotWorker {
   lastTurnEndedAt: number | null
   lastTurnReason?: StopReason | 'failed' | 'limit' | null
   lastTurnContinuesAt?: number | null
-  limitWindow?: string
   workPending: boolean
   archivedAt?: number | null
   pinnedAt?: number | null

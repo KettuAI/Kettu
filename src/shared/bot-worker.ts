@@ -6,6 +6,7 @@ import { isAgentId, type AgentId } from './agents'
 import type { SessionSummary } from './agent-host'
 
 export interface BotWorker {
+  limitWindow?: string
   /** The agent the session runs on now; absent from an older Kettu. */
   agentId?: AgentId
   /** Its model as a choice of that agent; null when not known yet, absent from an older Kettu. */

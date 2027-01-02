@@ -18853,6 +18853,7 @@ export class SessionManager {
         await revived.applyingPendingSwitch.catch(() => {})
       }
       const isAutoReportPre = kettu === true && from?.ended !== undefined
+      if (options?.isStillValid?.() === false) return { itemId: null }
       const preState = revived.thread.session
       if (
         (canSend(preState.status) ||
@@ -18980,7 +18981,7 @@ export class SessionManager {
       // While the agent is idle waiting on background work, steer the follow-up straight in instead
       // of flashing it in the queue bar or trapping it behind a prompt held open by background tasks.
       if (!stepStop && queue.length === 0 && !queuePaused && this.canAutoSteer(live)) {
-        return await this.tryAutoSteer(live, item, portId, language)
+        return await this.tryAutoSteer(live, item, portId, language, options?.isStillValid)
       }
       return await enqueueQueuedPrompt(this.stepStopQueueHost(), live, item, {
         kettu,
@@ -19015,8 +19016,10 @@ export class SessionManager {
     item: QueuedPrompt,
     portId?: string,
     language?: string,
+    isStillValid?: () => boolean,
   ): Promise<{ itemId: string | null }> {
     const queueAtFront = (tryDrain = true): { itemId: string | null } => {
+      if (isStillValid?.() === false) return { itemId: null }
       // Archived or deleted while the message was being steered: it is refused, not lost.
       this.refuseIfClosing(live.id)
       if (!this.has(live.id) || this.isArchived(live.record)) {
@@ -19084,6 +19087,7 @@ export class SessionManager {
           : null
       if (!live.turn || live.turn.ended || !live.connection) return queueAtFront()
       if (!(await this.outsideTurns.join(live, item))) return queueAtFront()
+      if (isStillValid?.() === false) return { itemId: null }
       if (!live.turn || live.turn.ended || !live.connection) return queueAtFront()
       if (isAutomatic(item) && this.blocksSteer(live, item)) return queueAtFront()
       // Ensure the prior reply segment is closed before starting the new user turn.

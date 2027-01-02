@@ -1237,6 +1237,7 @@ describe('independent inter-session communication channel', () => {
     const bridge = botSessions({ sessions } as BotSessionsDeps)
     const host = sessions as unknown as { reviveForSend(id: string): Promise<Live> }
     const revive = host.reviveForSend.bind(host)
+    const autoSwitch = vi.spyOn(sessions['atLimit'], 'tryPreSendAutoSwitch')
     let valid = true
     vi.spyOn(host, 'reviveForSend').mockImplementationOnce(async (sessionId) => {
       const live = await revive(sessionId)
@@ -1251,7 +1252,46 @@ describe('independent inter-session communication channel', () => {
     expect(sent).toBe(false)
     expect((await sessions.open(id)).session.queue).toEqual([])
     expect(fake.prompts).toHaveLength(busy ? 1 : 0)
+    expect(autoSwitch).not.toHaveBeenCalled()
   })
+
+  it.each(['prepare', 'fallback'])(
+    'drops stale Bot notices during auto-steer %s',
+    async (stage) => {
+      const { sessions, fake } = setup(true)
+      await sessions.load()
+      const { id } = await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+      await sessions.prompt(id, [{ type: 'text', text: 'Start' }])
+      await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+      fake.targets.get(fake.prompts[0]!.acpSessionId)!.apply({
+        patches: [],
+        effects: [{ kind: 'waitingBackground', waiting: true }],
+      })
+      const live = sessions['live'].get(id)!
+      let valid = true
+      const steer = vi.spyOn(live.connection!, 'steer').mockImplementationOnce(async () => {
+        valid = false
+        return 'promptRequired' as const
+      })
+      const end = vi.spyOn(sessions['backgroundWaits'], 'emitWaitingTurnEnd')
+      const join = vi.spyOn(sessions['outsideTurns'], 'join').mockImplementationOnce(async () => {
+        valid = stage === 'fallback'
+        return true
+      })
+      const bridge = botSessions({ sessions } as BotSessionsDeps)
+      const result = await bridge.sendMessage(id, [{ type: 'text', text: 'Notice' }], {
+        kettu: true,
+        from: { sessionId: 'work', title: 'Worker' },
+        isStillValid: () => valid,
+      })
+      expect(join).toHaveBeenCalledOnce()
+      expect(result).toBe(false)
+      expect(steer).toHaveBeenCalledTimes(stage === 'fallback' ? 1 : 0)
+      if (stage === 'prepare') expect(end).not.toHaveBeenCalled()
+      expect((await sessions.open(id)).session.queue).toEqual([])
+      fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+    },
+  )
 
   it('never marks human user prompts or user steers as interSession', async () => {
     const { sessions, fake } = setup(true)

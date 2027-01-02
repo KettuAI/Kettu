@@ -11413,6 +11413,7 @@ export class BotManager {
     delete request.worktreeBase
     delete request.cutAt
     delete request.continuesAt
+    delete request.limitNoticeKey
     delete request.reconnectedAt
     delete request.releasedAt
     delete request.waitingUserSince
@@ -17115,7 +17116,6 @@ export class BotManager {
           )) ||
           update.interrupted != null ||
           update.lastTurnEndedAt === null)
-      const pausedWait = prevStatus === 'paused' && plannedContinueAt !== null
       if (!interruptedIdle) {
         if (update.status === 'awaiting_permission' || update.permissionCount > 0) {
           delete request.continuesAt
@@ -17204,7 +17204,7 @@ export class BotManager {
             request.status = 'running'
             if (prevStatus === 'waiting_user') request.error = null
           }
-        } else if (update.status === 'failed' && !pausedWait) {
+        } else if (update.status === 'failed' && !(prevStatus === 'paused' && plannedContinueAt)) {
           if (request.sessionId)
             this.clearTrackedWorkPermissionsSync(request.sessionId, 'cancelled')
           request.waitingTitle = null
@@ -17319,9 +17319,9 @@ export class BotManager {
       }
     }
 
-    const notify = this.workStall.limitNotice(bot, request, update)
+    const n = this.workStall.limitNotice(bot, request, update, () => this.persistRequests())
     if (
-      !notify &&
+      !n &&
       request.status === prevStatus &&
       request.branch === prevBranch &&
       request.archivedAt === prevArchivedAt &&
@@ -17376,7 +17376,7 @@ export class BotManager {
       (request.status !== 'running' || isBotRequestWaitingLimit(request) || newlyArchived) &&
       this.releaseStartupAutoResumeSlot(request.id)
     const hadArchivedChildOutcomes = newlyArchived && this.requestChildHandoffs.delete(request.id)
-    const send = await (notify?.(async () => this.persistRequests()) ?? this.persistRequests())
+    await Promise.try(() => this.persistRequests()).catch((e) => Promise.reject(e).finally(n?.undo))
     if (hadArchivedChildOutcomes) await this.persistHandoffs()
     this.syncMainDispatchCard(bot, request)
     this.emitRequest(request)
@@ -17394,7 +17394,7 @@ export class BotManager {
     if (releasedStartupSlot && this.hasQueuedResumeWork()) {
       void this.drainQueuedResumes()
     }
-    await send?.()
+    await n?.send()
   }
 
   private wakeAfter(request: BotRequest): void {

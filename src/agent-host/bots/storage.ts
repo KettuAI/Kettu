@@ -1584,7 +1584,7 @@ function parseRequest(raw: unknown): BotRequest | null {
     ...(isTime(o.releasedAt) ? { releasedAt: o.releasedAt } : {}),
     ...(isTime(o.cutAt) ? { cutAt: o.cutAt } : {}),
     ...(isTime(o.continuesAt) ? { continuesAt: o.continuesAt } : {}),
-    ...(typeof o.limitNoticeKey === 'string' ? { limitNoticeKey: o.limitNoticeKey } : {}),
+    ...(typeof o.limitNoticeKey === 'string' && { limitNoticeKey: o.limitNoticeKey.slice(0, 512) }),
     ...(isTime(o.reconnectedAt) ? { reconnectedAt: o.reconnectedAt } : {}),
     ...(typeof o.interruptions === 'number' &&
     Number.isInteger(o.interruptions) &&

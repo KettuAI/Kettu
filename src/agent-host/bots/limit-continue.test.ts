@@ -37,32 +37,35 @@ import { BotManager } from './manager'
 import type { BotSessionBridge } from './manager-deps'
 import { plannedLimitContinueAt, workStateOf } from './work-state'
 
-it('ignores a scheduled non-quota failure and blank window on all summary paths', async () => {
-  const summary = {
-    id: 'far-1',
-    status: 'failed',
-    lastTurn: {
-      reason: 'failed',
-      failureReason: 'auth_required',
-      continuesAt: 123456,
-      limit: { label: '   ' },
-    },
-  } as unknown as SessionSummary
-  const probed = await readRemoteBotSessionState({
-    call: { kind: 'session_state', hostId: 'far', sessionId: 'far-1' },
-    callHost: async () => [summary],
-  })
-  if (!probed.ok) throw new Error(probed.message)
-  for (const state of [
-    workStateOf(summary),
-    botRemoteSessionUpdateEvent('far', summary),
-    probed.data as BotWorkSessionState,
-  ]) {
-    expect(state.lastTurnContinuesAt).toBeUndefined()
-    expect(state.limitWindow).toBeUndefined()
-    expect(plannedLimitContinueAt(state)).toBeNull()
-  }
-})
+it.each([{}, { label: '   ' }, { label: null }, { label: 42 }, { label: { trim: true } }])(
+  'ignores a scheduled non-quota failure and invalid window %j on all summary paths',
+  async (limit) => {
+    const summary = {
+      id: 'far-1',
+      status: 'failed',
+      lastTurn: {
+        reason: 'failed',
+        failureReason: 'auth_required',
+        continuesAt: 123456,
+        limit,
+      },
+    } as unknown as SessionSummary
+    const probed = await readRemoteBotSessionState({
+      call: { kind: 'session_state', hostId: 'far', sessionId: 'far-1' },
+      callHost: async () => [summary],
+    })
+    if (!probed.ok) throw new Error(probed.message)
+    for (const state of [
+      workStateOf(summary),
+      botRemoteSessionUpdateEvent('far', summary),
+      probed.data as BotWorkSessionState,
+    ]) {
+      expect(state.lastTurnContinuesAt).toBeUndefined()
+      expect(state.limitWindow).toBeUndefined()
+      expect(plannedLimitContinueAt(state)).toBeNull()
+    }
+  },
+)
 
 const PLATFORM = process.platform as Platform
 const GIT_ENV = {

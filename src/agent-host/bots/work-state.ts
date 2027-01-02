@@ -2,7 +2,7 @@
 // and for a look at the session later.
 
 import type { SessionSummary } from '@shared/agent-host'
-import { isQuotaLimitLastTurn } from '@shared/at-limit'
+import { isQuotaLimitLastTurn, limitLabel } from '@shared/at-limit'
 import { lastTurnError, type BotRequest } from '@shared/bots'
 import type { StopReason } from '@shared/thread'
 
@@ -48,7 +48,7 @@ export function workStateOf(summary: SessionSummary) {
     lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
     lastTurnReason: summary.lastTurn?.reason ?? null,
     ...(continuesAt !== null ? { lastTurnContinuesAt: continuesAt } : {}),
-    limitWindow: summary.lastTurn?.limit?.label.trim() || undefined,
+    limitWindow: limitLabel(summary.lastTurn?.limit?.label),
     workPending: summary.workPending === true,
     outsideTurns: true as const,
     ...(summary.botDroppedCalls ? { droppedCalls: summary.botDroppedCalls } : {}),
