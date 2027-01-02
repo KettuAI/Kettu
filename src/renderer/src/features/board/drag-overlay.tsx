@@ -600,8 +600,6 @@ export function BoardDragOverlay() {
   useEffect(() => {
     if (!hasDesktopDrag) return
 
-    document.body.classList.add('kb-drag-active')
-
     const finish = (event: PointerEvent | null) => {
       const current = useBoardStore.getState().desktopDrag
       setDesktopOver({ trash: false, composer: false })
@@ -667,7 +665,6 @@ export function BoardDragOverlay() {
     window.addEventListener('blur', onCancel)
     window.addEventListener('keydown', onKeyDown, true)
     return () => {
-      document.body.classList.remove('kb-drag-active')
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp, true)
       window.removeEventListener('pointercancel', onCancel, true)
@@ -802,6 +799,7 @@ export function BoardDragOverlay() {
 
     return createPortal(
       <>
+        <div className="kb-drag-cursor" aria-hidden />
         <div
           ref={trashRef}
           className="kb-desktop-trash"

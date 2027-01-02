@@ -32,6 +32,7 @@ import type {
   QueuedPrompt,
   SessionProviderView,
   ThreadState,
+  TokenTotals,
   ToolEntry,
   UserContent,
 } from '@shared/thread'
@@ -324,6 +325,8 @@ export interface Turn {
   ranAgentId?: AgentId
   /** Snapshot and observed events for post-turn prompt cache hit-drop evaluation. */
   cacheCheck: TurnCacheCheck
+  /** The session's tokens before this turn's requests, before the latest, and with them all. */
+  counted?: { id?: number; before: TokenTotals | null; base: TokenTotals | null; all: TokenTotals }
   /** Kettu-initiated automatic `/compact` turn triggered to recover from context overflow. */
   autoCompact?: {
     replay?: {
@@ -880,6 +883,8 @@ export interface Live {
   contextRevision: number
   contextFailures: number
   contextReadAt: number
+  /** The session's tokens before each turn whose count Claude Code has yet to tell. */
+  untold?: (TokenTotals | null)[]
   /** Incremented whenever the agent directly reports usage or rewinds it; prevents stale context reads from reverting it. */
   usageVersion: number
   /** The usageVersion that the current `context.breakdown` was measured against. */
@@ -900,6 +905,7 @@ export interface Live {
   handoffSendNext?: boolean
   /** Inter-session reports and tool messages waiting outside the user-visible composer queue. */
   pendingInterSession: QueuedPrompt[]
+  startingBotPrompt?: QueuedPrompt
   /** Micro-batch timer coalescing simultaneous inter-session reports into one delivery. */
   interSessionTimer: ReturnType<typeof setTimeout> | null
   /** Serializes concurrent async inter-session steering/delivery attempts on this session. */

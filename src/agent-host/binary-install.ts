@@ -8,7 +8,7 @@ import path from 'node:path'
 import type { AgentInstallMethod, ProgramMethod } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
-import { findCommand, getEnv, type Env } from './find-command'
+import { findCommand, getEnv, type Env, type ListFolder } from './find-command'
 import type { ManifestBinarySpec } from './manifest-binary-update'
 import { formatCommand, quotePowerShell } from './quote'
 import { isVersion } from './versions'
@@ -190,6 +190,7 @@ export interface PlanContext {
   /** The archive a first install takes on this platform, at the version a start wants. */
   archive?: { version: string; entry: ArchiveEntry } | null
   isExecutable(file: string): Promise<boolean>
+  listFolder?: ListFolder
 }
 
 /** The file an archive URL names, as the page shows the route. */
@@ -241,7 +242,7 @@ function scriptPlan(
 
 /** Finds PowerShell on Windows: `pwsh.exe` on PATH, else `powershell.exe` on PATH or built-in 5.1. */
 async function findPowerShell(
-  ctx: Pick<PlanContext, 'platform' | 'env' | 'isExecutable'>,
+  ctx: Pick<PlanContext, 'platform' | 'env' | 'isExecutable' | 'listFolder'>,
 ): Promise<string | null> {
   const onPath = (await findCommand('pwsh.exe', ctx)) ?? (await findCommand('powershell.exe', ctx))
   if (onPath) return onPath

@@ -6,6 +6,7 @@ import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { ToolbarItemButton } from '@renderer/features/shell/toolbar-buttons'
 import {
   activityButtonTone,
+  activityItems,
   activitySummaryText,
   countActivityItems,
 } from '@renderer/features/sidebar/activity-sessions'
@@ -14,6 +15,7 @@ import { SidebarList } from '@renderer/features/sidebar/app-sidebar'
 import { collapsedFolderStatus } from '@renderer/features/sidebar/folder-status'
 import { rowStatus } from '@renderer/features/sidebar/row-status'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
+import { useBotsStore } from '@renderer/stores/bots'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { clearSelection } from '@renderer/stores/session-selection'
@@ -343,5 +345,231 @@ describe('Side-chat status propagation in sidebar, collapsed projects, and Activ
       { activeIds: new Set(['main-2', 'side-2']) },
     )
     expect(countsWhileViewingSide.unreadCompleted).toBe(0)
+  })
+
+  it('#14147: clicking an unread completed bot_main row clears its unread dot and count while keeping the row in Completed', async () => {
+    const spy = spyAgentRequest()
+    try {
+      const baseBot = Object.values(useBotsStore.getState().byId)[0]!
+      const releaseBot = {
+        ...baseBot,
+        id: 'release-bot',
+        name: 'Release Bot',
+        mainSessionId: 'bot-main-done',
+        unread: true,
+        chats: [
+          {
+            id: 'chat-main',
+            kind: 'main' as const,
+            sessionId: 'bot-main-done',
+            title: 'Deploy checks completed',
+            createdAt: 1_000,
+            updatedAt: 2_000,
+            archived: false,
+          },
+        ],
+      }
+      useBotsStore.setState((s) => ({
+        byId: { ...s.byId, 'release-bot': releaseBot },
+      }))
+      const botMain = makeSummary('bot-main-done', {
+        title: 'Deploy checks completed',
+        origin: 'bot_main',
+        attention: 'unread',
+        bot: { botId: 'release-bot', botName: 'Release Bot', role: 'main' },
+      })
+      const emptyManualBot = makeSummary('bot-empty-manual', {
+        title: 'Empty manual unread Bot chat',
+        origin: 'bot_main',
+        empty: true,
+        attention: 'unread',
+        manualUnread: true,
+        bot: { botId: 'release-bot', botName: 'Release Bot', role: 'main' },
+      })
+      setSessions(botMain, emptyManualBot)
+      act(() =>
+        useViewStore.setState({
+          sidebarView: 'activity',
+          sidebarCollapsed: false,
+          main: { kind: 'launch' },
+        }),
+      )
+
+      const { container, unmount } = await mountView(
+        <>
+          <ToolbarItemButton item="activity" side="left" />
+          <ActivityView />
+        </>,
+      )
+
+      const row = (id = 'bot-main-done') =>
+        container.querySelector<HTMLElement>(
+          `[data-activity-section="completed"] [data-session-id="${id}"]`,
+        )
+      expect(row()).not.toBeNull()
+      expect(row()!.querySelector('[data-status="unread"]')).not.toBeNull()
+      expect(
+        container
+          .querySelector('[data-toolbar-item="activity"]')
+          ?.getAttribute('data-activity-unread-count'),
+      ).toBe('2')
+
+      // Click the unread Bot row in Activity › Completed.
+      const rowButton = row()!.querySelector<HTMLElement>('button[data-sidebar-row]') ?? row()!
+      fireEvent.click(rowButton)
+      await settle()
+
+      // Unread dot and toolbar unread count update immediately, while the row stays in Completed.
+      expect(spy.calls).toContainEqual({
+        method: 'sessions.markUnread',
+        params: { sessionId: 'bot-main-done', unread: false },
+      })
+      expect(useSessionsStore.getState().byId['bot-main-done']?.attention).toBe('none')
+      expect(row()).not.toBeNull()
+      expect(row()!.querySelector('[data-status="unread"]')).toBeNull()
+      expect(
+        container
+          .querySelector('[data-toolbar-item="activity"]')
+          ?.getAttribute('data-activity-unread-count'),
+      ).toBe('1')
+
+      // Clicking a manually-unread empty bot_main row also keeps it retained in Completed for this visit.
+      const emptyBtn =
+        row('bot-empty-manual')!.querySelector<HTMLElement>('button[data-sidebar-row]') ??
+        row('bot-empty-manual')!
+      fireEvent.click(emptyBtn)
+      await settle()
+      expect(
+        container
+          .querySelector('[data-toolbar-item="activity"]')
+          ?.hasAttribute('data-activity-unread'),
+      ).toBe(false)
+      expect(row('bot-empty-manual')).not.toBeNull()
+
+      // Archiving the Bot chat removes the retained bot_main row immediately; unarchiving restores it during the visit.
+      act(() => {
+        useBotsStore.setState((s) => ({
+          byId: {
+            ...s.byId,
+            'release-bot': {
+              ...releaseBot,
+              chats: [{ ...releaseBot.chats[0]!, archived: true }],
+            },
+          },
+        }))
+      })
+      await settle()
+      expect(row()).toBeNull()
+      act(() => {
+        useBotsStore.setState((s) => ({
+          byId: { ...s.byId, 'release-bot': releaseBot },
+        }))
+      })
+      await settle()
+      expect(row()).not.toBeNull()
+
+      // Starting a new turn moves the retained Bot row back to Running.
+      act(() => {
+        useSessionsStore.getState().upsert({
+          ...useSessionsStore.getState().byId['bot-main-done']!,
+          status: 'running',
+          phase: 'working',
+        })
+      })
+      await settle()
+      expect(row()).toBeNull()
+      expect(
+        container.querySelector(
+          '[data-activity-section="running"] [data-session-id="bot-main-done"]',
+        ),
+      ).not.toBeNull()
+
+      // Collapsing the sidebar resets visited retention after the turn finishes in front.
+      act(() => {
+        useSessionsStore.getState().upsert({
+          ...useSessionsStore.getState().byId['bot-main-done']!,
+          status: 'ready',
+          phase: undefined,
+          attention: 'none',
+        })
+        useViewStore.setState({ sidebarCollapsed: true, sidebarPeek: null, sidebarDrawer: false })
+      })
+      await settle()
+      act(() => useViewStore.setState({ sidebarCollapsed: false }))
+      await settle()
+      expect(row()).toBeNull()
+      expect(row('bot-empty-manual')).toBeNull()
+
+      // Unmounting ActivityView (switching sidebar tab) also resets visited retention on remount.
+      act(() => {
+        useViewStore.setState({ main: { kind: 'launch' } })
+        useSessionsStore.getState().upsert({
+          ...useSessionsStore.getState().byId['bot-main-done']!,
+          attention: 'unread',
+        })
+      })
+      await settle()
+      fireEvent.click(row()!.querySelector<HTMLElement>('button[data-sidebar-row]') ?? row()!)
+      await settle()
+      expect(row()).not.toBeNull()
+      unmount()
+      const remounted = await mountView(<ActivityView />)
+      expect(
+        remounted.container.querySelector(
+          '[data-activity-section="completed"] [data-session-id="bot-main-done"]',
+        ),
+      ).toBeNull()
+      remounted.unmount()
+
+      // Direct unit checks on `activityItems`: cycle safety (`A -> B -> A` and self-cycle `C -> C`),
+      // legacy `origin: undefined` root compatibility, and `SessionNode` reference reuse across calls.
+      const cycA = makeSummary('cyc-a', { origin: 'bot_main', parentId: 'cyc-b', createdAt: 10 })
+      const cycB = makeSummary('cyc-b', { origin: 'bot_main', parentId: 'cyc-a', createdAt: 20 })
+      const cycSelf = makeSummary('cyc-self', {
+        origin: undefined as unknown as SessionSummary['origin'],
+        empty: true,
+        parentId: 'cyc-self',
+      })
+      const cycleMap = { 'cyc-a': cycA, 'cyc-b': cycB, 'cyc-self': cycSelf }
+      const project = useProjectsStore.getState().projects[0]!
+      const visitedSet = new Set(['cyc-a', 'cyc-self'])
+      const pass1 = activityItems(cycleMap, {}, [project], { visitedIds: visitedSet })
+      const pass2 = activityItems(cycleMap, {}, [project], { visitedIds: visitedSet })
+      expect(pass1.map((i) => i.id).sort()).toEqual(['cyc-a', 'cyc-self'])
+      const node1 = (pass1.find((i) => i.id === 'cyc-a') as { node: unknown }).node
+      const node2 = (pass2.find((i) => i.id === 'cyc-a') as { node: unknown }).node
+      expect(node1).toBe(node2)
+
+      // Finished subagents under a visited Bot chat stay in `node.subagents` only (never duplicated in
+      // `node.children`), while non-subagent sub-sessions spawned under a subagent surface in `children`.
+      const botRoot = makeSummary('vis-bot-root', { origin: 'bot_main', createdAt: 10 })
+      const finishedSub = makeSummary('vis-sub', {
+        origin: 'subagent',
+        parentId: 'vis-bot-root',
+        createdAt: 20,
+      })
+      const subChild = makeSummary('vis-sub-child', {
+        origin: 'user',
+        empty: true,
+        parentId: 'vis-sub',
+        createdAt: 30,
+      })
+      const subTreeMap = {
+        'vis-bot-root': botRoot,
+        'vis-sub': finishedSub,
+        'vis-sub-child': subChild,
+      }
+      const subRes = activityItems(subTreeMap, {}, [project], {
+        visitedIds: new Set(['vis-bot-root']),
+      })
+      const visRootItem = subRes.find((i) => i.id === 'vis-bot-root')
+      expect(visRootItem?.kind).toBe('session')
+      if (visRootItem?.kind === 'session') {
+        expect(visRootItem.node.subagents.map((s) => s.id)).toEqual(['vis-sub'])
+        expect(visRootItem.node.children.map((c) => c.summary.id)).toEqual(['vis-sub-child'])
+      }
+    } finally {
+      spy.restore()
+    }
   })
 })

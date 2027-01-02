@@ -229,12 +229,12 @@ describe('web link previews toggle and zero-fetch guarantee (#3283)', () => {
 
     const el = {} as HTMLElement
     const anchor = { current: el }
-    const hook = mountHook(() => useWebPreview(url, anchor, true))
+    const hook = mountHook(() => useWebPreview(url, anchor, true, false))
 
     // Not on screen yet: no request issued.
     expect(observers).toHaveLength(1)
     expect(hostAtMock).not.toHaveBeenCalled()
-    expect(hook.current).toBeNull()
+    expect(hook.current?.card).toBeNull()
 
     // Scroll into view -> triggers exactly one links.preview request.
     observers[0]!.callback([intersectingEntry(el)], observers[0] as unknown as IntersectionObserver)
@@ -242,7 +242,7 @@ describe('web link previews toggle and zero-fetch guarantee (#3283)', () => {
 
     expect(hostAtMock).toHaveBeenCalledTimes(1)
     expect(hostAtMock).toHaveBeenCalledWith(null, 'links.preview', { url })
-    expect(hook.current).toEqual(card)
+    expect(hook.current?.card).toEqual(card)
 
     hook.unmount()
   })
@@ -250,7 +250,7 @@ describe('web link previews toggle and zero-fetch guarantee (#3283)', () => {
   it('issues zero links.preview requests and skips IntersectionObserver when disabled', async () => {
     const { DEFAULT_SETTINGS } = await import('@shared/settings')
     const { useSettingsStore } = await import('./settings-store')
-    const { useWebPreviewCard } = await import('./web-previews')
+    const { useWebPreviewState } = await import('./web-previews')
     const { useWebPreview } = await import('@renderer/features/session/markdown/use-plugin-link')
 
     useSettingsStore.setState({
@@ -264,15 +264,15 @@ describe('web link previews toggle and zero-fetch guarantee (#3283)', () => {
     const el = {} as HTMLElement
     const anchor = { current: el }
 
-    // Even if a caller passes enabled=true, useWebPreviewCard still blocks all fetches.
-    const directHook = mountHook(() => useWebPreviewCard(null, url, true))
-    const linkHook = mountHook(() => useWebPreview(url, anchor, false))
+    // Even if a caller passes enabled=true, useWebPreviewState still blocks all fetches.
+    const directHook = mountHook(() => useWebPreviewState(null, url, true, true))
+    const linkHook = mountHook(() => useWebPreview(url, anchor, false, false))
     await flushMicrotasks()
 
     expect(observers).toHaveLength(0)
     expect(hostAtMock).not.toHaveBeenCalled()
-    expect(directHook.current).toBeNull()
-    expect(linkHook.current).toBeNull()
+    expect(directHook.current).toBeUndefined()
+    expect(linkHook.current?.card).toBeNull()
 
     directHook.unmount()
     linkHook.unmount()
@@ -300,7 +300,7 @@ describe('web link previews toggle and zero-fetch guarantee (#3283)', () => {
     const anchor1 = { current: el1 }
     const hook1 = mountHook(() => {
       const enabled = useSettingsStore((s) => s.settings.thread.webLinkPreviews)
-      return useWebPreview(url1, anchor1, enabled)
+      return useWebPreview(url1, anchor1, enabled, false)
     })
 
     observers[0]!.callback(
@@ -308,7 +308,7 @@ describe('web link previews toggle and zero-fetch guarantee (#3283)', () => {
       observers[0] as unknown as IntersectionObserver,
     )
     await flushMicrotasks()
-    expect(hook1.current).toEqual(card1)
+    expect(hook1.current?.card).toEqual(card1)
     expect(hostAtMock).toHaveBeenCalledTimes(1)
 
     // Turn off: existing cached preview disappears immediately.
@@ -318,19 +318,19 @@ describe('web link previews toggle and zero-fetch guarantee (#3283)', () => {
         thread: { ...DEFAULT_SETTINGS.thread, webLinkPreviews: false },
       },
     })
-    expect(hook1.current).toBeNull()
+    expect(hook1.current?.card).toBeNull()
 
     // Mounting a second link while disabled creates no observer and sends zero requests.
     const el2 = {} as HTMLElement
     const anchor2 = { current: el2 }
     const hook2 = mountHook(() => {
       const enabled = useSettingsStore((s) => s.settings.thread.webLinkPreviews)
-      return useWebPreview(url2, anchor2, enabled)
+      return useWebPreview(url2, anchor2, enabled, false)
     })
     await flushMicrotasks()
     expect(observers).toHaveLength(1)
     expect(hostAtMock).toHaveBeenCalledTimes(1)
-    expect(hook2.current).toBeNull()
+    expect(hook2.current?.card).toBeNull()
 
     // Turn back on: first link restores from cache without refetching; second observes and fetches.
     useSettingsStore.setState({
@@ -339,7 +339,7 @@ describe('web link previews toggle and zero-fetch guarantee (#3283)', () => {
         thread: { ...DEFAULT_SETTINGS.thread, webLinkPreviews: true },
       },
     })
-    expect(hook1.current).toEqual(card1)
+    expect(hook1.current?.card).toEqual(card1)
     expect(observers).toHaveLength(2)
 
     observers[1]!.callback(
@@ -350,7 +350,7 @@ describe('web link previews toggle and zero-fetch guarantee (#3283)', () => {
 
     expect(hostAtMock).toHaveBeenCalledTimes(2)
     expect(hostAtMock).toHaveBeenLastCalledWith(null, 'links.preview', { url: url2 })
-    expect(hook2.current).toEqual(card2)
+    expect(hook2.current?.card).toEqual(card2)
 
     hook1.unmount()
     hook2.unmount()

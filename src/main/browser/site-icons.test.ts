@@ -137,6 +137,14 @@ describe('site icon private-network privacy boundary', () => {
       'https://www.google.com/s2/favicons?domain=example.com&sz=64',
     ])
   })
+
+  it('leaves out a subdomain that seems to carry something', () => {
+    for (const name of [`ghp_${'a1b2'.repeat(9)}`, `${'x'.repeat(40)}.${'y'.repeat(40)}`]) {
+      expect(linkIconUrls(`https://${name}.example.com/`), name).toEqual([
+        'https://www.google.com/s2/favicons?domain=example.com&sz=64',
+      ])
+    }
+  })
 })
 
 describe('SiteIcons SSRF redirect guard', () => {

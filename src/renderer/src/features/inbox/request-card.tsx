@@ -62,6 +62,7 @@ import { useHostName } from '@renderer/stores/window-host'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { InboxIdentityMark } from './inbox-mark'
 import { useInboxUiStore } from './inbox-store'
+import { ignoreRepeatClick } from './repeat-click'
 import { sendInboxNote } from './send-note'
 import {
   clearOptimisticRequest,
@@ -318,7 +319,7 @@ export function RequestCard({
   if (!current && !lastAnswered) return null
 
   const undoStrip = lastAnswered ? (
-    <div className="k-ib-last" role="status">
+    <div className="k-ib-last" role="status" onClickCapture={ignoreRepeatClick}>
       <span className="k-ib-last__icon" aria-hidden="true">
         <Icon icon={Tick02Icon} size={14} stroke={2.2} />
       </span>
@@ -499,21 +500,23 @@ export function RequestCardBody({
     const live = useSuggestionsStore.getState().byId[item.suggestion.id] ?? item.suggestion
     const displayAgent = agentName(item.agentId, item.agentHostId)
     return (
-      <div className="ks-thread">
+      <div className="ks-thread" onClickCapture={ignoreRepeatClick}>
         <WorkflowSuggestionCard card={live} hostId={item.hostId} agent={displayAgent} />
       </div>
     )
   }
 
   return (
-    <EntryRequestBody
-      item={item}
-      ts={ts}
-      onAnswered={onAnswered}
-      onAnswerFailed={onAnswerFailed}
-      onEnlargeDecision={onEnlargeDecision}
-      onClose={onClose}
-    />
+    <div className="contents" onClickCapture={ignoreRepeatClick}>
+      <EntryRequestBody
+        item={item}
+        ts={ts}
+        onAnswered={onAnswered}
+        onAnswerFailed={onAnswerFailed}
+        onEnlargeDecision={onEnlargeDecision}
+        onClose={onClose}
+      />
+    </div>
   )
 }
 
@@ -522,7 +525,7 @@ function TaskRequestBody({ item, onClose }: { item: InboxTaskItem; onClose: () =
   const [stopping, setStopping] = useState(false)
   const question = item.task.steps.find((s) => s.question)?.question
   return (
-    <div>
+    <div onClickCapture={ignoreRepeatClick}>
       <div className="k-ib-ask">
         <div className="k-ib-ask__top">
           <span className="k-ib-ask__icon">

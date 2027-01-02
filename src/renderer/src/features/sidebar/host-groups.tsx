@@ -40,6 +40,7 @@ import {
   useOtherHost,
   type OtherHost,
 } from '@renderer/stores/hosts'
+import { useLaunchLists } from '@renderer/stores/launch-lists'
 import { hostGroup } from '@renderer/stores/sessions'
 import { openTopology } from '@renderer/stores/topology'
 import { useHostLabel } from './host-label'
@@ -350,6 +351,13 @@ export function HostStateText({ host, compact = false }: { host: OtherHost; comp
       <span className="truncate">{label}</span>
     </span>
   )
+}
+
+/** For a filter nothing matches, which is not known while a launch still reads what might. */
+export function NoMatches() {
+  const { t } = useTranslation('sidebar')
+  if (useLaunchLists((s) => s.reading)) return null
+  return <span className="ui-as-side__empty">{t('view.noMatches')}</span>
 }
 
 /** In place of a host's projects while it lists no session, unless its lists are not read. */

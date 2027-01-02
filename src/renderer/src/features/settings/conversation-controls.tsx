@@ -120,6 +120,21 @@ export function WebLinkPreviews({ label }: { label: string }) {
   )
 }
 
+export function LoadRiskyLinks({ label }: { label: string }) {
+  const checked = useSettings().thread.loadRiskyLinks ?? DEFAULT_SETTINGS.thread.loadRiskyLinks
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(v) => apply({ thread: { loadRiskyLinks: v } })}
+      />
+    </>
+  )
+}
+
 export function ReplyCardsChoice({ label }: { label: string }) {
   const { t } = useTranslation('settings')
   const value = useSettings().general.replyCards ?? DEFAULT_SETTINGS.general.replyCards

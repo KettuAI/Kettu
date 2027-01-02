@@ -166,7 +166,7 @@ export function useSideComposer(): SideComposer | null {
     },
     idleLine: own.asked ? t('side.placeholder.more') : t('side.placeholder.first'),
     runningLine:
-      chat.place === 'panel' ? t('side.placeholder.runningPanel') : t('side.placeholder.running'),
+      chat.place === 'float' ? t('side.placeholder.running') : t('side.placeholder.runningPanel'),
     pickerProps: {
       rememberSelection: false,
       mainModelTag: modelUi?.mainModelTag ?? null,

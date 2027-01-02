@@ -469,12 +469,26 @@ export class ConfigWatch {
 
   /**
    * Triggers non-blocking option refreshes for slots with changed external configs or stale cached
-   * model lists. Agents that have to start for it take turns, a few at a time.
+   * model lists. Agents that have to start for it take turns, a few at a time. While the app
+   * launches it waits: then the agent new sessions start with is read first, the others after it.
    */
   async refreshStaleConfigOptions(): Promise<void> {
+    const { launchWork } = this.host.deps
+    if (!launchWork?.holds('options')) return this.readStaleOptions()
+    const first = this.host.deps.settings().defaultAgent
+    if (first) {
+      launchWork.later('options', async () => {
+        await this.readStaleOptions(first)
+        await this.host.slots.get(first)?.optionsRun
+      })
+    }
+    launchWork.later('options', () => this.readStaleOptions(), true)
+  }
+
+  private async readStaleOptions(only?: AgentId): Promise<void> {
     if (this.host.stopped()) return
     for (const slot of this.host.slots.values()) {
-      if (!this.host.has(slot.id)) continue
+      if (!this.host.has(slot.id) || (only !== undefined && slot.id !== only)) continue
       if (slot.optionsRun || slot.firstOptionsRun || this.staleSlots.has(slot)) continue
       const freshness = optionsFreshnessOf(slot.def)
       if (freshness.skipBackgroundWhenBusy) {
@@ -1091,7 +1105,7 @@ export class ConfigWatch {
       clearTimeout(slot.idleTimer)
       slot.idleTimer = null
     }
-    slot.openCodeIdleFlush = (async () => {
+    slot.openCodeIdleFlush = Promise.resolve().then(async () => {
       try {
         if (this.host.stopped() || !slot.openCodeRestartPending) return
         if (liveSessionCount(slot, this.host.hooks()) > 0) return
@@ -1103,10 +1117,12 @@ export class ConfigWatch {
         if (this.host.hooks().optionsKnown(slot.id) || slot.openCodeOptionsDirty) {
           await this.host.readOptions(slot.id)
         }
+      } catch (err) {
+        this.host.deps.diagnostics.log('warn', `${slot.name}: pending flush failed: ${String(err)}`)
       } finally {
         slot.openCodeIdleFlush = null
       }
-    })()
+    })
   }
 
   async inspectCodexConfig(slot: Slot): Promise<CodexConfigCheck> {
@@ -1564,7 +1580,7 @@ export class ConfigWatch {
       clearTimeout(slot.idleTimer)
       slot.idleTimer = null
     }
-    slot.claudeIdleFlush = (async () => {
+    slot.claudeIdleFlush = Promise.resolve().then(async () => {
       try {
         if (this.host.stopped() || (!slot.claudeRefreshPending && !slot.claudeRestartPending))
           return
@@ -1577,11 +1593,11 @@ export class ConfigWatch {
             await this.host.hooks().dropPrepared?.(slot.id)
           }
           if (liveSessionCount(slot, this.host.hooks()) > 0) return
+          if (slot.runtime) await this.host.stopProcess(slot)
           slot.claudeRestartPending = false
           slot.claudeRefreshPending = false
           slot.claudeProbedFingerprint = null
           slot.claudeOptionsDirty = true
-          if (slot.runtime) await this.host.stopProcess(slot)
         } else {
           if (activeCount === 0) {
             if (this.host.hooks().liveSessions(slot.id) > 0 && this.host.hooks().dropPrepared) {
@@ -1610,17 +1626,22 @@ export class ConfigWatch {
         if (this.host.hooks().optionsKnown(slot.id) || slot.claudeOptionsDirty) {
           await this.host.readOptions(slot.id)
         }
+      } catch (err) {
+        this.host.deps.diagnostics.log('warn', `${slot.name}: pending flush failed: ${String(err)}`)
       } finally {
         slot.claudeIdleFlush = null
         if (
           !this.host.stopped() &&
           slot.runtime &&
           liveSessionCount(slot, this.host.hooks()) === 0 &&
+          busySessionCount(slot, this.host.hooks()) === 0 &&
+          !slot.claudeRefreshPending &&
+          !slot.claudeRestartPending &&
           !slot.idleTimer
         ) {
           this.host.sessionsChanged(slot.id)
         }
       }
-    })()
+    })
   }
 }

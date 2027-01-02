@@ -97,3 +97,10 @@ export function useClock<T>(select: (now: number) => T): T {
   const read = () => select(clockTime())
   return useSyncExternalStore(subscribeClock, read, read)
 }
+
+const dayStart = (now: number): number => new Date(now).setHours(0, 0, 0, 0)
+
+/** When today began, for a time that is worded by its day: re-renders once the day is over. */
+export function useToday(): number {
+  return useClock(dayStart)
+}

@@ -18,6 +18,7 @@ import { readDraft, writeDraft } from '@renderer/features/session/composer/draft
 import { liveFallbackExcludingKey } from '@renderer/features/shell/open-surfaces'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
+import { ownTab } from '@renderer/lib/window-role'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import {
   panelSideIdsOf,
@@ -34,6 +35,8 @@ import {
   type SidePlace,
   type SideSetup,
 } from '@renderer/stores/sides'
+import { composeInSession } from '@renderer/stores/tab-session'
+import { showTabWindow, tabWindowOf } from '@renderer/stores/tab-windows'
 import {
   closeSideNotice,
   docKey,
@@ -151,6 +154,51 @@ function applyPayload(
   }
 }
 
+const HANDED = 'kettu-side-window'
+let handing: BroadcastChannel | null = null
+
+interface Handed {
+  sideId: string
+  payload: SideOpenPayload
+}
+
+/** Shows the side chat's own window, with what was to open it. False when it has none. */
+function showAwaySide(sideId: string, payload: SideOpenPayload = {}): boolean {
+  if (!showTabWindow('side', sideId)) return false
+  if (hasPayload(payload)) {
+    handing ??= new BroadcastChannel(HANDED)
+    handing.postMessage({ sideId, payload } satisfies Handed)
+  }
+  return true
+}
+
+/** In a side chat's own window: takes what other windows put into it. Returns what ends that. */
+export function takeHanded(sessionId: string, sideId: string): () => void {
+  const channel = new BroadcastChannel(HANDED)
+  channel.onmessage = ({ data }: MessageEvent<Handed>) => {
+    if (data.sideId !== sideId) return
+    applyPayload(sessionId, sideId, data.payload, true)
+    useSidesStore.setState({
+      active: sideId,
+      arriving: { id: sideId, send: Boolean(data.payload.question) },
+    })
+  }
+  return () => channel.close()
+}
+
+/** The side chat is in a window of its own, so it floats here no more. */
+export function leaveFloat(sessionId: string, sideId: string): void {
+  updateSideWindow(sessionId, (current) =>
+    current.floats.includes(sideId) ? stripKey(current, sideId) : current,
+  )
+  useSidesStore.setState((s) => (s.active === sideId ? { active: null } : s))
+}
+
+/** Its own window closed: its tab here goes too when the side chat itself has gone. */
+export function leftSide(sessionId: string, sideId: string): void {
+  if (!useSessionsStore.getState().byId[sideId]?.side) removeFromPanel(sessionId, sideId)
+}
+
 /** Saves an abandoned open's question/passage into the blank side chat's draft without sending or focusing. */
 function stashInBlankSide(sessionId: string, sideId: string, payload: SideOpenPayload): void {
   const mounted =
@@ -266,6 +314,7 @@ export function canOpenNewSide(sessionId: string): boolean {
 export function canPickSide(sessionId: string, sideId: string): boolean {
   const win = sideWindowOf(sessionId)
   if (win.floats.includes(sideId) || panelSideIdsOf(sessionId).includes(sideId)) return true
+  if (tabWindowOf('side', sideId) !== null) return true
   if (useSidesStore.getState().defaultHome === 'panel') return true
   return canAddFloat(sessionId, sideId)
 }
@@ -284,6 +333,7 @@ function clearColumnFrontContaining(
  * Returns false (showing a toast) when 4 floats are already open.
  */
 export function openInFloat(sessionId: string, sideId: string, payload?: SideOpenPayload): boolean {
+  if (showAwaySide(sideId, payload)) return true
   const win = sideWindowOf(sessionId)
   if (win.floats.includes(sideId)) {
     if (payload) applyPayload(sessionId, sideId, payload, true)
@@ -332,6 +382,7 @@ export function openSideInPanel(
   payload?: SideOpenPayload,
 ): boolean {
   if (sideId) {
+    if (showAwaySide(sideId, payload)) return true
     nextPanelOpenSeq(sessionId)
     const alreadyInPanel = panelSideIdsOf(sessionId).includes(sideId)
     // Single-home invariant: unmount float before opening in panel.
@@ -404,6 +455,10 @@ export async function finishPendingFloat(
     const latest = sideWindowOf(sessionId)
     if (!latest.pending.some((p) => p.token === token)) {
       if (hasPayload(options)) stashInBlankSide(sessionId, sideId, options)
+      return
+    }
+    if (showAwaySide(sideId, options)) {
+      updateSideWindow(sessionId, (current) => stripKey(current, token))
       return
     }
     // Host may reuse an existing unasked blank side chat: uphold single-home strictly.
@@ -515,6 +570,7 @@ async function finishNewPanelSide(
       if (hasPayload(options)) stashInBlankSide(sessionId, sideId, options)
       return
     }
+    if (showAwaySide(sideId, options)) return
     const alreadyInPanel = panelSideIdsOf(sessionId).includes(sideId)
     // Single-home invariant: if host returned a blank chat currently open as a float, move it.
     updateSideWindow(sessionId, (current) => stripKey(current, sideId))
@@ -653,7 +709,13 @@ export function toggleAllFloats(sessionId: string): void {
     const { leaving } = useSidesStore.getState()
     const inPanel = new Set(panelSideIdsOf(sessionId))
     const restored = win.away.floats
-      .filter((id) => !leaving.includes(id) && !inPanel.has(id) && Boolean(byId[id]?.side))
+      .filter(
+        (id) =>
+          !leaving.includes(id) &&
+          !inPanel.has(id) &&
+          tabWindowOf('side', id) === null &&
+          Boolean(byId[id]?.side),
+      )
       .slice(0, SIDE_MAX_FLOATS)
     const kept = new Set(restored)
     const free: Record<string, SidePlace> = {}
@@ -689,6 +751,7 @@ export function toggleAllFloats(sessionId: string): void {
  * Checks the 4-float limit first so the panel tab stays untouched if floats are full.
  */
 export function popSideToFloat(sessionId: string, sideId: string): boolean {
+  if (showAwaySide(sideId)) return true
   if (!canAddFloat(sessionId, sideId)) return notifyMaxFloats()
   return openInFloat(sessionId, sideId)
 }
@@ -757,6 +820,17 @@ export function putIntoMain(
 ): void {
   const mainId = useSessionsStore.getState().byId[sideId]?.parentId
   if (!mainId) return
+  if (ownTab() && quote.side && quote.side.what !== 'whole') {
+    const { name, what, other } = quote.side
+    composeInSession({
+      kind: 'side',
+      text: quote.text,
+      name,
+      what,
+      ...(other !== undefined && { other }),
+    })
+    return
+  }
   if (place === 'float' && mayHideFloats) {
     putFloatsAway(mainId, false)
     quoteInto(mainId, quote, true, true)

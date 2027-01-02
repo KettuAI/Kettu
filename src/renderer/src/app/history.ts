@@ -3,6 +3,7 @@ import { hostOfBotKey } from '@renderer/lib/host'
 import { isMac } from '@renderer/lib/platform'
 import { hasPublishFlow } from '@renderer/features/marketplace/publish-flow'
 import { publishIdOf } from '@renderer/features/marketplace/published-keys'
+import { shelfFolderName } from '@renderer/stores/artifact-shelf'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useBotsStore } from '@renderer/stores/bots'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
@@ -42,7 +43,7 @@ export function historyKey(platform: string): 'y' | 'h' {
 /**
  * Whether a view of the history can still show: its session, or a sub-session's parent, is still
  * listed and not archived, its routine not deleted, its task not deleted or archived, its artifact
- * not deleted for good.
+ * not deleted for good, its folder of artifacts not dissolved.
  */
 export function canShow(view: HistoryView): boolean {
   if (view.kind === 'session') return listed(view.sessionId) && !inOwnWindow(view.sessionId)
@@ -83,6 +84,9 @@ export function canShow(view: HistoryView): boolean {
     if (hidden.has(view.id)) return false
     if (!list || !deleted) return true
     return [...list, ...deleted].some((artifact) => artifact.id === view.id)
+  }
+  if (view.kind === 'artifacts' && view.folder) {
+    return useArtifactsStore.getState().list === null || shelfFolderName(view.folder) !== null
   }
   if (view.kind === 'marketplace') {
     const publishId = view.item ? publishIdOf(view.item) : null

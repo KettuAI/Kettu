@@ -39,6 +39,7 @@ export interface AutoArchiveSummaryInput {
 export interface HostInboxSessions {
   has(sessionId: string): boolean
   inboxSessionMeta(sessionId: string): InboxSessionMeta | null
+  beginAutoArchiveBotWork(sessionId: string, recheck?: boolean): () => void
   buildAutoArchiveFinished?(
     sessionId: string,
     fallbackDurationMs?: number,
@@ -255,9 +256,23 @@ export class HostInboxController {
     summary: AutoArchiveSummaryPayload,
     doArchive: (inboxItemId: string) => Promise<void>,
   ): Promise<void> {
+    const leave = this.deps.sessions().beginAutoArchiveBotWork(sessionId)
+    try {
+      await this.writeBotWorkSummary(sessionId, summary, doArchive)
+    } finally {
+      leave()
+    }
+  }
+
+  private async writeBotWorkSummary(
+    sessionId: string,
+    summary: AutoArchiveSummaryPayload,
+    doArchive: (inboxItemId: string) => Promise<void>,
+  ): Promise<void> {
     const finished = await this.deps
       .sessions()
       .buildAutoArchiveFinished?.(sessionId, summary.durationMs)
+    this.deps.sessions().beginAutoArchiveBotWork(sessionId, true)
     const posted = await this.postAutoArchiveSummary(
       sessionId,
       {
@@ -271,6 +286,7 @@ export class HostInboxController {
       },
       { botWork: true },
     )
+    this.deps.sessions().beginAutoArchiveBotWork(sessionId, true)
     await doArchive(posted.id)
   }
 

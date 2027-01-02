@@ -10,6 +10,21 @@ import {
 import { scheduleAfterPaintIdle } from '@renderer/lib/idle-defer'
 import { restingBox } from './resting-box'
 
+const RESTING_INPUT_EVENTS = [
+  'keydown',
+  'keypress',
+  'beforeinput',
+  'input',
+  'paste',
+  'drop',
+  'compositionstart',
+] as const
+
+function blockRestingInput(event: Event): void {
+  event.preventDefault()
+  event.stopImmediatePropagation()
+}
+
 /**
  * A view that waits behind the one shown, to be there at once when it shows again. It is at rest:
  * `Activity` takes its effects down as closing it would, so it hears no keys, takes no focus and
@@ -41,15 +56,24 @@ export function AtRest({
   useLayoutEffect(() => {
     const box = outer.current
     if (!resting || !box) return
-    const focused = document.activeElement
-    // The browser takes the focus out of a skipped view only with the next frame.
-    if (focused instanceof HTMLElement && box.contains(focused)) focused.blur()
-    // For a caret left in the view, the browser searches all of it for a place to draw the caret,
-    // again with every change of style anywhere in the window.
+    // Clear selection before paint so Blink skips caret searches, and block input until passive blur.
     const selection = getSelection()
-    if (selection?.anchorNode && box.contains(selection.anchorNode)) selection.removeAllRanges()
+    if (selection && (box.contains(selection.anchorNode) || box.contains(selection.focusNode))) {
+      selection.removeAllRanges()
+    }
+    for (const type of RESTING_INPUT_EVENTS) box.addEventListener(type, blockRestingInput, true)
+    return () => {
+      for (const type of RESTING_INPUT_EVENTS)
+        box.removeEventListener(type, blockRestingInput, true)
+    }
   }, [resting])
-  useEffect(() => (resting ? holdStill(outer) : undefined), [resting])
+  useEffect(() => {
+    if (!resting) return
+    // Blur in passive effects (outside mutation/layout commit) to avoid forcing Blink layout.
+    const focused = document.activeElement
+    if (focused instanceof HTMLElement && outer.current?.contains(focused)) focused.blur()
+    return holdStill(outer)
+  }, [resting])
   return (
     <div ref={outer} {...data} {...restingBox(resting)}>
       <Activity mode={resting ? 'hidden' : 'visible'}>

@@ -431,6 +431,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     const navigationNotices: { tabId: string; message: string }[] = []
     const originRequests: { id: number; sessionId: string; origin: string }[] = []
     const originAnswers: { id: number; sessionId: string; decision: BrowserOriginAnswer }[] = []
+    const tabWindows: { sessionId: string; tabId: string; beside: string; quiet: boolean }[] = []
 
     const toolsRef: { current: InstanceType<typeof BrowserTools> | null } = { current: null }
     const views = new BrowserViews({
@@ -466,6 +467,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
       findResult: (result) => {
         findResults.push(result)
       },
+      openTabWindow: (tab) => tabWindows.push(tab),
       ...(options?.idleReleaseMs !== undefined ? { idleReleaseMs: options.idleReleaseMs } : {}),
     })
 
@@ -528,6 +530,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
       hiddenWindows,
       originRequests,
       originAnswers,
+      tabWindows,
       setVisibleWindow(next: FakeBrowserWindow | null) {
         activeWindow = next
       },
@@ -3029,6 +3032,64 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     views.answerOrigin(sessionId, originRequests.at(-1)!.id, 'session')
     await new Promise((resolve) => setImmediate(resolve))
     expect(view.webContents.loadedUrls.at(-1)).toBe('https://target-302.example/done')
+  })
+
+  it('opens what the user opens from a page in its own window beside it, and what the agent opens in the panel (#6819)', async () => {
+    const { views, states, tabWindows, setControl } = await setup(new FakeBrowserWindow())
+    const sessionId = 'sess-own-window'
+    views.show(sessionId, null, false)
+    const first = views.newTab(sessionId)!
+    views.navigate(sessionId, 'http://127.0.0.1:3000/')
+    const opener = createdViews.at(-1)!
+    const open = (url: string) => {
+      const before = new Set(views.agentTabs(sessionId).tabs.map((tab) => tab.id))
+      opener.webContents.windowOpenHandler!({
+        url,
+        frameName: '_blank',
+        features: '',
+        disposition: 'foreground-tab',
+        referrer: { url: '', policy: 'default' },
+      } as Electron.HandlerDetails & { postBody: undefined }).createWindow?.({})
+      return views.agentTabs(sessionId).tabs.find((tab) => !before.has(tab.id))!.id
+    }
+    const selected = () => states.filter((state) => state.sessionId === sessionId).at(-1)?.selected
+
+    expect(views.popOut(sessionId, first)).toBe(true)
+    const beside = open('http://127.0.0.1:3000/beside')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(tabWindows).toEqual([{ sessionId, tabId: beside, beside: first, quiet: false }])
+
+    setControl({ kind: 'agent', acting: true })
+    const panel = open('http://127.0.0.1:3000/agent')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(tabWindows).toHaveLength(1)
+    setControl({ kind: 'idle' })
+
+    views.selectTab(sessionId, panel)
+    expect(selected()).toBe(panel)
+    // Back in the panel, a page opens the next one there too.
+    views.dock(first)
+    open('http://127.0.0.1:3000/docked')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(tabWindows).toHaveLength(1)
+  })
+
+  it('moves a page to its own window and back without loading it again (#6819)', async () => {
+    const { views } = await setup(new FakeBrowserWindow())
+    const sessionId = 'sess-own-window-move'
+    views.show(sessionId, null, false)
+    const tab = views.newTab(sessionId)!
+    views.navigate(sessionId, 'http://127.0.0.1:3000/')
+    const view = createdViews.at(-1)!
+    const made = createdViews.length
+
+    expect(views.popOut(sessionId, 'gone')).toBe(false)
+    expect(views.popOut('another session', tab)).toBe(false)
+    expect(views.popOut(sessionId, tab)).toBe(true)
+    views.dock(tab)
+    expect(createdViews).toHaveLength(made)
+    expect(view.webContents.loadedUrls).toEqual(['http://127.0.0.1:3000/'])
+    expect(view.webContents.reloadCount).toBe(0)
   })
 
   it('forwards popup details.postBody to loadURL after approval and on MAX_SESSION_TABS reuse (#11208)', async () => {

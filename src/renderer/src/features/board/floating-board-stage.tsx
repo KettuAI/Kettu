@@ -12,6 +12,7 @@ import { PartBoundary } from '@renderer/components/part-boundary'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { prefersReducedMotion } from '@renderer/stores/settings'
+import { useInTabWindow } from '@renderer/stores/tab-windows'
 import {
   isBoardFloatingNow,
   isBoardOverlayNow,
@@ -66,7 +67,7 @@ interface OverlayStateSnapshot {
 export function FloatingBoardStage({
   panel,
   projectPath = null,
-  enabled,
+  enabled: here,
   gutter,
   composerGutterRef,
   children,
@@ -80,6 +81,8 @@ export function FloatingBoardStage({
 }) {
   const stageRef = useRef<HTMLDivElement>(null)
   const phone = usePhoneWindow()
+  const away = useInTabWindow('board', panel)
+  const enabled = here && !away
   const boardAvailable = useViewStore((s) => enabled && isBoardFloatingNow(s, panel, phone))
   const floatingBoardOpen = useViewStore((s) => isFloatingBoardOpen(s, panel, phone))
   const overlayFloatingBoard = useViewStore((s) => enabled && isBoardOverlayNow(s, panel, phone))

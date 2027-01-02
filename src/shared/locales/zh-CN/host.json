@@ -470,6 +470,7 @@
       },
       "held": {
         "title_other": "{{server}} 有 {{count}} 个工具被拦下",
+        "project": "你接受它的工具以后，服务器改动或新增了 {{names}}，所以智能体暂时用不了。打开本会话的「上下文用量」，在「MCP 服务器」下点「查看」，确认改动后即可接受。",
         "description": "你接受它的工具以后，服务器改动或新增了 {{names}}，所以智能体暂时用不了。在市场里打开这个服务器的页面，看过改动后接受即可。"
       }
     },
@@ -1379,6 +1380,7 @@
       "switched": "Claude 从 {{from}} 换到了 {{to}}",
       "switchedOnce": "这一次由 {{to}} 代替 {{from}} 回答",
       "declined": "Claude 的安全审核拦下了这次请求",
+      "uncheckedRetry": "回答已完成。自动模式未能审核以下工具，因此未执行这些调用：{{tools}}。",
       "retrying": "Claude 的安全审核中断了上面的回复，Claude 正在重试一次。",
       "reason": {
         "cyber": "原因：安全审核认为内容涉及网络安全。",
@@ -2090,6 +2092,10 @@
     },
     "held": "智能体正在这一轮里写这一处，这一轮结束后才能修改。评论照常能留。",
     "needDatabase": "产物需要对话数据库",
+    "noFolder": "这个文件夹已经不在了",
+    "tooManyFolders": "最多只能有 {{max}} 个文件夹",
+    "shelfNewer": "这些产物的整理方式是更新版本的 Kettu 保存的，要更新 Kettu 才能修改。",
+    "shelfNotSaved": "无法保存更改，产物的整理方式已恢复原样。",
     "deleted": "{{id}} 在最近删除中",
     "noHtmlFile": "{{id}} 里没有 HTML 文件 {{path}}",
     "notUtf8": "{{path}} 不是 UTF-8 文本",
@@ -3086,6 +3092,7 @@
     "promptEmpty": "消息是空的",
     "textTooLarge": "文本超过了 1 MiB",
     "artifactTitle": "标题需要 1 到 {{max}} 个字符，不能只有空白",
+    "artifactFolderName": "文件夹名字需要 1 到 {{max}} 个字符",
     "branchTemplate": "分支名模板最多 {{max}} 个字符",
     "defaultWorkspace": "默认工作区必须为 inherit、local 或 worktree",
     "copyCount": "要复制的文件最多 {{max}} 个",

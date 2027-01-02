@@ -419,7 +419,10 @@ export interface SettingsFile {
     alwaysOpenIn: Record<string, LinkDestination>
     autoTranslateThoughts: boolean // translate each finished thought that is not in the app's language
     webLinkPreviews: boolean // automatically fetch Open Graph previews for public web links in replies
-    // Whole hosts whose pictures in replies load by themselves. Only the user adds one.
+    // Load pictures and link previews whose address seems to carry something too, without asking.
+    // Only the user turns it on, on each computer.
+    loadRiskyLinks: boolean
+    // Whole hosts whose pictures load even then. Nothing adds one since `loadRiskyLinks` came.
     autoLoadImagesFrom: string[]
   }
   browser: {
@@ -1523,6 +1526,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     alwaysOpenIn: {},
     autoTranslateThoughts: false,
     webLinkPreviews: true,
+    loadRiskyLinks: false,
     autoLoadImagesFrom: [],
   },
   browser: {

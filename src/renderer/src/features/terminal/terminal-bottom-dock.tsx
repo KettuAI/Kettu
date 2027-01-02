@@ -9,7 +9,6 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from 'react'
-import { AlertDialog as AlertDialogPrimitive } from '@base-ui/react/alert-dialog'
 import { DragDropProvider, type DragEndEvent } from '@dnd-kit/react'
 import { isSortable, useSortable } from '@dnd-kit/react/sortable'
 import {
@@ -27,7 +26,6 @@ import {
   UnavailableIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { Trans } from '@renderer/components/trans'
 import { useShallow } from 'zustand/react/shallow'
 import { useSessionBotWorkReadOnly } from '@renderer/stores/bots'
 import type { SurfaceControl } from '@shared/control'
@@ -36,7 +34,6 @@ import type { AgentId } from '@shared/thread'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { tabSensors } from '@renderer/components/tab-sensors'
 import { beginShellResize, createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
-import { AlertDialog } from '@renderer/components/ui/alert-dialog'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -64,8 +61,6 @@ import { host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { formatShortcut } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
-import { resolveInlineRenameValue } from '@shared/inline-rename'
-import { useRenameSelection } from '@renderer/lib/rename-selection'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { ThemedControl } from '@renderer/features/theme-components/themed-control'
 import { cn } from '@renderer/lib/utils'
@@ -99,9 +94,15 @@ import {
   panelBrowserSession,
   panelSession,
 } from '@renderer/stores/view'
+import { showAwayTab, useAwayTabs } from '@renderer/stores/tab-windows'
+import { AwayMark, AwayNote, AwayTabItems, PopOutItem } from '@renderer/features/shell/away-tab'
+import { useDragOut } from '@renderer/features/shell/drag-out'
+import { popOutKind, popOutTab } from '@renderer/features/shell/pop-out'
 import { TabMark } from '@renderer/features/shell/tab-mark'
+import { TabNameInput } from '@renderer/features/shell/tab-name-input'
 import { useTabRowFit } from '@renderer/features/shell/tab-row-fit'
 import { requestCloseAllTerminals } from './close-all-terminals-model'
+import { EndTerminal } from './end-terminal'
 import { TerminalFolderPicker } from './terminal-folder-menu'
 import { openTerminalForFolder, type TerminalFolderOption } from './terminal-folders'
 import { TerminalPanel } from './terminal-panel'
@@ -121,7 +122,12 @@ interface TerminalTabItem {
   terminal: TerminalState
   agent: string
   shared: boolean
+  /** In a window of its own, which the tab leads to while the dock shows nothing of it. */
+  away: boolean
 }
+
+/** What names the terminal's tab where tabs of every kind are told apart. */
+const keyOf = (id: string) => `terminal:${id}`
 
 const CONTROL_NOTE = {
   agent: 'tabs.agentUsing',
@@ -360,6 +366,7 @@ function useTerminalTabItems(panel: string, projectPath: string): TerminalTabIte
   const activeId = useTerminalsStore((s) => s.active[panel])
   const rightId = useTerminalsStore((s) => s.split[panel] ?? null)
   const controls = useTerminalsStore((s) => s.controls)
+  const away = useAwayTabs('terminal')
   const sessionAgent = useSessionsStore((s) => (sessionId ? s.byId[sessionId]?.agentId : null))
 
   return useMemo(() => {
@@ -369,12 +376,14 @@ function useTerminalTabItems(panel: string, projectPath: string): TerminalTabIte
     const right = terminals.find((terminal) => terminal.id === rightId) ?? null
     const active =
       terminals.find((terminal) => terminal.id === activeId) ??
-      terminals.filter((terminal) => terminal.id !== right?.id).at(-1)
+      terminals.filter((terminal) => terminal.id !== right?.id && !away.has(terminal.id)).at(-1)
     return terminals.map((terminal): TerminalTabItem => {
-      const selected = terminal.id === active?.id || (!!right && terminal.id === right.id)
+      const own = away.has(terminal.id)
+      const selected = !own && (terminal.id === active?.id || terminal.id === right?.id)
       const exited = terminal.exitCode !== null
-      const dot: TerminalTabItem['dot'] =
-        terminal.waiting === 'password' && !terminal.stale
+      const dot: TerminalTabItem['dot'] = own
+        ? null
+        : terminal.waiting === 'password' && !terminal.stale
           ? { tone: 'fox', label: t('terminal:tab.password') }
           : terminal.activity && !selected
             ? { tone: 'fox', label: t('terminal:tab.newOutput') }
@@ -392,14 +401,16 @@ function useTerminalTabItems(panel: string, projectPath: string): TerminalTabIte
       return {
         id: terminal.id,
         name,
-        title: terminalTabTooltip({
-          name: terminal.name,
-          automatic,
-          controlNote: control ? note(control, owner ?? agent(sessionAgent)) : null,
-          owner,
-          shared,
-          dotLabel: dot?.label,
-        }),
+        title: own
+          ? t('shell:tabWindow.away')
+          : terminalTabTooltip({
+              name: terminal.name,
+              automatic,
+              controlNote: control ? note(control, owner ?? agent(sessionAgent)) : null,
+              owner,
+              shared,
+              dotLabel: dot?.label,
+            }),
         selected,
         control,
         dot,
@@ -407,9 +418,10 @@ function useTerminalTabItems(panel: string, projectPath: string): TerminalTabIte
         terminal,
         agent: agent(sessionAgent),
         shared: !terminal.owner && terminal.agentAllowed,
+        away: own,
       }
     })
-  }, [t, tb, hostId, sessionAgent, terminals, activeId, rightId, controls])
+  }, [t, tb, hostId, sessionAgent, terminals, activeId, rightId, controls, away])
 }
 
 function TerminalBottomHeader({
@@ -434,10 +446,16 @@ function TerminalBottomHeader({
   const signature = items
     .map(
       (item) =>
-        `${item.id}|${item.name}|${item.selected}|${item.control}|${item.dot?.tone}|${item.code}`,
+        `${item.id}|${item.name}|${item.selected}|${item.control}|${item.dot?.tone}|${item.code}|${item.away}`,
     )
     .join('\n')
   const { stripRef, tight } = useTabRowFit(`${signature}|${starting}`)
+
+  const docked = items.filter((item) => !item.away)
+
+  const select = (item: TerminalTabItem) => {
+    if (!showAwayTab(panel, keyOf(item.id))) showTerminal(panel, item.id)
+  }
 
   const drop = useCallback((item: TerminalTabItem) => {
     if (item.terminal.stale) forgetTerminal(item.id)
@@ -446,10 +464,10 @@ function TerminalBottomHeader({
 
   const close = useCallback(
     (item: TerminalTabItem) => {
-      if (items.length <= 1) closeBottomTerminal(panel)
+      if (!item.away && docked.length <= 1) closeBottomTerminal(panel)
       drop(item)
     },
-    [items.length, panel, drop],
+    [docked.length, panel, drop],
   )
 
   const requestClose = useCallback(
@@ -462,9 +480,10 @@ function TerminalBottomHeader({
   )
 
   const closeMany = useCallback(
-    (targets: TerminalTabItem[], keep: TerminalTabItem) => {
+    (all: TerminalTabItem[], keep: TerminalTabItem) => {
       if (readOnly) return
-      if (targets.some((item) => item.selected)) showTerminal(panel, keep.id)
+      const targets = all.filter((item) => !item.away)
+      if (!keep.away && targets.some((item) => item.selected)) showTerminal(panel, keep.id)
       for (const item of targets.filter((other) => !isRunningTerminal(other.terminal))) {
         drop(item)
       }
@@ -515,7 +534,9 @@ function TerminalBottomHeader({
     })
   }
 
+  const dragOut = useDragOut()
   const dragEnded = (event: DragEndEvent) => {
+    const left = dragOut.end(event)
     if (event.canceled) return
     const source = event.operation.source ?? null
     if (!isSortable(source)) return
@@ -524,7 +545,8 @@ function TerminalBottomHeader({
       moveTerminal(panel, id, source.index)
       return
     }
-    if (event.nativeEvent?.type.startsWith('pointer')) showTerminal(panel, id)
+    const item = items.find((other) => other.id === id)
+    if (item && !left && event.nativeEvent?.type.startsWith('pointer')) select(item)
   }
 
   const asked = closing[0] ?? null
@@ -532,7 +554,16 @@ function TerminalBottomHeader({
   return (
     <div className="kp-head kp-head--tabs kp-head--dock">
       <div className="kp-head__main">
-        <DragDropProvider sensors={tabSensors} onDragEnd={dragEnded}>
+        <DragDropProvider
+          sensors={tabSensors}
+          onDragStart={({ operation: { source } }) => {
+            const item = items.find((other) => other.id === source?.id)
+            dragOut.start(
+              item ? { panel, projectPath, kind: 'terminal', id: item.id, name: item.name } : null,
+            )
+          }}
+          onDragEnd={dragEnded}
+        >
           <div
             ref={stripRef}
             role="tablist"
@@ -551,10 +582,10 @@ function TerminalBottomHeader({
                 split={split}
                 readOnly={readOnly}
                 allowMoveToSide={allowMoveToSide}
-                onSelect={() => showTerminal(panel, item.id)}
+                onSelect={() => select(item)}
                 onClose={() => requestClose(item)}
                 onCloseOthers={
-                  items.length > 1
+                  docked.some((other) => other.id !== item.id)
                     ? () =>
                         closeMany(
                           items.filter((other) => other.id !== item.id),
@@ -563,7 +594,9 @@ function TerminalBottomHeader({
                     : null
                 }
                 onCloseRight={
-                  index < items.length - 1 ? () => closeMany(items.slice(index + 1), item) : null
+                  items.slice(index + 1).some((other) => !other.away)
+                    ? () => closeMany(items.slice(index + 1), item)
+                    : null
                 }
                 onCloseAll={() => void requestCloseAllTerminals(panel)}
               />
@@ -599,8 +632,8 @@ function TerminalBottomHeader({
         )}
       </div>
       <div className="kp-head__tools app-region-no-drag">
-        {tight && <DockCountMenu items={items} onSelect={(item) => showTerminal(panel, item.id)} />}
-        {!readOnly && items.length > 0 && (
+        {tight && <DockCountMenu items={items} onSelect={select} />}
+        {!readOnly && docked.length > 0 && (
           <PanelButton
             label={split ? t('terminal:panel.unsplit') : t('terminal:panel.split')}
             pressed={split}
@@ -628,9 +661,9 @@ function TerminalBottomHeader({
           <PaneIcon icon={Cancel01Icon} size={15} />
         </PanelButton>
       </div>
-      <EndBottomTerminal
+      <EndTerminal
         container={dockRef}
-        closing={asked}
+        closing={asked?.terminal ?? null}
         onCancel={() => setClosing((waiting) => waiting.slice(1))}
         onConfirm={() => {
           const item = asked && items.find((other) => other.id === asked.id)
@@ -702,9 +735,12 @@ function BottomTerminalTab({
   }
 
   const closeLabel = t('terminal:tab.close', { name: item.name })
+  const { away } = item
+  const ownWindow = popOutKind({ panel, projectPath }, 'terminal', item.id)
+  const control = away ? null : item.control
 
   const mark = (
-    <TabMark icon={<PaneIcon icon={ComputerTerminal01Icon} size={14} />} control={item.control} />
+    <TabMark icon={<PaneIcon icon={ComputerTerminal01Icon} size={14} />} control={control} />
   )
   const tab = (
     <button
@@ -714,8 +750,8 @@ function BottomTerminalTab({
       aria-selected={item.selected}
       title={item.title}
       onClick={onSelect}
-      onDoubleClick={() => !readOnly && startRename()}
-      onAuxClick={(event) => event.button === 1 && onClose()}
+      onDoubleClick={() => !readOnly && !away && startRename()}
+      onAuxClick={(event) => !away && event.button === 1 && onClose()}
       className="kp-stab__btn"
       style={editing ? { visibility: 'hidden' } : undefined}
     >
@@ -757,10 +793,11 @@ function BottomTerminalTab({
         className={themed ? 'kp-stab-place' : 'kp-stab'}
         data-kind="terminal"
         data-selected={item.selected || undefined}
-        data-control={item.control ?? undefined}
+        data-control={control ?? undefined}
+        data-away={away || undefined}
         data-dragging={isDragging || undefined}
         data-editing={editing || undefined}
-        data-closable={!editing && !readOnly && !themed ? '' : undefined}
+        data-closable={!editing && (away || !readOnly) && !themed ? '' : undefined}
         data-has-dot={item.dot ? '' : undefined}
       >
         {themed ? (
@@ -774,28 +811,30 @@ function BottomTerminalTab({
               name: item.name,
               selected: item.selected,
               preview: false,
-              dim: false,
+              dim: away,
               dragging: isDragging,
-              control: item.control ?? undefined,
+              control: control ?? undefined,
               code: item.code === null ? undefined : String(item.code),
               failed: item.code !== null && item.code !== 0,
               tone: item.dot?.tone,
               mark: item.dot?.label,
-              canClose: !readOnly && !editing,
+              canClose: !readOnly && !editing && !away,
               closeLabel,
             }}
-            actions={{ close: readOnly ? null : onClose }}
+            actions={{ close: readOnly || away ? null : onClose }}
             parts={{ icon: mark }}
           />
         ) : (
           tab
         )}
         {editing ? (
-          <DockTabNameInput
+          <TabNameInput
             initial={item.name}
             label={t('terminal:tab.nameLabel')}
             onFinish={finishRename}
           />
+        ) : away && !themed ? (
+          <AwayMark name={item.name} onShow={onSelect} />
         ) : !readOnly && !themed ? (
           <button
             type="button"
@@ -818,7 +857,8 @@ function BottomTerminalTab({
         ) : null}
       </ContextMenuTrigger>
       <ContextMenuContent>
-        {!readOnly && (
+        {away && <AwayTabItems panel={panel} tabKey={keyOf(item.id)} onShow={onSelect} />}
+        {!readOnly && !away && (
           <>
             <ContextMenuItem
               onClick={() => {
@@ -839,13 +879,16 @@ function BottomTerminalTab({
             </ContextMenuItem>
           </>
         )}
-        {allowMoveToSide && (
+        {allowMoveToSide && !away && (
           <ContextMenuItem onClick={() => moveTerminalPlacement('side', panel)}>
             <PaneIcon icon={LayoutRightIcon} size={16} />
             {t('terminal:panel.moveToSide')}
           </ContextMenuItem>
         )}
-        {!readOnly && (
+        {ownWindow && (
+          <PopOutItem onPopOut={() => popOutTab({ panel, projectPath }, ownWindow, item.id)} />
+        )}
+        {!readOnly && !away && (
           <>
             <ContextMenuItem
               onClick={() =>
@@ -873,6 +916,10 @@ function BottomTerminalTab({
                 {t('shell:surfaces.stopSharing', { agent: item.agent })}
               </ContextMenuItem>
             )}
+          </>
+        )}
+        {!readOnly && (
+          <>
             <ContextMenuSeparator />
             <ContextMenuItem onClick={onClose}>
               <PaneIcon icon={Cancel01Icon} size={16} />
@@ -894,55 +941,6 @@ function BottomTerminalTab({
         )}
       </ContextMenuContent>
     </ContextMenu>
-  )
-}
-
-function DockTabNameInput({
-  initial,
-  label,
-  onFinish,
-}: {
-  initial: string
-  label: string
-  onFinish: (value: string | null, restoreFocus: boolean) => void
-}) {
-  const [openedWith] = useState(initial)
-  const finished = useRef(false)
-  const field = useRef<HTMLInputElement>(null)
-  useRenameSelection(field)
-  const finish = (value: string | null, restoreFocus: boolean) => {
-    if (finished.current) return
-    finished.current = true
-    const resolved = resolveInlineRenameValue({
-      value,
-      openedWith,
-      current: initial,
-      allowEmpty: true,
-    })
-    onFinish(resolved.commit ? resolved.value : null, restoreFocus)
-  }
-  return (
-    <div className="kp-stab__rename">
-      <input
-        ref={field}
-        autoFocus
-        aria-label={label}
-        defaultValue={openedWith}
-        autoComplete="off"
-        spellCheck={false}
-        onBlur={(e) => finish(e.currentTarget.value, false)}
-        onKeyDown={(e) => {
-          if (e.nativeEvent.isComposing || e.keyCode === 229) return
-          if (e.key === 'Enter') {
-            e.preventDefault()
-            finish(e.currentTarget.value, true)
-          } else if (e.key === 'Escape') {
-            e.preventDefault()
-            finish(null, true)
-          }
-        }}
-      />
-    </div>
   )
 }
 
@@ -989,51 +987,11 @@ function DockCountMenu({
               {item.selected && (
                 <PaneIcon icon={Tick02Icon} size={14} className="kp-tablist__check" />
               )}
+              {item.away && <AwayNote className="kp-tablist__check" />}
             </DropdownMenuItem>
           ))}
         </DropdownMenuGroup>
       </DropdownMenuContent>
     </DropdownMenu>
-  )
-}
-
-function EndBottomTerminal({
-  container,
-  closing,
-  onCancel,
-  onConfirm,
-}: {
-  container: RefObject<HTMLElement | null>
-  closing: TerminalTabItem | null
-  onCancel: () => void
-  onConfirm: () => void
-}) {
-  const { t } = useTranslation(['terminal', 'common'])
-  return (
-    <AlertDialog open={!!closing} onOpenChange={(open) => !open && onCancel()}>
-      <AlertDialogPrimitive.Portal container={container}>
-        <AlertDialogPrimitive.Backdrop className="kp-confirm app-region-no-drag" />
-        <AlertDialogPrimitive.Popup className="kp-confirm__card" data-overlay-layer="">
-          <AlertDialogPrimitive.Title>{t('closeDialog.title')}</AlertDialogPrimitive.Title>
-          <AlertDialogPrimitive.Description>
-            <Trans
-              t={t}
-              i18nKey="closeDialog.body"
-              components={{
-                title: <span className="kp-mono text-primary">{closing?.terminal.title}</span>,
-              }}
-            />
-          </AlertDialogPrimitive.Description>
-          <span className="kp-confirm__acts">
-            <AlertDialogPrimitive.Close className="kp-btn">
-              {t('common:actions.cancel')}
-            </AlertDialogPrimitive.Close>
-            <button type="button" className="kp-btn kp-btn--danger" onClick={onConfirm}>
-              {t('closeDialog.confirm')}
-            </button>
-          </span>
-        </AlertDialogPrimitive.Popup>
-      </AlertDialogPrimitive.Portal>
-    </AlertDialog>
   )
 }

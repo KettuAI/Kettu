@@ -473,6 +473,7 @@
       "held": {
         "title_one": "{{server}}: 1 tool is held back",
         "title_other": "{{server}}: {{count}} tools are held back",
+        "project": "The server changed or added {{names}} since you accepted its tools, so the agent does not get them yet. Open context usage in this session and select Review under MCP servers to check and accept the changes.",
         "description": "The server changed or added {{names}} since you accepted its tools, so the agent does not get them yet. Look at the changes and accept them on the server’s page in the Marketplace."
       }
     },
@@ -1396,6 +1397,7 @@
       "switched": "Claude switched from {{from}} to {{to}}",
       "switchedOnce": "{{to}} answered this once instead of {{from}}",
       "declined": "Claude's safeguards stopped this request",
+      "uncheckedRetry": "The reply is complete. Auto mode skipped {{tools}} because it could not finish the check.",
       "retrying": "Claude's safeguards stopped the reply above. Claude is trying once more.",
       "reason": {
         "cyber": "Reason: safeguards flagged it as cybersecurity work.",
@@ -2108,6 +2110,10 @@
     },
     "held": "An agent is writing this part in its current turn; it can be changed once the turn ends. Comments still work.",
     "needDatabase": "Artifacts need the thread database",
+    "noFolder": "There is no such folder any more",
+    "tooManyFolders": "There can be at most {{max}} folders",
+    "shelfNewer": "A newer Kettu wrote how these artifacts are kept. Update Kettu to change it.",
+    "shelfNotSaved": "The change couldn’t be saved, so the artifacts are kept as they were before.",
     "deleted": "{{id}} is in Recently deleted",
     "noHtmlFile": "{{id}} has no HTML file {{path}}",
     "notUtf8": "{{path}} is not UTF-8 text",
@@ -3111,6 +3117,7 @@
     "promptEmpty": "The prompt is empty",
     "textTooLarge": "text is larger than 1 MiB",
     "artifactTitle": "title must be 1 to {{max}} characters, not blank",
+    "artifactFolderName": "A folder’s name must be 1 to {{max}} characters",
     "branchTemplate": "branchTemplate must be a string of at most {{max}} characters",
     "defaultWorkspace": "defaultWorkspace must be inherit, local, or worktree",
     "copyCount": "copy must be a list of at most {{max}} paths",

@@ -81,7 +81,7 @@ export interface GitServiceDeps {
   /** The resolved agent environment, so git and gh are found as the agents find them. */
   env: NodeJS.ProcessEnv
   /** Waited for before a command that reaches the network; `setEnvironment` may come meanwhile. */
-  ready?: () => Promise<void>
+  ready?: (pool: 'network' | 'gh') => Promise<void>
   /** Whether a plugin is told of pull requests that change, also while no window can be seen. */
   followsPullRequests?: () => boolean
   log(level: 'info' | 'warn' | 'error', message: string): void

@@ -54,6 +54,7 @@ export function hasReportableWorkForStarter(
   for (const item of childLive.pendingInterSession) {
     if (isReportableFrom(item.from, starterId)) return true
   }
+  if (isReportableFrom(childLive.startingBotPrompt?.from, starterId)) return true
   return false
 }
 

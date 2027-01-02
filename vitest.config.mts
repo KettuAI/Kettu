@@ -41,7 +41,7 @@ export default defineConfig({
     sandboxShim(resolve('src/renderer/src/web/sandbox-shim.ts')),
     pluginFrame(resolve('src/renderer/src/lib/plugin-frame/runtime.ts')),
     mermaidCore(),
-    // `pnpm test:core` runs the usage tests against the program in native/core.
+    // `pnpm test:core` runs the tests of what native/core does against that program.
     ...(process.env.KETTU_TEST_CORE ? [coreInTests()] : []),
   ],
   resolve: {

@@ -7,6 +7,7 @@
 
 import { RUNTIME_VERSION } from '../artifact-capabilities'
 import type { ChangedPassage } from '../artifact-changes'
+import type { DocQuoteRange } from '../artifact-comments'
 import { imagePathOf, isImagePath } from '../artifact-document'
 import { artifactPathProblem } from '../artifact-files'
 import { isKeptLength, KEPT_WHOLE_CHARS } from '../artifact-kept'
@@ -39,7 +40,7 @@ const MAX_OFFSET = 64 * 1024 * 1024
 const MAX_PX = 1_000_000
 const SLUG = /^[\p{L}\p{N}_-]{1,80}$/u
 const TAG = /^[a-z][a-z0-9-]{0,31}$/
-const KEPT_HASH = /^[0-9a-f]{16}$/
+const TEXT_HASH = /^[0-9a-f]{16}$/
 
 /** Where something lies in the viewer's document, in CSS pixels from its top left. */
 export interface DocBox {
@@ -152,6 +153,7 @@ export type DocReport =
       tag: string
       text: string
       quote: string
+      quoteRange?: DocQuoteRange
       box: DocBox
       final?: boolean
     }
@@ -273,6 +275,7 @@ export interface DocState {
   room?: { at: number; height: number } | null
   /** The words of the focused block a comment is on, marked in the text. */
   quote?: string | null
+  quoteRange?: DocQuoteRange
   /** The line under the title: who wrote it, its project, its date and its version. */
   byline?: string[]
 }
@@ -332,6 +335,15 @@ function offset(value: unknown): number | null {
     : null
 }
 
+export function parseDocQuoteRange(value: unknown): DocQuoteRange | null {
+  if (!isRecord(value)) return null
+  const from = offset(value.from)
+  const to = offset(value.to)
+  const hash = value.hash
+  if (typeof hash !== 'string' || !TEXT_HASH.test(hash)) return null
+  return from !== null && to !== null && from < to ? { from, to, hash } : null
+}
+
 function px(value: unknown, signed = false): number | null {
   return typeof value === 'number' &&
     Number.isFinite(value) &&
@@ -377,7 +389,7 @@ export function parseDocKept(value: unknown, long = false): DocKept | null {
   if (version !== undefined && (!Number.isSafeInteger(version) || (version as number) < 1)) {
     return null
   }
-  if (hash !== undefined && (typeof hash !== 'string' || !KEPT_HASH.test(hash))) return null
+  if (hash !== undefined && (typeof hash !== 'string' || !TEXT_HASH.test(hash))) return null
   if (autoSave !== undefined && typeof autoSave !== 'boolean') return null
   return {
     at,
@@ -551,6 +563,8 @@ export function parseDocReport(value: unknown): DocReport | null {
       const at = offset(value.at)
       const words = text(value.text, DOC_TEXT_CHARS)
       const quote = text(value.quote, DOC_QUOTE_CHARS)
+      const quoteRange = parseDocQuoteRange(value.quoteRange)
+      if (value.quoteRange !== undefined && !quoteRange) return null
       const where = box(value.box)
       if (at === null || words === null || !quote || !where) return null
       if (typeof value.tag !== 'string' || !TAG.test(value.tag)) return null
@@ -560,6 +574,7 @@ export function parseDocReport(value: unknown): DocReport | null {
         tag: value.tag,
         text: words,
         quote,
+        ...(quoteRange && { quoteRange }),
         box: where,
         ...(value.final === true ? { final: true } : {}),
       }

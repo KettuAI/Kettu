@@ -18,10 +18,13 @@ import (
 
 // SQLite's primary result codes, the low byte of an error's code.
 const (
-	Busy    = 5
-	Locked  = 6
-	Corrupt = 11
-	NotADB  = 26
+	Busy       = 5
+	Locked     = 6
+	IOErr      = 10
+	Corrupt    = 11
+	Full       = 13
+	Constraint = 19
+	NotADB     = 26
 )
 
 // DB is one connection. It is not safe for use by several goroutines at once.
@@ -108,6 +111,14 @@ func (db *DB) Prepare(text string) error {
 	return err
 }
 
+// Forget gives up a statement that is not likely to come again.
+func (db *DB) Forget(text string) {
+	if statement, ok := db.statements[text]; ok {
+		statement.Close()
+		delete(db.statements, text)
+	}
+}
+
 // Exec runs one statement, kept ready for the next time, and returns how many rows it changed.
 func (db *DB) Exec(text string, values ...any) (int64, error) {
 	statement, err := db.prepare(text)
@@ -122,9 +133,9 @@ func (db *DB) Exec(text string, values ...any) (int64, error) {
 }
 
 // Each calls `row` with every row of a query. The slice is used again for the next row. Another
-// statement may run only after the query has ended. The driver turns the text of a column declared
-// as a DATE, DATETIME or TIMESTAMP into a time, which loses how it was written, so such a column is
-// refused: select it as `+name`.
+// statement may run meanwhile, unless it changes what the query reads. The driver turns the text of
+// a column declared as a DATE, DATETIME or TIMESTAMP into a time, which loses how it was written, so
+// such a column is refused: select it as `+name`.
 func (db *DB) Each(text string, row func(values []any) error, values ...any) error {
 	statement, err := db.prepare(text)
 	if err != nil {
@@ -142,7 +153,7 @@ func (db *DB) Each(text string, row func(values []any) error, values ...any) err
 	found := make([]any, len(names))
 	into := make([]any, len(names))
 	for i := range found {
-		into[i] = &found[i]
+		into[i] = column{&found[i]}
 	}
 	for rows.Next() {
 		if err := rows.Scan(into...); err != nil {
@@ -195,6 +206,15 @@ func (db *DB) All(text string, values ...any) ([]Row, error) {
 	return all, rows.Err()
 }
 
+// column takes a value as the driver gives it. The driver makes a new one for each row, so it need
+// not be copied again, as it would be for a plain pointer.
+type column struct{ to *any }
+
+func (c column) Scan(value any) error {
+	*c.to = value
+	return nil
+}
+
 func untimed(names []string, values []any) error {
 	for i, value := range values {
 		if _, ok := value.(time.Time); ok {
@@ -229,7 +249,7 @@ func (db *DB) Pragma(name string) (int64, error) {
 
 // Transaction runs `run` in one transaction and undoes it all when it fails.
 func (db *DB) Transaction(run func() error) (err error) {
-	if err := db.Script("BEGIN"); err != nil {
+	if _, err := db.Exec("BEGIN"); err != nil {
 		return err
 	}
 	defer func() {
@@ -243,7 +263,7 @@ func (db *DB) Transaction(run func() error) (err error) {
 		_ = db.Script("ROLLBACK")
 		return err
 	}
-	if err := db.Script("COMMIT"); err != nil {
+	if _, err := db.Exec("COMMIT"); err != nil {
 		_ = db.Script("ROLLBACK")
 		return err
 	}

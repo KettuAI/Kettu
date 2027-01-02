@@ -357,6 +357,7 @@ import type { WorkCause } from './perf'
 import type { ModeRank, WorkflowPermissionMode } from './permission-modes'
 import type { AgentProtocol } from './agent-protocol'
 export type { AgentProtocol } from './agent-protocol'
+import type { ArtifactShelf, ArtifactShelfPatch } from './artifact-shelf'
 import type { BotGroup, BotGroupsState } from './bot-groups'
 import {
   EXTERNAL_BOT_METHODS,
@@ -3913,6 +3914,9 @@ export interface HostContract
   'sessions.usages': { params: { sessionIds: string[] }; result: { sessions: SessionUsageItem[] } }
   // The memory state, the rule idle Claude Code sessions follow and any version in fallback.
   'sessions.idleRelease': { params: void; result: IdleReleaseState }
+  // A window of this computer has drawn what it opened with, so the host goes on with what it put
+  // off at its start.
+  'launch.shown': { params: void; result: void }
   // The host's load now, then `host.load` every LOAD_READ_MS to this port until the watch's lease
   // of LOAD_LEASE_MS ends; asking again renews it. The host reads its load only while watched.
   'host.load.watch': { params: void; result: HostLoadWatch }
@@ -4690,6 +4694,10 @@ export interface HostContract
   // Permanently only from Recently deleted.
   'artifacts.delete': { params: { id: string; permanently?: boolean }; result: void }
   'artifacts.undelete': { params: { id: string }; result: void }
+  // How the user keeps this host's artifacts: folders, pins and their own order.
+  'artifacts.shelf': { params: void; result: ArtifactShelf }
+  // Changes it; every port hears the change as `artifacts.shelf`.
+  'artifacts.changeShelf': { params: { patch: ArtifactShelfPatch }; result: void }
   // Authored by the user; `conflict` when `baseVersion` is not the latest.
   'artifacts.restoreVersion': {
     params: { id: string; version: number; baseVersion: number }
@@ -5286,22 +5294,6 @@ export type DeviceResult<M extends HostMethod> = HostContract[M] extends { devic
   ? R
   : HostResult<M>
 
-/**
- * The methods that managed Claude Code's and Codex's plugins, which Kettu no longer does. A host
- * answers them with an error that says so.
- */
-export const REMOVED_PLUGIN_METHODS = [
-  'market.plugins',
-  'market.pluginDetails',
-  'market.pluginLogo',
-  'market.installPlugin',
-  'market.uninstallPlugin',
-  'market.setPluginEnabled',
-  'market.addMarketplace',
-  'market.removeMarketplace',
-  'market.installCommunityPlugin',
-] as const
-
 export const HOST_METHODS = [
   'agents.list',
   'agents.check',
@@ -5548,6 +5540,7 @@ export const HOST_METHODS = [
   'sessions.runningWork',
   'sessions.usages',
   'sessions.idleRelease',
+  'launch.shown',
   'host.load.watch',
   'host.load.unwatch',
   'sessions.stopTask',
@@ -5903,6 +5896,8 @@ export const HOST_METHODS = [
   'artifacts.saveBack',
   'artifacts.delete',
   'artifacts.undelete',
+  'artifacts.shelf',
+  'artifacts.changeShelf',
   'artifacts.restoreVersion',
   'artifacts.watch',
   'artifacts.unwatch',
@@ -6167,6 +6162,8 @@ export type HostEvent =
   // To a port watching the host's load: the reading.
   | { type: 'host.load'; load: HostLoad }
   | { type: 'artifacts.changed' } // the list changed; a page showing it reads again
+  // To every port: what a change of the shelf set. Applying it twice changes nothing.
+  | { type: 'artifacts.shelf'; patch: ArtifactShelfPatch }
   | { type: 'artifacts.version'; id: string; version: number }
   // To every port: the owner's seen version of the artifact moved, as `artifacts.seen` recorded it.
   | { type: 'artifacts.seen'; id: string; version: number }

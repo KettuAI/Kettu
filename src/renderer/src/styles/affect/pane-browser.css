@@ -128,6 +128,7 @@
 }
 .kp-annotate-bar__text {
   display: flex;
+  flex: 1;
   align-items: center;
   gap: calc(7px * var(--spacing-scale));
   min-width: 0;

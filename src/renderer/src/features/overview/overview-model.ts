@@ -57,6 +57,7 @@ import {
   useOverviewNavBadge,
   useOverviewWaitingTargets,
   type OverviewSubsession,
+  type OverviewWaitingEntry,
   type OverviewWaitingTarget,
   type OverviewWorkKind,
   type OverviewWorkState,
@@ -72,6 +73,7 @@ export {
   useOverviewNavBadge,
   useOverviewWaitingTargets,
   type OverviewSubsession,
+  type OverviewWaitingEntry,
   type OverviewWaitingTarget,
   type OverviewWorkKind,
   type OverviewWorkState,
@@ -160,16 +162,18 @@ export interface OverviewModel {
   filteredItems: OverviewWorkItem[]
   /** Project-grouped active items for the current kind filter. */
   groups: OverviewProjectGroup[]
-  /** Quiet (idle) top-level sessions shown folded under the Sessions filter. */
+  /** Quiet (idle) top-level sessions shown folded under the Sessions filter; empty under others. */
   idleSessions: OverviewWorkItem[]
+  /** How many there are, whichever filter is on. */
+  idleCount: number
   /** Number of visible unarchived projects with no active work items. */
   quietProjectsCount: number
   /** Counts per filter tab (over active non-idle items). */
   counts: Record<OverviewFilterKind, number>
   /** True when more than one host is visible so computer names appear on wide rows. */
   showHost: boolean
-  /** Lookup map of every active + idle item by `key`. */
-  byKey: Map<string, OverviewWorkItem>
+  /** Lookup of every active + idle item by `key`. */
+  byKey: Pick<ReadonlyMap<string, OverviewWorkItem>, 'get' | 'has'>
   /** Total active items waiting for user input/decision. */
   waitingItems: OverviewWorkItem[]
 }
@@ -275,7 +279,7 @@ function mapSessionToWorkItem(
   const isReadOnlyBotWork = summary.origin === 'bot_work'
 
   return {
-    key: `session:${summary.id}`,
+    key: sessionItemKey(summary.id),
     id: summary.id,
     kind: isBot ? 'bot' : 'chat',
     state,
@@ -308,6 +312,10 @@ function mapSessionToWorkItem(
   }
 }
 
+function sessionItemKey(sessionId: string): string {
+  return `session:${sessionId}`
+}
+
 function mapIdleSessionToWorkItem(
   node: SessionNode,
   hostId: string | null,
@@ -318,7 +326,7 @@ function mapIdleSessionToWorkItem(
   const subsessions = collectSubsessions(node)
   const plan = summary.plan
   return {
-    key: `session:${summary.id}`,
+    key: sessionItemKey(summary.id),
     id: summary.id,
     kind: 'chat',
     state: 'idle',
@@ -567,7 +575,18 @@ export function useOverviewModel(
       }
     }
 
-    const idleSessions: OverviewWorkItem[] = []
+    const toIdleItem = (summary: SessionSummary): OverviewWorkItem => {
+      const proj =
+        summary.origin === 'bot_main'
+          ? { key: NO_PROJECT_GROUP_KEY, name: null }
+          : resolveProject(summary.projectPath, summary.scratch, summary.projectOwner)
+      const node = buildSimpleNode(summary)
+      return mapIdleSessionToWorkItem(node, hostOfSession(summary), proj.key, proj.name)
+    }
+
+    // By key. There can be thousands and only the Sessions filter lists them, so each one's item is
+    // made for that list, or when its key is asked for.
+    const idle = new Map<string, SessionSummary>()
     for (const summary of Object.values(sessionsById)) {
       if (summary.archivedAt != null || summary.prepared || summary.empty) continue
       if (summary.parentId) continue
@@ -584,16 +603,11 @@ export function useOverviewModel(
       const hasInboxWait = Boolean(sender?.hasHandOff && !sender.isMuted)
       const isBotOrigin = summary.origin === 'bot_main' || summary.origin === 'bot_work'
       if (isBotOrigin && !hasInboxWait) continue
-      const proj =
-        summary.origin === 'bot_main'
-          ? { key: NO_PROJECT_GROUP_KEY, name: null }
-          : resolveProject(summary.projectPath, summary.scratch, summary.projectOwner)
-      const node = buildSimpleNode(summary)
-      const mapped = mapIdleSessionToWorkItem(node, hostId, proj.key, proj.name)
-      const bot = summary.bot?.botId ? (botsById[summary.bot.botId] ?? null) : null
+      const key = sessionItemKey(summary.id)
       if (hasInboxWait) {
+        const bot = summary.bot?.botId ? (botsById[summary.bot.botId] ?? null) : null
         activeItems.push({
-          ...mapped,
+          ...toIdleItem(summary),
           kind: isBotOrigin ? 'bot' : 'chat',
           state: 'wait',
           bot,
@@ -601,15 +615,15 @@ export function useOverviewModel(
           canArchive: false,
           inboxSender: sender,
         })
-      } else if (keptDoneKeys?.has(mapped.key)) {
+      } else if (keptDoneKeys?.has(key)) {
         activeItems.push({
-          ...mapped,
+          ...toIdleItem(summary),
           state: 'done',
           unread: false,
           inboxSender: sender,
         })
       } else {
-        idleSessions.push(mapped)
+        idle.set(key, summary)
       }
     }
 
@@ -670,7 +684,6 @@ export function useOverviewModel(
         inboxSender: sender,
       })
     }
-    idleSessions.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
 
     // Counts per kind tab (strictly over active non-idle work items).
     const counts: Record<OverviewFilterKind, number> = {
@@ -730,9 +743,24 @@ export function useOverviewModel(
     const activeProjectKeys = new Set(activeItems.map((i) => i.projectKey))
     const quietProjectsCount = visibleProjects.filter((p) => !activeProjectKeys.has(p.path)).length
 
-    const byKey = new Map<string, OverviewWorkItem>()
-    for (const item of activeItems) byKey.set(item.key, item)
-    for (const item of idleSessions) byKey.set(item.key, item)
+    const idleSessions =
+      filter === 'chat'
+        ? [...idle.values()]
+            .map(toIdleItem)
+            .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
+        : []
+
+    const made = new Map<string, OverviewWorkItem>()
+    for (const item of activeItems) if (!idle.has(item.key)) made.set(item.key, item)
+    for (const item of idleSessions) made.set(item.key, item)
+    const byKey: OverviewModel['byKey'] = {
+      has: (key) => made.has(key) || idle.has(key),
+      get: (key) => {
+        const summary = idle.get(key)
+        if (summary && !made.has(key)) made.set(key, toIdleItem(summary))
+        return made.get(key)
+      },
+    }
 
     const waitingItems = activeItems
       .filter((item) => item.state === 'wait')
@@ -743,6 +771,7 @@ export function useOverviewModel(
       filteredItems,
       groups,
       idleSessions,
+      idleCount: idle.size,
       quietProjectsCount,
       counts,
       showHost,

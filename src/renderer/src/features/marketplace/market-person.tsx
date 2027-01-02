@@ -86,7 +86,7 @@ export function MadeBy({
   const inside = (
     <>
       <MakerAvatar maker={maker} size={size} />
-      <span>
+      <span className="mkt-by-name">
         <MakerName maker={maker} />
       </span>
     </>

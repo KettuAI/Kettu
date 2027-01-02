@@ -92,15 +92,52 @@ export function classifyAgyCompactText(text: string): 'bare' | 'with_args' | nul
   return null
 }
 
+type RunningCompact = { divider?: string }
+
+/** The sessions whose `/compact` runs. agy is silent for up to a minute then, so its divider shows. */
+export class AgyRunningCompacts extends Map<string, RunningCompact> {
+  constructor(private readonly targets: ReadonlyMap<string, SessionTarget>) {
+    super()
+  }
+
+  /** A steered one joins the thread only right after this, and its divider goes below it. */
+  start(id: string, steered = false): void {
+    // One steered in while another runs shares its divider.
+    const run = (steered && this.get(id)) || {}
+    this.set(id, run)
+    if (!steered) this.show(id, run, 'in_progress')
+    else setTimeout(() => this.get(id) === run && this.show(id, run, 'in_progress'), 0)
+  }
+
+  end(id: string, status: 'completed' | 'failed' = 'completed'): void {
+    const run = this.get(id)
+    this.delete(id)
+    if (run) this.show(id, run, status)
+  }
+
+  private show(id: string, run: RunningCompact, status: 'in_progress' | 'completed' | 'failed') {
+    const target = this.targets.get(id)
+    if (!target) return
+    const shown = target.context().thread.byId[run.divider ?? '']
+    const runs = shown?.kind === 'compaction' && shown.status === 'in_progress'
+    // The host may have ended it.
+    if (run.divider && (!runs || status === 'in_progress')) return
+    const output = createAgyCompactionOutput(target.context(), status, run.divider)
+    run.divider ??= output.patches.find((patch) => patch.op === 'entry.add')?.entry.id
+    target.apply(output)
+  }
+}
+
 /** Builds the compaction divider + pending post-compact usage patches for an Antigravity compaction. */
-export function createAgyCompactionOutput(ctx: MapperContext): MapperOutput {
+export function createAgyCompactionOutput(
+  ctx: MapperContext,
+  status: 'in_progress' | 'completed' | 'failed' = 'completed',
+  id?: string,
+): MapperOutput {
   const out: MapperOutput = { patches: [], effects: [] }
-  addEntry(ctx, out, {
-    kind: 'compaction',
-    id: `c:${ctx.nextId()}`,
-    status: 'completed',
-    summary: '',
-  })
+  if (id !== undefined) out.patches.push({ op: 'entry.update', id, changes: { status } })
+  else addEntry(ctx, out, { kind: 'compaction', id: `c:${ctx.nextId()}`, status, summary: '' })
+  if (status !== 'completed') return out
   const previous = ctx.thread.session.usage
   out.patches.push({
     op: 'session.update',

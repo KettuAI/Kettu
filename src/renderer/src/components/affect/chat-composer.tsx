@@ -298,13 +298,16 @@ export function ChatComposer({
   const [approvalMorph, setApprovalMorph] = useState(false);
   // A mode set from outside, such as a key that cycles them, shows on the button with the same morph
   const [givenApproval, setGivenApproval] = useState(firstApproval);
+  // Kettu: the first modes to come, those of a session still opening before, show as they are
+  const [hadModes, setHadModes] = useState(approvalModes.length > 0);
   if (givenApproval !== firstApproval) {
     setGivenApproval(firstApproval);
     if (firstApproval !== approval) {
       setApproval(firstApproval);
-      setApprovalMorph(true);
+      setApprovalMorph(hadModes);
     }
   }
+  if (hadModes !== approvalModes.length > 0) setHadModes(!hadModes);
   const [plan, setPlan] = useState(false);
   const [message, setMessage] = useState(defaultMessage);
   const [folder, setFolder] = useState<string | null>(firstFolder ?? null);

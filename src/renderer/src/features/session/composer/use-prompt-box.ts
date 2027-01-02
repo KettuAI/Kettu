@@ -30,6 +30,7 @@ import { isWeb } from '@renderer/lib/platform'
 import { startArtifactPick } from '@renderer/stores/artifact-pick'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { isHostOnline, otherHosts, useHostsStore } from '@renderer/stores/hosts'
+import { isAwayTab } from '@renderer/stores/tab-windows'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { hasSessionSidePanel, openSingleTab } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
@@ -1061,12 +1062,12 @@ export function usePromptBox({
     requestAnimationFrame(() => editor.current?.focus())
   })
 
-  // Picked from the side panel's artifact list where the composer has a panel; else a popover.
+  // Picked from the side panel's artifact list where the composer's panel has it; else a popover.
   const openArtifactPicker = useStableCallback(() => {
     if (disabled) return
     onActivity?.()
     const panel = resolvedSidePanel
-    if (!panel || !hasSessionSidePanel(panel)) {
+    if (!panel || !hasSessionSidePanel(panel) || isAwayTab(panel, 'artifacts:')) {
       setArtifactPickerOpen(true)
       return
     }

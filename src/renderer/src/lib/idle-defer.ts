@@ -1,3 +1,5 @@
+import { afterLaunch } from '@renderer/lib/launch-shown'
+
 /** Default delay before background work starts after the first frame paints. */
 export const POST_PAINT_IDLE_DELAY_MS = 250
 
@@ -7,7 +9,8 @@ const IDLE_CALLBACK_TIMEOUT_MS = 200
 /**
  * Schedules `run` after the current frame paints and an idle window elapses so non-critical
  * background refreshes (such as project file index hydration on session switch) do not compete
- * with first-frame rendering. Returns a cancel callback that aborts any pending frame, timer, or
+ * with first-frame rendering. At launch the first frames are empty, so it counts from the one that
+ * has what the launch shows. Returns a cancel callback that aborts any pending frame, timer, or
  * idle callback when the caller unmounts or hides first.
  */
 export function scheduleAfterPaintIdle(
@@ -42,14 +45,17 @@ export function scheduleAfterPaintIdle(
     timerId = setTimeout(scheduleIdle, delayMs)
   }
 
-  if (typeof requestAnimationFrame === 'function') {
-    frameId = requestAnimationFrame(scheduleDelay)
-  } else {
-    scheduleDelay()
-  }
+  const stopWaiting = afterLaunch(() => {
+    if (typeof requestAnimationFrame === 'function') {
+      frameId = requestAnimationFrame(scheduleDelay)
+    } else {
+      scheduleDelay()
+    }
+  })
 
   return () => {
     cancelled = true
+    stopWaiting()
     if (frameId !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(frameId)
       frameId = null

@@ -7,6 +7,7 @@ import {
   Delete02Icon,
   Download04Icon,
   InformationCircleIcon,
+  LinkSquare02Icon,
   MoreHorizontalIcon,
   PencilEdit01Icon,
 } from '@hugeicons/core-free-icons'
@@ -57,14 +58,17 @@ export function SideMoreMenu({
   sessionId,
   side,
   onRename,
+  onPopOut,
   compact = false,
 }: {
   sessionId: string
   side: SessionSummary
   onRename: () => void
+  /** Moves it to a window of its own. */
+  onPopOut?: () => void
   compact?: boolean
 }) {
-  const { t } = useTranslation(['session', 'sidebar'])
+  const { t } = useTranslation(['session', 'sidebar', 'shell'])
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -78,7 +82,7 @@ export function SideMoreMenu({
       >
         <PaneIcon icon={MoreHorizontalIcon} size={15} />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-44">
+      <DropdownMenuContent align="end" className={onPopOut ? 'w-auto min-w-44' : 'w-44'}>
         <DropdownMenuItem onClick={onRename}>
           <MenuGlyph icon={PencilEdit01Icon} />
           {t('session:side.rename')}
@@ -91,6 +95,15 @@ export function SideMoreMenu({
           <MenuGlyph icon={Download04Icon} />
           {t('sidebar:export.menu')}
         </DropdownMenuItem>
+        {onPopOut && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={onPopOut}>
+              <MenuGlyph icon={LinkSquare02Icon} />
+              {t('shell:tabWindow.open')}
+            </DropdownMenuItem>
+          </>
+        )}
         <DropdownMenuSeparator />
         <DropdownMenuItem variant="destructive" onClick={() => deleteSide(sessionId, side.id)}>
           <MenuGlyph icon={Delete02Icon} />

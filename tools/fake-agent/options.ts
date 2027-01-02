@@ -187,7 +187,7 @@ export const SCENARIO_DESCRIPTIONS: Record<ScenarioName, { description: string; 
   },
   'web-images': {
     description:
-      'Pictures on the web: alone, in a table, behind a redirect, gone and in a sentence',
+      'Pictures on the web: alone, in a table, behind a redirect, gone, in a sentence and held back',
   },
   media: {
     description: "Pictures, a video and a file that cannot play, from the project's media folder",

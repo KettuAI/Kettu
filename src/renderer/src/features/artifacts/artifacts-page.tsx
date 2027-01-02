@@ -9,23 +9,21 @@ import {
   type CSSProperties,
   type FocusEvent,
   type KeyboardEvent,
-  type ReactElement,
   type ReactNode,
 } from 'react'
 import {
   Alert02Icon,
-  ArrowDown01Icon,
   ArrowRight01Icon,
   Cancel01Icon,
   CheckmarkSquare02Icon,
   Delete02Icon,
   DeletePutBackIcon,
-  File01Icon,
-  Folder01Icon,
+  FolderAddIcon,
   Search01Icon,
   SlidersHorizontalIcon,
   Upload04Icon,
 } from '@hugeicons/core-free-icons'
+import { flushSync } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { artifactModifiedAt, NO_SESSION, type ArtifactSummary } from '@shared/artifacts'
@@ -35,29 +33,17 @@ import {
   Dropdown,
   FilterButton,
   Icon,
+  Popover,
   SearchField,
   SectionHead,
   Tabs,
 } from '@renderer/components/affect/app-shell'
-import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { Button } from '@renderer/components/affect/button'
-import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { Checkbox } from '@renderer/components/ui/checkbox'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
-  DropdownMenuTrigger,
-} from '@renderer/components/ui/dropdown-menu'
 import { EmptyNote } from '@renderer/components/ui/empty'
 import { Notice } from '@renderer/features/routines/kit'
 import {
+  GRID_COLUMN_GAP,
+  GRID_ROW_GAP,
   GROUP_HEAD_HEIGHT,
   buildVirtualGridLayout,
   computeColumns,
@@ -74,7 +60,6 @@ import { basename, longAgo } from '@renderer/lib/format'
 import { useHostContext } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { artifactHost } from '@renderer/lib/host'
-import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { PAGE_TITLE, PageHead } from '@renderer/features/shell/top-bar'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
 import {
@@ -91,8 +76,7 @@ import { agentName, useAgentsStore } from '@renderer/stores/agents'
 import {
   artifactListShown,
   askArtifactDialog,
-  dismissImportFailure,
-  importArtifact,
+  clearArtifactsFilters,
   retryArtifacts,
   setArtifactsAgentFilter,
   setArtifactsBinOpen,
@@ -104,19 +88,18 @@ import {
   toggleArtifactsGroupFolded,
   useArtifactsStore,
   type BatchArtifactTarget,
-  type ImportFailure,
 } from '@renderer/stores/artifacts'
 import { findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
-import { isProjectRepository } from '@renderer/stores/project-repos'
 import { localSharing } from '@renderer/stores/sharing'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import {
+  leaveArtifactsFolder,
   ONLINE_HOSTS,
   openArtifact,
   returnedTo,
-  setArtifactsView,
   useViewStore,
 } from '@renderer/stores/view'
+import { openArtifactsFolder, setArtifactsArrange } from '@renderer/stores/artifacts-folder'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { artifactSharing, isArtifactPublishedNow } from './artifact-host'
 import { ArtifactCard, CardSkeleton, type SelectEvent } from './artifact-card'
@@ -130,10 +113,14 @@ import {
   selectAllInView,
   toggleArtifactSelection,
   toggleGroupSelection,
-  type GroupCheckState,
   type SelectionScope,
 } from './batch-selection'
+import { LiveBulkBar, SelectHint, TrashBulkBar } from './bulk-bar'
+import { moveFocusAmong } from './card-focus'
+import { FolderPicker } from './folder-picker'
+import { EmptyFolder, FolderHead, FolderTiles, type FolderMenu } from './folders'
 import { growInto, shrinkFrom } from './glide'
+import { ImportError, ImportMenu } from './import-menu'
 import { isEditable } from './keys'
 import { KIND_ICON } from './kinds'
 import {
@@ -143,28 +130,78 @@ import {
   ARTIFACT_STATUSES,
   artifactKind,
   filterArtifacts,
-  groupArtifacts,
   isUnseen,
   NO_PROJECT,
   projectsOf,
   type ArtifactArrange,
   type ArtifactKind,
   type ArtifactStatus,
-  type Group,
 } from './model'
+import { GroupHeader, type SessionInfo } from './page-groups'
+import {
+  createFolder,
+  dissolveFolder,
+  moveArtifacts,
+  pinArtifacts,
+  placeArtifacts,
+  placeFolder,
+  placePinned,
+  renameFolder,
+} from './shelf-actions'
+import {
+  cardPlace,
+  shiftedIndex,
+  TILE_ROW_GAP,
+  useShelfDrag,
+  type CardDrag,
+  type ShelfDrag,
+  type SlotGroup,
+} from './shelf-drag'
+import {
+  folderById,
+  FOLDERS_GROUP,
+  pageGroups,
+  PINNED_GROUP,
+  REST_GROUP,
+  type Folder,
+} from './shelf-model'
+import { ShelfTray } from './shelf-tray'
 import { KindSketch } from './sketch'
+import { useCellMotion } from './use-cell-motion'
+import { useShelved } from './use-shelved'
 import { readWaitingReplies, useWaitingCounts } from './waiting-replies'
+import { useArtifactShelfStore } from '@renderer/stores/artifact-shelf'
 import './artifacts.css'
+import './shelf.css'
 
-interface SessionInfo {
-  title: string | null
-  updatedAt: number
-  projectPath: string
-  agentId: AgentId
+/** Where each list was scrolled when it was left, for Back: a folder's by its id, the page's by ''. */
+const scrolledTo = new Map<string, number>()
+/** What the page being opened is to start with, such as everything in a folder selected. */
+let startWith: PageStart | null = null
+
+interface PageStart {
+  select?: 'all'
+  into?: Folder
 }
 
-/** Where the list was scrolled when the viewer opened, for Back. */
-let scrolledTo = 0
+function takeStart(): PageStart | null {
+  const start = startWith
+  startWith = null
+  return start
+}
+
+function openFolder(folder: Folder, start: PageStart | null = null): void {
+  startWith = start
+  openArtifactsFolder(folder.id)
+}
+
+/** To the page with everything on it, where a selection goes into `folder`. */
+function pickFor(folder: Folder): void {
+  startWith = { into: folder }
+  leaveArtifactsFolder()
+}
+/** A folder tile's height, as the cards' own stylesheet has it. */
+const TILE_HEIGHT = 58
 /** 缓存上次测得的网格宽度、视口高度与单卡高度，再次切回产物页时首帧即可精准虚拟化无跳动。 */
 let lastGridWidth = 960
 let lastViewportHeight = 760
@@ -234,13 +271,26 @@ function isPublished(id: string): boolean {
 }
 
 /**
- * Every artifact as a card, the most recently modified first or as the user arranges them, under
- * its search and filters, with what changed since the user last opened it; Recently deleted is a
- * row at the foot, open with `deleted`.
+ * Every artifact as a card, the pinned ones and the folders apart, the most recently modified first
+ * or as the user arranges them, under its search and filters, with what changed since the user last
+ * opened it; Recently deleted is a row at the foot, open with `deleted`. With `folder`, what is in
+ * that folder alone.
  */
-export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
+export default function ArtifactsPage({
+  deleted,
+  folder: folderId = null,
+}: {
+  deleted: boolean
+  folder?: string | null
+}) {
   const { t, i18n } = useTranslation(['artifacts', 'common'])
-  const { list, deleted: trash, away, read } = useWindowArtifacts()
+  const { list: everything, deleted: trash, away, read } = useWindowArtifacts()
+  const shelved = useShelved(everything)
+  const shelves = useArtifactShelfStore((s) => s.byHost)
+  const older = useArtifactShelfStore((s) => s.older)
+  const folder = folderById(shelved.folders, folderId)
+  const list = folderId === null ? everything : (folder?.artifacts ?? null)
+  const place = folderId ?? ''
   const windowHost = useWindowHost()
   const activeWorkspace = useActiveHostWorkspace()
   const windowHostList = useWindowHosts()
@@ -262,7 +312,14 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
   const importFailed = useArtifactsStore((s) => s.importFailed)
   const foldedGroups = useArtifactsStore((s) => s.foldedGroups)
   const binOpen = useArtifactsStore((s) => s.binOpen)
-  const arrange = useViewStore((s) => s.artifactsView.arrange)
+  const arrange = useViewStore((s) =>
+    folderId === null
+      ? s.artifactsView.arrange
+      : ((folder?.parts ?? []).flatMap((part) => s.artifactsView.folders[part.id] ?? [])[0] ??
+        'recent'),
+  )
+  const setArrange = (next: ArtifactArrange): void =>
+    setArtifactsArrange(folder ? folder.parts.map((part) => part.id) : null, next)
   const resetSeq = useViewStore((s) => s.sidebarResetSeq.artifacts)
   const projects = useProjectsStore((s) => s.projects)
   const sessions = useSessionInfo(list, trash)
@@ -275,14 +332,18 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
   const [shouldRestoreScroll] = useState(
     () =>
       initialOpened !== null ||
-      returnedTo(deleted ? { kind: 'artifacts', deleted: true } : { kind: 'artifacts' }),
+      returnedTo({
+        kind: 'artifacts',
+        ...(deleted ? { deleted: true } : {}),
+        ...(folderId !== null ? { folder: folderId } : {}),
+      }),
   )
   const [hasScrolled, setHasScrolled] = useState(() => shouldRestoreScroll)
   const [viewport, setViewport] = useState(() => ({
     width: lastGridWidth,
     height: lastViewportHeight,
     listOffset: 0,
-    scrollTop: shouldRestoreScroll ? scrolledTo : 0,
+    scrollTop: shouldRestoreScroll ? (scrolledTo.get(place) ?? 0) : 0,
   }))
   const [measuredCardHeight, setMeasuredCardHeight] = useState<number | null>(() =>
     lastCardHeightWidth === lastGridWidth ? lastCardHeight : null,
@@ -294,6 +355,12 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
   const [rawSelectedIds, setRawSelectedIds] = useState<ReadonlySet<string>>(EMPTY_SELECTION)
   const [selectionAnchorId, setSelectionAnchorId] = useState<string | null>(null)
   const [batchBusy, setBatchBusy] = useState(false)
+  // The folder whose name is being typed, or a new one before the page has it.
+  const [naming, setNaming] = useState<string | 'new' | null>(null)
+  // The folder the page's selection is being made for.
+  const [into, setInto] = useState<Folder | null>(null)
+  // Cards let go over New folder or the other folders, until one is picked for them.
+  const [dropped, setDropped] = useState<{ ids: readonly string[]; naming: boolean } | null>(null)
   const wantsReplies = statusFilter.includes('reply')
   const wantsPublished = statusFilter.includes('published')
   // 仅当启用“待回复”或“已发布”状态筛选时才订阅全量映射，避免卡片逐个拉取评论数触发整页级联重渲染。
@@ -332,7 +399,7 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
   useEffect(() => {
     if (resetSeq === prevResetSeqRef.current) return
     prevResetSeqRef.current = resetSeq
-    scrolledTo = 0
+    scrolledTo.set('', 0)
     if (scroller.current) scroller.current.scrollTop = 0
     const frame = requestAnimationFrame(() => {
       setViewport((prev) => (prev.scrollTop === 0 ? prev : { ...prev, scrollTop: 0 }))
@@ -380,12 +447,17 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
 
   // 从查看器返回或从其他会话切回产出品页时恢复滚动位置；仅在从查看器返回时聚焦原卡片并播放缩放动画。
   const ready = list !== null
+  // The folder was dissolved, here or elsewhere, or the window went over to a host without it.
+  const gone = folderId !== null && everything !== null && folder === null
+  useEffect(() => {
+    if (gone) leaveArtifactsFolder({ gone: true })
+  }, [gone])
   useLayoutEffect(() => {
     const view = scroller.current
     if (!view) return
     const { opened } = useArtifactsStore.getState()
     if (ready && opened) {
-      view.scrollTop = scrolledTo
+      view.scrollTop = scrolledTo.get(place) ?? 0
       const card = view.querySelector<HTMLElement>(`[data-artifact-card="${CSS.escape(opened)}"]`)
       // Its focus event makes it the cards' Tab stop.
       card?.focus({ preventScroll: true })
@@ -396,9 +468,13 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
       useArtifactsStore.setState({ opened: null })
       return
     }
-    if (ready && !deleted && returnedTo({ kind: 'artifacts' })) {
-      view.scrollTop = scrolledTo
-      const targetTop = scrolledTo
+    if (
+      ready &&
+      !deleted &&
+      returnedTo({ kind: 'artifacts', ...(place ? { folder: place } : {}) })
+    ) {
+      const targetTop = scrolledTo.get(place) ?? 0
+      view.scrollTop = targetTop
       const frame = requestAnimationFrame(() => {
         setViewport((prev) =>
           prev.scrollTop === targetTop ? prev : { ...prev, scrollTop: targetTop },
@@ -408,7 +484,7 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
     }
     if (!deleted) view.scrollTop = 0
     return undefined
-  }, [ready, deleted])
+  }, [ready, deleted, place])
 
   // Needs your reply counts every artifact once it is picked; cards in view count their own.
   useEffect(() => {
@@ -457,9 +533,23 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
         : filtered,
     [filtered, filter],
   )
+  const finding =
+    !!filter.trim() ||
+    kindFilter !== null ||
+    projectFilter.length > 0 ||
+    agentFilter.length > 0 ||
+    statusFilter.length > 0 ||
+    onlyChanged
   const groups = useMemo(
-    () => groupArtifacts(shown, arrange, { projects, collator }),
-    [shown, arrange, projects, collator],
+    () =>
+      pageGroups(
+        shown,
+        shelved,
+        arrange,
+        { projects, collator },
+        { finding, inFolder: folderId !== null, folded, naming: naming === 'new' },
+      ),
+    [shown, shelved, arrange, projects, collator, finding, folderId, folded, naming],
   )
   const changedCount = useMemo(() => (list ? list.filter(isUnseen).length : 0), [list])
   const orderedLiveIds = useMemo(
@@ -509,6 +599,7 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
   )
 
   const exitSelectMode = () => {
+    setInto(null)
     setSelectionScope(null)
     setRawSelectedIds(EMPTY_SELECTION)
     setSelectionAnchorId(null)
@@ -703,20 +794,61 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
     [],
   )
 
+  /** Whether its host can keep it in a folder, pinned and in the user's order. */
+  const keeps = (id: string): boolean => !away && !older.includes(artifactHost(id) ?? '')
+  const olderHost = older[0] ?? null
+  const updateFirst =
+    olderHost !== null ? t('shelf.older', { host: hostName(olderHost || null) }) : null
+
+  // What opened this page asked for a selection along with it.
+  const [asked] = useState(takeStart)
+  const startRef = useRef(asked)
+  useEffect(() => {
+    const start = startRef.current
+    if (!start || list === null) return
+    startRef.current = null
+    if (start.select === 'all') setRawSelectedIds(new Set(list.map((artifact) => artifact.id)))
+    if (start.into) setInto(start.into)
+    setSelectionScope('live')
+  }, [list])
+  const canKeepFolder = (of: Folder): boolean =>
+    !away && of.parts.some((part) => !older.includes(part.hostId ?? ''))
+  const menuOf = (of: Folder): FolderMenu => ({
+    onRename: () => setNaming(of.id),
+    onSelectAll: () => {
+      if (folderId === null) return openFolder(of, { select: 'all' })
+      setSelectionScope('live')
+      setRawSelectedIds(new Set(of.artifacts.map((artifact) => artifact.id)))
+    },
+    onDissolve: () =>
+      dissolveFolder(of, folderId === null ? undefined : () => openArtifactsFolder(of.id)),
+  })
+  const newFolder = (): void => {
+    if (folded.has(FOLDERS_GROUP)) toggleArtifactsGroupFolded(FOLDERS_GROUP)
+    setNaming('new')
+  }
+  const folderHost = windowHost.kind === 'one' ? windowHost.hostId : null
+  const noNewFolder = away || finding || older.includes(folderHost ?? '')
+
   // 计算主网格行级虚拟化布局，仅挂载视口及上下缓冲区内的行。
   const scale = useUiScale()
   const cols = computeColumns(viewport.width)
   const cardHeight = measuredCardHeight ?? estimateCardHeight(viewport.width, cols, scale)
-  const virtualInputs = useMemo<VirtualGroupInput<ArtifactSummary>[]>(
-    () =>
-      groups.map((g) => ({
-        key: g.key,
-        isAll: g.of.kind === 'all',
-        folded: folded.has(g.key),
-        artifacts: g.artifacts,
-      })),
-    [groups, folded],
-  )
+  const tiles = shelved.folders.length + (naming === 'new' ? 1 : 0)
+  const virtualInputs = useMemo<VirtualGroupInput<ArtifactSummary>[]>(() => {
+    const tileRows = Math.ceil(tiles / cols)
+    const underRest = groups.findIndex((g) => g.key === REST_GROUP && g.artifacts.length === 0)
+    return groups.map((g, i) => ({
+      key: g.key,
+      isAll: g.of.kind === 'all',
+      folded: folded.has(g.key),
+      artifacts: g.artifacts,
+      sub: underRest >= 0 && i > underRest,
+      ...(g.of.kind === 'folders'
+        ? { block: tileRows * TILE_HEIGHT * scale + (tileRows - 1) * TILE_ROW_GAP }
+        : {}),
+    }))
+  }, [groups, folded, tiles, cols, scale])
   const layout = useMemo(
     () => buildVirtualGridLayout(virtualInputs, cols, cardHeight, GROUP_HEAD_HEIGHT * scale),
     [virtualInputs, cols, cardHeight, scale],
@@ -750,6 +882,94 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
       viewportHeight: viewport.height,
     }
   }, [layout, baseRange, overscanPx, viewport.listOffset, viewport.height])
+
+  const slots = groups.flatMap((g): SlotGroup[] => {
+    const first =
+      g.sorts && !folded.has(g.key) ? layout.positions.get(g.artifacts[0]?.id ?? '') : undefined
+    return first
+      ? [{ key: g.key, ids: g.artifacts.map((a) => a.id), pinned: g.pinned, top: first.top }]
+      : []
+  })
+  const headTop = (key: string): number | null =>
+    layout.rows.find((row) => row.kind === 'group-head' && row.groupKey === key)?.top ?? null
+  const hasPinned = groups[0]?.key === PINNED_GROUP
+  const drop = (done: ShelfDrag): void => {
+    if (done.kind === 'folder') {
+      if (done.at !== done.from) placeFolder(shelved.folders, done.id, done.at)
+      return
+    }
+    const { ids, over } = done
+    if (over === null) return dropBetween(done)
+    if (over === 'new' || over === 'more') return setDropped({ ids, naming: over === 'new' })
+    if (over === 'pin' || over === 'unpin') pinArtifacts(ids, over === 'pin')
+    else moveArtifacts(ids, over === 'out' ? null : folderById(shelved.folders, over.slice(7)))
+    if (ids.length > 1) exitSelectMode()
+  }
+  /** Gives the cards the place they were let go at, the others picked beside the one held. */
+  const dropBetween = ({ lead, ids, group: key, from, at }: CardDrag): void => {
+    const group = groups.find((g) => g.key === key)
+    if (!group || (at === from && ids.length === 1)) return
+    const pinned = shelved.pins.has(lead)
+    const side = pinned
+      ? group.artifacts.slice(0, group.pinned || undefined)
+      : group.artifacts.slice(group.pinned)
+    const start = pinned ? 0 : group.pinned
+    const own = new Set(side.map((artifact) => artifact.id))
+    const moving = ids.filter((id) => own.has(id))
+    if (at === from && moving.length === 1) return
+    const before = side.filter(
+      (artifact, i) =>
+        !moving.includes(artifact.id) && shiftedIndex(i, from - start, at - start) < at - start,
+    ).length
+    if (pinned) placePinned(side, moving, before, shelved)
+    else placeArtifacts(side, moving, before, shelved, arrange, setArrange)
+  }
+  const { drag, onPointerDown } = useShelfDrag({
+    scroller,
+    box: cardsBox,
+    columns: cols,
+    cardHeight: layout.cardHeight,
+    slots,
+    pinnedEnd: hasPinned ? (headTop(FOLDERS_GROUP) ?? headTop(REST_GROUP)) : null,
+    restTop: hasPinned ? headTop(REST_GROUP) : null,
+    folders: shelved.folders.map((item) => item.id),
+    take: (id) =>
+      !keeps(id) || batchBusy || into
+        ? null
+        : liveSelecting && activeLiveSelection.has(id)
+          ? orderedLiveIds.filter((other) => activeLiveSelection.has(other))
+          : [id],
+    isPinned: (id) => shelved.pins.has(id),
+    canPlaceFolders: !away && naming === null,
+    onDrop: drop,
+  })
+  const cardDrag = drag?.kind === 'cards' ? drag : null
+  const folderDrag = drag?.kind === 'folder' ? drag : null
+  useCellMotion({
+    layout,
+    drag,
+    kept: shelves,
+    box: cardsBox,
+    scroller,
+    listTop: viewport.listOffset,
+    onScroll: (top) => setViewport((prev) => ({ ...prev, scrollTop: top })),
+  })
+  /** From the keyboard, which stays on the card, or on the one in its place once it is far off. */
+  const togglePin = (id: string): void => {
+    const next = orderedLiveIds[orderedLiveIds.indexOf(id) + 1]
+    flushSync(() => pinArtifacts([id], !shelved.pins.has(id)))
+    const card = (of: string | undefined): HTMLElement | null =>
+      of === undefined
+        ? null
+        : (cardsBox.current?.querySelector<HTMLElement>(
+            `[data-artifact-card="${CSS.escape(of)}"]`,
+          ) ?? null)
+    ;(card(id) ?? card(next))?.focus({ preventScroll: true })
+  }
+  const togglePinRef = useRef(togglePin)
+  useLayoutEffect(() => {
+    togglePinRef.current = togglePin
+  })
 
   // 使用单个 ResizeObserver 同步容器宽度、视口高度、列表偏移量与真实首卡高度。
   const hasLiveCards = list !== null && shown.length > 0 && !(away && !read)
@@ -847,75 +1067,79 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
     card.focus({ preventScroll: true })
   })
 
-  const handleScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
-    const el = event.currentTarget
-    const nextScrollTop = el.scrollTop
-    scrolledTo = nextScrollTop
-    setHasScrolled((prev) => (prev ? prev : true))
-    if (scrollRafRef.current) return
-    scrollRafRef.current = requestAnimationFrame(() => {
-      scrollRafRef.current = 0
-      const currentTop = scroller.current?.scrollTop ?? nextScrollTop
+  const handleScroll = useCallback(
+    (event: React.UIEvent<HTMLDivElement>) => {
+      const el = event.currentTarget
+      const nextScrollTop = el.scrollTop
+      scrolledTo.set(place, nextScrollTop)
+      setHasScrolled((prev) => (prev ? prev : true))
+      if (scrollRafRef.current) return
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = 0
+        const currentTop = scroller.current?.scrollTop ?? nextScrollTop
+        const snap = latestVirtualRef.current
+        if (!snap) return
+        const nextRange = findVisibleRange(
+          snap.layout.rows,
+          Math.max(0, currentTop - snap.listOffset),
+          snap.viewportHeight,
+          snap.overscan,
+        )
+        // 仅当可见虚拟行区间真正发生变化时才更新状态，同一行内滚动零 React 重渲染。
+        if (nextRange.start !== snap.range.start || nextRange.end !== snap.range.end) {
+          setViewport((prev) =>
+            prev.scrollTop === currentTop ? prev : { ...prev, scrollTop: currentTop },
+          )
+        }
+      })
+    },
+    [place],
+  )
+
+  const handleLiveCardsKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLElement>) => {
+      const from = event.target as HTMLElement
+      const fromId = from.dataset.artifactCard
+      if (!fromId || event.altKey || event.metaKey || event.ctrlKey) return
+      if (event.key.toLowerCase() === 'p' && !event.repeat) {
+        event.preventDefault()
+        togglePinRef.current(fromId)
+        return
+      }
+      if (!FOCUS_MOVE_KEYS.has(event.key)) return
       const snap = latestVirtualRef.current
       if (!snap) return
-      const nextRange = findVisibleRange(
-        snap.layout.rows,
-        Math.max(0, currentTop - snap.listOffset),
-        snap.viewportHeight,
-        snap.overscan,
+      const target = resolveCardFocusTarget(snap.layout, fromId, event.key as FocusMoveKey)
+      if (!target) return
+      event.preventDefault()
+      const view = scroller.current
+      if (!view) return
+      const existing = view.querySelector<HTMLElement>(
+        `[data-artifact-card="${CSS.escape(target.id)}"]`,
       )
-      // 仅当可见虚拟行区间真正发生变化时才更新状态，同一行内滚动零 React 重渲染。
-      if (nextRange.start !== snap.range.start || nextRange.end !== snap.range.end) {
-        setViewport((prev) =>
-          prev.scrollTop === currentTop ? prev : { ...prev, scrollTop: currentTop },
-        )
+      const rowTopInScroller = snap.listOffset + target.top
+      const rowBottomInScroller = rowTopInScroller + target.height
+      const viewTop = view.scrollTop
+      const viewBottom = viewTop + view.clientHeight
+      let desiredScrollTop = viewTop
+      if (rowTopInScroller < viewTop + 16) {
+        desiredScrollTop = Math.max(0, rowTopInScroller - 16)
+      } else if (rowBottomInScroller > viewBottom - 16) {
+        desiredScrollTop = Math.max(0, rowBottomInScroller - view.clientHeight + 16)
       }
-    })
-  }, [])
-
-  const handleLiveCardsKeyDown = useCallback((event: KeyboardEvent<HTMLElement>) => {
-    const from = event.target as HTMLElement
-    const fromId = from.dataset.artifactCard
-    if (
-      !fromId ||
-      event.altKey ||
-      event.metaKey ||
-      event.ctrlKey ||
-      !FOCUS_MOVE_KEYS.has(event.key)
-    ) {
-      return
-    }
-    const snap = latestVirtualRef.current
-    if (!snap) return
-    const target = resolveCardFocusTarget(snap.layout, fromId, event.key as FocusMoveKey)
-    if (!target) return
-    event.preventDefault()
-    const view = scroller.current
-    if (!view) return
-    const existing = view.querySelector<HTMLElement>(
-      `[data-artifact-card="${CSS.escape(target.id)}"]`,
-    )
-    const rowTopInScroller = snap.listOffset + target.top
-    const rowBottomInScroller = rowTopInScroller + target.height
-    const viewTop = view.scrollTop
-    const viewBottom = viewTop + view.clientHeight
-    let desiredScrollTop = viewTop
-    if (rowTopInScroller < viewTop + 16) {
-      desiredScrollTop = Math.max(0, rowTopInScroller - 16)
-    } else if (rowBottomInScroller > viewBottom - 16) {
-      desiredScrollTop = Math.max(0, rowBottomInScroller - view.clientHeight + 16)
-    }
-    if (existing && desiredScrollTop === viewTop) {
-      existing.focus()
-      return
-    }
-    pendingFocusRef.current = target.id
-    view.scrollTop = desiredScrollTop
-    scrolledTo = desiredScrollTop
-    setViewport((prev) =>
-      prev.scrollTop === desiredScrollTop ? prev : { ...prev, scrollTop: desiredScrollTop },
-    )
-  }, [])
+      if (existing && desiredScrollTop === viewTop) {
+        existing.focus()
+        return
+      }
+      pendingFocusRef.current = target.id
+      view.scrollTop = desiredScrollTop
+      scrolledTo.set(place, desiredScrollTop)
+      setViewport((prev) =>
+        prev.scrollTop === desiredScrollTop ? prev : { ...prev, scrollTop: desiredScrollTop },
+      )
+    },
+    [place],
+  )
 
   const handleCardFocus = useCallback((event: FocusEvent<HTMLElement>) => {
     const id = (event.target as HTMLElement).dataset.artifactCard
@@ -925,15 +1149,15 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
   const liveCardsProps = {
     onKeyDown: handleLiveCardsKeyDown,
     onFocus: handleCardFocus,
+    onPointerDown,
   }
   const trashCardsProps = {
-    onKeyDown: moveCardFocus,
+    onKeyDown: (event: KeyboardEvent<HTMLElement>) => moveFocusAmong(event, '[data-artifact-card]'),
     onFocus: handleCardFocus,
   }
   const renderTileCell = (
     artifact: ArtifactSummary,
     tabbable: string | null,
-    enterIndex: number | null,
     scope: SelectionScope,
   ) => {
     const isScopeSelecting = scope === 'live' ? liveSelecting : trashSelecting
@@ -942,6 +1166,7 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
         ? activeLiveSelection.has(artifact.id)
         : activeTrashSelection.has(artifact.id)
     const sessionInfo = sessions.get(artifact.sessionId)
+    const live = scope === 'live'
     return (
       <ArtifactTileCell
         key={artifact.id}
@@ -958,20 +1183,16 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
         scope={scope}
         selecting={isScopeSelecting}
         selected={isSelected}
-        enterIndex={enterIndex}
+        pinned={live && shelved.pins.has(artifact.id)}
+        pins={live && keeps(artifact.id)}
+        folder={
+          live && folderId === null ? (shelved.folderOf.get(artifact.id)?.name ?? null) : null
+        }
+        inFolder={folderId !== null}
         onToggleSelection={handleToggleSelection}
       />
     )
   }
-  const clearFilters = () => {
-    setArtifactsFilter('')
-    setArtifactsKindFilter(null)
-    setArtifactsProjectFilter([])
-    setArtifactsAgentFilter([])
-    setArtifactsStatusFilter([])
-    setArtifactsOnlyChanged(false)
-  }
-
   const projectChoices = useMemo(
     () => (list ? projectsOf(list, { projects, collator }) : []),
     [list, projects, collator],
@@ -1034,8 +1255,14 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
   if (away && !read) body = null
   else if (list === null && error) body = <ListError error={error} />
   else if (list === null) body = <LoadingList />
+  else if (list.length === 0 && folder)
+    body = (
+      <EmptyFolder
+        onPick={canKeepFolder(folder) && everything?.length ? () => pickFor(folder) : null}
+      />
+    )
   else if (list.length === 0) body = away ? null : <NoArtifacts />
-  else if (shown.length === 0) body = <NoMatch query={filter} onClear={clearFilters} />
+  else if (shown.length === 0) body = <NoMatch query={filter} onClear={clearArtifactsFilters} />
   else {
     body = (
       <>
@@ -1044,29 +1271,69 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
           ref={cardsBox}
           {...liveCardsProps}
           className="k-arts__cards k-arts__cards--virtual"
-          style={{ height: layout.totalHeight }}
+          data-sorting={drag ? '' : undefined}
+          data-dropping={cardDrag?.over ? '' : undefined}
+          style={
+            {
+              height: layout.totalHeight,
+              '--cols': layout.cols,
+              '--gap': `${GRID_COLUMN_GAP}px`,
+            } as CSSProperties
+          }
         >
           {visibleRowIndices.map((rowIdx) => {
             const row = layout.rows[rowIdx]!
+            const g = groups[row.groupIndex]!
+            if (row.kind === 'block') {
+              return (
+                <div key={row.key} className="k-arts__vrow" style={{ top: row.top }}>
+                  <FolderTiles
+                    folders={shelved.folders}
+                    renaming={naming}
+                    creating={naming === 'new'}
+                    canChange={canKeepFolder}
+                    over={cardDrag?.over?.startsWith('folder:') ? cardDrag.over.slice(7) : null}
+                    held={folderDrag?.id ?? null}
+                    shiftOf={(i) => tileShift(i, folderDrag, layout.cols)}
+                    menuOf={menuOf}
+                    onOpen={openFolder}
+                    onRename={(of, name) => {
+                      setNaming(null)
+                      renameFolder(of, name)
+                    }}
+                    onCreate={(name) => {
+                      setNaming(null)
+                      createFolder(name, [], folderHost)
+                    }}
+                    onCancel={() => setNaming(null)}
+                  />
+                </div>
+              )
+            }
             if (row.kind === 'group-head') {
-              const g = groups[row.groupIndex]!
-              const groupIds = g.artifacts.map((a) => a.id)
-              const groupSel = liveSelecting
-                ? groupSelectionState(groupIds, activeLiveSelection)
-                : null
+              const groupIds = g.members.map((a) => a.id)
+              const groupSel =
+                liveSelecting && groupIds.length > 0
+                  ? groupSelectionState(groupIds, activeLiveSelection)
+                  : null
+              const folders = g.of.kind === 'folders'
               return (
                 <div
                   key={row.key}
                   className="k-arts__vrow k-arts__group-vrow"
                   data-folded={folded.has(g.key) || undefined}
+                  data-sub={virtualInputs[row.groupIndex]?.sub || undefined}
+                  data-drop-here={dropsOn(g.key, cardDrag) || undefined}
                   style={{ top: row.top, height: row.height }}
                 >
                   <GroupHeader
                     group={g}
+                    count={folders ? shelved.folders.length : groupIds.length}
                     info={g.of.kind === 'session' ? sessions.get(g.of.sessionId) : undefined}
                     projectName={projectNameForPath}
                     folded={folded.has(g.key)}
                     onFold={() => toggleArtifactsGroupFolded(g.key)}
+                    onAdd={folders && !noNewFolder ? newFolder : undefined}
                     selection={
                       groupSel
                         ? {
@@ -1081,21 +1348,35 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
                 </div>
               )
             }
-            const isSampleRow = rowIdx === firstVisibleCardRowIdx
-            return (
-              <div
-                key={row.key}
-                ref={isSampleRow ? firstRow : undefined}
-                className="k-arts__vrow k-arts__grid-row"
-                style={{ top: row.top, '--cols': layout.cols } as CSSProperties}
-              >
-                {row.items.map((artifact, colIdx) => {
-                  const seq = row.startIndex + colIdx
-                  const enterIndex = !hasScrolled && seq < 9 ? seq : null
-                  return renderTileCell(artifact, tabbable, enterIndex, 'live')
-                })}
-              </div>
-            )
+            return row.items.map((artifact, colIdx) => {
+              const seq = row.startIndex + colIdx
+              const enters = !hasScrolled && seq < 9
+              const moved = cardPlace(layout, cardDrag, artifact.id)?.moved
+              const held = cardDrag?.lead === artifact.id
+              return (
+                <div
+                  key={artifact.id}
+                  ref={rowIdx === firstVisibleCardRowIdx && colIdx === 0 ? firstRow : undefined}
+                  className="k-arts__cell"
+                  data-cell={artifact.id}
+                  data-enter={enters ? '' : undefined}
+                  data-held={held || undefined}
+                  data-along={(!held && cardDrag?.ids.includes(artifact.id)) || undefined}
+                  style={
+                    {
+                      top: row.top,
+                      '--col': colIdx,
+                      '--i': enters ? seq : undefined,
+                      translate: moved
+                        ? `calc(${moved.columns} * (100% + var(--gap))) ${moved.rows * (layout.cardHeight + GRID_ROW_GAP)}px`
+                        : undefined,
+                    } as CSSProperties
+                  }
+                >
+                  {renderTileCell(artifact, tabbable, 'live')}
+                </div>
+              )
+            })
           })}
         </div>
       </>
@@ -1112,30 +1393,58 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
 
   return (
     <div data-kettu-region="artifacts" className="k-arts-shell">
-      <PageHead page="artifacts" title={t('page.title')} />
+      <PageHead
+        page="artifacts"
+        title={folder?.name ?? t('page.title')}
+        parent={
+          folderId !== null
+            ? { title: t('page.title'), onOpen: () => leaveArtifactsFolder() }
+            : undefined
+        }
+      />
       <div ref={scroller} onScroll={handleScroll} className="k-arts-scroll">
         <div
           ref={pageContent}
           className="ui-as-page k-arts"
           data-bulk-bar={showBulkBar || undefined}
         >
-          <h1 className={PAGE_TITLE}>{t('page.title')}</h1>
-          <p className="ui-as-page-sub">
-            {!namesHosts
-              ? t('page.description')
-              : windowHost.kind === 'all'
-                ? activeWorkspace
-                  ? t('page.descriptionOn', { host: activeWorkspace.name })
-                  : t(
-                      hostFilter === ONLINE_HOSTS
-                        ? 'page.descriptionOnline'
-                        : 'page.descriptionAll',
-                    )
-                : windowHost.hostId === null
-                  ? t(isMac ? 'page.descriptionThisMac' : 'page.descriptionThisComputer')
-                  : t('page.descriptionOn', { host: hostName(windowHost.hostId) })}
-          </p>
-          {any && <MakeRow />}
+          {folder ? (
+            <FolderHead
+              folder={folder}
+              folders={shelved.folders}
+              renaming={naming === folder.id}
+              canChange={canKeepFolder(folder)}
+              menu={menuOf(folder)}
+              onRename={(name) => {
+                setNaming(null)
+                renameFolder(folder, name)
+              }}
+              onCancel={() => setNaming(null)}
+              onLeave={() => leaveArtifactsFolder()}
+            />
+          ) : (
+            folderId === null && (
+              <>
+                <h1 className={PAGE_TITLE}>{t('page.title')}</h1>
+                <p className="ui-as-page-sub">
+                  {!namesHosts
+                    ? t('page.description')
+                    : windowHost.kind === 'all'
+                      ? activeWorkspace
+                        ? t('page.descriptionOn', { host: activeWorkspace.name })
+                        : t(
+                            hostFilter === ONLINE_HOSTS
+                              ? 'page.descriptionOnline'
+                              : 'page.descriptionAll',
+                          )
+                      : windowHost.hostId === null
+                        ? t(isMac ? 'page.descriptionThisMac' : 'page.descriptionThisComputer')
+                        : t('page.descriptionOn', { host: hostName(windowHost.hostId) })}
+                </p>
+                {any && <MakeRow />}
+              </>
+            )
+          )}
           {any && (
             <SectionHead
               title={t('page.title')}
@@ -1171,13 +1480,29 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
                       )
                     }}
                   />
-                  <ArrangeMenu arrange={arrange} />
+                  <ArrangeMenu arrange={arrange} onArrange={setArrange} />
                   <SearchField
                     placeholder={t('page.filter')}
                     width={172}
                     value={filter}
                     onChange={setArtifactsFilter}
                   />
+                  {folderId === null && (
+                    <button
+                      type="button"
+                      className="ui-as-tool k-af-new"
+                      aria-label={t('folder.new')}
+                      title={
+                        older.includes(folderHost ?? '') && updateFirst
+                          ? updateFirst
+                          : t('folder.new')
+                      }
+                      disabled={noNewFolder}
+                      onClick={newFolder}
+                    >
+                      <Icon icon={FolderAddIcon} size={15} />
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="ui-as-tool ui-as-tool--label k-arts__select-btn"
@@ -1193,7 +1518,7 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
                         : t('page.select')}
                     </span>
                   </button>
-                  {!isWeb && <ImportMenu />}
+                  {!isWeb && folderId === null && <ImportMenu />}
                 </>
               }
             />
@@ -1231,26 +1556,15 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
               {t('page.matchCount', { shown: shown.length, count: filtered.length, query })}
             </p>
           )}
-          {any && liveSelecting && activeLiveSelection.size === 0 && (
-            <p className="k-arts__line k-arts__select-hint" aria-live="polite">
-              <span>{t('page.selectHint')}</span>
-              <button
-                type="button"
-                className="k-arts__link"
-                disabled={batchBusy}
-                onClick={selectAllLive}
-              >
-                {t('page.selectAllInView', { count: orderedLiveIds.length })}
-              </button>
-              <button
-                type="button"
-                className="k-arts__link k-arts__link--muted"
-                disabled={batchBusy}
-                onClick={exitSelectMode}
-              >
-                {t('common:actions.cancel')}
-              </button>
-            </p>
+          {any && liveSelecting && (
+            <SelectHint
+              into={into?.name}
+              none={activeLiveSelection.size === 0}
+              total={orderedLiveIds.length}
+              busy={batchBusy}
+              onSelectAll={selectAllLive}
+              onExit={exitSelectMode}
+            />
           )}
           {any && strip && (
             <p className="k-arts__line" key={onlyChanged ? 'only' : 'all'}>
@@ -1270,7 +1584,7 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
           {importFailed && <ImportError failure={importFailed} />}
           <WindowHostAway read={read} className="mt-4" />
           <AwayContent away={away}>{body}</AwayContent>
-          {list !== null && trash !== null && trash.length > 0 && (
+          {folderId === null && list !== null && trash !== null && trash.length > 0 && (
             <div ref={bin} className="k-arts__bin-box" data-open={binOpen || undefined}>
               <div className="k-arts__bin-strip">
                 <button
@@ -1369,14 +1683,18 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
                     )}
                   </p>
                   <div {...trashCardsProps} className="k-arts__grid">
-                    {trash.map((artifact, i) =>
-                      renderTileCell(
-                        artifact,
-                        binTabbable,
-                        i < 9 && trash.length <= TRASH_VIRTUAL_THRESHOLD ? i : null,
-                        'trash',
-                      ),
-                    )}
+                    {trash.map((artifact, i) => (
+                      <div
+                        key={artifact.id}
+                        className="k-arts__cell"
+                        data-enter={
+                          i < 9 && trash.length <= TRASH_VIRTUAL_THRESHOLD ? '' : undefined
+                        }
+                        style={{ '--i': i } as CSSProperties}
+                      >
+                        {renderTileCell(artifact, binTabbable, 'trash')}
+                      </div>
+                    ))}
                   </div>
                 </div>
               )}
@@ -1384,111 +1702,67 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
           )}
         </div>
       </div>
-      {showBulkBar && (
-        <div className="k-arts__bulk-bar" role="toolbar" aria-label={t('batch.toolbar')}>
-          {showLiveBulkBar ? (
-            <>
-              <span className="k-arts__bulk-count k-num">
-                {t('batch.selectedCount', { count: activeLiveSelection.size })}
-              </span>
-              <button
-                type="button"
-                className="k-arts__bulk-btn"
-                disabled={batchBusy || activeLiveSelection.size === orderedLiveIds.length}
-                onClick={selectAllLive}
-              >
-                {t('batch.selectAllInView', { count: orderedLiveIds.length })}
-              </button>
-              <button
-                type="button"
-                className="k-arts__bulk-btn"
-                disabled={batchBusy}
-                onClick={invertLive}
-              >
-                {t('batch.invert')}
-              </button>
-              <button
-                type="button"
-                className="k-arts__bulk-btn k-arts__bulk-btn--danger"
-                disabled={batchBusy}
-                onClick={() => void handleBatchSoftDelete()}
-              >
-                {batchBusy ? <TurnDots phase="working" /> : <Icon icon={Delete02Icon} size={13} />}
-                <span>
-                  {batchBusy
-                    ? t('batch.moving')
-                    : t('batch.moveToTrash', { count: activeLiveSelection.size })}
-                </span>
-              </button>
-              <button
-                type="button"
-                className="k-arts__bulk-btn k-arts__bulk-btn--ghost"
-                disabled={batchBusy}
-                onClick={exitSelectMode}
-              >
-                <span>{t('batch.cancel')}</span>
-                <kbd className="k-arts__bulk-kbd">Esc</kbd>
-              </button>
-            </>
-          ) : (
-            <>
-              <span className="k-arts__bulk-count k-num">
-                {t('batch.selectedCount', { count: activeTrashSelection.size })}
-              </span>
-              <button
-                type="button"
-                className="k-arts__bulk-btn"
-                disabled={batchBusy || activeTrashSelection.size === orderedTrashIds.length}
-                onClick={selectAllTrash}
-              >
-                {t('batch.selectAll', { count: orderedTrashIds.length })}
-              </button>
-              <button
-                type="button"
-                className="k-arts__bulk-btn"
-                disabled={batchBusy}
-                onClick={invertTrash}
-              >
-                {t('batch.invert')}
-              </button>
-              <button
-                type="button"
-                className="k-arts__bulk-btn k-arts__bulk-btn--accent"
-                disabled={batchBusy}
-                onClick={() => void handleBatchRestore(selectedTrashArtifacts)}
-              >
-                {batchBusy ? (
-                  <TurnDots phase="working" />
-                ) : (
-                  <Icon icon={DeletePutBackIcon} size={13} />
-                )}
-                <span>
-                  {batchBusy
-                    ? t('batch.restoring')
-                    : t('batch.restore', { count: activeTrashSelection.size })}
-                </span>
-              </button>
-              <button
-                type="button"
-                className="k-arts__bulk-btn k-arts__bulk-btn--danger"
-                disabled={batchBusy}
-                onClick={() => handleBatchErase(selectedTrashArtifacts, 'selected')}
-              >
-                <Icon icon={Delete02Icon} size={13} />
-                <span>{t('batch.erase', { count: activeTrashSelection.size })}</span>
-              </button>
-              <button
-                type="button"
-                className="k-arts__bulk-btn k-arts__bulk-btn--ghost"
-                disabled={batchBusy}
-                onClick={exitSelectMode}
-              >
-                <span>{t('batch.cancel')}</span>
-                <kbd className="k-arts__bulk-kbd">Esc</kbd>
-              </button>
-            </>
-          )}
-        </div>
+      {showLiveBulkBar && !drag && (
+        <LiveBulkBar
+          ids={[...activeLiveSelection]}
+          pinned={[...activeLiveSelection].every((id) => shelved.pins.has(id))}
+          into={into?.name ?? null}
+          keep={[...activeLiveSelection].some(keeps) ? null : updateFirst}
+          count={activeLiveSelection.size}
+          total={orderedLiveIds.length}
+          busy={batchBusy}
+          onSelectAll={selectAllLive}
+          onInvert={invertLive}
+          onExit={exitSelectMode}
+          onPin={() => {
+            const ids = orderedLiveIds.filter((id) => activeLiveSelection.has(id))
+            exitSelectMode()
+            pinArtifacts(ids, !ids.every((id) => shelved.pins.has(id)))
+          }}
+          onPutInto={() => {
+            const ids = orderedLiveIds.filter((id) => activeLiveSelection.has(id))
+            const to = into && folderById(shelved.folders, into.id)
+            exitSelectMode()
+            if (!to) return
+            moveArtifacts(ids, to)
+            openFolder(to)
+          }}
+          onDelete={() => void handleBatchSoftDelete()}
+        />
+      )}
+      {showTrashBulkBar && (
+        <TrashBulkBar
+          count={activeTrashSelection.size}
+          total={orderedTrashIds.length}
+          busy={batchBusy}
+          onSelectAll={selectAllTrash}
+          onInvert={invertTrash}
+          onExit={exitSelectMode}
+          onRestore={() => void handleBatchRestore(selectedTrashArtifacts)}
+          onErase={() => handleBatchErase(selectedTrashArtifacts, 'selected')}
+        />
+      )}
+      {cardDrag && (
+        <ShelfTray
+          drag={cardDrag}
+          columns={layout.cols}
+          folders={shelved.folders.filter((item) => item !== folder)}
+          pinned={cardDrag.ids.every((id) => shelved.pins.has(id))}
+          inside={cardDrag.ids.some((id) => shelved.folderOf.has(id))}
+        />
+      )}
+      {dropped && (
+        <span className="k-af-dropped">
+          <Popover open onClose={() => setDropped(null)} side="top" className="ui-as-menu k-af-pop">
+            <FolderPicker
+              ids={dropped.ids}
+              naming={dropped.naming}
+              focus
+              onDone={() => setDropped(null)}
+              onMoved={dropped.ids.length > 1 ? exitSelectMode : undefined}
+            />
+          </Popover>
+        </span>
       )}
     </div>
   )
@@ -1509,7 +1783,10 @@ const ArtifactTileCell = memo(function ArtifactTileCell({
   scope,
   selecting,
   selected,
-  enterIndex,
+  pinned,
+  pins,
+  folder,
+  inFolder,
   onToggleSelection,
 }: {
   artifact: ArtifactSummary
@@ -1525,7 +1802,13 @@ const ArtifactTileCell = memo(function ArtifactTileCell({
   scope: SelectionScope
   selecting: boolean
   selected: boolean
-  enterIndex: number | null
+  pinned: boolean
+  /** Its host can pin it. */
+  pins: boolean
+  /** The folder it is in, where the page shows more than that folder. */
+  folder: string | null
+  /** In a folder, whose pinned ones have no heading of their own and carry a mark. */
+  inFolder: boolean
   onToggleSelection: (scope: SelectionScope, id: string, event: SelectEvent) => void
 }) {
   const { t } = useTranslation('artifacts')
@@ -1546,6 +1829,7 @@ const ArtifactTileCell = memo(function ArtifactTileCell({
   const menu = useMemo(
     () => ({
       onOpen: () => openFromPage(artifact.id, {}),
+      pinKey: true,
       onVersionHistory: () => openFromPage(artifact.id, { history: true }),
     }),
     [artifact.id],
@@ -1572,114 +1856,61 @@ const ArtifactTileCell = memo(function ArtifactTileCell({
           <VersionTime artifact={artifact} />
         </>
       ),
+      folder,
+      pin: pins
+        ? {
+            on: pinned,
+            marked: pinned && inFolder,
+            toggle: () => pinArtifacts([artifact.id], !pinned),
+          }
+        : undefined,
     }),
-    [tabbable, query, projectLabel, sessionLabel, artifact],
+    [tabbable, query, projectLabel, sessionLabel, artifact, folder, pins, pinned, inFolder],
   )
 
   return (
-    <div
-      className="k-arts__cell"
-      data-enter={enterIndex !== null ? '' : undefined}
-      style={enterIndex !== null ? ({ '--i': enterIndex } as CSSProperties) : undefined}
-    >
-      <ArtifactCard
-        id={artifact.id}
-        title={artifact.title}
-        summary={artifact}
-        standing={artifact.deletedAt === null ? 'live' : 'deleted'}
-        form="tile"
-        still={artifact.version}
-        agent={agent}
-        agentHost={agentHost}
-        what={what}
-        at={at}
-        host={host}
-        current
-        onOpen={handleOpen}
-        menu={menu}
-        selection={selection}
-        page={page}
-      />
-    </div>
+    <ArtifactCard
+      id={artifact.id}
+      title={artifact.title}
+      summary={artifact}
+      standing={artifact.deletedAt === null ? 'live' : 'deleted'}
+      form="tile"
+      still={artifact.version}
+      agent={agent}
+      agentHost={agentHost}
+      what={what}
+      at={at}
+      host={host}
+      current
+      onOpen={handleOpen}
+      menu={menu}
+      selection={selection}
+      page={page}
+    />
   )
 })
 
-/** 项目或会话分组的虚拟标题行，支持点击折叠与批量勾选。 */
-function GroupHeader({
-  group,
-  info,
-  projectName,
-  folded,
-  onFold,
-  selection,
-}: {
-  group: Group
-  info: SessionInfo | undefined
-  projectName: (path: string) => string
-  folded: boolean
-  onFold: () => void
-  selection?: {
-    state: GroupCheckState
-    selectedCount: number
-    disabled: boolean
-    onToggle: () => void
-  }
-}) {
-  const { t } = useTranslation(['artifacts', 'common'])
-  const of = group.of
-  let mark: ReactNode
-  let label: string
-  let where: string | null = null
-  if (of.kind === 'project') {
-    mark = <ProjectMark icon={of.icon} repo={isProjectRepository(of)} folderSize={18} />
-    label = of.name
-  } else if (of.kind === 'no-project') {
-    mark = <Icon icon={NO_PROJECT_ICON} size={16} />
-    label = t('page.noProject')
-  } else if (of.kind === 'session') {
-    mark = info ? (
-      <AgentMark agent={info.agentId} size={14} hostId={hostOfPath(info.projectPath)} />
-    ) : null
-    label =
-      of.sessionId === NO_SESSION
-        ? t('page.imported')
-        : info
-          ? (info.title ?? t('common:untitledSession'))
-          : t('page.deletedSession')
-    where = info ? projectName(info.projectPath) : null
-  } else {
-    return null
-  }
+/** Whether letting go of the cards now pins them or takes their pins away, as this section tells. */
+function dropsOn(group: string, drag: CardDrag | null): boolean {
   return (
-    <div className="k-arts__group-row" role="heading" aria-level={2}>
-      {selection && (
-        <Checkbox
-          className="k-arts__group-check"
-          checked={selection.state === 'on'}
-          indeterminate={selection.state === 'mixed'}
-          disabled={selection.disabled}
-          aria-label={t('page.selectGroup', { name: label })}
-          onCheckedChange={selection.onToggle}
-        />
-      )}
-      <button type="button" className="k-arts__group-head" aria-expanded={!folded} onClick={onFold}>
-        {mark}
-        <span className="k-arts__group-name">{label}</span>
-        <small className="k-num">
-          {selection && selection.selectedCount > 0
-            ? t('page.groupSelected', {
-                selected: selection.selectedCount,
-                total: group.artifacts.length,
-              })
-            : group.artifacts.length}
-        </small>
-        {where && <small className="k-arts__group-where">{where}</small>}
-        <span className="k-arts__group-fold">
-          <Icon icon={ArrowDown01Icon} size={13} />
-        </span>
-      </button>
-    </div>
+    (group === PINNED_GROUP && drag?.over === 'pin') ||
+    (group === REST_GROUP && drag?.over === 'unpin')
   )
+}
+
+/** How a folder's tile lies while another is dragged past it, from its own place. */
+function tileShift(
+  index: number,
+  drag: Extract<ShelfDrag, { kind: 'folder' }> | null,
+  columns: number,
+): { columns: number; rows: number } | null {
+  if (!drag) return null
+  const to = shiftedIndex(index, drag.from, drag.at)
+  if (to === index) return null
+  return {
+    columns: (to % columns) - (index % columns),
+    rows: Math.floor(to / columns) - Math.floor(index / columns),
+  }
 }
 
 const ALL = 'all'
@@ -1693,8 +1924,14 @@ function useAgentChoices(
   return useMemo(() => (list ? agentsOf(list, agentOf, order) : []), [list, agentOf, order])
 }
 
-/** Recent, By project, By session or Name, named on its button. */
-function ArrangeMenu({ arrange }: { arrange: ArtifactArrange }) {
+/** Recent, By project, By session, Name or the user's own order, named on its button. */
+function ArrangeMenu({
+  arrange,
+  onArrange,
+}: {
+  arrange: ArtifactArrange
+  onArrange: (arrange: ArtifactArrange) => void
+}) {
   const { t } = useTranslation('artifacts')
   return (
     <Dropdown
@@ -1705,7 +1942,7 @@ function ArrangeMenu({ arrange }: { arrange: ArtifactArrange }) {
         ...ARRANGEMENTS.map((a) => ({
           label: t(`page.arrangements.${a}`),
           checked: a === arrange,
-          onSelect: () => setArtifactsView({ arrange: a }),
+          onSelect: () => onArrange(a),
         })),
       ]}
       trigger={({ open, toggle }) => (
@@ -1816,69 +2053,6 @@ function NoArtifacts() {
   )
 }
 
-/**
- * The cards are one Tab stop: `←` `→` move through them in reading order, `↑` `↓` to the nearest
- * card in the row above or below, `Home` and `End` to the first and last.
- */
-function moveCardFocus(event: KeyboardEvent<HTMLElement>): void {
-  const from = event.target as HTMLElement
-  if (!from.dataset.artifactCard || event.altKey || event.metaKey || event.ctrlKey) return
-  const cards = Array.from(
-    event.currentTarget.querySelectorAll<HTMLElement>('[data-artifact-card]'),
-  )
-  const at = cards.indexOf(from)
-  let to: HTMLElement | undefined
-  switch (event.key) {
-    case 'ArrowLeft':
-      to = cards[at - 1]
-      break
-    case 'ArrowRight':
-      to = cards[at + 1]
-      break
-    case 'Home':
-      to = cards[0]
-      break
-    case 'End':
-      to = cards.at(-1)
-      break
-    case 'ArrowUp':
-    case 'ArrowDown':
-      to = nearestInNextRow(cards, from, event.key === 'ArrowUp' ? -1 : 1)
-      break
-    default:
-      return
-  }
-  event.preventDefault()
-  to?.focus()
-}
-
-function nearestInNextRow(
-  cards: HTMLElement[],
-  from: HTMLElement,
-  direction: -1 | 1,
-): HTMLElement | undefined {
-  const origin = from.getBoundingClientRect()
-  const centre = origin.left + origin.width / 2
-  let row: number | null = null
-  let best: { card: HTMLElement; distance: number } | undefined
-  for (const card of cards) {
-    const box = card.getBoundingClientRect()
-    const ahead = direction < 0 ? box.top < origin.top - 1 : box.top > origin.top + 1
-    if (!ahead) continue
-    // The nearest row first, then the card closest to the same column.
-    const closer = row === null || (direction < 0 ? box.top > row + 1 : box.top < row - 1)
-    if (closer) {
-      row = box.top
-      best = undefined
-    } else if (Math.abs(box.top - row!) > 1) {
-      continue
-    }
-    const distance = Math.abs(box.left + box.width / 2 - centre)
-    if (!best || distance < best.distance) best = { card, distance }
-  }
-  return best?.card
-}
-
 /** The title, update time and folder of each session the artifacts show under. */
 function useSessionInfo(...lists: (ArtifactSummary[] | null)[]): Map<string, SessionInfo> {
   const [list, trash] = lists
@@ -1921,102 +2095,6 @@ function LoadingList() {
         <CardSkeleton key={i} />
       ))}
     </div>
-  )
-}
-
-/**
- * Import: an HTML file or a folder, since Windows and Linux have no dialog that picks either,
- * each opening the projects to import into, the sidebar's in its order and then No project.
- */
-function ImportMenu({
-  align = 'end',
-  trigger,
-}: {
-  align?: 'start' | 'end'
-  trigger?: ReactElement
-}) {
-  const { t } = useTranslation('artifacts')
-  const projects = useProjectsStore((s) => s.projects)
-  // A file is read by the host it lies on, so it goes into a project of this computer's.
-  const own = useMemo(() => projects.filter((p) => hostOfPath(p.path) === null), [projects])
-  const host = useWindowHost()
-  if (host.kind === 'one' && host.hostId !== null) return null
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          trigger ?? (
-            <Button
-              size="md"
-              variant="secondary"
-              icon={<Icon icon={Upload04Icon} size={14} />}
-              aria-label={t('page.import')}
-            >
-              {t('page.importShort')}
-            </Button>
-          )
-        }
-      />
-      <DropdownMenuContent align={align}>
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>{t('page.importWhat')}</DropdownMenuLabel>
-          {(['file', 'folder'] as const).map((kind) => (
-            <DropdownMenuSub key={kind}>
-              <DropdownMenuSubTrigger>
-                <Icon icon={kind === 'file' ? File01Icon : Folder01Icon} size={15} />
-                {t(`page.importKind.${kind}`)}
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="w-58 max-w-(--available-width)">
-                <DropdownMenuGroup>
-                  <DropdownMenuLabel>{t('page.importInto')}</DropdownMenuLabel>
-                  {own.map((project) => (
-                    <DropdownMenuItem
-                      key={project.path}
-                      onClick={() => void importArtifact(project.path, kind)}
-                    >
-                      <ProjectMark
-                        icon={project.icon}
-                        repo={isProjectRepository(project)}
-                        folderSize={17}
-                      />
-                      <span className="truncate">{project.name}</span>
-                    </DropdownMenuItem>
-                  ))}
-                  {own.length > 0 && <DropdownMenuSeparator />}
-                  <DropdownMenuItem onClick={() => void importArtifact(null, kind)}>
-                    <Icon icon={NO_PROJECT_ICON} size={16} />
-                    {t('page.noProject')}
-                  </DropdownMenuItem>
-                </DropdownMenuGroup>
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-          ))}
-        </DropdownMenuGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  )
-}
-
-function ImportError({ failure }: { failure: ImportFailure }) {
-  const { t } = useTranslation(['artifacts', 'common'])
-  return (
-    <Notice
-      tone="red"
-      mark={<Icon icon={Alert02Icon} size={16} />}
-      title={t('page.importFailedTitle')}
-      action={
-        <button
-          type="button"
-          className="ui-as-icon-btn"
-          aria-label={t('page.dismiss')}
-          onClick={dismissImportFailure}
-        >
-          <Icon icon={Cancel01Icon} size={15} />
-        </button>
-      }
-    >
-      {t(`page.importFailed.${failure}`)}
-    </Notice>
   )
 }
 

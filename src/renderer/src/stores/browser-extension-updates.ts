@@ -3,50 +3,81 @@
 // and coordinates the 3-stage in-app guidance dialog across all entry points.
 
 import { create } from 'zustand'
-import type {
-  BrowserExtensionDownloadTarget,
-  BrowserExtensionOutdatedInstance,
-  BrowserExtensionUpdateStatus,
+import {
+  deriveBrowserExtensionUpdateOffer,
+  getExtensionDialogCompletedVersion,
+  type BrowserExtensionOutdatedInstance,
+  type BrowserExtensionUpdateDialogState,
+  type BrowserExtensionDownloadTarget,
+  type BrowserExtensionUpdateStatus,
 } from '@shared/browser-extension-updates'
 import { isWeb } from '@renderer/lib/platform'
 
-interface BrowserExtensionUpdatesStore {
-  status: BrowserExtensionUpdateStatus | null
-  dialogOpen: boolean
-  dialogTarget: BrowserExtensionDownloadTarget | null
-  /** Target release version captured when the dialog opened, retained for the auto-completed stage. */
-  dialogInitialVersion: string | null
-  /** Outdated instances captured when the dialog opened, retained for the auto-completed summary. */
-  dialogInitialInstances: BrowserExtensionOutdatedInstance[]
-  /** Flips true automatically once all outdated offline instances reconnect on the new version. */
-  dialogCompleted: boolean
-}
-
-export const useBrowserExtensionUpdatesStore = create<BrowserExtensionUpdatesStore>()(() => ({
+export const useBrowserExtensionUpdatesStore = create<BrowserExtensionUpdateDialogState>()(() => ({
   status: null,
   dialogOpen: false,
   dialogTarget: null,
   dialogInitialVersion: null,
   dialogInitialInstances: [],
-  dialogCompleted: false,
+  dialogCompletedVersion: null,
 }))
 
 let initialized = false
 
-function applyExtensionUpdateStatus(next: BrowserExtensionUpdateStatus): void {
-  useBrowserExtensionUpdatesStore.setState((state) => {
-    const upgraded =
-      state.dialogOpen &&
-      !state.dialogCompleted &&
-      state.dialogInitialVersion !== null &&
-      state.dialogInitialInstances.length > 0 &&
-      next.hasOfflineExtension &&
-      next.outdatedInstances.length === 0
-    return {
-      status: next,
-      ...(upgraded ? { dialogCompleted: true } : {}),
+export function extensionDialogInstances(
+  initialInstances: BrowserExtensionOutdatedInstance[],
+  outdated: BrowserExtensionOutdatedInstance[],
+): BrowserExtensionOutdatedInstance[] {
+  const instancesById = new Map(initialInstances.map((inst) => [inst.instanceId, inst]))
+  for (const inst of outdated) {
+    instancesById.set(inst.instanceId, inst)
+  }
+  return [...instancesById.values()]
+}
+
+function resolveDialog(
+  state: BrowserExtensionUpdateDialogState,
+): BrowserExtensionUpdateDialogState {
+  const { status, dialogTarget } = state
+  if (!state.dialogOpen || state.dialogCompletedVersion !== null) return state
+  const offer = deriveBrowserExtensionUpdateOffer(status)
+  // The dialog can open before the first release check returns.
+  if (offer && state.dialogInitialInstances.length === 0) {
+    state = {
+      ...state,
+      dialogInitialInstances: offer.instances,
+      dialogInitialVersion: offer.version,
     }
-  })
+  }
+  const instances = extensionDialogInstances(state.dialogInitialInstances, offer?.instances ?? [])
+  const targets = new Set(instances.map((inst) => inst.target))
+  let target = dialogTarget
+  if (status?.download.state === 'downloading') {
+    target = status.download.target ?? dialogTarget
+  } else if (!dialogTarget || !targets.has(dialogTarget)) {
+    target =
+      offer && targets.has(offer.primaryTarget)
+        ? offer.primaryTarget
+        : (instances[0]?.target ?? dialogTarget)
+  }
+  // Keep late profiles in the snapshot even if they disconnect before upgrading.
+  const initial = state.dialogInitialInstances
+  const initialIds = new Set(initial.map((inst) => inst.instanceId))
+  const added = instances.filter(
+    (inst) => inst.target === target && !initialIds.has(inst.instanceId),
+  )
+  if (added.length > 0) {
+    state = { ...state, dialogInitialInstances: [...initial, ...added] }
+  }
+  return {
+    ...state,
+    dialogTarget: target,
+    dialogCompletedVersion: getExtensionDialogCompletedVersion(state, target),
+  }
+}
+
+function applyExtensionUpdateStatus(next: BrowserExtensionUpdateStatus): void {
+  useBrowserExtensionUpdatesStore.setState((state) => resolveDialog({ ...state, status: next }))
 }
 
 /** Loads the current extension update snapshot and binds main-process IPC listeners (once). */
@@ -72,15 +103,31 @@ export function initBrowserExtensionUpdates(): void {
 /** Opens the in-app extension update guidance dialog from any touchpoint (card, Settings, Popup). */
 export function openBrowserExtensionUpdateDialog(target?: BrowserExtensionDownloadTarget): void {
   if (isWeb) return
-  const current = useBrowserExtensionUpdatesStore.getState().status
-  const resolvedTarget = target ?? current?.outdatedInstances[0]?.target ?? 'chrome'
-  useBrowserExtensionUpdatesStore.setState({
-    dialogOpen: true,
-    dialogTarget: resolvedTarget,
-    dialogInitialVersion: current?.latest?.version ?? null,
-    dialogInitialInstances: current?.outdatedInstances ?? [],
-    dialogCompleted: false,
-  })
+  const {
+    status: current,
+    dialogInitialInstances,
+    dialogInitialVersion,
+  } = useBrowserExtensionUpdatesStore.getState()
+  const outdated = current?.outdatedInstances ?? []
+  const resolvedTarget = target ?? outdated[0]?.target ?? 'chrome'
+  // A download locks the target even if its profiles disconnect before the dialog reopens.
+  const retained =
+    current?.download.state === 'downloading'
+      ? dialogInitialInstances.filter((inst) => inst.target === current.download.target)
+      : []
+  useBrowserExtensionUpdatesStore.setState(
+    resolveDialog({
+      status: current,
+      dialogOpen: true,
+      dialogTarget: resolvedTarget,
+      dialogInitialVersion:
+        (retained.length ? dialogInitialVersion : null) ?? current?.latest?.version ?? null,
+      dialogInitialInstances: retained.length
+        ? extensionDialogInstances(outdated, retained)
+        : outdated,
+      dialogCompletedVersion: null,
+    }),
+  )
   if (current && current.hasOfflineExtension && !current.latest && !current.checking) {
     void checkBrowserExtensionUpdates()
   }
@@ -90,13 +137,17 @@ export function openBrowserExtensionUpdateDialog(target?: BrowserExtensionDownlo
 export function closeBrowserExtensionUpdateDialog(): void {
   useBrowserExtensionUpdatesStore.setState({
     dialogOpen: false,
-    dialogCompleted: false,
+    dialogCompletedVersion: null,
   })
 }
 
 /** Switches which browser package (`chrome` / `edge`) the open dialog downloads and guides for. */
 export function setBrowserExtensionDialogTarget(target: BrowserExtensionDownloadTarget): void {
-  useBrowserExtensionUpdatesStore.setState({ dialogTarget: target })
+  useBrowserExtensionUpdatesStore.setState((state) => {
+    if (state.status?.download.state === 'downloading' || state.dialogTarget === target)
+      return state
+    return resolveDialog({ ...state, dialogTarget: target, dialogCompletedVersion: null })
+  })
 }
 
 /** Triggers a manual check for the latest browser extension release. */

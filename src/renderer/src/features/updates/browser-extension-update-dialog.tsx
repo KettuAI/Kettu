@@ -42,6 +42,7 @@ import { cn } from '@renderer/lib/utils'
 import {
   closeBrowserExtensionUpdateDialog,
   downloadBrowserExtensionUpdate,
+  extensionDialogInstances,
   revealBrowserExtensionDownload,
   setBrowserExtensionDialogTarget,
   useBrowserExtensionUpdatesStore,
@@ -95,7 +96,8 @@ export function BrowserExtensionUpdateDialog() {
   const dialogTarget = useBrowserExtensionUpdatesStore((s) => s.dialogTarget)
   const initialVersion = useBrowserExtensionUpdatesStore((s) => s.dialogInitialVersion)
   const initialInstances = useBrowserExtensionUpdatesStore((s) => s.dialogInitialInstances)
-  const completed = useBrowserExtensionUpdatesStore((s) => s.dialogCompleted)
+  const completedVersion = useBrowserExtensionUpdatesStore((s) => s.dialogCompletedVersion)
+  const completed = completedVersion !== null
 
   const cloudEnabled = useSettingsStore((s) => s.settings.cloud.enabled)
   const updateSource = useSettingsStore((s) => s.settings.updates.source)
@@ -116,23 +118,19 @@ export function BrowserExtensionUpdateDialog() {
 
   const offer = deriveBrowserExtensionUpdateOffer(status)
   const release = status?.latest ?? null
-  const displayVersion = release?.version ?? offer?.version ?? initialVersion ?? ''
-  const activeInstances = offer && offer.instances.length > 0 ? offer.instances : initialInstances
-
-  const availableTargets = useMemo<BrowserExtensionDownloadTarget[]>(() => {
-    const set: BrowserExtensionDownloadTarget[] = []
-    for (const inst of activeInstances) {
-      if (!set.includes(inst.target)) set.push(inst.target)
-    }
-    return set
-  }, [activeInstances])
-
+  const displayVersion =
+    completedVersion ?? release?.version ?? offer?.version ?? initialVersion ?? ''
+  const instances = extensionDialogInstances(initialInstances, offer?.instances ?? [])
+  const availableTargets = [...new Set(instances.map((inst) => inst.target))]
   const activeTarget: BrowserExtensionDownloadTarget =
     dialogTarget ?? offer?.primaryTarget ?? availableTargets[0] ?? 'chrome'
-
-  const matchingInstance =
-    activeInstances.find((inst) => inst.target === activeTarget) ?? activeInstances[0] ?? null
-  const fromVersion = matchingInstance?.extensionVersion ?? offer?.fromVersion ?? null
+  const activeInstances = (completed ? initialInstances : instances).filter(
+    (inst) => inst.target === activeTarget,
+  )
+  const remainingBrowsers = new Set(
+    offer?.instances.filter((inst) => inst.target !== activeTarget).map((inst) => inst.browserName),
+  )
+  const fromVersion = activeInstances[0]?.extensionVersion
   const versionsTransition =
     fromVersion && displayVersion && fromVersion !== displayVersion
       ? `${fromVersion} → ${displayVersion}`
@@ -140,15 +138,11 @@ export function BrowserExtensionUpdateDialog() {
         ? `v${displayVersion}`
         : ''
 
-  const browserSummary = useMemo(() => {
-    if (activeInstances.length === 0) return null
-    if (activeInstances.length === 1) {
-      const only = activeInstances[0]!
-      return `${only.browserName} · ${only.profileName}`
-    }
-    const names = [...new Set(activeInstances.map((inst) => inst.browserName))]
-    return names.join(t('fleet.hostSeparator'))
-  }, [activeInstances, t])
+  const [first] = activeInstances
+  const browserSummary =
+    first && activeInstances.length === 1
+      ? `${first.browserName} · ${first.profileName}`
+      : [...new Set(activeInstances.map((inst) => inst.browserName))].join(t('fleet.hostSeparator'))
 
   const parsedNotes = useMemo(
     () => parseBrowserExtensionReleaseNotes(release?.notes, i18n.language),
@@ -239,6 +233,32 @@ export function BrowserExtensionUpdateDialog() {
 
         {/* Body */}
         <div className="flex flex-col gap-3.5">
+          {availableTargets.length > 1 && (
+            <div className="flex items-center justify-between gap-2 rounded-lg bg-(--bg-sidebar) px-3 py-2 shadow-[inset_0_0_0_1px_var(--border-subtle)]">
+              <span className="text-small text-(--text-secondary)">
+                {t('browserExtension.dialog.targetLabel')}
+              </span>
+              <div className="flex items-center gap-1">
+                {availableTargets.map((target) => {
+                  const selected = activeTarget === target
+                  return (
+                    <Button
+                      key={target}
+                      size="xs"
+                      variant={selected ? 'default' : 'secondary'}
+                      disabled={isDownloading}
+                      onClick={() => setBrowserExtensionDialogTarget(target)}
+                    >
+                      {target === 'edge'
+                        ? t('browserExtension.dialog.targetEdge')
+                        : t('browserExtension.dialog.targetChrome')}
+                    </Button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
           {completed ? (
             <div className="flex flex-col items-center gap-2.5 px-3 py-5 text-center">
               <span className="grid size-10 place-items-center rounded-full bg-(--success-tint) text-(--success)">
@@ -248,36 +268,15 @@ export function BrowserExtensionUpdateDialog() {
                 {t('browserExtension.dialog.completedHeadline', { version: displayVersion })}
               </p>
               <p className="max-w-95 text-small leading-relaxed text-(--shell-muted)">
-                {t('browserExtension.dialog.completedBody')}
+                {remainingBrowsers.size > 0
+                  ? t('browserExtension.reviewNote', {
+                      browsers: [...remainingBrowsers].join(t('fleet.hostSeparator')),
+                    })
+                  : t('browserExtension.dialog.completedBody')}
               </p>
             </div>
           ) : isDownloaded ? (
             <>
-              {availableTargets.length > 1 && (
-                <div className="flex items-center justify-between gap-2 rounded-lg bg-(--bg-sidebar) px-3 py-2 shadow-[inset_0_0_0_1px_var(--border-subtle)]">
-                  <span className="text-small text-(--text-secondary)">
-                    {t('browserExtension.dialog.targetLabel')}
-                  </span>
-                  <div className="flex items-center gap-1">
-                    {availableTargets.map((target) => {
-                      const selected = activeTarget === target
-                      return (
-                        <Button
-                          key={target}
-                          size="xs"
-                          variant={selected ? 'default' : 'secondary'}
-                          onClick={() => setBrowserExtensionDialogTarget(target)}
-                        >
-                          {target === 'edge'
-                            ? t('browserExtension.dialog.targetEdge')
-                            : t('browserExtension.dialog.targetChrome')}
-                        </Button>
-                      )
-                    })}
-                  </div>
-                </div>
-              )}
-
               {/* Verified download banner */}
               <div className="flex items-center justify-between gap-3 rounded-lg bg-(--success-tint) px-3 py-2.5 shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--success)_24%,transparent)]">
                 <div className="flex min-w-0 items-start gap-2.5">
@@ -358,33 +357,6 @@ export function BrowserExtensionUpdateDialog() {
             </>
           ) : (
             <>
-              {/* Target selector when both Chrome and Edge offline extensions are outdated */}
-              {availableTargets.length > 1 && (
-                <div className="flex items-center justify-between gap-2 rounded-lg bg-(--bg-sidebar) px-3 py-2 shadow-[inset_0_0_0_1px_var(--border-subtle)]">
-                  <span className="text-small text-(--text-secondary)">
-                    {t('browserExtension.dialog.targetLabel')}
-                  </span>
-                  <div className="flex items-center gap-1">
-                    {availableTargets.map((target) => {
-                      const selected = activeTarget === target
-                      return (
-                        <Button
-                          key={target}
-                          size="xs"
-                          variant={selected ? 'default' : 'secondary'}
-                          disabled={isDownloading}
-                          onClick={() => setBrowserExtensionDialogTarget(target)}
-                        >
-                          {target === 'edge'
-                            ? t('browserExtension.dialog.targetEdge')
-                            : t('browserExtension.dialog.targetChrome')}
-                        </Button>
-                      )
-                    })}
-                  </div>
-                </div>
-              )}
-
               {/* Bilingual release notes box */}
               <div className="flex flex-col gap-2 rounded-lg bg-(--bg-sidebar) px-3.5 py-3 shadow-[inset_0_0_0_1px_var(--border-subtle)]">
                 <div className="flex items-center justify-between gap-2">

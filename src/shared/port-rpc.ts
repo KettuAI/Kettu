@@ -41,6 +41,11 @@ export type FromPort<Event> =
   | { type: 'error'; id: number; error: PortError }
   | { type: 'event'; event: Event }
 
+/** To a window that connected while the host still started: it answers every request from here. */
+export interface PortReady {
+  type: 'ready'
+}
+
 /**
  * `reconnecting`: the host restarted, or its session is lost, so what the window shows is read
  * again once connected. `resuming`: a remote client's connection dropped while the host keeps its

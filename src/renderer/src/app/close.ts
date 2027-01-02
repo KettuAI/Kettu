@@ -1,6 +1,6 @@
 import { isSplit } from '@renderer/features/split/layout'
 import { hasVisibleOverlay } from '@renderer/lib/overlay-layers'
-import { ownSession } from '@renderer/lib/window-role'
+import { isMainWindow, ownTab } from '@renderer/lib/window-role'
 import { closeBotMemoryDoc, useBotPanelStore } from '@renderer/stores/bot-panel'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { closeSettings, closeSplitPane, goBack, useViewStore } from '@renderer/stores/view'
@@ -36,6 +36,8 @@ export function closeCurrent(browserFocused = false): boolean {
     goBack(canShow)
     return true
   }
+  // Closing the window of a tab leaves the tab to its panel, and ends nothing.
+  if (ownTab()) return false
   if (bottomTerminalUsed(browserFocused)) {
     emitAppEvent({ kind: 'close-bottom-terminal-tab' })
     return true
@@ -46,7 +48,7 @@ export function closeCurrent(browserFocused = false): boolean {
   }
   if (popupOpen()) return false
   // The session goes on without its window, which is what closes next.
-  if (ownSession()) return false
+  if (!isMainWindow()) return false
   if (main.kind !== 'session' && main.kind !== 'new') return false
   if (isSplit(layout)) {
     closeSplitPane(layout.focus, true)

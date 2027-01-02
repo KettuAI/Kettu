@@ -202,6 +202,7 @@ export function SurfaceCards({
                 tabIndex={row.off ? -1 : 0}
                 title={row.off ?? undefined}
                 data-theme-hover={onHover(row.id)}
+                data-opens={row.off ? undefined : `pane:${row.id}`}
                 onClick={row.off ? undefined : () => pick(row)}
                 className="ksc-card"
               >
@@ -259,6 +260,7 @@ export function SurfaceCards({
                       key={side.id}
                       type="button"
                       role="menuitem"
+                      data-opens="pane:side"
                       onClick={() => openSideInPanel(sessionId, side.id)}
                       className={ROW_ON}
                     >
