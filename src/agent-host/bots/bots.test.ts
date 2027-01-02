@@ -18,7 +18,15 @@ import path from 'node:path'
 import JSZip from 'jszip'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, HostEvent, Project, SessionSummary } from '@shared/agent-host'
+import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import { isBotWorkRulesContext } from '@shared/prompt-headers'
+import { Attachments } from '../attachments'
+import { ATTACHMENT_LIMIT } from '@shared/attachments'
+import { storedAttachments } from './request-attachments'
+import { SessionToolFiles } from '../session-tools/attachments'
+import { SessionToolError } from '../session-tools/errors'
+import { handleHostBridgeCall } from '../../main/host-bridge'
+import { PortRequestError } from '@shared/port-rpc'
 import {
   botDeliveryMerged,
   botDeliveryWaits,
@@ -50,7 +58,7 @@ import { AvatarPackStore } from './avatar-packs'
 import { QuietBotManager as BotManager } from '../testing/bot-manager'
 import { legacyView } from './grants'
 import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
-import { BotStorage } from './storage'
+import { BotStorage, parseMovedRequest } from './storage'
 import {
   BotTools,
   CREATE_BOT,
@@ -5904,7 +5912,13 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
   let notices: Array<{ title: string; body: string }> = []
   let remoteCalls: BotRemoteCall[] = []
 
-  function makeManager(options: { waitHostMs?: number } = {}): BotManager {
+  const stores: Attachments[] = []
+  const workEvents: string[] = []
+  let dispatchFailure: BotRemoteAnswer | Promise<BotRemoteAnswer> | undefined
+  let probeReply: Promise<BotRemoteAnswer> | undefined
+  function makeManager(
+    options: { waitHostMs?: number; toolFiles?: SessionToolFiles; userDataPath?: string } = {},
+  ): BotManager {
     const made = new BotManager({
       userDataPath: tmpDir,
       platform: 'darwin',
@@ -5925,7 +5939,7 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
                 platform: 'linux',
                 online,
                 self: false,
-                projects: [{ path: '/srv/api', name: 'api' }],
+                projects: [{ path: '/srv/api', name: 'api', botsOnCurrentBranch: true }],
                 agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
                 load: null,
               },
@@ -5933,9 +5947,15 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
           }
         }
         if (!online) return { ok: false, code: 'offline', message: 'DevBox is offline.' }
+        if (call.kind === 'move_bot') {
+          const target = makeManager({ userDataPath: path.join(tmpDir, 'new-home') })
+          return { ok: true, data: await target.moveIn(call.bundle, 'old-home') }
+        }
         if (call.kind === 'dispatch_session') {
+          if (dispatchFailure) return dispatchFailure
           return { ok: true, data: { sessionId: `remote-${remoteSeq++}`, branch: null } }
         }
+        if (call.kind === 'find_request_session' && probeReply) return probeReply
         if (call.kind === 'session_state') {
           return remoteState
             ? { ok: true, data: remoteState }
@@ -5943,7 +5963,9 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
         }
         return { ok: true, data: null }
       },
-      emit: () => {},
+      emit: (event) => {
+        if (event.type === 'bot.request') workEvents.push(event.request.id)
+      },
       log: () => {},
       now: () => clock,
       reportDebounceMs: 5,
@@ -5956,6 +5978,9 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
 
   beforeEach(async () => {
     tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-3695-'))
+    workEvents.length = 0
+    dispatchFailure = undefined
+    probeReply = undefined
     sessions = makeFakeSessionBridge()
     clock = 1_000_000
     online = false
@@ -5967,10 +5992,11 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
 
   afterEach(async () => {
     for (const made of managers.splice(0)) await made.dispose()
+    await Promise.all(stores.splice(0).map((store) => store.flush()))
     await rm(tmpDir, { recursive: true, force: true })
   })
 
-  async function makeBot(manager: BotManager) {
+  async function makeBot(manager: BotManager, maxConcurrent = 1) {
     const bot = await manager.create({
       name: 'Dev',
       handle: 'dev',
@@ -5979,7 +6005,7 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
         { kind: 'computer', hostId: null, level: 'commands' },
         { kind: 'computer', hostId: 'devbox', level: 'commands' },
       ],
-      limits: { maxConcurrent: 1, maxDaily: 50, timeLimitMinutes: 60, maxUnattendedRounds: 10 },
+      limits: { maxConcurrent, maxDaily: 50, timeLimitMinutes: 60, maxUnattendedRounds: 10 },
     })
     // A main conversation, so notifications have somewhere to open.
     await manager.sendMain({ botId: bot.id, text: 'Hello' })
@@ -5994,6 +6020,805 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
       title,
       prompt: title,
     })
+
+  async function setupAttachments(maxConcurrent = 1) {
+    const store = new Attachments({ userDataPath: tmpDir, log: () => {}, now: () => clock })
+    stores.push(store)
+    const bridge = vi.fn<(call: HostBridgeCall) => Promise<HostBridgeAnswer>>()
+    bridge.mockImplementation(async (call) => {
+      if (call.kind !== 'remove_attachments') throw new Error('Unexpected upload')
+      return { ok: true, data: null }
+    })
+    const toolFiles = new SessionToolFiles(store, 'darwin', () => null, bridge)
+    const manager = makeManager({ toolFiles })
+    await manager.load()
+    const bot = await makeBot(manager, maxConcurrent)
+    const files = await Promise.all(
+      ['a.txt', 'b.txt'].map((name) =>
+        store.add(
+          { name, mimeType: 'text/plain', bytes: new TextEncoder().encode(name).buffer },
+          null,
+        ),
+      ),
+    )
+    const params = {
+      botId: bot.id,
+      title: 'Check files',
+      prompt: 'Compare',
+      attachmentIds: files.map((file) => file.id),
+    }
+    return { store, manager, params, files, bridge, toolFiles }
+  }
+
+  it('keeps workspace attachments for retry after the first session consumes its copies', async () => {
+    const { manager, params, files, bridge, store } = await setupAttachments()
+    const work = await manager.dispatch({
+      ...params,
+      workspace: true,
+      targetHostId: null,
+      projectPath: '',
+    })
+    expect(work.status).toBe('running')
+    const consume = async (attempt: number) => {
+      const { prompt } = vi.mocked(sessions.bridge.createWorkSession).mock.calls[attempt]![0]
+      if (typeof prompt === 'string') throw new Error('Missing attachments')
+      expect(prompt[0]).toEqual({ type: 'text', text: params.prompt })
+      const ids = prompt.slice(1).map((part) => {
+        if (part.type !== 'ref' || part.ref.kind !== 'attachment') throw new Error('Expected file')
+        return part.ref.attachment.id
+      })
+      expect(ids).toHaveLength(files.length)
+      for (const [index, id] of ids.entries()) {
+        expect(await store.bytes(store.get(id))).toEqual(Buffer.from(files[index]!.name))
+      }
+      await store.release(ids)
+    }
+    await consume(0)
+    await manager.cancelRequest(work.id)
+    expect((await manager.retryPending(work.id)).status).toBe('running')
+    await consume(1)
+    for (const file of files) expect(store.view(file.id)).toEqual(file)
+    expect(bridge).not.toHaveBeenCalled()
+  })
+
+  it('fails a retry without starting a text-only session if a staged file is gone', async () => {
+    const { manager, params, files, store } = await setupAttachments()
+    const work = await manager.dispatch({
+      ...params,
+      workspace: true,
+      targetHostId: null,
+      projectPath: '',
+    })
+    expect(work.status).toBe('running')
+    await manager.cancelRequest(work.id)
+    await store.release([files[1]!.id])
+    const added = vi.spyOn(store, 'add')
+    const retry = await manager.retryPending(work.id)
+    expect(retry.status).toBe('failed')
+    expect(retry.error).toBeTruthy()
+    expect(sessions.bridge.createWorkSession).toHaveBeenCalledTimes(1)
+    const copy = await added.mock.results[0]!.value
+    expect(() => store.get(copy.id)).toThrow()
+    expect(store.view(files[0]!.id)).toEqual(files[0])
+  })
+
+  it.each(['offline', 'timeout'] as const)(
+    'keeps staged attachments after upload failure (%s) and retries on reconnect',
+    async (reason) => {
+      online = true
+      const { store, manager, params, files, bridge } = await setupAttachments()
+      bridge.mockResolvedValueOnce(
+        reason === 'offline'
+          ? { ok: false, code: 'offline', message: 'Disconnected' }
+          : { ok: false, code: 'failed', remoteCode: 'timeout', message: 'Timed out' },
+      )
+      const waiting = await manager.dispatch({
+        ...params,
+        targetHostId: 'devbox',
+        projectPath: '/srv/api',
+      })
+      expect(waiting.status).toBe('waiting_host')
+      expect(waiting.attachmentIds).toEqual(params.attachmentIds)
+      expect(remoteCalls.some((call) => call.kind === 'dispatch_session')).toBe(false)
+      for (const file of files) {
+        expect(await store.bytes(store.get(file.id))).toEqual(Buffer.from(file.name))
+        bridge.mockResolvedValueOnce({ ok: true, data: { ...file, id: 'remote-' + file.name } })
+      }
+      await manager.onRemoteEvent({ kind: 'host_online', hostId: 'devbox', hostName: 'DevBox' })
+      await vi.waitFor(async () => {
+        const started = (await manager.workOf(params.botId)).find((r) => r.id === waiting.id)
+        expect(started?.status).toBe('running')
+        expect(started?.attachmentIds).toEqual(params.attachmentIds)
+      })
+      expect(bridge).toHaveBeenCalledTimes(3)
+      expect(remoteCalls.filter((call) => call.kind === 'dispatch_session')).toMatchObject([
+        {
+          prompt: [
+            { type: 'text', text: params.prompt },
+            { ref: { attachment: { id: 'remote-a.txt' } } },
+            { ref: { attachment: { id: 'remote-b.txt' } } },
+          ],
+        },
+      ])
+      for (const file of files) expect(store.view(file.id)).toEqual(file)
+    },
+  )
+
+  const devbox = { targetHostId: 'devbox', projectPath: '/srv/api' }
+
+  it('holds work without cleaning the peer when an attachment stream closes', async () => {
+    online = true
+    const { manager, params, files, bridge, store } = await setupAttachments()
+    bridge.mockResolvedValueOnce({ ok: true, data: files[0] }).mockImplementationOnce((call) =>
+      handleHostBridgeCall({
+        call,
+        hosts: [],
+        openHostIds: new Set(['devbox']),
+        callHost: async () => {
+          throw new PortRequestError({ code: 'unavailable', message: 'Stream 11 closed' })
+        },
+      }),
+    )
+    const work = await manager.dispatch({ ...params, ...devbox })
+    expect(work.status).toBe('waiting_host')
+    expect(bridge).toHaveBeenCalledTimes(2)
+    for (const file of files) expect(store.view(file.id)).toEqual(file)
+  })
+
+  it('never reuses local attachment ids on another Home Host', async () => {
+    const { manager, params } = await setupAttachments()
+    const waiting = await manager.dispatch({ ...devbox, ...params })
+    const moved = parseMovedRequest(waiting)!
+    expect(moved.attachmentIds).toBeUndefined()
+    expect(moved.attachmentsUnavailable).toBe(true)
+    expect(storedAttachments({ attachmentIds: [] })).toEqual({})
+    for (const attachmentIds of ['bad', [3], ['one', ' '], Array(ATTACHMENT_LIMIT + 1).fill('x')]) {
+      expect(storedAttachments({ attachmentIds })).toEqual({ attachmentsUnavailable: true })
+    }
+    expect(storedAttachments({ attachmentIds: ['one'] })).toEqual({ attachmentIds: ['one'] })
+  })
+
+  it('keeps empty ids text-only and reports a missing store for actual files', async () => {
+    online = true
+    const manager = makeManager()
+    await manager.load()
+    const bot = await makeBot(manager)
+    const params = { ...devbox, botId: bot.id, title: 'Test', prompt: 'Hello' }
+    const failed = await manager.dispatch({ ...params, attachmentIds: ['file'] })
+    expect(failed.status).toBe('failed')
+    expect(failed.error).toMatch(/Attachments are unavailable/)
+    await manager.dispatch({ ...params, attachmentIds: [] })
+    expect(remoteCalls.filter((call) => call.kind === 'dispatch_session')).toMatchObject([
+      { prompt: 'Hello' },
+    ])
+  })
+
+  it.each(['archiveRequests', 'archiveDone', 'deleteRequests', 'retryOf'] as const)(
+    'protects a terminal request from %s while retry uploads its files',
+    async (action) => {
+      const { manager, params, files, bridge, store } = await setupAttachments()
+      const waiting = await manager.dispatch({ ...devbox, ...params })
+      const { id } = await manager.cancelRequest(waiting.id)
+      online = true
+      let finish!: () => void
+      const upload = new Promise<HostBridgeAnswer>((resolve) => {
+        finish = () => resolve({ ok: true, data: files[0] })
+      })
+      bridge.mockReturnValueOnce(upload).mockResolvedValueOnce({ ok: true, data: files[1] })
+      const retry = manager.retryPending(id)
+      let work: BotRequest
+      try {
+        await vi.waitFor(() => expect(bridge).toHaveBeenCalledOnce())
+        if (action === 'archiveRequests') {
+          expect(await manager.archiveRequests([id])).toEqual({ requests: [] })
+        } else if (action === 'archiveDone') {
+          expect(await manager.archiveDone(params.botId)).toEqual({ archived: 0 })
+        } else if (action === 'deleteRequests') {
+          await expect(manager.deleteRequests([id])).rejects.toMatchObject({ code: 'restricted' })
+        } else {
+          await expect(
+            manager.dispatch({
+              ...devbox,
+              botId: params.botId,
+              retryOf: id,
+              title: 'Redo',
+              prompt: 'Go',
+            }),
+          ).rejects.toMatchObject({ code: 'conflict' })
+        }
+        for (const file of files) expect(store.view(file.id)).toEqual(file)
+      } finally {
+        finish()
+        work = await retry
+      }
+      expect(work).toMatchObject({ status: 'running', archivedAt: null })
+      expect(remoteCalls.filter((call) => call.kind === 'dispatch_session')).toHaveLength(1)
+    },
+  )
+
+  it('keeps the retry slot and writer guard when a cancelled upload finishes late', async () => {
+    online = true
+    const { manager, params, files, bridge } = await setupAttachments(2)
+    const pauseUpload = () => {
+      let finish!: (answer: HostBridgeAnswer) => void
+      const upload = new Promise<HostBridgeAnswer>((resolve) => {
+        finish = resolve
+      })
+      bridge.mockResolvedValueOnce({ ok: true, data: files[0] }).mockReturnValueOnce(upload)
+      return () => finish({ ok: true, data: files[1] })
+    }
+    const finishFirst = pauseUpload()
+    const first = manager.dispatch({ ...devbox, ...params, currentBranch: true })
+    await vi.waitFor(() => expect(bridge).toHaveBeenCalledTimes(2))
+    const [request] = await manager.workOf(params.botId)
+    await manager.cancelRequest(request!.id)
+    const finishRetry = pauseUpload()
+    const retry = manager.retryPending(request!.id)
+    await vi.waitFor(() => expect(bridge).toHaveBeenCalledTimes(4))
+    finishFirst()
+    await first
+
+    const local = {
+      botId: params.botId,
+      targetHostId: null,
+      projectPath: '',
+      workspace: true as const,
+    }
+    const spare = await manager.dispatch({ ...local, title: 'Spare', prompt: 'Spare' })
+    const overflow = await manager.dispatch({ ...local, title: 'Overflow', prompt: 'Overflow' })
+    const writer = await manager.dispatch({
+      ...devbox,
+      botId: params.botId,
+      currentBranch: true,
+      title: 'Writer',
+      prompt: 'Writer',
+    })
+    finishRetry()
+    expect((await retry).status).toBe('running')
+    expect(spare.status).toBe('running')
+    expect(overflow.status).toBe('queued')
+    expect(writer).toMatchObject({ status: 'queued', waitsForWriter: true, waitsFor: request!.id })
+  })
+
+  it('does not publish a stale launch after local copy cleanup overlaps a retry', async () => {
+    const { manager, params, store } = await setupAttachments(2)
+    let resume!: () => void
+    const pending = new Promise<void>((resolve) => {
+      resume = resolve
+    })
+    const release = store.release.bind(store)
+    const cleanup = vi.spyOn(store, 'release').mockImplementationOnce(async (ids) => {
+      await pending
+      await release(ids)
+    })
+    vi.mocked(sessions.bridge.createWorkSession).mockRejectedValueOnce(new Error('Launch failed'))
+    const launching = manager.dispatch({
+      ...params,
+      workspace: true,
+      projectPath: '',
+      targetHostId: null,
+    })
+    await vi.waitFor(() => expect(cleanup).toHaveBeenCalledOnce())
+    const [failed] = await manager.workOf(params.botId)
+    const retry = await manager.retryPending(failed!.id)
+    expect(retry.status).toBe('running')
+    const before = workEvents.filter((id) => id === retry.id).length
+    expect(before).toBeGreaterThan(0)
+    resume()
+    await launching
+    expect(workEvents.filter((id) => id === retry.id)).toHaveLength(before)
+    expect(sessions.bridge.createWorkSession).toHaveBeenCalledTimes(2)
+  })
+
+  it('releases SQLite-only and in-memory request files once when deleting a Bot', async () => {
+    const { manager, params, store, files, toolFiles } = await setupAttachments()
+    const waiting = await manager.dispatch({ ...params, ...devbox })
+    const cancelled = await manager.cancelRequest(waiting.id)
+    await manager.dispose()
+    clock += 4 * 86_400_000
+    const disk = new BotStorage(tmpDir, () => {}, { now: () => clock })
+    try {
+      const recent = Array.from({ length: 101 }, (_, n) => ({
+        ...cancelled,
+        id: 'req-recent-' + n,
+        createdAt: clock - n,
+        updatedAt: clock - n,
+        attachmentIds: n === 0 ? [files[0]!.id] : undefined,
+      }))
+      await disk.saveRequests([cancelled, ...recent])
+      const window = await disk.records.requestWindow()
+      expect(window?.requests.map((r) => r.id)).not.toContain(cancelled.id)
+      expect((await disk.records.allRequests(params.botId))?.map((r) => r.id)).toContain(
+        cancelled.id,
+      )
+    } finally {
+      await disk.close()
+    }
+    const again = makeManager({ toolFiles })
+    await again.load()
+    const release = vi.spyOn(store, 'release')
+    await again.delete(params.botId)
+    for (const file of files) expect(() => store.get(file.id)).toThrow()
+    expect(release.mock.calls.flatMap(([ids]) => ids).sort()).toEqual(
+      [...params.attachmentIds].sort(),
+    )
+  })
+
+  it('wakes a same-folder writer when the preceding upload was cancelled', async () => {
+    online = true
+    const { manager, params, files, bridge } = await setupAttachments()
+    let finish!: (answer: HostBridgeAnswer) => void
+    const upload = new Promise<HostBridgeAnswer>((resolve) => {
+      finish = resolve
+    })
+    bridge.mockResolvedValueOnce({ ok: true, data: files[0] }).mockReturnValueOnce(upload)
+    const target = { ...devbox, currentBranch: true as const, botId: params.botId }
+    const launching = manager.dispatch({ ...target, ...params })
+    await vi.waitFor(() => expect(bridge).toHaveBeenCalledTimes(2))
+    const [first] = await manager.workOf(params.botId)
+    const next = await manager.dispatch({ ...target, title: 'Next', prompt: 'Second' })
+    expect(next).toMatchObject({
+      status: 'queued',
+      waitsFor: first!.id,
+      waitsForWriter: true,
+      inPlace: true,
+    })
+    await manager.cancelRequest(first!.id)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    finish({ ok: true, data: files[1] })
+    expect((await launching).status).toBe('cancelled')
+    await vi.waitFor(() => {
+      expect(remoteCalls.filter((call) => call.kind === 'dispatch_session')).toMatchObject([
+        { title: 'Next' },
+      ])
+    })
+  })
+
+  it('wakes the next queued request when a cancelled upload releases the only slot', async () => {
+    online = true
+    const { manager, params, files, bridge } = await setupAttachments()
+    let finish!: (answer: HostBridgeAnswer) => void
+    const upload = new Promise<HostBridgeAnswer>((resolve) => {
+      finish = resolve
+    })
+    bridge.mockResolvedValueOnce({ ok: true, data: files[0] }).mockReturnValueOnce(upload)
+    const launching = manager.dispatch({ ...params, ...devbox })
+    await vi.waitFor(() => expect(bridge).toHaveBeenCalledTimes(2))
+    const [first] = await manager.workOf(params.botId)
+    const next = await dispatchRemote(manager, params.botId, 'Next')
+    expect(next.status).toBe('queued')
+    await manager.cancelRequest(first!.id)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(remoteCalls.some((call) => call.kind === 'dispatch_session')).toBe(false)
+    finish({ ok: true, data: files[1] })
+    expect((await launching).status).toBe('cancelled')
+    await vi.waitFor(() => {
+      expect(remoteCalls.filter((call) => call.kind === 'dispatch_session')).toMatchObject([
+        { title: 'Next' },
+      ])
+    })
+  })
+
+  it.each([true, false])('honors cancellation during upload (upload succeeds: %s)', async (ok) => {
+    online = true
+    const { manager, params, files, bridge, store } = await setupAttachments()
+    let finish!: (answer: HostBridgeAnswer) => void
+    const upload = new Promise<HostBridgeAnswer>((resolve) => {
+      finish = resolve
+    })
+    bridge.mockResolvedValueOnce({ ok: true, data: files[0] }).mockReturnValueOnce(upload)
+    const launching = manager.dispatch({ ...params, ...devbox })
+    await vi.waitFor(() => expect(bridge).toHaveBeenCalledTimes(2))
+    const [work] = await manager.workOf(params.botId)
+    await manager.cancelRequest(work!.id)
+    finish(ok ? { ok: true, data: files[1] } : { ok: false, code: 'offline', message: 'Offline' })
+    expect(await launching).toMatchObject({ status: 'cancelled', sessionId: null })
+    expect(remoteCalls.some((call) => call.kind === 'dispatch_session')).toBe(false)
+    for (const file of files) expect(store.view(file.id)).toEqual(file)
+    await manager.deleteRequests([work!.id])
+    for (const file of files) expect(() => store.get(file.id)).toThrow()
+  })
+
+  it.each(['offline', 'timeout'] as const)(
+    'avoids a cleanup RPC to an unreachable peer after %s',
+    async (code) => {
+      online = true
+      const { manager, params, files, bridge } = await setupAttachments()
+      for (const unsent of [false, true]) {
+        for (const file of files) bridge.mockResolvedValueOnce({ ok: true, data: file })
+        dispatchFailure = {
+          ok: false,
+          code,
+          message: 'No reply',
+          ...(unsent ? { unsent: true } : {}),
+        }
+        const result = await manager.dispatch({ ...params, ...devbox })
+        expect(result.status).toBe('waiting_host')
+        const removals = bridge.mock.calls.filter(([call]) => call.kind === 'remove_attachments')
+        expect(removals).toHaveLength(0)
+      }
+    },
+  )
+
+  it.each(['offline', 'failed'] as const)(
+    'wakes queued work when a read-only upload fails (%s) and releases the only slot',
+    async (code) => {
+      online = true
+      const { manager, params, bridge, files } = await setupAttachments()
+      let finish!: (answer: HostBridgeAnswer) => void
+      const upload = new Promise<HostBridgeAnswer>((resolve) => {
+        finish = resolve
+      })
+      bridge.mockResolvedValueOnce({ ok: true, data: files[0] }).mockReturnValueOnce(upload)
+      const first = manager.dispatch({ ...params, ...devbox, level: 'read' })
+      await vi.waitFor(() => expect(bridge).toHaveBeenCalledTimes(2))
+      const next = await dispatchRemote(manager, params.botId, 'Next')
+      expect(next.status).toBe('queued')
+      finish({ ok: false, code, message: 'Upload failed' })
+      expect(await first).toMatchObject({
+        level: 'read',
+        status: code === 'offline' ? 'waiting_host' : 'failed',
+      })
+      const removals = bridge.mock.calls.filter(([call]) => call.kind === 'remove_attachments')
+      expect(removals).toHaveLength(code === 'offline' ? 0 : 1)
+      await vi.waitFor(() => {
+        expect(remoteCalls.filter((call) => call.kind === 'dispatch_session')).toMatchObject([
+          { title: 'Next' },
+        ])
+      })
+    },
+  )
+
+  it('does not turn cancellation during a remote dispatch into waiting_host', async () => {
+    online = true
+    const { manager, params, bridge, files } = await setupAttachments()
+    for (const file of files) bridge.mockResolvedValueOnce({ ok: true, data: file })
+    let finish!: (answer: BotRemoteAnswer) => void
+    dispatchFailure = new Promise((resolve) => {
+      finish = resolve
+    })
+    const launching = manager.dispatch({ ...params, ...devbox })
+    await vi.waitFor(() =>
+      expect(remoteCalls.some((call) => call.kind === 'dispatch_session')).toBe(true),
+    )
+    const [work] = await manager.workOf(params.botId)
+    await manager.cancelRequest(work!.id)
+    finish({ ok: false, code: 'offline', message: 'Lost connection' })
+    expect((await launching).status).toBe('cancelled')
+    expect(bridge).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['observed', 'probe'] as const)(
+    'adopts the %s session when a terminal retry loses its dispatch reply',
+    async (source) => {
+      const { manager, params, files, bridge } = await setupAttachments()
+      const waiting = await manager.dispatch({ ...params, ...devbox })
+      const cancelled = await manager.cancelRequest(waiting.id)
+      expect(cancelled.status).toBe('cancelled')
+      online = true
+      for (const file of files) bridge.mockResolvedValueOnce({ ok: true, data: file })
+      let finish!: (answer: BotRemoteAnswer) => void
+      dispatchFailure = new Promise((resolve) => {
+        finish = resolve
+      })
+      const retry = manager.retryPending(cancelled.id)
+      await vi.waitFor(() =>
+        expect(remoteCalls.some((call) => call.kind === 'dispatch_session')).toBe(true),
+      )
+      if (source === 'observed') {
+        await manager.onRemoteEvent({
+          kind: 'session_update',
+          hostId: devbox.targetHostId,
+          botRequestId: cancelled.id,
+          botId: params.botId,
+          sessionId: 'accepted',
+          status: 'running',
+          permissionCount: 0,
+        })
+        finish({ ok: false, code: 'offline', message: 'Disconnected' })
+      } else {
+        probeReply = Promise.resolve({ ok: true, data: { sessionId: 'accepted' } })
+        finish({ ok: false, code: 'timeout', message: 'No reply' })
+      }
+      expect(await retry).toMatchObject({ status: 'running', sessionId: 'accepted', error: null })
+      expect(remoteCalls.filter((call) => call.kind === 'find_request_session')).toHaveLength(
+        source === 'probe' ? 1 : 0,
+      )
+      await manager.onRemoteEvent({ kind: 'host_online', hostId: 'devbox', hostName: 'DevBox' })
+      expect(remoteCalls.filter((call) => call.kind === 'dispatch_session')).toHaveLength(1)
+      expect(bridge).toHaveBeenCalledTimes(files.length)
+    },
+  )
+
+  it.each(['observed', 'probe'] as const)(
+    'discards the stale %s session without adopting it on a failed remote launch',
+    async (source) => {
+      online = true
+      const { manager, params, files, bridge } = await setupAttachments(2)
+      for (const file of files) bridge.mockResolvedValueOnce({ ok: true, data: file })
+      let finish!: (answer: BotRemoteAnswer) => void
+      const pending = new Promise<BotRemoteAnswer>((resolve) => {
+        finish = resolve
+      })
+      const timeout = { ok: false, code: 'timeout', message: 'No reply' } as const
+      dispatchFailure = source === 'observed' ? pending : timeout
+      if (source === 'probe') probeReply = pending
+      const first = manager.dispatch({ ...params, ...devbox })
+      const waitingFor = source === 'observed' ? 'dispatch_session' : 'find_request_session'
+      await vi.waitFor(() =>
+        expect(remoteCalls.some((call) => call.kind === waitingFor)).toBe(true),
+      )
+      const [work] = await manager.workOf(params.botId)
+      if (source === 'observed') {
+        await manager.onRemoteEvent({
+          kind: 'session_update',
+          hostId: devbox.targetHostId,
+          botRequestId: work!.id,
+          botId: params.botId,
+          sessionId: 'late',
+          status: 'running',
+          permissionCount: 0,
+        })
+      }
+      await manager.cancelRequest(work!.id)
+      dispatchFailure = undefined
+      if (source === 'probe') {
+        for (const file of files) bridge.mockResolvedValueOnce({ ok: true, data: file })
+        expect((await manager.retryPending(work!.id)).sessionId).toBe('remote-1')
+      }
+      finish(source === 'observed' ? timeout : { ok: true, data: { sessionId: 'late' } })
+      const result = await first
+      expect(result.status).toBe(source === 'observed' ? 'cancelled' : 'running')
+      expect(result.sessionId).toBe(source === 'observed' ? null : 'remote-1')
+      expect(
+        remoteCalls.filter((c) => c.kind === 'stop_session' || c.kind === 'delete_session'),
+      ).toEqual([
+        { kind: 'stop_session', hostId: 'devbox', sessionId: 'late' },
+        { kind: 'delete_session', hostId: 'devbox', sessionId: 'late' },
+      ])
+    },
+  )
+
+  it('blocks moving retryable attachment work before exporting to an older host', async () => {
+    online = true
+    const { manager, params, bridge, files } = await setupAttachments()
+    for (const file of files) bridge.mockResolvedValueOnce({ ok: true, data: file })
+    dispatchFailure = { ok: false, code: 'failed', message: 'Rejected' }
+    const failed = await manager.dispatch({ ...params, ...devbox })
+    expect(failed.status).toBe('failed')
+    await expect(manager.moveHome(params.botId, 'devbox')).rejects.toThrow(/needs attachments/)
+    expect(remoteCalls.some((call) => call.kind === 'move_bot')).toBe(false)
+  })
+
+  it.each(['archive', 'cleanup', 'expired', 'missing'])(
+    'moves attachment history without dangling ids after %s',
+    async (mode) => {
+      online = true
+      const { manager, params, bridge, files, store } = await setupAttachments()
+      for (const file of files) bridge.mockResolvedValueOnce({ ok: true, data: file })
+      dispatchFailure = { ok: false, code: 'failed', message: 'Rejected' }
+      const failed = await manager.dispatch({ ...params, ...devbox })
+      if (mode === 'archive') await manager.archiveRequests([failed.id])
+      if (mode === 'cleanup') {
+        await manager.cleanupRequests([failed.id])
+        for (const file of files) expect(() => store.get(file.id)).toThrow()
+        expect(failed.attachmentsUnavailable).toBe(true)
+      }
+      if (mode === 'expired') clock += 31 * 86_400_000
+      if (mode === 'missing') await store.release([files[0]!.id])
+      await manager.moveHome(params.botId, 'devbox')
+      const moved = remoteCalls.find((call) => call.kind === 'move_bot')
+      expect(moved?.bundle.requests[0]).toMatchObject({
+        id: failed.id,
+        attachmentsUnavailable: true,
+      })
+      expect(moved?.bundle.requests[0]).not.toHaveProperty('attachmentIds')
+      for (const file of files) expect(() => store.get(file.id)).toThrow()
+    },
+  )
+
+  it.each([false, true])(
+    'discards a late success without replacing a retry (remote %s)',
+    async (remote) => {
+      online = true
+      const { manager, params, files, bridge, store } = await setupAttachments(2)
+      let finish!: () => void
+      const pending = new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      const created = { sessionId: 'late', branch: null }
+      if (remote) {
+        for (const attempt of [1, 2]) {
+          for (const file of files)
+            bridge.mockResolvedValueOnce({
+              ok: true,
+              data: { ...file, id: attempt + '-' + file.id },
+            })
+        }
+        dispatchFailure = pending.then(() => ({ ok: true as const, data: created }))
+      } else {
+        vi.mocked(sessions.bridge.createWorkSession).mockReturnValueOnce(
+          pending.then(() => created),
+        )
+      }
+      const first = manager.dispatch(
+        remote
+          ? { ...params, ...devbox }
+          : {
+              ...params,
+              workspace: true,
+              targetHostId: null,
+              projectPath: '',
+            },
+      )
+      await vi.waitFor(() => {
+        if (remote) expect(remoteCalls.some((call) => call.kind === 'dispatch_session')).toBe(true)
+        else expect(sessions.bridge.createWorkSession).toHaveBeenCalledOnce()
+      })
+      const [work] = await manager.workOf(params.botId)
+      await manager.cancelRequest(work!.id)
+      dispatchFailure = undefined
+      const replacement = (await manager.retryPending(work!.id)).sessionId
+      expect(replacement).toBeTruthy()
+      finish()
+      expect(await first).toMatchObject({ status: 'running', sessionId: replacement })
+      if (remote) {
+        expect(remoteCalls).toContainEqual({
+          kind: 'delete_session',
+          hostId: 'devbox',
+          sessionId: 'late',
+        })
+        expect(bridge).toHaveBeenCalledWith({
+          kind: 'remove_attachments',
+          hostId: 'devbox',
+          ids: files.map((file) => '1-' + file.id),
+        })
+      } else {
+        expect(sessions.deleted).toEqual(['late'])
+        const prompt = vi.mocked(sessions.bridge.createWorkSession).mock.calls[0]![0].prompt
+        if (typeof prompt === 'string') throw new Error('No attachments')
+        for (const part of prompt) {
+          if (part.type !== 'ref' || part.ref.kind !== 'attachment') continue
+          const id = part.ref.attachment.id
+          expect(() => store.get(id)).toThrow()
+        }
+      }
+      for (const file of files) expect(store.view(file.id)).toEqual(file)
+    },
+  )
+
+  it('keeps attachment validation failures intact through dispatchAsking', async () => {
+    const { manager, params } = await setupAttachments()
+    const error = new SessionToolError('invalid', 'Missing attachment')
+    const attachments = {
+      ids: async () => {
+        throw error
+      },
+      adopt: vi.fn(),
+    }
+    await expect(
+      manager.dispatchAsking(
+        {
+          ...params,
+          workspace: true,
+          targetHostId: null,
+          projectPath: '',
+          attachments,
+        },
+        'main',
+        vi.fn(),
+      ),
+    ).rejects.toBe(error)
+    expect(attachments.adopt).not.toHaveBeenCalled()
+  })
+
+  it('releases the request originals after work is delivered', async () => {
+    const { manager, params, store, files } = await setupAttachments()
+    const work = await manager.dispatch({
+      ...params,
+      workspace: true,
+      targetHostId: null,
+      projectPath: '',
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: work.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await vi.waitFor(async () => {
+      const [done] = await manager.workOf(params.botId)
+      expect(done?.status).toBe('delivered')
+      expect(done?.attachmentIds).toBeUndefined()
+      expect(done?.attachmentsUnavailable).toBe(true)
+      for (const file of files) expect(() => store.get(file.id)).toThrow()
+    })
+  })
+
+  it('reuploads all attachments on retry after remote dispatch fails', async () => {
+    online = true
+    const { manager, params, bridge, files, store } = await setupAttachments()
+    for (const attempt of [1, 2]) {
+      for (const file of files) {
+        bridge.mockResolvedValueOnce({ ok: true, data: { ...file, id: attempt + '-' + file.name } })
+      }
+      if (attempt === 1) bridge.mockResolvedValueOnce({ ok: true, data: null })
+    }
+    dispatchFailure = { ok: false, code: 'failed', message: 'Launch failed' }
+    const failed = await manager.dispatch({ ...params, ...devbox })
+    expect(failed.status).toBe('failed')
+    expect(failed.attachmentIds).toEqual(params.attachmentIds)
+    expect(bridge).toHaveBeenCalledWith({
+      kind: 'remove_attachments',
+      hostId: 'devbox',
+      ids: ['1-a.txt', '1-b.txt'],
+    })
+    for (const file of files)
+      expect(await store.bytes(store.get(file.id))).toEqual(Buffer.from(file.name))
+    dispatchFailure = undefined
+    expect((await manager.retryPending(failed.id)).status).toBe('running')
+    const calls = remoteCalls.filter((call) => call.kind === 'dispatch_session')
+    expect(calls).toHaveLength(2)
+    expect(calls[1]).toMatchObject({
+      prompt: [
+        { type: 'text', text: params.prompt },
+        { ref: { attachment: { id: '2-a.txt' } } },
+        { ref: { attachment: { id: '2-b.txt' } } },
+      ],
+    })
+    for (const file of files) expect(store.view(file.id)).toEqual(file)
+  })
+
+  it('reuploads original files when a running remote request is cancelled and restarted', async () => {
+    online = true
+    const { manager, params, files, bridge, store } = await setupAttachments()
+    for (const attempt of [1, 2]) {
+      for (const file of files) {
+        bridge.mockResolvedValueOnce({ ok: true, data: { ...file, id: attempt + '-' + file.name } })
+      }
+    }
+    const first = await manager.dispatch({ ...params, ...devbox })
+    expect(first.status).toBe('running')
+    await manager.cancelRequest(first.id)
+    expect((await manager.retryPending(first.id)).status).toBe('running')
+    expect(bridge).toHaveBeenCalledTimes(4)
+    const calls = remoteCalls.filter((call) => call.kind === 'dispatch_session')
+    expect(calls[1]).toMatchObject({
+      prompt: [
+        { type: 'text', text: params.prompt },
+        { ref: { attachment: { id: '2-a.txt' } } },
+        { ref: { attachment: { id: '2-b.txt' } } },
+      ],
+    })
+    await manager.cancelRequest(first.id)
+    await manager.deleteRequests([first.id])
+    for (const file of files) expect(() => store.get(file.id)).toThrow()
+  })
+
+  it('releases cancelled queued attachments only when permanently deleted', async () => {
+    online = true
+    const { manager, params, files, store } = await setupAttachments()
+    await dispatchRemote(manager, params.botId)
+    const queued = await manager.dispatch({ ...params, ...devbox })
+    expect(queued.status).toBe('queued')
+    await manager.cancelRequest(queued.id)
+    for (const file of files) expect(store.view(file.id)).toEqual(file)
+    await manager.deleteRequests([queued.id])
+    for (const file of files) expect(() => store.get(file.id)).toThrow()
+  })
+
+  it('releases staged attachments when a replacement supersedes the request', async () => {
+    const { manager, params, files, store } = await setupAttachments()
+    const waiting = await manager.dispatch({ ...params, ...devbox })
+    expect(waiting.status).toBe('waiting_host')
+    await manager.dispatch({
+      ...devbox,
+      botId: params.botId,
+      retryOf: waiting.id,
+      title: 'Replacement',
+      prompt: 'New work',
+    })
+    for (const file of files) expect(() => store.get(file.id)).toThrow()
+  })
 
   it('waits outside the concurrency count and starts once the computer is back', async () => {
     const manager = makeManager()
@@ -10336,7 +11161,11 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
     const mock = vi.mocked(sessions.bridge.createWorkSession)
     for (let i = 0; i < mock.mock.calls.length; i++) {
       const created = await mock.mock.results[i]!.value
-      if (created.sessionId === sessionId) return mock.mock.calls[i]![0].prompt
+      if (created.sessionId === sessionId) {
+        const { prompt } = mock.mock.calls[i]![0]
+        if (typeof prompt !== 'string') throw new Error('Expected a text-only handoff')
+        return prompt
+      }
     }
     return ''
   }

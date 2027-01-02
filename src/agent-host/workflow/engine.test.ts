@@ -10507,6 +10507,7 @@ steps:
         inspectError: '429 Too Many Requests',
       }
       const h = await makeHarnessWithRemote(async (call) => {
+        if (typeof call.text !== 'string') throw new Error('Expected workflow text')
         sends.push(call.text)
         return { ok: true, data: null }
       }, extra)
@@ -15897,6 +15898,7 @@ steps:
               }
             }
             if (call.kind === 'send_session') {
+              if (typeof call.text !== 'string') throw new Error('Expected workflow text')
               remoteSends.push(call.text)
               return { ok: true, data: { queued: false } }
             }
@@ -16221,6 +16223,7 @@ steps:
             }
           }
           if (call.kind === 'send_session') {
+            if (typeof call.text !== 'string') throw new Error('Expected workflow text')
             remoteSends.push(call.text)
             return { ok: true, data: { queued: false } }
           }

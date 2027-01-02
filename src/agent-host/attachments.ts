@@ -197,6 +197,11 @@ const OTHER_TYPES: Record<string, string> = {
   '.wasm': 'application/wasm',
 }
 
+export function attachmentMimeType(name: string, fallback: string): string {
+  const extension = path.extname(name).toLowerCase()
+  return TEXT_TYPES[extension] ?? OTHER_TYPES[extension] ?? fallback
+}
+
 const INLINE_AUDIO_TYPES: ReadonlySet<string> = new Set([
   'audio/mpeg',
   'audio/mp3',
@@ -813,6 +818,21 @@ export class Attachments {
     }
     if (held.length > 0) this.save()
     return held
+  }
+
+  /** Check a queued attachment without renewing its lifetime or loading its bytes. */
+  async hasStagedBytes(id: string): Promise<boolean> {
+    const record = this.records.get(id)
+    if (!record?.hash || (record.heldAt ?? record.addedAt) < this.now() - ATTACHMENT_MAX_AGE_MS) {
+      return false
+    }
+    try {
+      const file = await stat(this.bytesPath(record))
+      return file.isFile() && file.size === record.size
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+      throw error
+    }
   }
 
   /** The attachment as the composer and the thread show it, before it is sent. */

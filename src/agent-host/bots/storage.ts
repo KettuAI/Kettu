@@ -18,6 +18,7 @@ import {
   writeFile,
 } from 'node:fs/promises'
 import path from 'node:path'
+import { storedAttachments, withoutLocalAttachments } from './request-attachments'
 import { isValidBaseRef, normalizeWorktreeBaseBranch } from '@shared/branch-name'
 import { sniffBotAvatarMime } from '@shared/bot-avatar-image'
 import {
@@ -1504,6 +1505,7 @@ function parseRequest(raw: unknown): BotRequest | null {
     botId: o.botId,
     title: o.title,
     prompt: o.prompt,
+    ...storedAttachments(o),
     source,
     targetHostId: typeof o.targetHostId === 'string' ? o.targetHostId : null,
     targetHostName: typeof o.targetHostName === 'string' ? o.targetHostName : 'This computer',
@@ -1624,7 +1626,7 @@ export function parseMovedBot(raw: unknown): Bot | null {
 
 /** A stored work request read from untrusted input, or null when it is not one. */
 export function parseMovedRequest(raw: unknown): BotRequest | null {
-  return parseRequest(raw)
+  return withoutLocalAttachments(parseRequest(raw))
 }
 
 export {

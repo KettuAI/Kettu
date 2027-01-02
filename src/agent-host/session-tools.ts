@@ -199,6 +199,7 @@ import { LIST_TARGETS_TOOL, LEVEL_NAMES } from './session-tools/schema'
 import {
   args,
   type Args,
+  startArgs,
   agent,
   limitsArg,
   hostArg,
@@ -230,6 +231,8 @@ import {
   cascadeArg,
 } from './session-tools/args'
 import { sliceReply } from './session-tools/reply'
+import { requireReachable } from './unreachable-host'
+import { withAttachments, type PendingAttachments } from './session-tools/attachments'
 import { withRemoteStops } from './sessions/remote-cascade'
 
 export class SessionTools {
@@ -465,32 +468,11 @@ export class SessionTools {
       case 'set_session_visibility':
         return this.setVisibility(caller, args(input, ['id', 'host', 'visibility']))
       case 'start_session':
-        return this.start(
-          caller,
-          args(input, [
-            'prompt',
-            'host',
-            'project',
-            'worktree',
-            'repositories',
-            'baseBranch',
-            'title',
-            'agent',
-            'model',
-            'effort',
-            'service_tier',
-            'mode',
-            'role',
-            'report',
-            'detach',
-            'replaces',
-            'retry_of',
-            'after',
-            'visibility',
-          ]),
-        )
-      case 'send_message':
-        return this.send(caller, args(input, ['id', 'host', 'text', 'report', 'now']))
+        return withAttachments(this.deps, caller, startArgs(input), 'prompt', this.start.bind(this))
+      case 'send_message': {
+        const o = args(input, ['id', 'host', 'text', 'report', 'now', 'attachments'])
+        return withAttachments(this.deps, caller, o, 'text', this.send.bind(this))
+      }
       case 'switch_session_agent':
         return this.switchAgent(
           caller,
@@ -2788,7 +2770,11 @@ export class SessionTools {
     return result(desc, { id: session.id, visibility })
   }
 
-  private async start(caller: Caller, o: Args): Promise<CallToolResult> {
+  private async start(
+    caller: Caller,
+    o: Args,
+    batch?: PendingAttachments,
+  ): Promise<CallToolResult> {
     const ownerId = this.ownerId(caller)
     const external = caller.external !== undefined
     const prompt = text(o, 'prompt')
@@ -2901,6 +2887,7 @@ export class SessionTools {
         remoteHost,
         projectParam,
         prompt,
+        batch,
         title: value,
         agentId: asked,
         model: pick.model ?? null,
@@ -2985,6 +2972,7 @@ export class SessionTools {
         return await this.startRemote(caller, callerInfo, remoteHost, {
           projectParam,
           prompt,
+          batch,
           title: value,
           askedAgent: asked,
           pick,
@@ -3131,10 +3119,11 @@ export class SessionTools {
       this.assertStartNotCoolingDown(localFailureKey, {
         agentName: localAgentName,
       })
+      const content = batch ? await batch.message() : prompt
       try {
         started = await this.deps.start(ownerId, {
           ...(parentId === undefined ? {} : { parentId }),
-          prompt,
+          prompt: content,
           ...(value === undefined ? {} : { title: value }),
           ...(agentId === undefined ? {} : { agentId }),
           ...(wanted === undefined ? {} : { mode: wanted }),
@@ -3148,6 +3137,7 @@ export class SessionTools {
           options,
           report: reported,
         })
+        batch?.adopt()
         this.noteStartSuccess(localFailureKey)
       } catch (error) {
         this.noteStartFailure(localFailureKey, error)
@@ -3290,6 +3280,7 @@ export class SessionTools {
       remoteHost: HostBridgeTarget | null
       projectParam: string | null | undefined
       prompt: string
+      batch?: PendingAttachments
       title?: string
       agentId?: AgentId
       model: string | null
@@ -3517,6 +3508,7 @@ export class SessionTools {
       ...(dispatchWorkspace ? { workspace: true } : {}),
       title: dispatchTitle,
       prompt: params.prompt,
+      ...(params.batch ? { attachments: params.batch } : {}),
       ...(resolvedAgentId ? { agentId: resolvedAgentId } : {}),
       ...(resolvedModel ? { model: resolvedModel } : {}),
       ...(resolvedEffort ? { effort: resolvedEffort } : {}),
@@ -3642,6 +3634,7 @@ export class SessionTools {
     params: {
       projectParam: string | null | undefined
       prompt: string
+      batch?: PendingAttachments
       title?: string
       askedAgent?: AgentId
       pick: StartPick
@@ -3668,6 +3661,7 @@ export class SessionTools {
 
     let catalog: Awaited<ReturnType<SessionDispatcher['listRemoteAgents']>>
     try {
+      if (params.batch) requireReachable(remoteHost)
       catalog = await dispatcher.listRemoteAgents(remoteHost.hostId!, params.askedAgent)
     } catch (error) {
       mapHostError(error, { host: remoteHost })
@@ -3808,6 +3802,7 @@ export class SessionTools {
       host: remoteHost,
     })
 
+    const content = await params.batch?.message(remoteHost.hostId)
     let created: SessionSummary
     try {
       const started = await dispatcher.startRemoteFromTool({
@@ -3818,6 +3813,7 @@ export class SessionTools {
         agentId: chosenAgent.id,
         agentName: chosenAgent.name,
         prompt: params.prompt,
+        content,
         ...(params.title ? { title: params.title } : {}),
         ...(Object.keys(options).length > 0 ? { options } : {}),
         ...(remotePermissionMode ? { permissionMode: remotePermissionMode } : {}),
@@ -3828,6 +3824,7 @@ export class SessionTools {
         ...(params.detach ? { detach: true } : {}),
         report: params.report,
       })
+      params.batch?.adopt()
       this.noteStartSuccess(remoteFailureKey)
       created = started.summary
       params.onStarted?.()
@@ -4046,10 +4043,10 @@ export class SessionTools {
     return result(text, { total_turns: total, turns, more_before: moreBefore })
   }
 
-  private async send(caller: Caller, o: Args): Promise<CallToolResult> {
+  private async send(caller: Caller, o: Args, batch?: PendingAttachments): Promise<CallToolResult> {
     const ownerId = this.ownerId(caller)
     const external = caller.external !== undefined
-    const value = text(o, 'text')
+    const body = text(o, 'text')
     const reported = external ? false : report(o)
     const urgent = now(o)
     const remoteHost = await this.resolveRemoteHost(hostArg(o), true, caller)
@@ -4065,8 +4062,9 @@ export class SessionTools {
         'send messages to',
       )
       if (this.deps.remoteHandoffFollowUp) {
+        const { hostId } = remoteHost
         const delivery = await this.deps
-          .remoteHandoffFollowUp(caller.sessionId, remoteHost.hostId, targetId, value, urgent)
+          .remoteHandoffFollowUp(caller.sessionId, hostId, targetId, body, urgent, batch?.ids)
           .catch(mapHostError)
         if (delivery) {
           const reply = handoffFollowUpPayload(
@@ -4113,6 +4111,7 @@ export class SessionTools {
         }
       }
       const allowBotNow = Boolean(bot && ownerDirect && bot.level !== 'read')
+      const remoteValue = batch ? await batch.message(remoteHost.hostId) : body
       // 鉴权通过后、实际跨主机投递前，若目标可能是本机 Bot 派发的远端工作会话，显式重新武装任务状态。
       const shouldRearm =
         !bot && (!botId || remoteOrigin === 'bot_work' || remoteOrigin === undefined)
@@ -4133,12 +4132,13 @@ export class SessionTools {
             originSessionId: ownerId,
             targetHost: remoteHost,
             targetSessionId: sid,
-            text: value,
+            text: remoteValue,
             now: useNow,
             report: reportFlag,
             ...(attributedBot ? { bot: attributedBot } : {}),
             ...(!activeBot && ownWorkBot ? { ownBotWork: true } : {}),
           })
+          batch?.adopt()
           if (reported && !reportFlag && !activeBot) this.deps.noteWorkDelegated?.(ownerId)
           return delivered
         } catch (error) {
@@ -4220,11 +4220,17 @@ export class SessionTools {
     if (session.origin === 'bot_work' && this.deps.handoffFollowUp) {
       let delivery: ToolDelivery | null
       try {
-        delivery = await this.deps.handoffFollowUp(caller.sessionId, session.id, value, urgent)
+        delivery = await this.deps.handoffFollowUp(
+          caller.sessionId,
+          session.id,
+          batch ? () => batch.message() : body,
+          urgent,
+        )
       } catch (error) {
         mapHostError(error)
       }
       if (delivery) {
+        batch?.adopt()
         const reply = handoffFollowUpPayload(
           session.id,
           `"${titleOf(session)}" (id: ${session.id})`,
@@ -4250,6 +4256,7 @@ export class SessionTools {
         }
         const ownerDirect = this.isOwnerDirectBot(caller)
         const allowNow = ownerDirect && level !== 'read'
+        const value = batch ? await batch.message() : body
         const rearmed = isCollaborativeOwnWork
           ? await this.deps.rearmBotWork?.(null, session.id)
           : null
@@ -4268,6 +4275,7 @@ export class SessionTools {
           const delivery = useNow
             ? await this.deps.sendFromBot!(session.id, value, from, { now: true })
             : await this.deps.sendFromBot!(session.id, value, from)
+          batch?.adopt()
           if (reported && !botReportFlag) this.deps.noteWorkDelegated?.(caller.sessionId)
           return { bot, delivery }
         }
@@ -4307,6 +4315,7 @@ export class SessionTools {
       }
     }
     // 鉴权通过且未走 handoffFollowUp / sendFromBot 时，向本地 bot_work 返工前显式重新武装任务状态。
+    const value = batch ? await batch.message() : body
     const rearmed =
       session.origin === 'bot_work' ? await this.deps.rearmBotWork?.(null, session.id) : null
     const localReportFlag =
@@ -4330,6 +4339,7 @@ export class SessionTools {
         },
         urgent,
       )
+      batch?.adopt()
       if (reported && !localReportFlag) this.deps.noteWorkDelegated?.(ownerId)
     } catch (error) {
       await rearmed?.rollback().catch(() => {})

@@ -24,8 +24,8 @@ import {
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
 import { hostDisplayName, isHostOnDemandStandby, type HostStatus } from '@shared/remote/hosts'
 import type { SessionSnapshot } from '@shared/thread'
-import { remoteHostSupportsArchivedSessionsLazy } from './bot-remote-dispatch'
-import { botMessageNeedsUpdate, messageNeedsUpdate } from './outdated-host'
+import { isRemoteOfflineError, remoteHostSupportsArchivedSessionsLazy } from './bot-remote-dispatch'
+import { attachmentUpdateHint, botMessageNeedsUpdate, messageNeedsUpdate } from './outdated-host'
 
 /** 将 AgentStatus 映射为统一跨机目标视图里的可用状态。 */
 function bridgeAgentStatus(status: AgentStatus): HostTargetAgent['status'] | null {
@@ -51,20 +51,6 @@ function isSessionMissing(error: unknown): boolean {
     error.code === 'not_found' &&
     !/unknown method|method not found|not implemented|no handler/i.test(error.message)
   )
-}
-
-/** Whether a remote call error indicates the peer host is offline or disconnected. */
-function isOfflineError(error: unknown): boolean {
-  if (
-    isPortError(error) &&
-    (error.code === 'host_offline' ||
-      error.code === 'host_restarted' ||
-      error.code === 'unavailable')
-  ) {
-    return true
-  }
-  const message = formatPortErrorMessage(error)
-  return /offline|closed|disconnect|unavailable|not open/i.test(message)
 }
 
 /**
@@ -425,6 +411,7 @@ export async function handleHostBridgeCall(params: {
     }
   }
   if (!openHostIds.has(call.hostId)) {
+    if (call.kind === 'remove_attachments') return { ok: true, data: null }
     const known = hosts.find((host) => host.id === call.hostId)
     let woke = false
     if (
@@ -436,7 +423,14 @@ export async function handleHostBridgeCall(params: {
     }
     if (!woke) {
       const label = known ? hostDisplayName(known) : call.hostId
-      return { ok: false, code: 'offline', message: `Host "${label}" is offline.` }
+      return {
+        ok: false,
+        code: 'offline',
+        message: `Host "${label}" is offline.`,
+        ...(call.kind === 'create_session' || call.kind === 'send_session'
+          ? { data: { unsent: true } }
+          : {}),
+      }
     }
   }
   try {
@@ -539,6 +533,21 @@ export async function handleHostBridgeCall(params: {
           return { ok: true, data: historyFromSnapshot(snap) }
         }
       }
+      case 'remove_attachments':
+        await Promise.allSettled(
+          call.ids.map((id) => callHost(call.hostId, 'attachments.remove', { id })),
+        )
+        return { ok: true, data: null }
+      case 'upload_attachment': {
+        const { name, mimeType, dataBase64 } = call.source
+        const buf = Buffer.from(dataBase64, 'base64')
+        const bytes = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)
+        const data = await callHost(call.hostId, 'attachments.add', {
+          source: { name, mimeType, bytes },
+          thumb: null,
+        })
+        return { ok: true, data }
+      }
       case 'create_session': {
         const params = { ...call.params, requestId: call.requestId ?? randomUUID() }
         try {
@@ -607,7 +616,12 @@ export async function handleHostBridgeCall(params: {
             })) as RemoteToolDelivery
             return { ok: true, data: delivery }
           } catch (error) {
-            if (isPortError(error) && error.code === 'invalid_params' && call.now) {
+            if (
+              typeof call.text === 'string' &&
+              isPortError(error) &&
+              error.code === 'invalid_params' &&
+              call.now
+            ) {
               const delivery = (await callHost(call.hostId, 'sessions.botSend', {
                 sessionId: call.sessionId,
                 text: call.text,
@@ -635,7 +649,7 @@ export async function handleHostBridgeCall(params: {
           return { ok: true, data: delivery }
         } catch (error) {
           if (isSessionMissing(error) || !isUnsupportedMethodError(error)) throw error
-          if (call.from) {
+          if (call.from || typeof call.text !== 'string') {
             // The plain queue would take another session's text as the user's own.
             return {
               ok: false,
@@ -925,11 +939,12 @@ export async function handleHostBridgeCall(params: {
       return { ok: false, code: 'conflict', message, ...remoteMeta }
     }
     if (isPortError(error) && error.code === 'invalid_params') {
-      return { ok: false, code: 'invalid', message, ...remoteMeta }
+      const hint = call.kind === 'send_session' ? attachmentUpdateHint(call.text, error) : null
+      return { ok: false, code: 'invalid', message: hint ?? message, ...remoteMeta }
     }
     return {
       ok: false,
-      code: isOfflineError(error) ? 'offline' : 'failed',
+      code: isRemoteOfflineError(error, message) ? 'offline' : 'failed',
       message,
       ...remoteMeta,
     }

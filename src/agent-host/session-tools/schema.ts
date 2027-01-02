@@ -30,7 +30,7 @@ const ID: Schema = {
   type: 'string',
   minLength: 1,
   maxLength: ID_CHARS,
-  description: 'Session id from list_sessions.',
+  description: 'Session ID.',
 }
 
 // Optional text has no minLength: a model that must fill in every field sends an empty string for
@@ -40,7 +40,7 @@ const OPTIONAL_ID: Schema = { ...ID, minLength: 0 }
 const HOST: Schema = {
   type: 'string',
   maxLength: HOST_CHARS,
-  description: 'Host id/name from list_targets; omit for local.',
+  description: 'Host ID/name. Default: local.',
 }
 
 const PROJECT_FILTER: Schema = {
@@ -65,20 +65,19 @@ const REPOSITORIES: Schema = {
   type: 'array',
   items: { type: 'string', minLength: 1, maxLength: PROJECT_CHARS },
   maxItems: 64,
-  description: 'Git repos for multi-repo worktree (relative/full paths).',
+  description: 'Worktree repo paths.',
 }
 
 // Kept short: start_session is a core tool under a tool-declaration budget; baseBranchArg checks it.
 const BASE_BRANCH: Schema = {
   type: 'string',
-  description: 'Worktree base branch/ref (default: current).',
+  description: 'Base ref. Default: current.',
 }
 
 const TITLE: Schema = {
   type: 'string',
   minLength: 1,
   maxLength: TITLE_CHARS,
-  description: 'Session title.',
 }
 
 const QUERY: Schema = {
@@ -104,13 +103,9 @@ const TEXT: Schema = {
   type: 'string',
   minLength: 1,
   maxLength: TEXT_CHARS,
-  description: `Message text (max ${TEXT_CHARS} chars).`,
 }
 
-const PROMPT: Schema = {
-  ...TEXT,
-  description: `First prompt (max ${TEXT_CHARS} chars).`,
-}
+const FILES: Schema = { type: 'array', items: { type: 'string' }, description: 'Local paths.' }
 
 const AGENT: Schema = {
   type: 'string',
@@ -120,13 +115,13 @@ const AGENT: Schema = {
 const MODEL: Schema = {
   type: 'string',
   maxLength: OPTION_CHARS,
-  description: 'Model id from list_agents.',
+  description: 'Model ID.',
 }
 
 const EFFORT: Schema = {
   type: 'string',
   maxLength: OPTION_CHARS,
-  description: 'Effort level from list_agents.',
+  description: 'Effort level.',
 }
 
 const SERVICE_TIER: Schema = {
@@ -170,7 +165,7 @@ const RETRY_OF: Schema = {
 
 const AFTER: Schema = {
   type: 'string',
-  description: 'Bot work: request id that must finish first',
+  description: 'Prerequisite Bot request ID.',
 }
 
 const VISIBILITY: Schema = {
@@ -202,7 +197,7 @@ const DETACH: Schema = {
 const NOW: Schema = {
   type: 'boolean',
   default: false,
-  description: 'Steer/interrupt running turn; false interrupts nothing.',
+  description: 'Steer or interrupt a busy turn.',
 }
 
 const CASCADE: Schema = {
@@ -740,10 +735,11 @@ export const SESSION_TOOLS: Tool[] = [
   {
     name: 'start_session',
     title: 'Start session',
-    description: 'Starts a local or paired-host session. Reports when its turn ends; do not poll.',
+    description: 'Starts a session. Reports on turn end. Do not poll.',
     inputSchema: object(
       {
-        prompt: PROMPT,
+        prompt: TEXT,
+        attachments: FILES,
         host: HOST,
         project: PROJECT_TARGET,
         worktree: WORKTREE,
@@ -833,12 +829,11 @@ export const SESSION_TOOLS: Tool[] = [
   {
     name: 'send_message',
     title: 'Send message',
-    description:
-      'Sends a prompt to a local/remote session (queues if busy; now=true steers or interrupts; check delivered/reason).',
-    inputSchema: object({ id: ID, host: HOST, text: TEXT, report: REPORT, now: NOW }, [
-      'id',
-      'text',
-    ]),
+    description: 'Messages a session. Queues if busy unless now=true. Check delivered/reason.',
+    inputSchema: object(
+      { id: ID, host: HOST, text: TEXT, attachments: FILES, report: REPORT, now: NOW },
+      ['id', 'text'],
+    ),
     outputSchema: output(
       {
         id: ID,

@@ -706,11 +706,18 @@ export interface RemoteHistoryTurn {
 /** A message to a session from another one's tool. */
 export interface ToolSendParams {
   sessionId: string
-  text: string
+  text: ToolMessage
   from?: FromSession
   now?: boolean
   /** The same for a call repeated because its answer was lost, which runs once. */
   requestId?: string
+}
+
+// Older receivers require a string and must reject a message they cannot deliver in full.
+export type ToolMessage = string | UserContent[]
+
+export function messageContent(message: ToolMessage): UserContent[] {
+  return typeof message === 'string' ? [{ type: 'text', text: message }] : message
 }
 
 /** How a cross-session message was delivered, from `sessions.toolSend`. */
@@ -836,6 +843,13 @@ export type HostBridgeCall =
   | { kind: 'record_step_paths'; hostId: string; sessionId: string }
   | { kind: 'check_step_paths'; hostId: string; sessionId: string; allowedPaths: string[] }
   | { kind: 'read_history'; hostId: string; sessionId: string }
+  | { kind: 'remove_attachments'; hostId: string; ids: string[] }
+  | {
+      kind: 'upload_attachment'
+      hostId: string
+      // The daemon forwards bridge calls over JSON IPC.
+      source: { name: string; dataBase64: string; mimeType: string }
+    }
   | {
       kind: 'create_session'
       hostId: string
@@ -847,7 +861,7 @@ export type HostBridgeCall =
       kind: 'send_session'
       hostId: string
       sessionId: string
-      text: string
+      text: ToolMessage
       from?: FromSession
       now?: boolean
       /** True when attributing a Bot's follow-up to its own `bot_work` session via `sessions.toolSend`. */

@@ -5,6 +5,7 @@
 import { mkdir, readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { SessionToolError, skipRemoteCleanup } from '../session-tools/errors'
 import type {
   BotHandoffParams,
   BotHandoffStarted,
@@ -183,7 +184,7 @@ export interface RemoteBotHandoffsHost {
     requestId: string,
     sourceSessionId: string,
     title: string,
-    text: string,
+    text: RemoteAgentHandoffFollowUpParams['text'],
     now: boolean,
   ): Promise<ToolDelivery>
   assertExternalTakes(bot: Bot): void
@@ -1143,6 +1144,7 @@ export class RemoteBotHandoffs {
     targetSessionId: string,
     text: string,
     now = false,
+    attachments?: string[] | (() => Promise<string[]>),
   ): Promise<ToolDelivery | null> {
     await this.load()
     const active = [...this.outbound.values()].find(
@@ -1163,19 +1165,32 @@ export class RemoteBotHandoffs {
       }
       return null
     }
-    const answer = await this.host.callRemote({
-      kind: 'agent_handoff_follow_up',
-      hostId,
-      payload: {
-        handoffId: active.id,
-        sourceSessionId: callerSessionId,
-        text,
-        now,
-      },
-    })
-    if (!answer.ok) throw mapRemoteAnswerError(answer)
+    const ids = typeof attachments === 'function' ? await attachments() : attachments
+    const files = this.host.deps.toolFiles
+    const copies: string[] = []
+    let delivery: RemoteAgentHandoffFollowUpResult
+    try {
+      let body: RemoteAgentHandoffFollowUpParams['text'] = text
+      if (ids?.length) {
+        if (!files) throw new SessionToolError('unavailable', 'Attachments are unavailable.')
+        body = await files.message(text, ids, hostId, copies)
+      }
+      const answer = await this.host.callRemote({
+        kind: 'agent_handoff_follow_up',
+        hostId,
+        payload: { handoffId: active.id, sourceSessionId: callerSessionId, text: body, now },
+      })
+      if (!answer.ok) {
+        if (skipRemoteCleanup(answer)) copies.length = 0
+        throw mapRemoteAnswerError(answer)
+      }
+      delivery = (answer.data as RemoteAgentHandoffFollowUpResult) ?? { delivered: 'sent' }
+    } catch (error) {
+      if (copies.length) await files?.releaseCopies(copies, hostId)
+      throw error
+    }
     this.host.deps.sessions.noteWorkDelegated?.(callerSessionId)
-    return (answer.data as RemoteAgentHandoffFollowUpResult) ?? { delivered: 'sent' }
+    return delivery
   }
 
   // ---------- Receiver side (Host B: target Bot's Home Host) ----------

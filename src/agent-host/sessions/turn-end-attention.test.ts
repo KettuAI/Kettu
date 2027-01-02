@@ -9,7 +9,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import type { Bot, BotRequest } from '@shared/bots'
-import type { HostBridgeCall, HostBridgeTarget } from '@shared/host-dispatch'
+import { messageContent, type HostBridgeCall, type HostBridgeTarget } from '@shared/host-dispatch'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentId, StopReason, ToolEntry } from '@shared/thread'
 import type { AgentManager } from '../agents'
@@ -1254,7 +1254,7 @@ describe('turn-end attention suppression while waiting on delegated work (#13519
             agentId,
             projectPath,
             title,
-            prompt: [{ type: 'text', text: prompt }],
+            prompt: messageContent(prompt),
             bot,
             from,
           })

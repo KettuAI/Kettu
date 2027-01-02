@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -11,6 +11,8 @@ import type {
   ThreadEntry,
 } from '@shared/thread'
 import type { AgentManager } from '../agents'
+import { Attachments } from '../attachments'
+import { SessionToolFiles } from '../session-tools/attachments'
 import { CLAUDE_CODE } from '../catalog'
 import { claudeSdkDriver } from '../claude/driver'
 import type { SdkMessage } from '../claude/sdk'
@@ -337,6 +339,81 @@ describe('combineReportTexts', () => {
 })
 
 describe('independent inter-session communication channel', () => {
+  it.each(['injected', 'promptRequired'] as const)(
+    'delivers urgent tool attachments through the live session and records sent copies (%s)',
+    async (outcome) => {
+      const store = new Attachments({ userDataPath: dir, log: () => {} })
+      await store.load()
+      const { sessions, fake } = setup(true, undefined, { attachments: store })
+      await sessions.load()
+      const caller = await sessions.create({ agentId: 'codex', projectPath: dir })
+      const child = await sessions.startFromTool(caller.id, {
+        prompt: 'Start',
+        options: {},
+        report: false,
+      })
+      await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+      fake.setSteerOutcome(outcome)
+      const bytes = Buffer.from([0, 255, 42])
+      await writeFile(path.join(dir, 'data.bin'), bytes)
+      await writeFile(path.join(dir, 'notes.txt'), 'Original notes')
+      const tools = new SessionTools({
+        info: (id: string) => sessions.sessionInfo(id),
+        name: (id: string) => sessions.toolName(id),
+        send: sessions.sendFromTool.bind(sessions),
+        toolFiles: new SessionToolFiles(
+          store,
+          process.platform,
+          (id) => sessions.attachmentPlace(id),
+          async () => {
+            throw new Error('Unexpected remote call')
+          },
+        ),
+      } as unknown as SessionToolsDeps)
+      const result = await tools.call({ sessionId: caller.id, project: dir }, 'send_message', {
+        id: child,
+        text: 'Use both files',
+        attachments: ['notes.txt', 'data.bin'],
+        now: true,
+        report: false,
+      })
+      expect(result.structuredContent).toMatchObject({
+        delivered: outcome === 'injected' ? 'steered' : 'interrupted',
+      })
+      expect(fake.steers).toHaveLength(1)
+      expect(fake.steers[0]!.options?.betweenSteps).toBeUndefined()
+      if (outcome === 'promptRequired') await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+      const wire = outcome === 'injected' ? fake.steers[0]! : fake.prompts[1]!
+      expect(wire.interSessionKind).toBe('directive')
+      expect(wire.text).toContain('Original notes')
+      fake.prompts.at(-1)!.done.resolve({ stopReason: 'end_turn' })
+      await vi.waitFor(() => expect(sessions.summary(child).status).toBe('ready'))
+      expect(sessions.pendingInterSessionOf(child)).toEqual([])
+      const entries = (await sessions.open(child)).entries.filter(
+        (entry) => entry.kind === 'user' && entry.from?.sessionId === caller.id,
+      )
+      const last = entries.at(-1)
+      if (last?.kind !== 'user') throw new Error('No follow-up message')
+      if (outcome === 'injected') expect(last.steered).toBe(true)
+      const files = last.content.flatMap((item) =>
+        item.type === 'ref' && item.ref.kind === 'attachment' ? [item.ref.attachment] : [],
+      )
+      expect(files).toMatchObject([
+        { name: 'notes.txt', sent: 'inline' },
+        { name: 'data.bin', sent: 'linked' },
+      ])
+      expect(wire.blocks).toContainEqual(
+        expect.objectContaining({ type: 'resource_link', uri: files[1]!.uri }),
+      )
+      expect(await readFile(new URL(files[1]!.uri!))).toEqual(bytes)
+      expect(Buffer.from((await sessions.blob(child, files[0]!.blob!)).bytes).toString()).toBe(
+        'Original notes',
+      )
+      for (const file of files) expect(() => store.get(file.id)).toThrow()
+      await store.flush()
+    },
+  )
+
   async function waitingHandoff(modeChoices?: Array<{ value: string; name: string }>) {
     const state = { active: true, remote: false, pending: new Map<string, boolean>() }
     const { sessions, fake } = setup(false, undefined, {

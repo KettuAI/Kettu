@@ -25,6 +25,8 @@ import type {
 import type { PublishListingText, PublishVisibility } from '@shared/market-publish'
 import {
   STEP_PATHS_TIMEOUT_MS,
+  messageContent,
+  type ToolMessage,
   summarizeReportPendingWork,
   type RemoteSessionInspect,
   type RemoteStepPaths,
@@ -7000,7 +7002,7 @@ export class SessionManager {
     projectPath: string
     agentId: AgentId
     model: string | null
-    prompt: string
+    prompt: ToolMessage
     title: string
     /** Level to run at: the lower of the grant and the entry's ceiling. */
     level: BotGrantLevel
@@ -7050,6 +7052,7 @@ export class SessionManager {
       requestedModeGrantLevel(params.agentId, params.mode),
     )
     assertReadHold(params, level, agents)
+    const content = this.hydrate(messageContent(params.prompt))
     let worktree: WorktreeRecord | undefined
     let newWorktree = false
     const requestedCurrentBranch =
@@ -7127,7 +7130,6 @@ export class SessionManager {
       requestedMode,
       params.from?.outside === true,
     )
-    const content: UserContent[] = [{ type: 'text', text: params.prompt }]
     const fromBot = params.from ?? this.botCopies.botWorkFromSession(params.bot, level)
     live.first = {
       content,
@@ -23239,6 +23241,14 @@ export class SessionManager {
       .map((agentId) => ({ agentId, name: this.deps.agents.name(agentId) }))
   }
 
+  attachmentPlace(id: string) {
+    const live = this.live.get(id)
+    const folder = this.folderOf(id)
+    if (!live || !folder) return null
+    const granted = this.turnOrigin(id) === 'outside' ? [] : this.scopeExtraRoots(live).readRoots
+    return { folder, granted }
+  }
+
   /** Extra readable and writable roots configured for a routine or Bot session. */
   private scopeExtraRoots(live: Live): { readRoots: string[]; writeRoots: string[] } {
     const bot = live.record.bot
@@ -25081,7 +25091,7 @@ export class SessionManager {
         requestedProjectPath: params.projectPath ?? undefined,
         ...(existingWorktree ? { existingWorktree } : {}),
         options,
-        prompt: [{ type: 'text', text: params.prompt }],
+        prompt: messageContent(params.prompt),
         ...starter,
         parentHostId: this.hostId,
         targetHostId,
@@ -25143,7 +25153,7 @@ export class SessionManager {
       inStarterFolder: params.projectPath === undefined,
       ...(existingWorktree ? { existingWorktree } : {}),
       options,
-      prompt: [{ type: 'text', text: params.prompt }],
+      prompt: messageContent(params.prompt),
       ...(detached ? { modeStarterId: callerId } : { startedBy: callerId }),
       startedOutside,
       startedMode: { starter: this.starterRank(callerId), wanted: params.mode ?? null },
@@ -25369,7 +25379,7 @@ export class SessionManager {
    */
   async sendFromTool(
     sessionId: string,
-    text: string,
+    text: ToolMessage,
     from: FromSession | undefined,
     now: boolean,
   ): Promise<ToolDelivery> {
@@ -25380,7 +25390,7 @@ export class SessionManager {
     if (targetRecord.worktree?.removed === 'branch') {
       throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
     }
-    const content: UserContent[] = [{ type: 'text', text }]
+    const content = this.hydrate(messageContent(text))
     await this.unarchive(sessionId)
     const live = await this.reviveForSend(sessionId)
     if (live.record.worktree?.removed === 'branch') {
@@ -25510,7 +25520,7 @@ export class SessionManager {
    */
   async sendFromBot(
     sessionId: string,
-    text: string,
+    text: ToolMessage,
     from: FromSession,
     options?: { now?: boolean },
   ): Promise<ToolDelivery> {
@@ -25548,7 +25558,7 @@ export class SessionManager {
     const now = options?.now === true
     const item: QueuedPrompt = {
       id: randomUUID(),
-      content: [{ type: 'text', text }],
+      content: this.hydrate(messageContent(text)),
       at: this.now(),
       from,
       interSessionKind: 'directive',

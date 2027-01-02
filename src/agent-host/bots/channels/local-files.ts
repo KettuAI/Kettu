@@ -3,19 +3,13 @@
 // through.
 
 import { constants } from 'node:fs'
-import { open, realpath, stat } from 'node:fs/promises'
+import { lstat, open, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { ChannelFileKind } from '@shared/bot-reply-files'
 import type { Platform } from '@shared/platform'
 import { cutText } from '@shared/whole-text'
 import { inferStepAttachmentMimeType } from '@shared/workflow-step-attachments'
-import {
-  canonicalizePath,
-  isAbsolutePath,
-  isInside,
-  normalizeLocalPath,
-  samePath,
-} from '../../paths'
+import { canonicalizePath, isInside, normalizeLocalPath, samePath } from '../../paths'
 import { CHANNEL_INBOUND_FILE_MAX_BYTES } from './types'
 
 /** Where a session's files may come from. */
@@ -85,6 +79,7 @@ export async function findLocalFile(
   given: string,
   place: FilePlace,
   platform: Platform,
+  maxBytes = CHANNEL_INBOUND_FILE_MAX_BYTES,
 ): Promise<LocalFile> {
   const shown = given.slice(0, 200)
   if (given.trim() === '' || given.length > PATH_CHARS || given.includes('\0')) {
@@ -92,22 +87,39 @@ export async function findLocalFile(
   }
   const api = platform === 'win32' ? path.win32 : path.posix
   const local = normalizeLocalPath(given.trim(), platform)
-  const full = isAbsolutePath(local, platform) ? local : api.resolve(place.folder, local)
+  const full = api.resolve(place.folder, local)
+  const outside = () =>
+    new Error(`"${shown}" is outside this session's working folder and granted read folders.`)
   const real = await realOf(full, platform)
-  if (real === null) throw new Error(`"${shown}" was not found.`)
-  if (!(await mayLeave(real, place, platform))) {
-    throw new Error(
-      `"${shown}" is outside this session's folder and the folders this Bot is granted on this ` +
-        'computer, so it cannot be sent.',
-    )
+  if (real === null) {
+    // Only disclose a missing file if its nearest existing ancestor resolves inside a grant.
+    let parent = api.dirname(full)
+    for (;;) {
+      const resolved = await realOf(parent, platform)
+      if (resolved !== null) {
+        const relative = api.relative(parent, full)
+        if (!(await mayLeave(api.join(resolved, relative), place, platform))) throw outside()
+        // A dangling or inaccessible link can point outside even when its parent is allowed.
+        const first = api.join(resolved, relative.split(api.sep)[0]!)
+        const entry = await lstat(first).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw outside()
+          return null
+        })
+        if (entry?.isSymbolicLink()) throw outside()
+        throw new Error(`"${shown}" was not found.`)
+      }
+      const next = api.dirname(parent)
+      if (next === parent) throw outside()
+      parent = next
+    }
   }
+  if (!(await mayLeave(real, place, platform))) throw outside()
   const info = await stat(real)
   if (!info.isFile()) throw new Error(`"${shown}" is not a file.`)
   if (info.size === 0) throw new Error(`"${shown}" is empty.`)
-  if (info.size > CHANNEL_INBOUND_FILE_MAX_BYTES) {
+  if (info.size > maxBytes) {
     throw new Error(
-      `"${shown}" is larger than ${CHANNEL_INBOUND_FILE_MAX_BYTES / 1024 / 1024} MB, the most one ` +
-        'file may have.',
+      `"${shown}" is larger than ${maxBytes / 1024 / 1024} MB, the most one file may have.`,
     )
   }
   const fullName = api.basename(full).replace(/\p{Cc}/gu, '') || 'file'
@@ -135,6 +147,7 @@ export async function readLocalFile(
   file: Pick<LocalFile, 'path'>,
   place: FilePlace,
   platform: Platform,
+  maxBytes = CHANNEL_INBOUND_FILE_MAX_BYTES,
 ): Promise<Uint8Array | null> {
   try {
     // Never blocks on a pipe put in the file's place, and never follows a link put there.
@@ -143,17 +156,24 @@ export async function readLocalFile(
     try {
       const opened = await handle.stat()
       if (!opened.isFile() || opened.size === 0) return null
-      if (opened.size > CHANNEL_INBOUND_FILE_MAX_BYTES) return null
+      if (opened.size > maxBytes) return null
       // Looked up once more now that it is open, in case a folder on the way became a link.
       const real = await realOf(file.path, platform)
       if (real === null || !samePath(real, file.path, platform)) return null
       if (!(await mayLeave(real, place, platform))) return null
       const there = await stat(real)
       if (there.ino !== opened.ino || there.dev !== opened.dev) return null
-      const bytes = await handle.readFile()
-      return bytes.byteLength > 0 && bytes.byteLength <= CHANNEL_INBOUND_FILE_MAX_BYTES
-        ? new Uint8Array(bytes)
-        : null
+      // The file can grow after fstat. Read at most one byte beyond the limit.
+      const chunks: Buffer[] = []
+      let size = 0
+      while (size <= maxBytes) {
+        const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, maxBytes + 1 - size))
+        const { bytesRead } = await handle.read(chunk)
+        if (!bytesRead) break
+        size += bytesRead
+        chunks.push(chunk.subarray(0, bytesRead))
+      }
+      return size > 0 && size <= maxBytes ? Buffer.concat(chunks, size) : null
     } finally {
       await handle.close()
     }

@@ -18,6 +18,7 @@ import type {
   RemoteStoppedSession,
   RemoteToolMarkReadResult,
   RemoteToolSwitchAgentResult,
+  ToolMessage,
 } from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
 import type { PermissionScope } from '@shared/routines'
@@ -128,6 +129,7 @@ export interface BotDispatchBridgeResult {
 }
 
 export interface SessionToolsDeps {
+  toolFiles?: import('./attachments').SessionToolFiles
   /** The session, or null for one Kettu does not list: a subagent, prepared or unknown. */
   info(sessionId: string): ToolSession | null
   /** Whether it may change nothing: a side chat that only looks, or a subagent of one. */
@@ -185,7 +187,7 @@ export interface SessionToolsDeps {
   start(
     callerId: string,
     params: {
-      prompt: string
+      prompt: ToolMessage
       title?: string
       agentId?: AgentId
       mode?: string
@@ -232,7 +234,7 @@ export interface SessionToolsDeps {
    * Prompts a target session, or queues the prompt while it works; with `now`, sends
    * a queued prompt on at once as Send now does.
    */
-  send(sessionId: string, text: string, from: FromSession, now: boolean): Promise<ToolDelivery>
+  send(sessionId: string, text: ToolMessage, from: FromSession, now: boolean): Promise<ToolDelivery>
   /**
    * Switches an idle local session's agent, model, effort, speed tier, or permission mode in place,
    * preserving its session ID, history, worktree, and parent-child link, and optionally sending a
@@ -406,7 +408,7 @@ export interface SessionToolsDeps {
   /** Sends a Bot's message into one of the user's sessions on this host, as a turn of its own. */
   sendFromBot?(
     sessionId: string,
-    text: string,
+    text: ToolMessage,
     from: FromSession,
     options?: { now?: boolean },
   ): Promise<ToolDelivery>
@@ -417,7 +419,7 @@ export interface SessionToolsDeps {
   handoffFollowUp?(
     callerSessionId: string,
     targetSessionId: string,
-    text: string,
+    text: ToolMessage | (() => Promise<ToolMessage>),
     now?: boolean,
   ): Promise<ToolDelivery | null>
   /** Sends a follow-up to a remote Bot session started via cross-host `handoff_to_bot`. */
@@ -427,6 +429,7 @@ export interface SessionToolsDeps {
     targetSessionId: string,
     text: string,
     now?: boolean,
+    ids?: () => Promise<string[]>,
   ): Promise<ToolDelivery | null>
   /**
    * 显式重新武装处于终态或已归档的 Bot 工作任务，供 `send_message` 返工使用；
@@ -475,6 +478,7 @@ export interface SessionToolsDeps {
     workspace?: boolean
     title: string
     prompt: string
+    attachments?: Pick<import('./attachments').PendingAttachments, 'ids' | 'adopt'>
     agentId?: AgentId
     model?: string | null
     effort?: string | null

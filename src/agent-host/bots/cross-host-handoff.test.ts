@@ -16,6 +16,10 @@ import {
 import type { RemoteHostBots } from '@shared/bot-remote-handoff'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { FromSession } from '@shared/thread'
+import type { ToolMessage } from '@shared/host-dispatch'
+import { Attachments } from '../attachments'
+import { SessionToolFiles } from '../session-tools/attachments'
+import { createValidators } from '../validate'
 import { BotManager } from './manager'
 import type { BotSessionBridge } from './manager-deps'
 import { botToolsCrossHostDeps } from './remote-handoffs'
@@ -122,7 +126,7 @@ function makeFakeSessionBridge() {
   const handoffEntries: Array<{ sessionId: string; entry: unknown }> = []
   const handoffUpdates: Array<{ sessionId: string; entryId: string; changes: unknown }> = []
   const workReplies = new Map<string, string>()
-  const sentFollowUps: Array<{ sessionId: string; text: string; now?: boolean }> = []
+  const sentFollowUps: Array<{ sessionId: string; text: ToolMessage; now?: boolean }> = []
   const worktreeStates = new Map<string, 'active' | 'none'>()
   const botRefs = new Map<string, { botId: string; role: 'work'; requestId: string }>()
 
@@ -136,6 +140,7 @@ function makeFakeSessionBridge() {
         requestId: params.bot.requestId ?? '',
       })
       worktreeStates.set(sessionId, params.worktree ? 'active' : 'none')
+      if (typeof params.prompt !== 'string') throw new Error('Expected a text-only handoff')
       createdWork.push({
         sessionId,
         title: params.title,
@@ -817,6 +822,12 @@ describe('End-to-end two-host BotManager cross-host handoff and explicit work ru
     const tmpB = await mkdtemp(path.join(os.tmpdir(), 'kettu-host-b-'))
     const sessionsA = makeFakeSessionBridge()
     const sessionsB = makeFakeSessionBridge()
+    const filesA = new Attachments({ userDataPath: tmpA, log: () => {} })
+    const filesB = new Attachments({ userDataPath: tmpB, log: () => {} })
+    const validate = createValidators('darwin')
+    const upload = vi.fn(async (source: Parameters<Attachments['add']>[0]) =>
+      filesB.add(source, null),
+    )
     const eventsB: HostEvent[] = []
     const mgrB = new BotManager({
       userDataPath: tmpB,
@@ -831,6 +842,7 @@ describe('End-to-end two-host BotManager cross-host handoff and explicit work ru
       log: () => {},
     })
 
+    let followUpFailure: BotRemoteAnswer | undefined
     const remoteBridgeA = async (call: BotRemoteCall): Promise<BotRemoteAnswer> => {
       if (call.kind === 'list_remote_bots') {
         const list = await mgrB.list()
@@ -854,13 +866,31 @@ describe('End-to-end two-host BotManager cross-host handoff and explicit work ru
         return { ok: true, data: await mgrB.readRemoteAgentHandoffResult(call.handoffId) }
       }
       if (call.kind === 'agent_handoff_follow_up' && call.hostId === 'host-b') {
-        return { ok: true, data: await mgrB.followUpRemoteAgentHandoff(call.payload) }
+        if (followUpFailure) return followUpFailure
+        const params = validate['bots.agentHandoffFollowUp'](call.payload)
+        return { ok: true, data: await mgrB.followUpRemoteAgentHandoff(params) }
       }
       return { ok: true, data: [] }
     }
 
     const mgrA = new BotManager({
       userDataPath: tmpA,
+      toolFiles: new SessionToolFiles(
+        filesA,
+        'darwin',
+        () => null,
+        async (call) => {
+          if (call.kind === 'remove_attachments') {
+            await filesB.release(call.ids)
+            return { ok: true, data: null }
+          }
+          if (call.kind !== 'upload_attachment' || call.hostId !== 'host-b')
+            throw new Error(call.kind)
+          const { name, mimeType, dataBase64 } = call.source
+          const bytes = Uint8Array.from(Buffer.from(dataBase64, 'base64')).buffer
+          return { ok: true, data: await upload({ name, mimeType, bytes }) }
+        },
+      ),
       platform: 'darwin',
       hostId: () => 'host-a',
       hostName: () => 'Host A',
@@ -1116,6 +1146,31 @@ describe('End-to-end two-host BotManager cross-host handoff and explicit work ru
       expect(sessionsB.sentFollowUps).toHaveLength(1)
       expect(sessionsB.sentFollowUps[0]!.text).toBe('Also check lint warnings')
 
+      const source = { name: 'log.txt', mimeType: 'text/plain', bytes: new Uint8Array([65]).buffer }
+      const { id } = await filesA.add(source, null)
+      const followWithFile = (caller: string) =>
+        mgrA.remoteHandoffs.followUpOutbound(caller, 'host-b', workSessionB, 'See log', true, [id])
+      expect(await followWithFile('other')).toBeNull()
+      expect(upload).not.toHaveBeenCalled()
+      expect(await followWithFile('user-sess-1')).toEqual({ delivered: 'sent' })
+      expect(upload).toHaveBeenCalledOnce()
+      const { text } = sessionsB.sentFollowUps[1]!
+      const file = Array.isArray(text) && text[1]
+      if (!file || file.type !== 'ref' || file.ref.kind !== 'attachment') {
+        throw new Error('Missing follow-up attachment')
+      }
+      expect(file.ref.attachment.id).not.toBe(id)
+      expect(await filesB.read(file.ref.attachment.id)).toMatchObject({ bytes: source.bytes })
+
+      for (const code of ['offline', 'timeout', 'not_found'] as const) {
+        followUpFailure = { ok: false, code, message: 'Follow-up failed' }
+        await expect(followWithFile('user-sess-1')).rejects.toThrow()
+        const copy = await upload.mock.results.at(-1)!.value
+        if (code === 'not_found') expect(() => filesB.get(copy.id)).toThrow()
+        else expect(await filesB.read(copy.id)).toMatchObject({ bytes: source.bytes })
+      }
+      followUpFailure = undefined
+
       // 4. Chain cycle rejection: passing helper-bot in chain back to Host B is forbidden.
       await expect(
         mgrB.acceptRemoteAgentHandoff({
@@ -1198,6 +1253,7 @@ describe('End-to-end two-host BotManager cross-host handoff and explicit work ru
       expect(sessionsA.deliveredReports[1]!.text).toContain('Recovered after reconnect.')
     } finally {
       await Promise.all([mgrA.dispose(), mgrB.dispose()])
+      await Promise.all([filesA.flush(), filesB.flush()])
       await Promise.all([
         rm(tmpA, { recursive: true, force: true }),
         rm(tmpB, { recursive: true, force: true }),

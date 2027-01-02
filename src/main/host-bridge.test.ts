@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
 import type { RemoteSessionInspect } from '@shared/host-dispatch'
 import { PortRequestError } from '@shared/port-rpc'
+import { sendRemoteBotSession } from './bot-remote-dispatch'
 import type { HostBridgeCall } from '@shared/host-dispatch'
 import type { HostStatus } from '@shared/remote/hosts'
 import type { SessionSnapshot } from '@shared/thread'
@@ -24,6 +25,102 @@ function makeHost(overrides: Partial<HostStatus> & { id: string }): HostStatus {
 }
 
 describe('main host-bridge', () => {
+  it.each([
+    'Stream 3 is closed',
+    'WebSocket closed',
+    'Host "Office Linux" is offline.',
+    'Peer disconnected',
+  ])('classifies an interrupted attachment upload as offline: %s', async (message) => {
+    const answer = await handleHostBridgeCall({
+      hosts: [makeHost({ id: 'box' })],
+      openHostIds: new Set(['box']),
+      call: {
+        kind: 'upload_attachment',
+        hostId: 'box',
+        source: { name: 'note.txt', mimeType: 'text/plain', dataBase64: 'YQ==' },
+      },
+      callHost: async () => {
+        throw new PortRequestError({ code: 'unavailable', message })
+      },
+    })
+    expect(answer).toMatchObject({ ok: false, code: 'offline', remoteCode: 'unavailable' })
+  })
+
+  it('does not mark a connected host offline for an unavailable attachment store', async () => {
+    const answer = await handleHostBridgeCall({
+      hosts: [makeHost({ id: 'box' })],
+      openHostIds: new Set(['box']),
+      call: {
+        kind: 'upload_attachment',
+        hostId: 'box',
+        source: { name: 'note.txt', mimeType: 'text/plain', dataBase64: 'YQ==' },
+      },
+      callHost: async () => {
+        throw new PortRequestError({ code: 'unavailable', message: 'Storage unavailable' })
+      },
+    })
+    expect(answer).toMatchObject({ ok: false, code: 'failed' })
+  })
+
+  it('explains attachment incompatibility without retrying as plain text', async () => {
+    const call = {
+      kind: 'send_session' as const,
+      hostId: 'old',
+      sessionId: 'work',
+      text: [{ type: 'text' as const, text: 'See file' }],
+    }
+    const callHost = vi.fn(async () => {
+      throw new PortRequestError({ code: 'invalid_params', message: 'text must be a string' })
+    })
+    const params = {
+      call,
+      callHost,
+      hosts: [makeHost({ id: 'old' })],
+      openHostIds: new Set(['old']),
+    }
+    for (const answer of [await handleHostBridgeCall(params), await sendRemoteBotSession(params)]) {
+      expect(answer).toMatchObject({
+        ok: false,
+        message: expect.stringMatching(/newer.*attachments/),
+      })
+    }
+    expect(callHost).toHaveBeenCalledTimes(2)
+    const from = {
+      sessionId: 'origin',
+      title: 'Origin',
+      bot: { id: 'bot', name: 'Bot', level: 'read' as const },
+    }
+    const answer = await handleHostBridgeCall({ ...params, call: { ...call, from, now: true } })
+    expect(answer).toMatchObject({
+      ok: false,
+      code: 'invalid',
+      message: expect.stringMatching(/newer.*attachments/),
+    })
+    expect(callHost).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps the remote validation message for an invalid attachment ID', async () => {
+    const error = { code: 'invalid_params', message: 'Invalid attachment ID' } as const
+    const result = await handleHostBridgeCall({
+      call: {
+        kind: 'send_session',
+        hostId: 'box',
+        sessionId: 's',
+        text: [{ type: 'text', text: 'Check' }],
+      },
+      hosts: [makeHost({ id: 'box' })],
+      openHostIds: new Set(['box']),
+      callHost: async () => {
+        throw new PortRequestError(error)
+      },
+    })
+    expect(result).toMatchObject({
+      code: 'invalid',
+      remoteCode: error.code,
+      message: error.message,
+    })
+  })
+
   it('lists paired hosts transparently with projects, agents, load, and offline status while excluding removed/other-account hosts', async () => {
     const hosts: HostStatus[] = [
       makeHost({ id: 'host-online', name: 'Office Linux', platform: 'linux' }),
@@ -1561,6 +1658,14 @@ describe('main host-bridge', () => {
     expect(ensureHostOnline).not.toHaveBeenCalled()
 
     // 3. wake_host wakes the standby on_demand host and returns its live projects.
+    await handleHostBridgeCall({
+      hosts,
+      openHostIds,
+      callHost,
+      ensureHostOnline,
+      call: { kind: 'remove_attachments', hostId: standby.id, ids: ['unused'] },
+    })
+    expect(ensureHostOnline).not.toHaveBeenCalled()
     const woken = await handleHostBridgeCall({
       hosts,
       openHostIds,

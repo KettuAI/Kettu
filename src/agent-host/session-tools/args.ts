@@ -23,6 +23,31 @@ import {
 
 export type Args = Record<string, unknown>
 
+export function startArgs(input: unknown): Args {
+  return args(input, [
+    'prompt',
+    'attachments',
+    'host',
+    'project',
+    'worktree',
+    'repositories',
+    'baseBranch',
+    'title',
+    'agent',
+    'model',
+    'effort',
+    'service_tier',
+    'mode',
+    'role',
+    'report',
+    'detach',
+    'replaces',
+    'retry_of',
+    'after',
+    'visibility',
+  ])
+}
+
 export function args(value: unknown, allowed: readonly string[]): Args {
   const o = value ?? {}
   if (typeof o !== 'object' || Array.isArray(o)) throw invalid('The arguments must be an object.')
@@ -146,6 +171,7 @@ export function text(o: Args, key: 'text' | 'prompt'): string {
   if (typeof value !== 'string' || value.length === 0 || longer(value, TEXT_CHARS)) {
     throw invalid(`${key} must be 1 to ${TEXT_CHARS} characters.`)
   }
+  if (!value.trim()) throw invalid(`${key} must not be blank.`)
   return value
 }
 

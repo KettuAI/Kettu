@@ -1819,6 +1819,114 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     })
   })
 
+  it.each([
+    'Stream closed',
+    'Stream closed: EOF',
+    'Host "Office Linux" is unavailable',
+    'Disconnected from host',
+    'Connection reset by peer',
+    'Relay disconnected',
+    'Not connected',
+    'Host "Office Linux" is currently offline.',
+    'Host devbox offline',
+    'Stream 42 is closed',
+    'Stream 9 closed',
+    'WebSocket is not open: readyState 3 (CLOSED)',
+    'WebSocket closed',
+    'Host "Office Linux" is offline.',
+    'Host devbox is offline.',
+    'Peer disconnected',
+    'Transport closed',
+    'Channel closed',
+  ])('recognizes a lost remote connection: %s', (message) => {
+    expect(
+      botRemoteErrorAnswer(new PortRequestError({ code: 'unavailable', message })),
+    ).toMatchObject({
+      code: 'offline',
+    })
+  })
+
+  it('distinguishes a storage outage from a disconnected host', () => {
+    for (const message of [
+      'Storage offline',
+      'Storage unavailable',
+      'Attachment store closed',
+      'File stream unavailable',
+      'File stream closed',
+    ]) {
+      expect(botRemoteErrorAnswer({ code: 'unavailable', message })).toMatchObject({
+        code: 'failed',
+      })
+    }
+    expect(botRemoteErrorAnswer({ code: 'unavailable', message: 'Host is offline' })).toMatchObject(
+      { code: 'offline' },
+    )
+  })
+
+  it.each([
+    'Prompt exceeds the byte limit',
+    'Too many attachments',
+    'Invalid attachment ID',
+    'text[1].text must be a string',
+  ])('keeps a remote attachment validation error: %s', async (message) => {
+    const host = makeHost()
+    const text = [{ type: 'text' as const, text: 'Check' }]
+    const options = {
+      hosts: [host],
+      openHostIds: new Set([host.id]),
+      getAccountContext: vi.fn(),
+      callHost: async () => {
+        throw new PortRequestError({ code: 'invalid_params', message })
+      },
+    }
+    const sent = await handleBotRemoteCall({
+      ...options,
+      call: { kind: 'send_session', hostId: host.id, sessionId: 'work', text },
+    })
+    const followUp = await handleBotRemoteCall({
+      ...options,
+      call: {
+        kind: 'agent_handoff_follow_up',
+        hostId: host.id,
+        payload: { handoffId: 'job', sourceSessionId: 'owner', text },
+      },
+    })
+    for (const answer of [sent, followUp]) {
+      expect(answer).toMatchObject({ ok: false, code: 'failed', message })
+    }
+  })
+
+  it('explains an older host rejecting an attachment handoff follow-up', async () => {
+    const host = makeHost()
+    const callHost = vi.fn(async () => {
+      throw new PortRequestError({
+        code: 'invalid_params',
+        message: 'text must be a string of at most 10000 characters',
+      })
+    })
+    const answer = await handleBotRemoteCall({
+      call: {
+        kind: 'agent_handoff_follow_up',
+        hostId: host.id,
+        payload: {
+          handoffId: 'job',
+          sourceSessionId: 'owner',
+          text: [{ type: 'text', text: 'Check' }],
+        },
+      },
+      hosts: [host],
+      openHostIds: new Set([host.id]),
+      getAccountContext: vi.fn(),
+      callHost,
+    })
+    expect(callHost).toHaveBeenCalledWith(host.id, 'bots.agentHandoffFollowUp', expect.anything())
+    expect(answer).toMatchObject({
+      ok: false,
+      code: 'outdated',
+      message: expect.stringMatching(/newer.*attachments/),
+    })
+  })
+
   it('botRemoteSessionUpdateEvent 完整保留 deliveryAt、interrupted 与当前智能体、模型和强度', () => {
     const summary = {
       id: 'work-9',

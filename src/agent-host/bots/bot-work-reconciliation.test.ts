@@ -1351,6 +1351,7 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
               : { ok: false, code: 'not_found', message: 'Session not found' }
           }
           if (call.kind === 'send_session') {
+            if (typeof call.text !== 'string') throw new Error('Expected a text-only follow-up')
             remoteSends.push({
               hostId: call.hostId,
               sessionId: call.sessionId,

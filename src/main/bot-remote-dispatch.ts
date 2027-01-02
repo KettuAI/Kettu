@@ -44,7 +44,11 @@ import {
 } from '@shared/bot-grants'
 import { workerOfSummary } from '@shared/bot-worker'
 import { EMPTY_TURN, endedEmpty } from '@shared/empty-reply'
-import { resolveRemoteHostTargetProjects, resolveToolAgentStatus } from '@shared/host-dispatch'
+import {
+  messageContent,
+  resolveRemoteHostTargetProjects,
+  resolveToolAgentStatus,
+} from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
 import { isBotWorkRulesContext } from '@shared/prompt-headers'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
@@ -57,6 +61,7 @@ import {
 } from '@shared/remote/protocol'
 import type { SessionSnapshot, ThreadEntry } from '@shared/thread'
 import {
+  attachmentUpdateHint,
   messageNeedsUpdate,
   moveNeedsUpdate,
   resumeUnsure,
@@ -383,7 +388,7 @@ export async function dispatchRemoteBotSession(params: {
   const createPayload: Record<string, unknown> = {
     agentId: call.agentId,
     projectPath: call.projectPath,
-    prompt: [{ type: 'text', text: call.prompt }],
+    prompt: messageContent(call.prompt),
     title: call.title,
     scope: effectiveScope,
     ...(ownerTier ? { permissionMode: ownerTier } : {}),
@@ -477,12 +482,13 @@ function remoteErrorMessage(error: unknown): string {
 }
 
 /** 判断远端异常是否代表目标主机离线、连接断开或不可达。 */
-function isRemoteOfflineError(error: unknown, message: string): boolean {
+export function isRemoteOfflineError(error: unknown, message: string): boolean {
   if (isPortError(error)) {
     if (error.code === 'host_offline' || error.code === 'host_restarted') return true
     // Explicit non-transport application errors must not be misclassified as host-offline.
     if (
       error.code === 'invalid_params' ||
+      error.code === 'agent_unavailable' ||
       error.code === 'forbidden' ||
       error.code === 'restricted' ||
       error.code === 'conflict' ||
@@ -492,7 +498,20 @@ function isRemoteOfflineError(error: unknown, message: string): boolean {
       return false
     }
   }
-  return /offline|closed|disconnect|unavailable|not open/i.test(message)
+  // A closed stream or named peer is a transport failure. A missing store alone is not.
+  return (
+    /^(?:offline|disconnected|not connected)\.?$/i.test(message) ||
+    /^stream (?:is )?closed\b/i.test(message) ||
+    /\b(?:disconnected from host|connection reset by peer|host "[^"]+" is unavailable)\b/i.test(
+      message,
+    ) ||
+    /\b(?:host(?: "[^"]+"| \S+)?|stream \S+|peer|transport|channel|relay) (?:is |was )?(?:currently )?(?:offline|disconnect(?:ed)?|closed|not open|not connected|not running)\b/i.test(
+      message,
+    ) ||
+    /\b(?:host(?: service)?|connection|(?:web)?socket|link|port|data lane) (?:is |was )?(?:offline|disconnected|closed|unavailable|not open|not connected|not running)\b/i.test(
+      message,
+    )
+  )
 }
 
 /** 将远端 RPC 异常统一映射为结构化 BotRemoteAnswer 错误码。 */
@@ -702,6 +721,8 @@ export async function sendRemoteBotSession(params: {
     })
     return { ok: true, data: delivery ?? null }
   } catch (error) {
+    const hint = attachmentUpdateHint(call.text, error)
+    if (hint) return { ok: false, code: 'outdated', message: hint }
     if (!isUnknownRemoteMethod(error)) throw error
     return { ok: false, code: 'outdated', message: messageNeedsUpdate(hosts, call.hostId) }
   }
@@ -1278,7 +1299,11 @@ export async function handleBotRemoteCall(params: {
           ok: false,
           code: 'offline',
           message: `Host ${call.hostId} is offline.`,
-          ...(call.kind === 'send_session' ? { unsent: true as const } : {}),
+          ...(call.kind === 'send_session' ||
+          call.kind === 'dispatch_session' ||
+          call.kind === 'agent_handoff_follow_up'
+            ? { unsent: true as const }
+            : {}),
         }
       }
     }
@@ -1359,6 +1384,8 @@ export async function handleBotRemoteCall(params: {
             data: await callHost(call.hostId, 'bots.agentHandoffFollowUp', call.payload),
           }
         } catch (error) {
+          const hint = attachmentUpdateHint(call.payload.text, error)
+          if (hint) return { ok: false, code: 'outdated', message: hint }
           if (isUnknownRemoteMethod(error)) {
             return {
               ok: false,

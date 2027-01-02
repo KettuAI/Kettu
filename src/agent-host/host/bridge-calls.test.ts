@@ -69,6 +69,30 @@ afterEach(() => {
 })
 
 describe('BridgeCalls', () => {
+  it('bounds best-effort attachment removal to five seconds', async () => {
+    const { calls } = setUp()
+    const cleanup = calls.callHost({ kind: 'remove_attachments', hostId: 'laptop', ids: ['one'] })
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(await cleanup).toMatchObject({ ok: false, remoteCode: 'timeout' })
+  })
+
+  it('allows the full attachment RPC timeout plus five seconds for the bridge', async () => {
+    const { sent, calls } = setUp()
+    const upload = () =>
+      calls.callHost({
+        kind: 'upload_attachment',
+        hostId: 'laptop',
+        source: { name: 'a.txt', mimeType: 'text/plain', dataBase64: 'YQ==' },
+      })
+    const slow = upload()
+    await vi.advanceTimersByTimeAsync(120_000)
+    calls.hostResult(sent[0]!.callId, { ok: true, data: { id: 'file' } })
+    expect(await slow).toMatchObject({ ok: true })
+    const stalled = upload()
+    await vi.advanceTimersByTimeAsync(125_000)
+    expect(await stalled).toMatchObject({ ok: false, remoteCode: 'timeout' })
+  })
+
   it('takes a list that comes after its limit, so computers read right at once', async () => {
     const { sent, calls, dispatcher } = setUp()
     const listing = dispatcher.listTargets()

@@ -3,6 +3,18 @@
 import type { BotRemoteRequestSessionMatch, BotWorkSessionState } from '@shared/bots'
 import { isBotWorkVisibility } from '@shared/bots'
 
+export interface RemoteSessionMatch {
+  sessionId: string
+  branch?: string | null
+  worktree?: boolean
+  baseBranch?: string | null
+  createdAt?: number
+  state?: BotWorkSessionState | null
+  deliveryAt?: number | null
+}
+
+export type ObservedSession = RemoteSessionMatch & { state: BotWorkSessionState }
+
 export function parseRemoteRequestMatch(
   raw: unknown,
   excluded?: ReadonlySet<string>,

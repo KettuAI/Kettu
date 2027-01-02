@@ -7,6 +7,8 @@ import type { PortDevice } from '@shared/remote/device'
 import type { MemorySource } from '@shared/memory'
 import type { DigestedThreadEntry, FromDevice, ThreadEntry } from '@shared/thread'
 import { HostError } from '../errors'
+import type { DispatchParams } from '../bots/manager-deps'
+import type { SessionToolsDeps } from '../session-tools/types'
 import { MemoryError, type MemoryErrorCode } from '../memory/errors'
 import type { RequestContext } from '../rpc'
 import { digestEntries } from '../threads/digest'
@@ -14,6 +16,38 @@ import type { ImageMode } from '../threads/model'
 
 /** The harnesses whose connection answers a page's question in a session with no tools at all. */
 export const QUESTION_HARNESSES: ReadonlySet<HarnessId> = new Set(['claude-code'])
+
+/** Translate a session tool call to the fields a Bot may dispatch. */
+export function botDispatchParams(
+  params: Parameters<NonNullable<SessionToolsDeps['botDispatch']>>[0],
+): DispatchParams {
+  return {
+    botId: params.botId,
+    targetHostId: params.hostId,
+    projectPath: params.projectPath,
+    ...(params.workspace ? { workspace: true } : {}),
+    title: params.title,
+    prompt: params.prompt,
+    attachments: params.attachments,
+    ...(params.agentId ? { agentId: params.agentId } : {}),
+    ...(params.model !== undefined ? { model: params.model } : {}),
+    ...(params.effort !== undefined ? { effort: params.effort } : {}),
+    ...(params.mode !== undefined ? { mode: params.mode } : {}),
+    ...(params.serviceTier !== undefined ? { serviceTier: params.serviceTier } : {}),
+    ...(params.role !== undefined ? { role: params.role } : {}),
+    worktree: params.worktree === true,
+    ...(params.currentBranch ? { currentBranch: true } : {}),
+    ...(params.repositories ? { repositories: params.repositories } : {}),
+    ...(params.baseBranch !== undefined ? { baseBranch: params.baseBranch } : {}),
+    ...(params.visibility ? { visibility: params.visibility } : {}),
+    ...(params.retryOf ? { retryOf: params.retryOf } : {}),
+    ...(params.after ? { after: params.after } : {}),
+    ...(params.report === false ? { report: false } : {}),
+    ...(params.fromFolderWork
+      ? { parentSessionId: params.sourceSessionId }
+      : { source: { kind: 'main', sessionId: params.sourceSessionId, hostId: null } }),
+  }
+}
 
 /** Refuses a port that is not a desktop app's: only one runs browser calls for the host. */
 export function browserApp(ctx: RequestContext): void {

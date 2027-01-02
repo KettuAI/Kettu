@@ -44,6 +44,32 @@ describe('files a Bot may send to a channel', () => {
     })
   })
 
+  it('resolves absolute paths without probing a cancelled parent segment', async () => {
+    const file = await find('chart.png')
+    for (const folder of ['secret', 'missing']) {
+      const given = [root, folder, '..', 'work', 'chart.png'].join(path.sep)
+      expect(await find(given)).toEqual(file)
+    }
+  })
+
+  it('matches aliases in either direction for working and granted folders', async () => {
+    const alias = path.join(root, 'alias')
+    await symlink(root, alias, platform === 'win32' ? 'junction' : 'dir')
+    for (const [allowed, supplied] of [
+      [alias, root],
+      [root, alias],
+    ] as const) {
+      place = { folder: path.join(allowed, 'work'), granted: [path.join(allowed, 'granted')] }
+      for (const relative of ['work/chart.png', 'granted/report.pdf']) {
+        const file = await find(path.join(supplied, relative))
+        expect(file.path).toBe(path.join(root, relative))
+        expect(await readLocalFile(file, place, platform)).not.toBeNull()
+      }
+      await expect(find(path.join(supplied, 'work/no/such/file'))).rejects.toThrow('was not found')
+      await expect(find(path.join(supplied, 'secret/no/such/file'))).rejects.toThrow('is outside')
+    }
+  })
+
   it.each([
     ['voice.opus', 'audio/ogg'],
     ['voice.oga', 'audio/ogg'],
@@ -80,9 +106,31 @@ describe('files a Bot may send to a channel', () => {
       path.join(root, 'work-other/notes.txt'),
       'link.txt',
       'folder/id_rsa',
+      'folder/no/such/file',
     ]) {
       await expect(find(given), given).rejects.toThrow('outside')
     }
+  })
+
+  it('hides outside targets of dangling links, including intermediate components', async () => {
+    const target = path.join(root, 'secret/missing')
+    await symlink(target, path.join(place.folder, 'link'), 'dir')
+    const check = async () => {
+      await expect(find('link')).rejects.toThrow('is outside')
+      await expect(find('link/sub/file')).rejects.toThrow('is outside')
+    }
+    await check()
+    await mkdir(path.join(target, 'sub'), { recursive: true })
+    await writeFile(path.join(target, 'sub/file'), 'secret')
+    await check()
+  })
+
+  it('reads through the last bounded chunk and rejects a byte over the limit', async () => {
+    const file = await find('chart.png')
+    const bytes = Buffer.alloc(65537, 7)
+    await writeFile(file.path, bytes)
+    expect(Buffer.from((await readLocalFile(file, place, platform, bytes.length))!)).toEqual(bytes)
+    expect(await readLocalFile(file, place, platform, bytes.length - 1)).toBeNull()
   })
 
   it('refuses what is not a file of 1 byte to 10 MB', async () => {
@@ -91,6 +139,7 @@ describe('files a Bot may send to a channel', () => {
     await writeFile(path.join(root, 'work/big.bin'), 'x')
     await truncate(path.join(root, 'work/big.bin'), CHANNEL_INBOUND_FILE_MAX_BYTES + 1)
     await expect(find('gone.txt')).rejects.toThrow('not found')
+    await expect(find('chart.png/sub')).rejects.toThrow('not found')
     await expect(find('charts')).rejects.toThrow('not a file')
     await expect(find('empty.txt')).rejects.toThrow('empty')
     await expect(find('big.bin')).rejects.toThrow('10 MB')
