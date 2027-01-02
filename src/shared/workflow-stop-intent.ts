@@ -61,6 +61,17 @@ const EN_REASON_CLAUSE = new RegExp(
 )
 
 const MAX_STOP_CHARS = 48
+const PRECEDING_OBJECTION = /^(?:no|oh|(?:this|that) is wrong|这个方案不对|太复杂了吧|看不懂)$/iu
+
+function isStopPrecedingClause(clause: string): boolean {
+  return (
+    isReasonOrComplaintClause(clause) ||
+    ZH_REASON_THEN_STOP.test(clause) ||
+    ZH_STOP_THEN_REASON.test(clause) ||
+    STOP_PREFIX.test(`${clause} `) ||
+    PRECEDING_OBJECTION.test(clause)
+  )
+}
 
 function normalizeClause(clause: string): string {
   return clause.replace(OUTER_PUNCT, '').replace(/\s+/g, ' ').trim()
@@ -105,10 +116,7 @@ export function isStopIntent(text: string | null | undefined): boolean {
     .filter(Boolean)
   if (parts.length < 2 || parts.length > 3) return false
   if (isSingleStopClause(parts[parts.length - 1]!)) {
-    return parts.every(
-      (part) =>
-        isReasonOrComplaintClause(part) || isStopIntent(part) || STOP_PREFIX.test(`${part} `),
-    )
+    return parts.every(isStopPrecedingClause)
   }
   return isSingleStopClause(parts[0]!) && parts.slice(1).every(isReasonOrComplaintClause)
 }
