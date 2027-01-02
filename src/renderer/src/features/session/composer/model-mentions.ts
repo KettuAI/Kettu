@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { create } from 'zustand'
 import type { AgentOptions, AgentStatus, DelegateTargetAgent } from '@shared/agent-host'
 import {
+  buildProviderEffortOption,
   decodeProviderModelChoice,
   encodeProviderModelChoice,
   supportsModelProviders,
@@ -27,6 +28,7 @@ import {
   type ParsedModelMentionsPrompt,
   type TargetAgentModes,
 } from '@shared/model-mentions'
+import { supportedRememberedEffort } from '@shared/effort'
 import { effectiveModeOf } from '@shared/permission-modes'
 import { offeredProviderModels, type ModelProvider } from '@shared/providers'
 import { randomId } from '@shared/random-id'
@@ -58,7 +60,7 @@ import { isDelegatableAgentStatus } from './delegation'
 import { readDraftModelMentions, writeDraftModelMentions } from './drafts'
 import { currentHostPerspective } from './host-mentions'
 import { dialStops, type SelectOption } from './levels'
-import { modelLists, nameParts } from './model-list'
+import { modelLists, nameParts, shownValue } from './model-list'
 import { isSelect } from './options'
 import { addStoredRefs } from './stored-refs'
 
@@ -572,14 +574,34 @@ export function useModelMentionCandidates({
 
     if (!recent) return matchModelMentionCandidates(candidates, query, 10)
     return recent.flatMap(({ agentId, modelId, effort }) => {
-      const match = candidates.find((c) => c.agentId === agentId && c.modelId === modelId)
-      if (!match) return []
-      const levels = botPickerLevelsOn(hostOptions?.[agentId], modelId)
+      const opts = hostOptions?.[agentId]
+      // Match the visible row, but keep aliases such as Claude Code's default on insertion.
+      const visible = shownValue(opts?.config.find(isModelOption)?.choices ?? [], modelId)
+      const match = candidates.find((c) => c.agentId === agentId && c.modelId === visible)
+      if (!match || (effort && opts?.noLevels?.includes(modelId))) return []
+
+      // A provider's generic agent dial may describe an unrelated built-in model.
+      const provider = decodeProviderModelChoice(modelId)
+      const cached = opts?.levels[modelId]
+      let levels = provider ? cached : (cached ?? botPickerLevelsOn(opts, visible))
+      if (provider && effort) {
+        const record = hostProviders.find((p) => p.id === provider.providerId)
+        const model = record?.models.find((m) => m.id === provider.modelId)
+        if (model?.reasoning === false) return []
+        if (model?.reasoningLevels?.length) {
+          if (cached && !supportedRememberedEffort(cached, effort)) return []
+          levels = buildProviderEffortOption(harnessOf(agentId), model) ?? undefined
+          if (!levels) return []
+        }
+      }
       const stop =
-        levels && effort ? dialStops(levels, effort).stops.find((s) => s.value === effort) : null
-      if (effort && !match.providerId && !stop) return []
+        isSelect(levels) && effort
+          ? dialStops(levels, effort).stops.find((s) => s.value === effort)
+          : null
+      if (effort && (levels || !provider) && !stop) return []
       return {
         ...match,
+        modelId,
         defaultEffort: effort,
         defaultEffortLabel: stop?.isDefault ? null : (stop?.name ?? effort),
         disambiguate: false,
