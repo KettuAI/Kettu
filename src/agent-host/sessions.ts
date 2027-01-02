@@ -6893,7 +6893,10 @@ export class SessionManager {
   ): Promise<{ sessionId: string }> {
     const { agents } = this.deps
     if (!agents.has(params.bot.agentId)) {
-      throw invalidParams(t('agent.unknown', { agent: params.bot.agentId }))
+      throw invalidParams(t('agent.unknown', { agent: params.bot.agentId }), {
+        reason: 'agent_unknown',
+        agentId: params.bot.agentId,
+      })
     }
     agents.assertEnabled(params.bot.agentId)
     await mkdir(params.workspaceDir, { recursive: true })
@@ -13221,6 +13224,12 @@ export class SessionManager {
     if (aborted()) throw routineStartCancelled()
     let setup
     let attach: SessionOptions | undefined
+    let retriedAgy = false
+    const missingAgyModel = (): HostError =>
+      new HostError(
+        'agent_error',
+        t('antigravity.model.notSpecified', { agent: this.deps.agents.name(live.record.agentId) }),
+      )
     const openNewOnce = async (currentRuntime: AgentRuntime) => {
       let nextAttach = await this.attachOptions(live.id, live.record, currentRuntime)
       try {
@@ -13252,6 +13261,7 @@ export class SessionManager {
         }
         if (gone()) throw removedWhileStarting()
         if (aborted()) throw routineStartCancelled()
+        if (retriedAgy && this.stopped) throw missingAgyModel()
         const nextSetup = await currentRuntime.connection.newSession(cwd, nextAttach)
         return { setup: nextSetup, attach: nextAttach }
       } catch (error) {
@@ -13288,18 +13298,14 @@ export class SessionManager {
         acpSessionId: currentSetup.sessionId,
         requireModelOption: expectsAgyModel,
       })
-    if (
-      expectsAgyModel &&
-      isPoisonedAgySetup(runtime, setup) &&
-      !gone() &&
-      !aborted() &&
-      !this.stopped
-    ) {
+    while (expectsAgyModel && isPoisonedAgySetup(runtime, setup) && !gone() && !aborted()) {
       // Antigravity occasionally returns a mode-only or empty-model session/new from a poisoned
       // subprocess; recycle once and open a clean session before applying start options.
+      const action =
+        this.stopped || retriedAgy ? 'aborting' : 'retrying once with a fresh connection'
       this.deps.diagnostics.log(
         'warn',
-        `Session ${live.id} (${live.record.agentId}): session/new returned an empty or missing model table; retrying once with a fresh connection`,
+        `Session ${live.id} (${live.record.agentId}): session/new returned an empty or missing model table; ${action}`,
       )
       this.deps.diagnostics.event(
         live.record.agentId,
@@ -13308,17 +13314,23 @@ export class SessionManager {
       )
       attach.providerLaunch?.bridgeLease?.release()
       await this.removeUnlisted(live.id, runtime, setup.sessionId)
-      if (!runtime.init.capabilities.closeSession) {
+      if (!this.stopped && !runtime.init.capabilities.closeSession) {
         await this.deps.agents
           .recycleUnhealthy?.(live.record.agentId, 'empty model table on session/new')
           .catch(() => {})
       }
       if (gone()) throw removedWhileStarting()
       if (aborted()) throw routineStartCancelled()
+      // The discarded setup must never reach the shutdown checkpoint.
+      if (this.stopped || retriedAgy) {
+        throw this.failStart(live, missingAgyModel(), { action: 'create' })
+      }
       try {
+        retriedAgy = true
         runtime = await this.deps.agents.ensureReady(live.record.agentId)
         if (gone()) throw removedWhileStarting()
         if (aborted()) throw routineStartCancelled()
+        if (this.stopped) throw missingAgyModel()
         const retried = await openNewOnce(runtime)
         setup = retried.setup
         attach = retried.attach
