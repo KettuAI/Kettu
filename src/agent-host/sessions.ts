@@ -5238,9 +5238,13 @@ export class SessionManager {
 
   /** The project of the session worktree at `folder`, or null when no session works there. */
   worktreeProject(folder: string): string | null {
+    const indexed = this.sessionIndexes.worktreeProject(folder)
+    if (indexed !== null) return indexed
     const { platform } = this.deps
     const key = pathKey(folder, platform)
-    for (const { projectPath, worktree } of this.allRecords()) {
+    for (const live of this.live.values()) {
+      if (live.prepared === null && !this.droppedPrepared.has(live)) continue
+      const { projectPath, worktree } = live.record
       if (!worktree || worktree.path === '') continue
       if (pathKey(worktree.path, platform) === key) return projectPath
       if (worktree.cwd && pathKey(worktree.cwd, platform) === key) return projectPath

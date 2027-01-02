@@ -150,7 +150,7 @@ export async function canonicalPath(folderPath: string): Promise<string> {
   }
 }
 
-/** Far more folders than are open at once; a full memory starts over. */
+/** Far more folders than are open at once; a full memory evicts the oldest entry. */
 const REMEMBERED_KEYS = 4096
 
 /**
@@ -167,7 +167,10 @@ function remembered(
     let key = keys.get(value)
     if (key === undefined) {
       key = keyOf(value, platform)
-      if (keys.size >= REMEMBERED_KEYS) keys.clear()
+      if (keys.size >= REMEMBERED_KEYS) {
+        const oldest = keys.keys().next().value
+        if (oldest !== undefined) keys.delete(oldest)
+      }
       keys.set(value, key)
     }
     return key
@@ -190,7 +193,9 @@ export const pathKey = remembered((value, platform) => {
 })
 
 /** The key of an absolute path, which no current folder changes. */
-const absoluteKey = remembered((value, platform) => pathKey(api(platform).resolve(value), platform))
+export const absoluteKey = remembered((value, platform) =>
+  pathKey(api(platform).resolve(value), platform),
+)
 
 export function samePath(a: string, b: string, platform: Platform): boolean {
   return pathKey(a, platform) === pathKey(b, platform)
