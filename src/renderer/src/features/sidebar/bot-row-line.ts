@@ -20,7 +20,7 @@ import {
 } from '@shared/bots'
 import { plainLine } from '@shared/plain-line'
 import { isMultiVendorAgent, type AgentId, type ConfigOption } from '@shared/thread'
-import { decodeProviderModelChoice } from '@shared/agent-providers'
+import { decodeProviderModelChoice, encodeProviderModelChoice } from '@shared/agent-providers'
 import type { ModelProvider } from '@shared/providers'
 import {
   resolveProviderModelName,
@@ -306,6 +306,23 @@ export function sortBotSidebarChats(
     return Math.max(chat.updatedAt, summary?.lastTurn?.endedAt ?? summary?.updatedAt ?? 0)
   }
   return orderBotChats(openChats, botDefaultChat(bot)?.id ?? null, order, atOf)
+}
+
+/**
+ * The agent and model of the Bot's main chat. Another one can be picked in the chat, which leaves
+ * the Bot's own, for new chats, as they are. These show only while the main chat has no session.
+ */
+export function botShownAgent(
+  bot: BotView,
+  sessionsById: Readonly<Record<string, SessionSummary>>,
+): Pick<BotView, 'agentId' | 'model'> {
+  const session = sessionsById[botDefaultChat(bot)?.sessionId ?? '']
+  if (!session || session.archivedAt != null) return { agentId: bot.agentId, model: bot.model }
+  const { agentId, provider } = session
+  const model = provider
+    ? encodeProviderModelChoice(provider.providerId, provider.model)
+    : session.model
+  return { agentId, model: model ?? (agentId === bot.agentId ? bot.model : null) }
 }
 
 const AGENT_PREFIX: Partial<Record<AgentId, RegExp>> = {

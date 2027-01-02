@@ -128,6 +128,7 @@ import {
   botRowLine,
   botStatus,
   botUnreadState,
+  botShownAgent,
   formatBotModelShort,
   sortBotSidebarChats,
   type BotIdleSummary,
@@ -668,21 +669,15 @@ export const BotRow = memo(function BotRow({
   const channels = useBotChannels(bot.id)
 
   const { providers: hostProviders } = useHostModelProviders(home)
+  const { agentId, model } = useSessionsStore(useShallow((s) => botShownAgent(bot, s.byId)))
   const modelChoices = useAgentOptionsStore(
     (s) =>
-      optionsOn(s, home)[bot.agentId]?.config?.find((option) => option.category === 'model')
-        ?.choices,
+      optionsOn(s, home)[agentId]?.config?.find((option) => option.category === 'model')?.choices,
   )
   const modelShort = useMemo(
     () =>
-      formatBotModelShort(
-        bot.agentId,
-        bot.model,
-        agentName(bot.agentId),
-        modelChoices,
-        hostProviders,
-      ),
-    [bot.agentId, bot.model, modelChoices, hostProviders],
+      formatBotModelShort(agentId, model, agentName(agentId, home), modelChoices, hostProviders),
+    [agentId, model, home, modelChoices, hostProviders],
   )
 
   const liveState = useMemo(
@@ -940,7 +935,7 @@ export const BotRow = memo(function BotRow({
             </span>
           ) : (
             <span className="kettu-bot-row__agent" title={modelShort}>
-              <AgentMark agent={bot.agentId} hostId={home} size={12} className="shrink-0" />
+              <AgentMark agent={agentId} hostId={home} size={12} className="shrink-0" />
             </span>
           )}
           {isBotPrivate(bot) && (
@@ -996,7 +991,7 @@ export const BotRow = memo(function BotRow({
       data={{
         id: bot.id,
         name: bot.name,
-        agent: bot.agentId,
+        agent: agentId,
         model: modelShort,
         ...statusFields(ts, away ? null : shownStatus),
         current,
@@ -1035,7 +1030,7 @@ export const BotRow = memo(function BotRow({
       }}
       parts={{
         avatar,
-        agent: (size = 12) => <AgentMark agent={bot.agentId} hostId={home} size={size} />,
+        agent: (size = 12) => <AgentMark agent={agentId} hostId={home} size={size} />,
         line: line2,
         time: <BotRowTime away={away} lastActivityAt={lastActivityAt} />,
         status: hasSessionIndicator(shownStatus, null) && (
