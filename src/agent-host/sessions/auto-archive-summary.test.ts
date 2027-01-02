@@ -1619,10 +1619,20 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
             cleanedAt?: number
           }
           waitingDecisions?: Array<{ id: string }>
+          worktree?: { path: string; branch: string; base: string; removed?: number }
         }
       >
     }
     const rec = internal.records.get(privateWork.id)!
+
+    rec.worktree = { path: '/tmp/wt-unmerged', branch: 'kettu/unmerged', base: 'dev' }
+    await expect(
+      fx.sessions.archiveFromTool(privateWork.id, true, { callerBotId: 'bot-ju' }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    await expect(fx.sessions.archiveStarted(privateWork.id, 'Codex')).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    rec.worktree.removed = 2500
 
     rec.lastTurn = { reason: 'limit', endedAt: 1000, continuesAt: 9999 }
     await expect(

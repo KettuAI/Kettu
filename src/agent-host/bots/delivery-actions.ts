@@ -796,11 +796,16 @@ export class DeliveryActions {
   }
 
   isWorkArchiveBlocked(hostId: string | null, sessionId: string): boolean {
-    const r = this.host.findLatestRequestForSession(hostId, sessionId)
+    const h = this.host
+    const r = h.findLatestRequestForSession(hostId, sessionId)
     if (!r || r.archivedAt !== null || r.supersededBy) return false
     if (!BOT_TERMINAL_STATUSES.has(r.status) || isBotRequestWaitingLimit(r)) return true
-    if (hasPendingBotDelivery(r.delivery) || this.host.hasOpenChildWork(r)) return true
-    return this.host.deliveryCleaning.has(r.id)
+    if (hasPendingBotDelivery(r.delivery) || h.hasOpenChildWork(r) || h.deliveryCleaning.has(r.id))
+      return true
+    if (!h.requestHasWorktree(r)) return false
+    if (r.delivery) return r.delivery.cleanedAt === undefined
+    if (h.cleanedUndeliveredWorktrees.has(r.id)) return false
+    return hostId !== null || h.deps.sessions.worktreeState?.(sessionId) !== 'removed'
   }
   canAutoArchiveFinishedWork(request: BotRequest): boolean {
     if (this.host.disposed() || this.host.requests.get(request.id) !== request) return false

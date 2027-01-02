@@ -93,10 +93,8 @@ export interface AutoArchivePolicyInput {
 export function checkAutoArchivePolicy(input: AutoArchivePolicyInput): AutoArchiveDecision {
   const origin = input.origin ?? 'user'
   if (origin === 'bot_work') {
-    if (
-      !input.settings.finishedBotWork &&
-      !(input.explicitBotArchive === true && input.botWorkVisibility === 'bot_private')
-    ) {
+    const allow = input.explicitBotArchive && input.botWorkVisibility === 'bot_private'
+    if (!input.settings.finishedBotWork && !allow) {
       return { allowed: false, reason: 'bot_work_disabled' }
     }
     return { allowed: true }

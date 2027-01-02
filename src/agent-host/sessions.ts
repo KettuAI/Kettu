@@ -24950,7 +24950,7 @@ export class SessionManager {
       throw new HostError('conflict', autoArchiveRefusalMessage(policy.reason, policy.title))
     }
     if (botId) this.botWorkAccess.assertBotToolArchivable(sessionId)
-    await this.archive(sessionId, subSessions, options?.autoArchive ? options : undefined)
+    await this.archive(sessionId, subSessions, options)
   }
 
   async archiveStarted(sessionId: string, byAgent: string): Promise<void> {
