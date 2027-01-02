@@ -25,7 +25,7 @@ export interface VendorUsage {
   account?: AgentAccount
   /** `AgentAccount.id` of the sign-in the usage was read with. */
   accountId?: string
-  /** What is left to spend past the plan, above zero; absent when the reply does not tell. */
+  /** On-demand cents left, zero when exhausted, Infinity when unlimited, absent when unknown. */
   extraUsageLeft?: number
   /** The ids of the models Cursor's Auto pool counts; absent when the reply does not tell. */
   autoModels?: string[]

@@ -1,7 +1,7 @@
 // Cursor's plan usage, as the Cursor CLI's own client reads it from its Dashboard service (CLI
 // 2026.10.22+): with the access token the CLI keeps in the macOS keychain, Windows DPAPI
 // (`auth.dpapi`) or Credential Manager, else in its auth.json. The stored credential is read in
-// memory for the requests and dropped.
+// memory for the requests and dropped. Only the Enterprise fallback uses the website session.
 
 import { execFile } from 'node:child_process'
 import path from 'node:path'
@@ -9,7 +9,7 @@ import type { AgentAccount, PlanLimit } from '@shared/agent-host'
 import { isCodexLimitRejectionError } from '../codex/account'
 import { stripAnsi } from '../exit-reason'
 import { t } from '../i18n'
-import { number, object, percentLimit, time, type VendorUsage } from './common'
+import { amountLimit, number, object, percentLimit, time, type VendorUsage } from './common'
 import {
   askVendor,
   parseSignIn,
@@ -21,7 +21,10 @@ import {
 
 const VENDOR = 'Cursor'
 const ORIGIN = 'https://api2.cursor.sh'
+const WEBSITE = 'https://cursor.com'
+/** Keep the API bearer token and the website session cookie on separate origins. */
 export const CURSOR_ORIGINS = [ORIGIN] as const
+export const CURSOR_WEBSITE_ORIGINS = [WEBSITE] as const
 
 /** The keychain item the CLI keeps its access token in: `<app>-access-token` for `<app>-user`. */
 const KEYCHAIN = { service: 'cursor-access-token', account: 'cursor-user' }
@@ -237,6 +240,99 @@ function dashboard(method: string, token: string, place: SignInPlace): Promise<u
   )
 }
 
+/** The website session uses the user id from the CLI token's subject. */
+function sessionCookie(token: string): string | null {
+  const payload = /^[\w-]+\.([\w-]+)\.[\w-]+$/.exec(token)?.[1]
+  if (!payload) return null
+  try {
+    const subject = object(parseSignIn(Buffer.from(payload, 'base64url').toString()))?.sub
+    if (typeof subject !== 'string') return null
+    const user = subject.slice(subject.lastIndexOf('|') + 1)
+    if (!/^[\w.-]+$/.test(user)) return null
+    return 'WorkosCursorSessionToken=' + encodeURIComponent(`${user}::${token}`)
+  } catch {
+    return null
+  }
+}
+
+function cents(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
+}
+
+/** Only the Dashboard API encodes int64 amounts as decimal strings. */
+function protoAmount(value: unknown): unknown {
+  return typeof value === 'string' && /^-?\d+$/.test(value) ? Number(value) : value
+}
+
+/** Proto3 can omit zero balances. Only missing readings may be inferred from the other fields. */
+function budgetLeft(limit: number | null, used: unknown, remaining: unknown): number | null {
+  if (typeof remaining === 'number' && Number.isFinite(remaining) && remaining <= 0) return 0
+  if (limit === null) return null
+  const spent = cents(used)
+  const left = cents(remaining)
+  if (used != null && spent === null) return null
+  if (remaining != null && left === null) return null
+  if (limit === Infinity) return left ?? Infinity
+  if (spent === null && left === null) return null
+  return Math.max(0, Math.min(left ?? limit, limit - (spent ?? 0)))
+}
+
+/** A website budget must be enabled to grant spending, even when it has no cap. */
+function summaryLeft(value: unknown): number | null {
+  const spend = object(value)
+  if (!spend) return null
+  if (spend.enabled === false || spend.limit === 0) return 0
+  const limit = spend.limit === null ? Infinity : cents(spend.limit)
+  return budgetLeft(spend.enabled === true ? limit : null, spend.used, spend.remaining)
+}
+
+/** Omitted budgets impose no constraint. A reported but unreadable budget still counts. */
+function enterpriseLeft(data: Record<string, unknown>, spend: unknown): number | null {
+  const reported = [object(data.teamUsage)?.onDemand, object(data.individualUsage)?.onDemand]
+  const budgets = reported.filter((value) => value !== undefined).map(summaryLeft)
+  return onDemandLeft(spend, ...budgets)
+}
+
+/** Enterprise can return only the billing cycle. The web dashboard has the member's allowance. */
+async function enterpriseUsage(
+  token: string,
+  place: SignInPlace,
+  period: Record<string, unknown>,
+  plan: unknown,
+): Promise<VendorUsage | null> {
+  const name = object(object(plan)?.planInfo)?.planName
+  if (typeof name === 'string' && name.trim() && !/\benterprise\b/i.test(name)) return null
+  const cookie = sessionCookie(token)
+  if (!cookie) return null
+
+  const summary = await askVendor(
+    {
+      vendor: VENDOR,
+      origins: CURSOR_WEBSITE_ORIGINS,
+      url: `${WEBSITE}/api/usage-summary`,
+      headers: { origin: WEBSITE, cookie },
+    },
+    place,
+  ).catch(() => null)
+  const data = object(summary)
+  const tier = data?.membershipType
+  if (!data || typeof tier !== 'string' || tier.toLowerCase() !== 'enterprise') return null
+  const overall = object(object(data.individualUsage)?.overall)
+  if (overall?.enabled !== true) return null
+  const used = cents(overall.used)
+  const cap = cents(overall.limit)
+  if (used === null || !cap) return null
+  const end = time(data.billingCycleEnd) ?? time(period.billingCycleEnd)
+  const limit = amountLimit('monthly', 'Monthly', used / 100, cap / 100, 'USD', place.now, end)
+  const left = enterpriseLeft(data, period.spendLimitUsage)
+  return {
+    tier: 'Enterprise',
+    limits: [limit],
+    balances: [],
+    ...(left !== null ? { extraUsageLeft: left } : {}),
+  }
+}
+
 /** A percent proto3 JSON leaves out when it is zero. */
 function percent(value: unknown): number | null {
   return value === undefined ? 0 : number(value)
@@ -245,20 +341,23 @@ function percent(value: unknown): number | null {
 /**
  * What is left of the on-demand budget, in cents, by the fields of the CLI's own
  * `GetCurrentPeriodUsageResponse.SpendLimitUsage` (2026.12.15). A member's own limit and the
- * team's pool each stop the spending. A budget of zero or none says nothing: null.
+ * team's pool each stop the spending. A positive cap with no money left stops coverage.
  */
-function onDemandLeft(value: unknown): number | null {
+function onDemandLeft(value: unknown, ...budgets: (number | null)[]): number | null {
   const spend = object(value)
-  if (!spend) return null
-  const left: number[] = []
-  for (const [limit, remaining] of [
-    [spend.individualLimit, spend.individualRemaining],
-    [spend.pooledLimit, spend.pooledRemaining],
+  if (value != null && !spend) budgets.push(null)
+  for (const fields of [
+    [spend?.individualLimit, spend?.individualUsed, spend?.individualRemaining],
+    [spend?.pooledLimit, spend?.pooledUsed, spend?.pooledRemaining],
   ]) {
-    if ((number(limit) ?? 0) > 0) left.push(number(remaining) ?? 0)
+    const [limit, used, remaining] = fields.map(protoAmount)
+    if (limit == null || limit === 0) continue
+    budgets.push(budgetLeft(cents(limit), used, remaining))
   }
-  const least = left.length > 0 ? Math.min(...left) : 0
-  return least > 0 ? least : null
+  // One exhausted budget is decisive. Otherwise every applicable cap must report room.
+  if (budgets.some((left) => left !== null && left <= 0)) return 0
+  if (budgets.length === 0 || !budgets.every((left) => left !== null)) return null
+  return Math.min(...budgets)
 }
 
 /** The pool a model's use counts in; null when the last reading cannot tell. */
@@ -351,23 +450,28 @@ export async function readCursorUsage(place: CursorPlace): Promise<VendorUsage> 
     throw new UsageReadError(t('usageRead.noApiKeyUsage', { vendor: VENDOR }))
   }
   if (!token) throw new UsageReadError(t('usageRead.notSignedIn', { vendor: VENDOR }))
-  const read = async (access: string) => {
-    const [usage, plan] = await Promise.all([
+  const read = (access: string) =>
+    Promise.all([
       dashboard('GetCurrentPeriodUsage', access, place),
       dashboard('GetPlanInfo', access, place),
     ])
-    return parseCursorUsage(usage, plan, place.now)
-  }
-  let usage: VendorUsage | null
+  let response: [unknown, unknown]
   try {
-    usage = await read(token)
+    response = await read(token)
   } catch (error) {
     if (!(error instanceof UsageReadError) || error.status !== 401 || !place.renew) throw error
     await place.renew()
     token = await accessToken(place)
     if (!token) throw new UsageReadError(t('usageRead.notSignedIn', { vendor: VENDOR }))
-    usage = await read(token)
+    response = await read(token)
   }
+  // A website refusal says nothing about the CLI sign-in the API just accepted.
+  const [current, plan] = response
+  const period = object(current)
+  const usage =
+    period && period.planUsage == null
+      ? await enterpriseUsage(token, place, period, plan)
+      : parseCursorUsage(current, plan, place.now)
   if (!usage) throw new UsageReadError(t('usageRead.noPlanUsage', { vendor: VENDOR }))
   return usage
 }

@@ -66,7 +66,7 @@ import { Diagnostics } from './diagnostics'
 import { CliVersions, type CliVersion } from './installed-cli'
 import { EnvironmentService } from './shell-env'
 import type { AgentsFile, JsonFile } from './storage'
-import type { VendorUsage } from './vendor-usage/common'
+import { percentLimit, type VendorUsage } from './vendor-usage/common'
 import { cursorTurnOutcome, parseCursorUsage } from './vendor-usage/cursor'
 import type { WindowsNvmProxyFs } from './windows-nvm-proxy'
 import { tempFolder } from './testing/temp'
@@ -6818,7 +6818,7 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
     expect(recovered?.extraUsage).toBeUndefined()
   })
 
-  it('covers used-up Cursor windows by on-demand spending until Cursor refuses a turn (#9071)', async () => {
+  async function cursorSpending() {
     const { agents } = await createManager({
       catalog: [CURSOR],
       settings: () => makeSettings(),
@@ -6833,9 +6833,11 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
       slots: Map<string, unknown>
       usageLimits: { applyVendorUsage(slot: unknown, usage: VendorUsage, now: number): void }
     }
+    const apply = (at: number, usage: VendorUsage) =>
+      inner.usageLimits.applyVendorUsage(inner.slots.get('cursor'), usage, at)
     const read = (at: number, spendLimitUsage?: object, apiPercentUsed = 100) =>
-      inner.usageLimits.applyVendorUsage(
-        inner.slots.get('cursor'),
+      apply(
+        at,
         parseCursorUsage(
           {
             billingCycleEnd: String(start + 5 * 86_400_000),
@@ -6846,13 +6848,17 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
           { planInfo: { planName: 'Team' } },
           at,
         )!,
-        at,
       )
     const covered = () =>
       agents
         .status('cursor')
         .limits.filter((limit) => limit.extraUsage)
         .map((limit) => limit.window)
+    return { agents, start, read, apply, covered }
+  }
+
+  it('covers used-up Cursor windows by on-demand spending until Cursor refuses a turn (#9071)', async () => {
+    const { agents, start, read, covered } = await cursorSpending()
     const turn = (value: string, turnStartedAt: number) =>
       agents.noteCursorTurnSucceeded('cursor', {
         model: { id: 'model', name: 'Model', category: 'model', type: 'select', value },
@@ -6860,7 +6866,7 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
         now: turnStartedAt + 500,
       })
 
-    // Zero and missing budgets say nothing, nor does a turn that began before the limit was hit.
+    // A turn that began before the limit was hit cannot prove paid coverage.
     read(start)
     read(start + 1, { individualLimit: 0, pooledLimit: '0', pooledRemaining: '0' })
     read(start + 2, { individualLimit: 5000, individualUsed: 5000 })
@@ -6898,6 +6904,12 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
     read(start + 10_000, undefined, 3)
     expect(covered()).toEqual(['auto'])
 
+    // A missing budget preserves coverage, but a confirmed zero must clear it on refresh.
+    read(start + 11_000, { individualLimit: 5000, individualRemaining: 0 }, 3)
+    expect(covered()).toEqual([])
+    read(start + 12_000, { individualLimit: 5000, individualRemaining: 100 }, 3)
+    expect(covered()).toEqual(['auto'])
+
     // Cursor ends a refused prompt normally, with the refusal as the end of the reply.
     expect(cursorTurnOutcome('Done.')).toBe('answered')
     expect(cursorTurnOutcome('Looking.\n\nUpgrade your plan to continue')).toBe('limited')
@@ -6906,6 +6918,55 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
     expect(cursorTurnOutcome('\n\nError: read ECONNRESET')).toBe('unclear')
     expect(cursorTurnOutcome('\n\nPlease sign in to continue')).toBe('unclear')
     expect(cursorTurnOutcome(null)).toBe('unclear')
+  })
+
+  it('clears Cursor coverage when the API omits a zero balance', async () => {
+    const { start, read, covered } = await cursorSpending()
+    read(start, { individualLimit: 5000, individualRemaining: 900 })
+    expect(covered()).toEqual(['auto', 'other_models'])
+    read(start + 1, { individualLimit: 5000, individualUsed: 5000 })
+    expect(covered()).toEqual([])
+  })
+
+  it.each([900, 0, null])(
+    'restores Cursor coverage after a refusal at %s cents and a refill',
+    async (left) => {
+      const { agents, start, read, covered } = await cursorSpending()
+      read(start, left === null ? undefined : { individualLimit: 5000, individualRemaining: left })
+      agents.noteLimitRejected('cursor', start + 1)
+      read(start + 2, { individualLimit: 5000, individualRemaining: 0 })
+      expect(covered()).toEqual([])
+      read(start + 3, { individualLimit: 5000, individualRemaining: 500 })
+      expect(covered()).toEqual(['auto', 'other_models'])
+    },
+  )
+
+  it('restores Cursor coverage on the first refill after a refusal at zero', async () => {
+    const { agents, start, read, covered } = await cursorSpending()
+    read(start, { individualLimit: 5000, individualRemaining: 0 })
+    agents.noteLimitRejected('cursor', start + 1)
+    expect(covered()).toEqual([])
+    read(start + 2, { individualLimit: 5000, individualRemaining: 500 })
+    expect(covered()).toEqual(['auto', 'other_models'])
+  })
+
+  it('keeps a Cursor refusal in force across unchanged unlimited readings', async () => {
+    const { agents, start, apply, covered } = await cursorSpending()
+    const report = (at: number, extraUsageLeft: number) =>
+      apply(at, {
+        tier: 'Enterprise',
+        limits: [percentLimit('monthly', 'Monthly', 100, at, start + 86_400_000)],
+        balances: [],
+        extraUsageLeft,
+      })
+    report(start, Infinity)
+    expect(covered()).toEqual(['monthly'])
+    agents.noteLimitRejected('cursor', start + 1)
+    report(start + 2, Infinity)
+    expect(covered()).toEqual([])
+    report(start + 3, 0)
+    report(start + 4, Infinity)
+    expect(covered()).toEqual(['monthly'])
   })
 
   it('detects Homebrew claude-code@latest cask for version check, update, and uninstall (#6829)', async () => {

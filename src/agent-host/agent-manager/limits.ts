@@ -97,7 +97,7 @@ import type { HostNetwork } from '../network'
 import { pathKey } from '../paths'
 import { isTransientOrProxyNetworkError } from '../proxy-health'
 import { hasContextReport, limitsReport, runReport, type LimitsReport } from '../reports'
-import { coverWithExtraUsage, mergeReadLimits } from '../session-updates'
+import { coverWithExtraUsage, endExtraUsage, mergeReadLimits } from '../session-updates'
 import { withHome } from '../shell-env'
 import { compareVersions, versionAtLeast } from '../versions'
 import {
@@ -253,6 +253,13 @@ export class UsageLimits {
     slot.cursorExtraLeft = left
     if (usedUp.length === 0) slot.cursorRefused = null
     if (left === null) return
+    if (left <= 0) {
+      // The next positive balance is a refill, even if it is below the pre-refusal reading.
+      slot.cursorRefused = null
+      const uncovered = endExtraUsage([...slot.limits.values()], now)
+      slot.limits = new Map(uncovered.map((limit) => [limit.window, limit]))
+      return
+    }
     const refused = slot.cursorRefused
     if (refused) {
       refused.left ??= left
