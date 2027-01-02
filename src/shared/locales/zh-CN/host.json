@@ -2212,7 +2212,8 @@
     "changeOutcomeNotDone": "只有最近一轮已经做完的步骤才能改选结果",
     "changeOutcomeSame": "结果已经是“{{outcome}}”，请选择另一个结果",
     "changeOutcomeUncommitted": "这一步的文件夹里还有 {{count}} 个文件没有提交，改选后后面的步骤拿不到这些改动。请先提交，或保留原来的结果。",
-    "changeOutcomeCancelled": "已停止的需求不能改选步骤结果"
+    "changeOutcomeCancelled": "已停止的需求不能改选步骤结果",
+    "changeOutcomeBranchRemoved": "分支「{{branch}}」的工作树已被清理，无法恢复该分支。已有提交仍保留在该分支上。"
   },
   "marketPublish": {
     "writeNoAgent": "没有可用来写条目文字的智能体。请先开启可用智能体，或在「设置 › 通用 › 轻量任务的模型」中检查配置。",

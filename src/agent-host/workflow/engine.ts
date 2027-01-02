@@ -131,7 +131,13 @@ import {
   recoverStrandedEnding,
   syncUserEndMergeOnBoot,
 } from './end-merge'
-import { firstStep, FlowChanges, type ChangeOptions } from './flow-changes'
+import {
+  cutOf,
+  firstStep,
+  FlowChanges,
+  isFinishedArrival,
+  type ChangeOptions,
+} from './flow-changes'
 import type { TaskGit } from './git'
 import { parseWorkflow } from './format'
 import { arrowKey, forwardReach, outcomeOf, stepOf } from './graph'
@@ -142,6 +148,7 @@ import type { ResolvedWorkflow, WorkflowLibrary } from './library'
 import {
   applyTaskPinAndArchive,
   TASK_ID,
+  type CutBranch,
   type HeldPick,
   type LaneRecord,
   type PathBase,
@@ -947,6 +954,7 @@ export class TaskEngine implements TaskSessionHooks {
       closed: () => this.closed,
       log: (level, message) => deps.log(level, message),
       hasSession: (sessionId) => deps.sessions.has(sessionId),
+      isCleaningLane: (taskId, laneId) => this.branches.isCleaning(taskId, laneId),
       save: (task) => this.save(task),
       pump: () => this.pump(),
       advance: (task) => this.advance(task),
@@ -1240,7 +1248,11 @@ export class TaskEngine implements TaskSessionHooks {
         Object.values(task.pins).forEach(repoint)
         Object.values(task.ahead).forEach((held) => repoint(held.by))
         task.workflow.steps.forEach(repoint)
-        for (const round of task.rounds) if (!round.hostId) repoint(round.by)
+        for (const round of task.rounds) {
+          if (!round.hostId) repoint(round.by)
+          for (const e of round.cutBeside ?? [])
+            Object.values(e.ahead ?? {}).forEach((h) => repoint(h.by))
+        }
         if (moved) this.save(task, { touchUpdatedAt: false })
       }
     })
@@ -6580,7 +6592,9 @@ export class TaskEngine implements TaskSessionHooks {
       next = ended ? { kind: 'end', end: outcome.end } : { kind: 'retry' }
     } else if (isBackArrow(task.workflow, step.id, outcome)) {
       const target = outcome.to[0]!
-      this.stopFrom(task, target, round.id)
+      const cutBeside = this.stopFrom(task, target, round.id, [], true)
+      if (cutBeside.length > 0) round.cutBeside = cutBeside
+      else delete round.cutBeside
       this.activate(task, target, round.lane, {
         sentBack: {
           stepId: step.id,
@@ -6644,16 +6658,45 @@ export class TaskEngine implements TaskSessionHooks {
     target: string,
     except: string,
     keepLanes: readonly string[] = [],
-  ): void {
+    captureBeside = false,
+  ): CutBranch[] {
     const reached = forwardReach(task.workflow, target)
     reached.add(target)
+    const exceptRound = task.rounds.find((r) => r.id === except)
+    const ownLanes = new Set<string>(
+      exceptRound ? [exceptRound.lane, ...(exceptRound.merge?.lanes ?? [])] : [],
+    )
+    const isOwnLane = (laneId: string): boolean => ownLanes.has(laneId)
+    const exceptForward = exceptRound ? forwardReach(task.workflow, exceptRound.stepId) : null
+    const beside: CutBranch[] = []
     for (const round of task.rounds) {
       if (round.id === except || !LIVE.has(round.state) || !reached.has(round.stepId)) continue
+      if (captureBeside && !(exceptForward?.has(round.stepId) ?? false)) {
+        const cut = cutOf(round)
+        const ahead: Record<string, HeldPick & { roundId: string | null }> = {}
+        for (const [aheadStepId, held] of Object.entries(task.ahead)) {
+          if (held.roundId === round.id && reached.has(aheadStepId)) {
+            ahead[aheadStepId] = structuredClone(held)
+          }
+        }
+        beside.push({
+          stepId: round.stepId,
+          arrivals: [...new Set([round.lane, ...(round.merge?.lanes ?? [])])],
+          ...(cut ? { cut } : {}),
+          ...(Object.keys(ahead).length > 0 ? { ahead } : {}),
+          ...(!cut && round.launch ? { launch: structuredClone(round.launch) } : {}),
+          held: true,
+          sentBack: round.sentBack ? structuredClone(round.sentBack) : null,
+          retryNote: round.retryNote,
+          ...(round.userInput ? { userInput: structuredClone(round.userInput) } : {}),
+        })
+      }
       this.stopRound(task, round)
     }
     const ending = task.rounds.find((r) => r.id === task.ending?.roundId)
     if (ending && ending.id !== except && reached.has(ending.stepId)) task.ending = null
     if (task.ending?.stepId && reached.has(task.ending.stepId)) task.ending = null
+    const passedBefore = { ...task.passed }
     forgetPassed(task, reached)
     const keep = new Set<string>(keepLanes)
     const exceptLane = task.rounds.find((r) => r.id === except)?.lane
@@ -6684,6 +6727,24 @@ export class TaskEngine implements TaskSessionHooks {
       if (!reached.has(waiting.stepId)) {
         remainingWaiting.push(waiting)
         continue
+      }
+      if (captureBeside) {
+        const droppedBeside = waiting.arrivals.filter(
+          (laneId) => (waiting.stepId === target || laneAffected(laneId)) && !isOwnLane(laneId),
+        )
+        if (droppedBeside.length > 0) {
+          const finishedArrival = isFinishedArrival(task, waiting, droppedBeside, passedBefore)
+          beside.push({
+            stepId: waiting.stepId,
+            arrivals: droppedBeside,
+            ...(waiting.cut ? { cut: waiting.cut } : {}),
+            ...(waiting.launch ? { launch: structuredClone(waiting.launch) } : {}),
+            ...(!finishedArrival ? { held: true } : {}),
+            sentBack: waiting.sentBack ? structuredClone(waiting.sentBack) : null,
+            retryNote: waiting.retryNote,
+            ...(waiting.userInput ? { userInput: structuredClone(waiting.userInput) } : {}),
+          })
+        }
       }
       if (waiting.stepId === target) continue
       const keptArrivals = waiting.arrivals.filter((laneId) => !laneAffected(laneId))
@@ -6725,6 +6786,7 @@ export class TaskEngine implements TaskSessionHooks {
         lane.state = 'abandoned'
       }
     }
+    return beside
   }
 
   private leaveWorking(round: RoundRecord): void {

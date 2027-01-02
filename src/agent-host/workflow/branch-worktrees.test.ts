@@ -244,6 +244,155 @@ describe('the worktrees of parallel branches', { timeout: 60_000 }, () => {
     expect(await isThere(clean.path)).toBe(false)
   })
 
+  it('skips removing an abandoned lane that is restored to open before cleanup acquires the lock (#14761)', async () => {
+    const restored = worktree('restored')
+    const record = task(lane('l1', restored, 'abandoned'))
+    let releaseLock!: () => void
+    const gate = new Promise<void>((resolve) => {
+      releaseLock = resolve
+    })
+    const gated = new BranchWorktrees({
+      worktrees: () => ({
+        remove: async () => {
+          throw new Error('remove must not run for a restored lane')
+        },
+        inspect: async () => {
+          throw new Error('Not inspected')
+        },
+      }),
+      tasks,
+      locked: async (run) => {
+        await gate
+        return run()
+      },
+      save: () => {
+        saves += 1
+      },
+      log: () => {},
+    })
+
+    const cleaning = gated.clean(record)
+    record.status = 'running'
+    record.lanes[0]!.state = 'open'
+    releaseLock()
+    await cleaning
+
+    expect(record.lanes[0]!.state).toBe('open')
+    expect(await isThere(restored.path)).toBe(true)
+    expect(saves).toBe(0)
+  })
+
+  it('passes stillWanted to remove() so reopening a lane mid-removal aborts deletion (#14761)', async () => {
+    const reopened = worktree('reopened')
+    const record = task(lane('l1', reopened, 'abandoned'))
+    const tasks = new Map([[record.id, record]])
+    let sawStillWanted = false
+    let stillWantedResult: boolean | undefined
+    const gated = new BranchWorktrees({
+      worktrees: () => ({
+        remove: async (_target, _branch, _expected, stillWanted) => {
+          sawStillWanted = Boolean(stillWanted)
+          // Simulate changeOutcome() reopening the task and lane while remove() is running.
+          record.status = 'running'
+          record.lanes[0]!.state = 'open'
+          stillWantedResult = stillWanted?.()
+          if (stillWanted && !stillWanted()) {
+            return {
+              removed: false,
+              kept: [{ repo, path: reopened.path, why: 'failed', message: 'cancelled' }],
+            }
+          }
+          return { removed: true }
+        },
+        inspect: async () => {
+          throw new Error('Not inspected')
+        },
+      }),
+      tasks,
+      locked: async (run) => run(),
+      save: () => {
+        saves += 1
+      },
+      log: () => {},
+    })
+
+    await gated.clean(record)
+
+    expect(sawStillWanted).toBe(true)
+    expect(stillWantedResult).toBe(false)
+    expect(record.lanes[0]!.state).toBe('open')
+    expect(await isThere(reopened.path)).toBe(true)
+    expect(saves).toBe(0)
+  })
+
+  it('returns false from stillWanted when a merged lane changes to abandoned mid-removal (#14761)', async () => {
+    const merged = worktree('merged-to-abandoned')
+    const record = task(lane('l1', merged, 'merged'))
+    const tasks = new Map([[record.id, record]])
+    let stillWantedResult: boolean | undefined
+    const gated = new BranchWorktrees({
+      worktrees: () => ({
+        remove: async (_target, branch, _expected, stillWanted) => {
+          expect(branch).toBe('delete')
+          record.lanes[0]!.state = 'abandoned'
+          stillWantedResult = stillWanted?.()
+          return {
+            removed: false,
+            kept: [{ repo, path: merged.path, why: 'failed', message: 'cancelled' }],
+          }
+        },
+        inspect: async () => {
+          throw new Error('Not inspected')
+        },
+      }),
+      tasks,
+      locked: async (run) => run(),
+      save: () => {
+        saves += 1
+      },
+      log: () => {},
+    })
+
+    await gated.clean(record)
+
+    expect(stillWantedResult).toBe(false)
+    expect(record.lanes[0]!.state).toBe('abandoned')
+    expect(saves).toBe(0)
+  })
+
+  it('settles lane 1 in memory before lane 2 finishes removal while saving once (#14761)', async () => {
+    const first = worktree('first')
+    const second = worktree('second')
+    const record = task(lane('l1', first, 'abandoned'), lane('l2', second, 'abandoned'))
+    const tasks = new Map([[record.id, record]])
+    let lane1StateDuringLane2: string | undefined
+    const gated = new BranchWorktrees({
+      worktrees: () => ({
+        remove: async (target) => {
+          if (target.record.path === second.path) {
+            lane1StateDuringLane2 = record.lanes[0]!.state
+          }
+          return { removed: true }
+        },
+        inspect: async () => {
+          throw new Error('Not inspected')
+        },
+      }),
+      tasks,
+      locked: async (run) => run(),
+      save: () => {
+        saves += 1
+      },
+      log: () => {},
+    })
+
+    await gated.clean(record)
+
+    expect(lane1StateDuringLane2).toBe('removed')
+    expect(record.lanes.map((l) => l.state)).toEqual(['removed', 'removed'])
+    expect(saves).toBe(1)
+  })
+
   describe('left when the task is deleted (#10204)', () => {
     const stay = (list: TaskLeftWorktree[]) =>
       list.map((entry) => ({

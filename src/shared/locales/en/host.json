@@ -2236,7 +2236,8 @@
     "changeOutcomeSame": "The outcome is already “{{outcome}}”. Choose another one.",
     "changeOutcomeUncommitted_one": "{{count}} file in this step's folder is not committed, so the steps after it would not get it. Commit it first, or keep the outcome.",
     "changeOutcomeUncommitted_other": "{{count}} files in this step's folder are not committed, so the steps after it would not get them. Commit them first, or keep the outcome.",
-    "changeOutcomeCancelled": "A cancelled task cannot change step outcomes"
+    "changeOutcomeCancelled": "A cancelled task cannot change step outcomes",
+    "changeOutcomeBranchRemoved": "Cannot restore branch “{{branch}}” because its worktree was already removed. Its commits remain on that branch."
   },
   "marketPublish": {
     "writeNoAgent": "No agent is available to write the listing text. Enable an agent or check Settings › General › Model for lightweight tasks.",
