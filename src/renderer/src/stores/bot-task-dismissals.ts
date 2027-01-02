@@ -87,7 +87,7 @@ export function setBotTasksDismissed(
     }
     const interruptions = { ...previous?.interruptions }
     for (const [id, at] of interruptEntries) {
-      if (dismissed) interruptions[id] = at
+      if (dismissed) interruptions[id] = Math.max(interruptions[id] ?? at, at)
       else if (interruptions[id] === at) delete interruptions[id]
     }
     byBot[botId] = { dayStart: today, handoffs: [...handoffs], interruptions }
