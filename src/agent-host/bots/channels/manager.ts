@@ -274,7 +274,7 @@ export interface BotChannelManagerDeps {
   /** Handles a paired owner's message: into the chat its conversation holds, or a shared app's thread. */
   onAuthorizedMessage: (
     message: ChannelInboundMessage,
-  ) => Promise<{ accepted: boolean; reply?: string; reason?: string }>
+  ) => Promise<{ accepted: boolean; reply?: string; reason?: string; permanent?: boolean }>
   /** Returns a concise live status string for `/status`. */
   /** `toOwner` where the owner alone reads the answer. */
   onStatusCommand: (botId: string, toOwner: boolean) => string
@@ -3232,7 +3232,7 @@ export class BotChannelManager {
       ...(m.textTruncated ? { textTruncated: true } : {}),
       ...(m.droppedFiles ? { droppedFiles: m.droppedFiles } : {}),
     }
-    let res: { accepted: boolean; reply?: string; reason?: string }
+    let res: { accepted: boolean; reply?: string; reason?: string; permanent?: boolean }
     try {
       res = await this.deps.onAuthorizedMessage(inbound)
     } catch (error) {
@@ -3244,12 +3244,11 @@ export class BotChannelManager {
     }
     const policyIgnored =
       !res.accepted && res.reason !== undefined && POLICY_IGNORED_ROUTE_REASONS.has(res.reason)
-    if (res.accepted || policyIgnored) {
-      commitDedup?.()
-    } else {
+    if (res.accepted || policyIgnored || res.permanent) commitDedup?.()
+    if (!res.accepted && !policyIgnored) {
       this.deps.log(
         'warn',
-        `Inbound channel delivery was not accepted; skipping 24h dedup to allow retry (channel=${installed.channelKey} bot=${bot.id} chat=${m.chatId} dedupId=${m.dedupId}${res.reason ? ` reason=${res.reason}` : ''})`,
+        `Inbound channel delivery was not accepted; ${res.permanent ? 'permanent error; committed 24h dedup' : 'skipping 24h dedup to allow retry'} (channel=${installed.channelKey} bot=${bot.id} chat=${m.chatId} dedupId=${m.dedupId}${res.reason ? ` reason=${res.reason}` : ''})`,
       )
     }
     if (res.reply) {
