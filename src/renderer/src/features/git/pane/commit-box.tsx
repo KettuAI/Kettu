@@ -293,10 +293,8 @@ export function CommitBox({
       if (remembered === 'amend' && action === 'commit') {
         setCommitAction(projectPath, 'commit')
       }
-      updateCommitBox(projectPath, {
-        ...(kept() ?? EMPTY_BOX),
-        ...(action === 'amend' ? {} : { aside: null }),
-      })
+      updateCommitBox(projectPath, kept() ?? { ...EMPTY_BOX })
+      if (action !== 'amend') updateCommitBox(projectPath, { aside: null })
       clearPartialForFiles(projectPath, paths)
       setLeftOut(projectPath, afterCommit(now, leftOutNow(), paths))
       refreshFiles(projectPath)

@@ -2490,7 +2490,13 @@ it('gives the typed message back when Amend is left unedited (#14309)', async ()
   await loadAmendMessage(repo, 'a', { force: true })
   expect(useGitStore.getState().box[repo]?.message).toBe('last commit')
   leaveAmend(repo)
+  leaveAmend(repo)
   expect(useGitStore.getState().box[repo]).toMatchObject({ message: 'typed', amendHead: null })
+  await loadAmendMessage(repo, 'a', { force: true })
+  editCommitBoxMessage(repo, 'edited')
+  setCommitAction(repo, 'commit')
+  editCommitBoxMessage(repo, '')
+  expect(useGitStore.getState().box[repo]).toMatchObject({ amendHead: null, aside: null })
 })
 
 describe('useBranches cross-repository isolation (#10131)', () => {

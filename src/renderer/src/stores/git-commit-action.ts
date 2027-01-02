@@ -39,12 +39,16 @@ export function clearCommitBoxProblem(projectPath: string): void {
 
 /** Records a manual commit message edit and clears any stale draft or commit error. */
 export function editCommitBoxMessage(projectPath: string, message: string): void {
-  updateCommitBox(projectPath, { message, edited: message.trim() !== '', problem: null })
+  // Typing with another action makes the text a new commit's own.
+  const own = getCommitAction(projectPath) === 'amend' ? {} : { amendHead: null, aside: null }
+  updateCommitBox(projectPath, { message, edited: message.trim() !== '', problem: null, ...own })
 }
 
 /** Takes Amend's unedited message out of the box and puts back what it was loaded over. */
 export function leaveAmend(projectPath: string, change: Partial<CommitBox> = {}): void {
-  const message = useGitStore.getState().box[projectPath]?.aside ?? ''
+  const box = useGitStore.getState().box[projectPath]
+  if (!box || box.amendHead === null) return
+  const message = box.aside ?? ''
   const edited = message.trim() !== ''
   updateCommitBox(projectPath, { message, edited, amendHead: null, aside: null, ...change })
 }
