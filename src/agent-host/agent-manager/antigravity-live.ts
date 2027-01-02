@@ -96,6 +96,13 @@ export function retryAntigravityChildReady(limits: UsageLimits, slot: Slot): voi
     slot.agyChildReadyRetry = true
     return
   }
+  if (!slot.limitsRun && slot.agyLiveRun && Date.now() >= slot.agyChildReadyRetryUntil) {
+    const epoch = slot.accountEpoch
+    void slot.agyLiveRun.finally(() =>
+      slot.accountEpoch === epoch ? retryAntigravityChildReady(limits, slot) : undefined,
+    )
+    return
+  }
   if (!slot.limitsDeferred && !slot.limitsDeferredAfterAcpUntil && !slot.agyLiveHeldUntil) return
   tryChildReadyRetry(limits, slot, slot.accountEpoch)
 }
