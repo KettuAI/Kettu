@@ -13,6 +13,7 @@ import {
 import {
   botDeliveryCanAct,
   botDeliveryMerged,
+  hasPendingBotDelivery,
   type BotDelivery,
   type BotDeliveryAction,
 } from '@shared/bot-delivery'
@@ -794,6 +795,13 @@ export class DeliveryActions {
     return botDefaultWorkVisibility(this.host.bots.get(request.botId))
   }
 
+  isWorkArchiveBlocked(hostId: string | null, sessionId: string): boolean {
+    const r = this.host.findLatestRequestForSession(hostId, sessionId)
+    if (!r || r.archivedAt !== null || r.supersededBy) return false
+    if (!BOT_TERMINAL_STATUSES.has(r.status) || isBotRequestWaitingLimit(r)) return true
+    if (hasPendingBotDelivery(r.delivery) || this.host.hasOpenChildWork(r)) return true
+    return this.host.deliveryCleaning.has(r.id)
+  }
   canAutoArchiveFinishedWork(request: BotRequest): boolean {
     if (this.host.disposed() || this.host.requests.get(request.id) !== request) return false
     if (this.host.goesOn(request)) return false

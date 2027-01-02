@@ -1865,10 +1865,11 @@ export class SessionTools {
             throw notAllowed('You cannot archive a Bot main conversation.')
           }
           await this.guardBot(caller, botId, session, remoteHost, 'manage')
-          const remotePolicy = this.checkAutoArchiveAllowed(session)
+          const remotePolicy = this.checkAutoArchiveAllowed(session, caller, true)
           if (!remotePolicy.allowed) {
             throw notAllowed(autoArchiveRefusalMessage(remotePolicy.reason, titleOf(session)))
           }
+          if (session.origin === 'bot_work' && WORKING.has(session.status)) throw busy(session)
         }
         const archived = await this.withRemoteNotFoundFallback(
           caller,
@@ -1914,7 +1915,7 @@ export class SessionTools {
     if (isAncestorOf(caller.sessionId, session.id, (sid) => this.deps.info(sid))) {
       throw notAllowed('You cannot archive an ancestor session.')
     }
-    const policy = this.checkAutoArchiveAllowed(session)
+    const policy = this.checkAutoArchiveAllowed(session, caller)
     if (!policy.allowed) {
       throw notAllowed(autoArchiveRefusalMessage(policy.reason, titleOf(session)))
     }
@@ -1988,7 +1989,7 @@ export class SessionTools {
         }
       }
     }
-    const policy = this.checkAutoArchiveAllowed(session)
+    const policy = this.checkAutoArchiveAllowed(session, caller)
     if (!policy.allowed) {
       return {
         ok: false,
@@ -2106,7 +2107,7 @@ export class SessionTools {
         if (botId) {
           await this.guardBot(caller, botId, remoteSession, remoteHost, 'manage')
         }
-        const policy = this.checkAutoArchiveAllowed(remoteSession)
+        const policy = this.checkAutoArchiveAllowed(remoteSession, caller, true)
         if (!policy.allowed) {
           skipped.push({
             id: remoteSession.id,
@@ -2276,7 +2277,7 @@ export class SessionTools {
         }
         try {
           if (botId) await this.guardBot(caller, botId, session, remoteHost, 'manage')
-          const policy = this.checkAutoArchiveAllowed(session)
+          const policy = this.checkAutoArchiveAllowed(session, caller, true)
           if (!policy.allowed) {
             skipped.push({
               id: session.id,
@@ -2443,15 +2444,24 @@ export class SessionTools {
   }
 
   /** Evaluates auto-archive policy for `archive_session`; omitted settings stay permissive in isolated unit tests. */
-  private checkAutoArchiveAllowed(session: ToolSession) {
+  private checkAutoArchiveAllowed(session: ToolSession, caller?: Caller, remote = false) {
     const settings: AutoArchiveSettings = this.deps.autoArchiveSettings?.() ?? {
       finishedSessions: true,
       finishedBotWork: true,
     }
+    const botId = caller ? this.callerBot(caller) : null
+    const visBotId = session.botId ?? botId
+    let vis = session.botVisibility
+    if (!vis && !session.scratch && session.projectPath && visBotId)
+      vis = this.deps.botDefaultWorkVisibility?.(visBotId, remote ? undefined : session.id)
+    let explicitBot = botId !== null && session.botId === botId
+    if (botId && !session.botId) explicitBot = session.startedBy === this.ownerId(caller!)
     return checkAutoArchivePolicy({
       origin: session.origin,
       parentId: session.parentId,
       startedBy: session.startedBy,
+      botWorkVisibility: vis ?? 'bot_private',
+      explicitBotArchive: explicitBot,
       settings,
     })
   }

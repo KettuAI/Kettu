@@ -10891,12 +10891,15 @@ export class SessionManager {
   /** Evaluates host-side auto-archive preferences. */
   private checkAgentArchiveAllowed(
     sessionId: string,
+    callerBotId?: string,
   ): { allowed: true } | { allowed: false; reason: AutoArchiveBlockReason; title: string } {
     const record = this.recordOf(sessionId)
     const decision = checkAutoArchivePolicy({
       origin: record.origin,
       parentId: record.parentId ?? null,
       startedBy: record.startedBy ?? record.remoteStartedBy?.sessionId ?? null,
+      botWorkVisibility: record.origin === 'bot_work' ? this.botWorkVisibilityOf(record) : null,
+      explicitBotArchive: Boolean(callerBotId && record.bot?.botId === callerBotId),
       settings: this.autoArchiveSettings(),
     })
     if (decision.allowed) return decision
@@ -24939,16 +24942,19 @@ export class SessionManager {
   async archiveFromTool(
     sessionId: string,
     subSessions = true,
-    options?: { autoArchive?: { inboxItemId?: string } },
+    options?: { autoArchive?: { inboxItemId?: string }; callerBotId?: string },
   ): Promise<void> {
-    const policy = this.checkAgentArchiveAllowed(sessionId)
+    const botId = options?.autoArchive ? undefined : options?.callerBotId
+    const policy = this.checkAgentArchiveAllowed(sessionId, botId)
     if (!policy.allowed) {
       throw new HostError('conflict', autoArchiveRefusalMessage(policy.reason, policy.title))
     }
-    await this.archive(sessionId, subSessions, options)
+    if (botId) this.botWorkAccess.assertBotToolArchivable(sessionId)
+    await this.archive(sessionId, subSessions, options?.autoArchive ? options : undefined)
   }
 
-  archiveStarted(sessionId: string, byAgent: string): Promise<void> {
+  async archiveStarted(sessionId: string, byAgent: string): Promise<void> {
+    this.botWorkAccess.assertBotToolArchivable(sessionId)
     return this.subSessionArchive.archiveStarted(sessionId, byAgent)
   }
 

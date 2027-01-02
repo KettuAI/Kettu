@@ -127,6 +127,51 @@ describe('session auto-archive policy (#4923)', () => {
         settings: { finishedSessions: true, finishedBotWork: false },
       }),
     ).toEqual({ allowed: true })
+
+    // Explicit owning-Bot tool archive allows bot_private when finishedBotWork is off,
+    // while keeping project-visible, unknown-visibility, and non-explicit archives blocked.
+    expect(
+      checkAutoArchivePolicy({
+        origin: 'bot_work',
+        parentId: null,
+        startedBy: 'bot-main',
+        botWorkVisibility: 'bot_private',
+        explicitBotArchive: true,
+        settings: DEFAULT_AUTO_ARCHIVE_SETTINGS,
+      }),
+    ).toEqual({ allowed: true })
+
+    expect(
+      checkAutoArchivePolicy({
+        origin: 'bot_work',
+        parentId: null,
+        startedBy: 'bot-main',
+        botWorkVisibility: 'project',
+        explicitBotArchive: true,
+        settings: DEFAULT_AUTO_ARCHIVE_SETTINGS,
+      }),
+    ).toEqual({ allowed: false, reason: 'bot_work_disabled' })
+
+    expect(
+      checkAutoArchivePolicy({
+        origin: 'bot_work',
+        parentId: null,
+        startedBy: 'bot-main',
+        explicitBotArchive: true,
+        settings: DEFAULT_AUTO_ARCHIVE_SETTINGS,
+      }),
+    ).toEqual({ allowed: false, reason: 'bot_work_disabled' })
+
+    expect(
+      checkAutoArchivePolicy({
+        origin: 'bot_work',
+        parentId: null,
+        startedBy: 'bot-main',
+        botWorkVisibility: 'bot_private',
+        explicitBotArchive: false,
+        settings: DEFAULT_AUTO_ARCHIVE_SETTINGS,
+      }),
+    ).toEqual({ allowed: false, reason: 'bot_work_disabled' })
   })
 
   it('collects only finished, unpinned, idle archivable sessions for one-click Archive finished', () => {

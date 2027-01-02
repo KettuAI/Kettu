@@ -96,6 +96,8 @@ export interface SessionDispatcherDeps {
   hostName(): string
   /** The skills and servers of the Bot a session belongs to, null for an ordinary one. */
   toolsOf?(sessionId: string): BotToolSet | null
+  botIdOfSession?(sessionId: string): string | null
+  botWorkArchiveBlocked?(hostId: string, sessionId: string): boolean
   projects(): readonly Project[]
   /** Optional scanned project list (ensures local multi-repo discovery before first list_targets). */
   projectsScanned?(): Promise<readonly Project[]>
@@ -1239,11 +1241,15 @@ export class SessionDispatcher {
     sessionId: string,
     byAgent: string,
   ): Promise<void> {
+    const botId = this.deps.botIdOfSession?.(originSessionId) ?? undefined
+    if (botId && this.deps.botWorkArchiveBlocked?.(hostId, sessionId))
+      throw new HostError('conflict', 'Bot work session cannot be archived yet.')
     await this.callBridge<null>({
       kind: 'archive_session',
       hostId,
       sessionId,
       byAgent,
+      ...(botId ? { botId } : {}),
     })
     // An archived target settles its open dispatches, so the origin is not woken.
     this.idleWatch.bumpTeardownEpoch(hostId, sessionId)

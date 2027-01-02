@@ -871,6 +871,99 @@ describe(
       )
       expect(h.sessions.summary(extraCreated.sessionId).archivedAt).not.toBeNull()
     })
+
+    it('keeps background auto-archive off while reporting active, limit-waiting, and pending-delivery work as archive-blocked', async () => {
+      const { dir, repo } = await makeTempRepo()
+      const h = await startHost(dir, repo, { autoArchiveFinishedBotWork: false })
+      const internal = h.bots as unknown as {
+        requests: Map<string, BotRequest>
+        deliveryActions: {
+          maybeAutoArchiveFinishedWork(req: BotRequest): Promise<boolean>
+        }
+      }
+      const mkReq = (overrides: Partial<BotRequest>): BotRequest =>
+        ({
+          id: `req-${Math.random().toString(36).slice(2)}`,
+          botId: h.bot.id,
+          title: 'Check work',
+          prompt: 'Check work',
+          summary: 'Done.',
+          error: null,
+          branch: null,
+          targetHostId: null,
+          targetHostName: 'Test',
+          projectPath: repo,
+          projectName: 'repo',
+          sessionId: 'sess-work',
+          status: 'delivered',
+          source: { kind: 'main' },
+          archivedAt: null,
+          worktree: false,
+          visibility: 'bot_private',
+          ...overrides,
+        }) as unknown as BotRequest
+
+      const clean = mkReq({ id: 'req-clean', sessionId: 'sess-clean' })
+      internal.requests.set(clean.id, clean)
+      await expect(internal.deliveryActions.maybeAutoArchiveFinishedWork(clean)).resolves.toBe(
+        false,
+      )
+      expect(h.bots.isWorkArchiveBlocked(null, 'sess-clean')).toBe(false)
+
+      const running = mkReq({ id: 'req-run', sessionId: 'sess-run', status: 'running' })
+      internal.requests.set(running.id, running)
+      expect(h.bots.isWorkArchiveBlocked(null, 'sess-run')).toBe(true)
+
+      const waitingLimit = mkReq({
+        id: 'req-limit',
+        sessionId: 'sess-limit',
+        status: 'running',
+        continuesAt: Date.now() + 60_000,
+      })
+      internal.requests.set(waitingLimit.id, waitingLimit)
+      expect(h.bots.isWorkArchiveBlocked(null, 'sess-limit')).toBe(true)
+
+      const pendingDelivery = mkReq({
+        id: 'req-delivery',
+        sessionId: 'sess-delivery',
+        status: 'delivered',
+        delivery: {
+          summary: 'Ready',
+          checks: [],
+          checksMs: null,
+          rule: null,
+          steps: [],
+          base: 'main',
+          added: 3,
+          removed: 0,
+          files: 1,
+          reportedAt: 1000,
+        },
+      })
+      internal.requests.set(pendingDelivery.id, pendingDelivery)
+      expect(h.bots.isWorkArchiveBlocked(null, 'sess-delivery')).toBe(true)
+
+      const settledDelivery = mkReq({
+        id: 'req-settled',
+        sessionId: 'sess-settled',
+        status: 'delivered',
+        delivery: {
+          summary: 'Merged',
+          checks: [],
+          checksMs: null,
+          rule: null,
+          steps: [{ kind: 'merge', state: 'done' }],
+          base: 'main',
+          added: 3,
+          removed: 0,
+          files: 1,
+          reportedAt: 1000,
+          cleanedAt: 2000,
+        },
+      })
+      internal.requests.set(settledDelivery.id, settledDelivery)
+      expect(h.bots.isWorkArchiveBlocked(null, 'sess-settled')).toBe(false)
+    })
   },
 )
 

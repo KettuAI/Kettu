@@ -1792,7 +1792,7 @@ export interface SessionPullRequest {
 }
 
 import type {
-  AutoArchiveSummaryPayload,
+  ToolArchiveParams,
   SessionAutoArchived,
   SessionSendParams,
 } from './session-auto-archive'
@@ -4095,7 +4095,7 @@ export interface HostContract
   }
   /** Internal tool/Bot archive RPC for remote work sessions without bypassing user read-only guards. */
   'sessions.toolArchive': {
-    params: { sessionId: string; subSessions?: boolean; summary?: AutoArchiveSummaryPayload }
+    params: ToolArchiveParams
     result: void
   }
   /** Internal tool/Bot rename RPC for remote work sessions without bypassing user read-only guards. */

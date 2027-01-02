@@ -40,6 +40,12 @@ export interface AutoArchiveSummaryPayload {
   durationMs?: number
 }
 
+export interface ToolArchiveParams {
+  sessionId: string
+  subSessions?: boolean
+  summary?: AutoArchiveSummaryPayload
+  botId?: string
+}
 /** Parameters for `sessions.send` / `sessions.prompt` with optional atomic unarchive. */
 export interface SessionSendParams {
   sessionId: string
@@ -71,6 +77,8 @@ export interface AutoArchivePolicyInput {
   origin?: SessionSummary['origin'] | null
   parentId?: string | null
   startedBy?: string | null
+  botWorkVisibility?: 'bot_private' | 'project' | null
+  explicitBotArchive?: boolean
   settings: AutoArchiveSettings
 }
 
@@ -85,7 +93,10 @@ export interface AutoArchivePolicyInput {
 export function checkAutoArchivePolicy(input: AutoArchivePolicyInput): AutoArchiveDecision {
   const origin = input.origin ?? 'user'
   if (origin === 'bot_work') {
-    if (!input.settings.finishedBotWork) {
+    if (
+      !input.settings.finishedBotWork &&
+      !(input.explicitBotArchive === true && input.botWorkVisibility === 'bot_private')
+    ) {
       return { allowed: false, reason: 'bot_work_disabled' }
     }
     return { allowed: true }

@@ -54,6 +54,8 @@ async function createDispatcher(options: {
   projectsScanned?: () => Promise<readonly Project[]>
   now?: () => number
   turnFromOutside?: () => boolean
+  botIdOfSession?: (sessionId: string) => string | null
+  botWorkArchiveBlocked?: (hostId: string, sessionId: string) => boolean
 }) {
   const ownsDir = options.userDataPath === undefined
   const dir = options.userDataPath ?? (await mkdtemp(path.join(os.tmpdir(), 'kettu-dispatcher-')))
@@ -103,6 +105,10 @@ async function createDispatcher(options: {
     localWorkingSessions: () => 0,
     sessionTitle: () => 'Origin',
     ...(options.turnFromOutside ? { turnFromOutside: options.turnFromOutside } : {}),
+    ...(options.botIdOfSession ? { botIdOfSession: options.botIdOfSession } : {}),
+    ...(options.botWorkArchiveBlocked
+      ? { botWorkArchiveBlocked: options.botWorkArchiveBlocked }
+      : {}),
     log: () => {},
     now: options.now ?? (() => 1000),
     recordDelegation: async (params) => {
@@ -2200,5 +2206,42 @@ describe('a bridge that does not answer', () => {
       online: true,
       projects: [{ path: '/srv/sandbox', name: 'sandbox' }],
     })
+  })
+
+  it('forwards owning botId on archiveRemoteSession and refuses archive-blocked remote Bot work', async () => {
+    const calls: HostBridgeCall[] = []
+    let blocked = false
+    const env = await createDispatcher({
+      botIdOfSession: (sid) => (sid === 'bot-main' ? 'bot-1' : null),
+      botWorkArchiveBlocked: (_hostId, sid) => blocked && sid === 'rem-work-1',
+      bridge: async (call) => {
+        calls.push(call)
+        return { ok: true, data: null }
+      },
+    })
+
+    await env.dispatcher.archiveRemoteSession('bot-main', 'remote', 'rem-work-1', 'Codex')
+    await env.dispatcher.archiveRemoteSession('user-sess', 'remote', 'rem-user-1', 'Codex')
+    expect(calls).toEqual([
+      {
+        kind: 'archive_session',
+        hostId: 'remote',
+        sessionId: 'rem-work-1',
+        byAgent: 'Codex',
+        botId: 'bot-1',
+      },
+      {
+        kind: 'archive_session',
+        hostId: 'remote',
+        sessionId: 'rem-user-1',
+        byAgent: 'Codex',
+      },
+    ])
+
+    blocked = true
+    await expect(
+      env.dispatcher.archiveRemoteSession('bot-main', 'remote', 'rem-work-1', 'Codex'),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    expect(calls).toHaveLength(2)
   })
 })

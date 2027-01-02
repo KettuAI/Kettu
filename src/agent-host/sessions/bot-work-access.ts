@@ -1,6 +1,7 @@
 // Who may see, write to, archive or delete a Bot's work.
 
 import type { SessionSummary } from '@shared/agent-host'
+import { hasPendingBotDelivery } from '@shared/bot-delivery'
 import type { BotWorkVisibility } from '@shared/bots'
 import {
   type SessionView,
@@ -179,5 +180,17 @@ export class BotWorkAccess {
     ) {
       throw new HostError('restricted', t('session.botWork.archiveRunning'))
     }
+  }
+  assertBotToolArchivable(sessionId: string): void {
+    const r = this.host.records.get(sessionId)
+    if (!r || r.origin !== 'bot_work' || this.host.isArchived(r)) return
+    const fail = () => new HostError('conflict', t('session.botWork.archiveRunning'))
+    if (r.parentId !== null || (r.waitingDecisions?.length ?? 0) > 0) throw fail()
+    if ((this.host.live.get(sessionId)?.scheduled ?? 0) > 0) throw fail()
+    if (this.host.isWorkSessionActive(sessionId) || this.host.botWorktrees.hasPlannedContinue(r))
+      throw fail()
+    if (this.host.deps.botWorkHasActiveRequest?.(sessionId) || hasPendingBotDelivery(r.botDelivery))
+      throw fail()
+    if (this.host.deps.botWorkArchiveBlocked?.(sessionId)) throw fail()
   }
 }

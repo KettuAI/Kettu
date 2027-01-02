@@ -2753,6 +2753,8 @@ export class AgentHost {
       hostId: () => os.hostname(),
       hostName: () => this.localHostName(),
       toolsOf: (sessionId) => this.toolSets.setOf(this.sessions.toolRecord(sessionId)),
+      botIdOfSession: (id) => this.bots?.botIdOfMainSession(id) ?? this.sessions.botIdOfSession(id),
+      botWorkArchiveBlocked: (hostId, id) => this.bots?.isWorkArchiveBlocked(hostId, id) ?? false,
       projects: () => this.projects.list(),
       projectsScanned: () => this.projects.listScanned(),
       agents: () => this.agents.statuses(),
@@ -3136,6 +3138,7 @@ export class AgentHost {
         dispatcher: this.dispatcher,
         botIdOfSession: (sessionId) =>
           this.bots.botIdOfMainSession(sessionId) ?? this.sessions.botIdOfSession(sessionId),
+        botDefaultWorkVisibility: (b, id) => this.bots.defaultWorkVisibility(b, id),
         isOwnerDirectBot: (sessionId) => this.sessions.isOwnerDirectBotMain(sessionId),
         isDirectUserTurn: (sessionId) => this.sessions.isDirectUserSessionTurn(sessionId),
         stepAsksUser: (sessionId, hostId) => this.tasks.asksUser(sessionId, hostId),
@@ -4125,6 +4128,7 @@ export class AgentHost {
         this.bots?.hasActiveRequestForWorkSession(sessionId) ?? false,
       botWorkHasUnfinishedRequest: (sessionId) =>
         this.bots?.hasUnfinishedRequestForWorkSession(sessionId) ?? false,
+      botWorkArchiveBlocked: (id) => this.bots?.isWorkArchiveBlocked(null, id) ?? false,
       botWorkSuperseded: (sessionId) => this.bots?.isWorkSessionSuperseded(sessionId) ?? false,
       botWorkReportsTo: (workSessionId, callerSessionId) =>
         this.bots?.reportsWorkSessionTo(null, workSessionId, callerSessionId) ?? false,
@@ -11741,14 +11745,14 @@ export class AgentHost {
           sessionId,
           cascade !== false,
         ),
-      'sessions.toolArchive': ({ sessionId, subSessions, summary }) =>
+      'sessions.toolArchive': ({ sessionId, subSessions, summary, botId }) =>
         summary
           ? this.inboxController.archiveWithBotWorkSummary(sessionId, summary, (inboxItemId) =>
               sessions.archive(sessionId, subSessions ?? true, {
                 autoArchive: { inboxItemId },
               }),
             )
-          : sessions.archiveFromTool(sessionId, subSessions ?? true),
+          : sessions.archiveFromTool(sessionId, subSessions ?? true, { callerBotId: botId }),
       'sessions.toolRename': ({ sessionId, title }) =>
         renameSessionWithSync(sessions, this.bots, sessionId, title),
       'sessions.toolMarkRead': ({ sessionId }) =>

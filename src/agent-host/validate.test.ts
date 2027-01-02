@@ -163,6 +163,12 @@ describe('createValidators', () => {
       subSessions: false,
     })
     rejects(() => archive({ sessionId: 's', subSessions: 'false' }))
+    const toolArchive = posix['sessions.toolArchive']
+    expect(toolArchive({ sessionId: 's', botId: 'bot-1' })).toEqual({
+      sessionId: 's',
+      botId: 'bot-1',
+    })
+    rejects(() => toolArchive({ sessionId: 's', botId: 123 }))
   })
 
   it('takes the raw handle each request reader gives, unchanged', async () => {
