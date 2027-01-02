@@ -111,6 +111,9 @@ export const BOT_VIEW_CHANNEL_GROUPS = 100
  */
 export const BOT_LIST_REQUESTS = 60
 export const BOT_LIST_DAY_REQUESTS = 500
+
+/** Maximum number of IDs in one archive or unarchive request. */
+export const BOT_REQUEST_ARCHIVE_BATCH_LIMIT = 200
 /** The most entries one page holds. */
 export const BOT_PAGE_MAX = 100
 export const BOT_PAGE_SIZE = 50

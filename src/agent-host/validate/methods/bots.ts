@@ -58,6 +58,7 @@ import {
 import { MAX_PROJECT_GROUPS } from '@shared/project-groups'
 import { parseRolePatch } from '@shared/bot-channel-roles'
 import { isBotDeliveryAction } from '@shared/bot-delivery'
+import { BOT_REQUEST_ARCHIVE_BATCH_LIMIT } from '@shared/bot-paging'
 import {
   isValidAvatarPackId,
   isValidAvatarPackAvatarId,
@@ -500,8 +501,10 @@ export function botsValidators(
     'bots.archiveDone': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
     'bots.archiveRequests': (params) => {
       const o = fields(params)
-      if (!Array.isArray(o.requestIds) || o.requestIds.length > 200) {
-        throw invalidParams('requestIds must be an array of at most 200 request IDs')
+      if (!Array.isArray(o.requestIds) || o.requestIds.length > BOT_REQUEST_ARCHIVE_BATCH_LIMIT) {
+        throw invalidParams(
+          `requestIds must be an array of at most ${BOT_REQUEST_ARCHIVE_BATCH_LIMIT} request IDs`,
+        )
       }
       const requestIds: string[] = []
       for (const item of o.requestIds) {
@@ -528,8 +531,10 @@ export function botsValidators(
     },
     'bots.unarchiveRequests': (params) => {
       const o = fields(params)
-      if (!Array.isArray(o.requestIds) || o.requestIds.length > 200) {
-        throw invalidParams('requestIds must be an array of at most 200 request IDs')
+      if (!Array.isArray(o.requestIds) || o.requestIds.length > BOT_REQUEST_ARCHIVE_BATCH_LIMIT) {
+        throw invalidParams(
+          `requestIds must be an array of at most ${BOT_REQUEST_ARCHIVE_BATCH_LIMIT} request IDs`,
+        )
       }
       const requestIds: string[] = []
       for (const item of o.requestIds) {
