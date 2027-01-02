@@ -818,6 +818,19 @@
       "created_at": "2027-01-02T06:36:50.819Z",
       "commentId": 8300955137,
       "commentUrl": "https://github.com/KettuAI/Kettu/pull/15070#issuecomment-8300955137"
+    },
+    {
+      "name": "Zhong0118",
+      "id": 101805419,
+      "repository": "KettuAI/Kettu",
+      "pullRequestNo": 14990,
+      "prHeadSha": "672bf7ee7ff153c9c873cc5712334e0d5277a972",
+      "claVersion": "1.1",
+      "claCommitSha": "e51d3510aecb945fd29e456481221956ea204487",
+      "claDocumentSha": "e45f6b73deb7070b6e14f18135a88ef92bc91b7a",
+      "created_at": "2027-01-02T07:24:37.043Z",
+      "commentId": 8301360093,
+      "commentUrl": "https://github.com/KettuAI/Kettu/pull/14990#issuecomment-8301360093"
     }
   ]
 }
