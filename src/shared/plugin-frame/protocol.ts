@@ -32,18 +32,18 @@ export interface FrameTheme {
 }
 
 /** What the page starts with, so its first line of code has it. */
-export interface PluginFrameConfig {
+export type PluginFrameConfig = {
   view: string
   params: Record<string, string>
   locale: string
   theme: FrameTheme
-  /** Only plugin pages, never reply cards. */
-  composer?: FrameComposer
   /** The page says how high it is, for a place that is as high as its content. */
   fit: boolean
-  /** A card of a reply, which has an API of its own and no plugin to talk to. */
-  card?: true
-}
+} & (
+  | { card?: undefined; composer: FrameComposer }
+  /** A reply card has its own API and no access to the window's composer preferences. */
+  | { card: true; composer?: never }
+)
 
 /** The page's first word to the window, which answers with the port. */
 export const FRAME_READY = 'kettu-plugin-frame-ready'

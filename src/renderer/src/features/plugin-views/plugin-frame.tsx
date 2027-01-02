@@ -179,8 +179,12 @@ function OpenFrame({
   const { thoughtExpand, autoExpandTools, autoExpandDepth } = useThreadExpandPrefs()
   const composer = useMemo(
     () => ({
-      modelLine,
-      indicators,
+      modelLine: {
+        order: [...modelLine.order],
+        hidden: [...modelLine.hidden],
+        source: modelLine.source,
+      },
+      indicators: [...indicators],
       tokenUnit,
       limits,
       thread: { thoughtExpand, autoExpandTools, autoExpandDepth },
@@ -297,12 +301,13 @@ function OpenFrame({
     }
   }, [bridge, src, html, theme, id, open])
 
-  const sent = useRef(composer)
+  const composerKey = useMemo(() => JSON.stringify(composer), [composer])
+  const sent = useRef(composerKey)
   useEffect(() => {
-    if (!live || sent.current === composer) return
-    sent.current = composer
+    if (!live || sent.current === composerKey) return
+    sent.current = composerKey
     link.current?.tell({ t: 'composer', composer })
-  }, [live, composer])
+  }, [live, composer, composerKey])
 
   const told = useRef(language)
   useEffect(() => {

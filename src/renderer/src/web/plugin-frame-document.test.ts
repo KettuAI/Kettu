@@ -1,14 +1,95 @@
-import { expect, it } from 'vitest'
+import { runInNewContext } from 'node:vm'
+import { expect, it, vi } from 'vitest'
+import { DEFAULT_MODEL_LINE } from '@shared/model-line'
 import { PLUGIN_FRAME_CSP } from '@shared/plugin-frame/policy'
+import {
+  FRAME_PORT,
+  type FrameComposer,
+  type PluginFrameConfig,
+} from '@shared/plugin-frame/protocol'
 import { frameDocument } from '@renderer/lib/plugin-frame/document'
 
 const config = {
   view: 'desk',
   params: { q: '</script><script>alert(1)</script>' },
   locale: 'en',
-  theme: { mode: 'dark' as const, tokens: {} },
+  theme: { mode: 'dark', tokens: {} },
+  composer: {
+    modelLine: DEFAULT_MODEL_LINE,
+    indicators: ['context'],
+    tokenUnit: 'locale',
+    limits: 'used',
+    thread: { thoughtExpand: 'collapsed', autoExpandTools: 'none', autoExpandDepth: 'details' },
+  },
   fit: false,
-}
+} satisfies PluginFrameConfig
+
+it('replaces the page composer snapshot and tells only subscribed listeners', async () => {
+  const { port1, port2 } = new MessageChannel()
+  // Run the document's own bootstrap with its own DOM prototypes. The runtime guards them on start.
+  const window = Object.assign(new EventTarget(), {
+    parent: port1,
+    Document: class {},
+    DOMImplementation: class {},
+    CustomElementRegistry: class {},
+  })
+  const document = Object.assign(new EventTarget(), {
+    documentElement: { dataset: {}, style: {} },
+    currentScript: { remove() {} },
+  })
+  try {
+    // The first post is the window handshake. All later traffic goes over the real channel.
+    vi.spyOn(port1, 'postMessage').mockImplementationOnce(() => {})
+    const script = frameDocument('', config).match(/<script>(.*?)<\/script>/s)![1]!
+    runInNewContext(script, {
+      window,
+      document,
+      Document: window.Document,
+      Element: class {},
+      ShadowRoot: class {},
+      InputEvent: { prototype: { dataTransfer: null } },
+      DataTransfer: class {},
+      KeyboardEvent: {
+        prototype: {
+          key: '',
+          code: '',
+          shiftKey: false,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          repeat: false,
+        },
+      },
+      Event,
+      MessageEvent,
+      MessagePort,
+    })
+    const page = Reflect.get(window, 'kettu') as {
+      composer: FrameComposer
+      onComposer: (listener: (value: FrameComposer) => void) => () => void
+    }
+    const initial = page.composer
+    expect(initial).toEqual(config.composer)
+    expect(() => page.onComposer(null as never)).toThrow('The listener must be a function')
+    const listener = vi.fn()
+    const off = page.onComposer(listener)
+    window.dispatchEvent(
+      new MessageEvent('message', { source: port1, ports: [port2], data: { t: FRAME_PORT } }),
+    )
+    const next = { ...initial, limits: 'left' }
+    port1.postMessage({ t: 'composer', composer: next })
+    await vi.waitFor(() => expect(page.composer).toEqual(next))
+    expect(listener).toHaveBeenCalledExactlyOnceWith(page.composer)
+    expect(initial.limits).toBe('used')
+    off()
+    port1.postMessage({ t: 'composer', composer: initial })
+    await vi.waitFor(() => expect(page.composer).toEqual(initial))
+    expect(listener).toHaveBeenCalledTimes(1)
+  } finally {
+    port1.close()
+    port2.close()
+  }
+})
 
 it('puts the policy and Kettu’s script before anything of the page', () => {
   const html = frameDocument('<html><head><script>own()</script>', config)

@@ -34,9 +34,11 @@ async function say(...messages: string[]): Promise<void> {
   await settled()
 }
 
-async function openPage(): Promise<void> {
+async function openPage(): Promise<string> {
+  let html = ''
   const contentWindow = {
-    postMessage: (_data: unknown, _to: string, ports: MessagePort[] = []) => {
+    postMessage: (data: { html?: string }, _to: string, ports: MessagePort[] = []) => {
+      html = data.html ?? html
       port = ports[0] ?? port
     },
   }
@@ -54,10 +56,15 @@ async function openPage(): Promise<void> {
       fit={false}
     />,
   )
-  const ready = new MessageEvent('message', { data: { t: FRAME_READY } })
-  Object.defineProperty(ready, 'source', { value: contentWindow })
-  act(() => void window.dispatchEvent(ready))
+  const send = (data: unknown) => {
+    const ready = new MessageEvent('message', { data })
+    Object.defineProperty(ready, 'source', { value: contentWindow })
+    act(() => void window.dispatchEvent(ready))
+  }
+  send({ kettuSandbox: 'ready', nonce: document.querySelector('iframe')!.src.split('#')[1] })
+  send({ t: FRAME_READY })
   await settled()
+  return html
 }
 
 const trouble = () => document.querySelector('.kpv-stale')?.textContent ?? null
@@ -73,6 +80,40 @@ afterEach(() => {
   cleanup()
   port?.close()
   vi.restoreAllMocks()
+})
+
+it('opens with only the public composer fields and ignores an equivalent settings sync', async () => {
+  failures = 0
+  const settings = useSettingsStore.getState().settings
+  const { appearance, usage, thread } = settings
+  const modelLine = { ...appearance.modelLine, privateField: 'private' }
+  const initial = { ...settings, appearance: { ...appearance, modelLine } }
+  try {
+    useSettingsStore.setState({ settings: initial })
+    const html = await openPage()
+    const config = html.match(/__kettuPluginFrame\.start\((.*)\)\}\)\(\)/)![1]!
+    expect(JSON.parse(config).composer).toEqual({
+      modelLine: appearance.modelLine,
+      indicators: usage.indicators,
+      tokenUnit: usage.tokenUnit,
+      limits: usage.limits,
+      thread: {
+        thoughtExpand: thread.thoughtExpand,
+        autoExpandTools: thread.autoExpandTools,
+        autoExpandDepth: thread.autoExpandDepth,
+      },
+    })
+    const received: unknown[] = []
+    port!.onmessage = (event) => {
+      if (event.data.t === 'composer') received.push(event.data)
+    }
+    act(() => useSettingsStore.setState({ settings: structuredClone(settings) }))
+    await settled()
+    expect(received).toEqual([])
+    expect(calls).toEqual(['open'])
+  } finally {
+    act(() => useSettingsStore.setState({ settings }))
+  }
 })
 
 it('updates just the composer preferences of an open page without reopening it', async () => {
@@ -91,9 +132,14 @@ it('updates just the composer preferences of an open page without reopening it',
     indicators: ['cacheHit' as const],
   }
   try {
+    const updated = { ...modelLine, privateField: 'private' }
     act(() =>
       useSettingsStore.setState({
-        settings: { ...settings, appearance: { ...settings.appearance, modelLine }, usage },
+        settings: {
+          ...settings,
+          appearance: { ...settings.appearance, modelLine: updated },
+          usage,
+        },
       }),
     )
     await settled()

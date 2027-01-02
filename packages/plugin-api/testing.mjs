@@ -1310,10 +1310,10 @@ export function loadPluginFromSource(input, options = {}) {
       if (!session) throw new Error(`No session ${id}`)
       return json(sessionFor(session, permissions))
     },
-    'sessions.usage': (id) => {
+    'sessions.usage': (given) => {
       need('usage.read')
       need('sessions.summary')
-      sessionChecks['sessions.get'](id)
+      const { id } = sessionChecks['sessions.get'](given)
       if (!knownSessions().some((item) => item.id === id)) throw new Error(`No session ${id}`)
       const values = options.sessionUsage
       return json(

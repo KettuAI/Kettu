@@ -14,7 +14,7 @@ Requires both `usage.read` and `sessions.summary`. Pass a session id as for `ses
 
 - `context` gives `used` and `size` in tokens. While a fresh count is pending after compaction, `context` is null.
 - `tokens` gives session totals and `lastRequest` gives the latest request. Count `input`, `cacheRead` and `cacheWrite` once each for all input. `output` can still be null during a request.
-- `speed` gives the composer's `rate` in output tokens per second, its `scope` (turn or latest request), `approx`, `requests`, `tokens` and up to twelve `recent` readings. `last.ms` includes the wait for the first token. Divide `firstToken.ms` by `firstToken.requests` for the mean wait.
+- `speed` gives the composer's `rate` in output tokens per second, its `scope` (turn or latest request), `approx`, `requests`, `tokens` and up to twelve `recent` readings. `last.ms` includes the wait for the first token. `last.generationRate` measures output tokens per second after the first token, or is null when Kettu cannot measure that interval. When `firstToken` is present, divide `firstToken.ms` by `firstToken.requests` for the mean wait.
 
 Missing readings are null. In custom views, `kettu.composer.indicators` tells which indicators the user wants to see.
 

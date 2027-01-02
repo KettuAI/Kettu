@@ -105,14 +105,16 @@ kettu.on('view.data', async ({ view }) => {
 
 The page's `kettu` is not the script's: it has no `kettu.call`.
 
-| In the page                                    | Meaning                                                                                                            |
-| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `kettu.view`, `kettu.params`                   | The view it is, and what it was opened with.                                                                       |
-| `kettu.composer`, `kettu.onComposer(listener)` | This window's `modelLine`, `indicators`, `tokenUnit`, `limits` and `thread` display preferences, updated in place. |
-| `kettu.locale`, `kettu.onLocale(listener)`     | The language of the app the page is in, and each change of it. It is also the `lang` of the page.                  |
-| `kettu.theme`, `kettu.onTheme(listener)`       | `mode` (`light` or `dark`) and `tokens`, and each change of them.                                                  |
-| `kettu.postMessage(message)`                   | Tells the script something, as `ui.message`.                                                                       |
-| `kettu.onMessage(listener)`                    | Hears what the script says with `ui.postMessage`. What came before the first listener is kept for it, up to 100.   |
+| In the page                                    | Meaning                                                                                                          |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `kettu.view`, `kettu.params`                   | The view it is, and what it was opened with.                                                                     |
+| `kettu.composer`, `kettu.onComposer(listener)` | This window's `modelLine`, `indicators`, `tokenUnit`, `limits` and `thread` display preferences.                 |
+| `kettu.locale`, `kettu.onLocale(listener)`     | The language of the app the page is in, and each change of it. It is also the `lang` of the page.                |
+| `kettu.theme`, `kettu.onTheme(listener)`       | `mode` (`light` or `dark`) and `tokens`, and each change of them.                                                |
+| `kettu.postMessage(message)`                   | Tells the script something, as `ui.message`.                                                                     |
+| `kettu.onMessage(listener)`                    | Hears what the script says with `ui.postMessage`. What came before the first listener is kept for it, up to 100. |
+
+When a display preference changes, Kettu replaces `kettu.composer` with a new snapshot and passes it to each `onComposer` listener. Earlier snapshots stay unchanged.
 
 `kettu.composer.limits` selects the percentage used (`used`) or remaining (`left`). `kettu.composer.thread` gives only the expansion defaults. `thoughtExpand` is `collapsed` or `expanded`. `autoExpandTools` is `none`, `failed` or `all`. `autoExpandDepth` opens the step list (`groups`), each matching card (`details`) or its full content (`full`). A change to these preferences can reset disclosure state. Keep manual choices through ordinary progress updates.
 
