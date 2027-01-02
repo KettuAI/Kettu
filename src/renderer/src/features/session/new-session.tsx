@@ -242,6 +242,7 @@ import {
   refreshOnMenu,
   setOption,
   settleOptions,
+  touchedOptionsOf,
   usePrepareFor,
 } from './new-session/prepared'
 import { useArchivedStatsStore } from '@renderer/stores/archived-sessions'
@@ -267,6 +268,7 @@ import {
   noAgentCanStart,
   providerStartOptions,
   startValues,
+  withPreparedWorkflowEffort,
   type NoAgentReason,
 } from './new-session/start-options'
 import {
@@ -1450,6 +1452,7 @@ function DraftComposer({
               startMode: true,
               inheritedMode,
               prepared: preparedList,
+              touched: touchedOptionsOf(hostId, activeAgentId),
             })
           : null
       const options = providerArg
@@ -1500,7 +1503,7 @@ function DraftComposer({
           : (inheritedWorkflowLevel ?? undefined)
         const resolvedPermission: WorkflowPermissionMode | 'inherit' | undefined =
           explicitPermission ?? (parent ? 'inherit' : derivedLevel)
-        const kept = Object.fromEntries(
+        let kept = Object.fromEntries(
           Object.entries(options ?? {}).filter(([id]) => {
             if (id === CODEX_COLLABORATION_OPTION_ID) return false
             if (resolvedPermission === undefined) return true
@@ -1509,6 +1512,9 @@ function DraftComposer({
         )
         if (resolvedPermission === undefined && rawMode && !(rawMode.id in kept)) {
           kept[rawMode.id] = rawMode.value
+        }
+        if (!providerArg && !prepared?.summary?.provider) {
+          kept = withPreparedWorkflowEffort(kept, preparedList, picks)
         }
         const planned = aiDraftReady ? aiDraft : null
         const steps = planned?.workflow ?? workflow?.workflow
@@ -2101,6 +2107,7 @@ function DraftComposer({
       agentId: targetAgentId,
       selectingProvider,
       sameProviderModel,
+      modelId: currentProvider === null ? selection.modelId : undefined,
       keepIds: new Set(Object.keys(pendingOptions)),
     })
     if (selectingProvider) {

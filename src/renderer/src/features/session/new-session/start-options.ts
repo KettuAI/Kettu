@@ -182,6 +182,8 @@ export interface StartFlags {
   startMode?: boolean
   inheritedMode?: { optionId: string; value: string } | null
   prepared?: readonly ConfigOption[]
+  /** Option ids explicitly touched by the user on the current draft (even if already settled). */
+  touched?: ReadonlySet<string>
   /** Lowest-precedence fallback values (e.g. same-harness account switch), below remembered/startMode. */
   fallback?: OptionValues
 }
@@ -330,6 +332,9 @@ export function startConfig(
   return resolved
 }
 
+// A substituted menu is not evidence that its default model owns the live effort.
+const substitutedModels = new WeakSet<ConfigOption>()
+
 /**
  * The prepared session's options with the agent's own models. One that runs on a model provider can
  * list nothing but the model Kettu gave its process, as Kimi Code's does, so the cached models stand
@@ -341,13 +346,24 @@ export function withOwnModels(
 ): readonly ConfigOption[] {
   const own = entry?.config.find((o) => o.category === 'model' && o.type === 'select')
   if (!own?.choices?.some((choice) => !isKettuManagedModelChoice(choice))) return config
-  return config.map((option) =>
-    option.category === 'model' &&
-    option.choices?.length &&
-    option.choices.every(isKettuManagedModelChoice)
-      ? own
-      : option,
-  )
+  let menu: ConfigOption | null = null
+  let changed = false
+  const next = config.map((option) => {
+    if (
+      option.category === 'model' &&
+      option.choices?.length &&
+      option.choices.every(isKettuManagedModelChoice)
+    ) {
+      if (!menu) {
+        menu = { ...own }
+        substitutedModels.add(menu)
+      }
+      changed = true
+      return menu
+    }
+    return option
+  })
+  return changed ? next : config
 }
 
 /**
@@ -372,10 +388,14 @@ export function preparedConfig(
     (takes(model, modelPick) || acceptsCustomModel(model, modelPick))
       ? modelPick
       : null
-  const noLevel = typeof pickedModel === 'string' && modelHasNoLevels(noLevels, pickedModel)
+  const sameModel = model && pickedModel === model.value && !substitutedModels.has(model)
+  const noLevel =
+    !sameModel && typeof pickedModel === 'string' && modelHasNoLevels(noLevels, pickedModel)
   const hasLevel = config.some((o) => o.category === 'thought_level')
   const addedLevel =
-    !hasLevel && !noLevel && typeof pickedModel === 'string' ? levels[pickedModel] : undefined
+    !sameModel && !hasLevel && !noLevel && typeof pickedModel === 'string'
+      ? levels[pickedModel]
+      : undefined
   const noSpeed = typeof pickedModel === 'string' && modelHasNoSpeeds(noSpeeds, pickedModel)
   const hasSpeed = config.some(isSpeedOption)
   const addedSpeed =
@@ -391,7 +411,7 @@ export function preparedConfig(
     return base
   }
   const resolved = config.flatMap((option) => {
-    if (option.category === 'thought_level' && typeof pickedModel === 'string') {
+    if (!sameModel && option.category === 'thought_level' && typeof pickedModel === 'string') {
       // 目标模型已知不支持思考等级时，在等待上游返回前立即隐藏旧思考等级。
       if (noLevel) return []
       const base = levels[pickedModel] ?? option
@@ -514,9 +534,10 @@ export function startValues(
   )
   const start = entry && flags.startMode ? startModeOf(entry) : null
   const inherited = flags.startMode ? (flags.inheritedMode ?? null) : null
-  const config = flags.prepared
+  const rawPrepared = flags.prepared ? withOwnModels(flags.prepared, entry) : undefined
+  const config = rawPrepared
     ? preparedConfig(
-        withOwnModels(flags.prepared, entry),
+        rawPrepared,
         entry?.levels ?? {},
         picks,
         entry?.noLevels,
@@ -563,8 +584,21 @@ export function startValues(
     ) {
       const explicitPick = picks[option.id] !== undefined
       const saved = rememberedEffortForModel(entry?.rememberedEfforts, selectedModel, model)
-      const expected = supportedRememberedEffort(option, saved) ?? defaultValueOf(option)
-      if (explicitPick || option.value !== expected) {
+      const restored = supportedRememberedEffort(option, saved)
+      const liveModel = rawPrepared?.find((o) => o.category === 'model' && o.type === 'select')
+      const livePreparedOnSelected =
+        rawPrepared !== undefined &&
+        liveModel !== undefined &&
+        !substitutedModels.has(liveModel) &&
+        liveModel.value === selectedModel
+      const touchedSettled = livePreparedOnSelected && flags.touched?.has(option.id) === true
+      // Emit effort when explicitly picked (pending or settled on prepared), or when restoring a
+      // remembered effort, so untouched upstream defaults are never persisted into rememberedEfforts.
+      const sendEffort =
+        rawPrepared !== undefined
+          ? touchedSettled || (restored !== null && option.value === restored)
+          : option.value !== (restored ?? defaultValueOf(option))
+      if (explicitPick || sendEffort) {
         values[option.id] = option.value
       }
       continue
@@ -594,6 +628,31 @@ export function startValues(
     }
   }
   return values
+}
+
+/**
+ * Supplies the live prepared session's `thought_level` for workflow starts (`remember: false`)
+ * when `startValues()` omitted an untouched default, keeping `pickOfOptions()` off stale caches.
+ */
+export function withPreparedWorkflowEffort(
+  kept: OptionValues,
+  prepared: readonly ConfigOption[] | undefined,
+  picks?: OptionValues,
+): OptionValues {
+  if (!prepared) return kept
+  const liveModel = prepared.find((o) => o.category === 'model' && o.type === 'select')
+  if (
+    !liveModel ||
+    substitutedModels.has(liveModel) ||
+    (liveModel.choices?.length && liveModel.choices.every(isKettuManagedModelChoice))
+  ) {
+    return kept
+  }
+  const selectedModel = kept[liveModel.id] ?? picks?.[liveModel.id]
+  if (selectedModel !== undefined && selectedModel !== liveModel.value) return kept
+  const liveEffort = prepared.find((o) => o.category === 'thought_level')
+  if (!liveEffort || liveEffort.id in kept) return kept
+  return { ...kept, [liveEffort.id]: liveEffort.value }
 }
 
 /**

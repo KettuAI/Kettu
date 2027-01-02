@@ -24,6 +24,7 @@ import {
   settlePick,
   useAgentOptionsStore,
   type FirstRead,
+  type OptionValues,
   type PreparedState,
 } from '@renderer/stores/agent-options'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
@@ -85,8 +86,14 @@ const nonRememberedOptions = new Map<string, string | boolean>()
 // Option ids explicitly set by the user on the current draft per agentKey, so discarding or
 // recreating a prepared session keeps user choices without turning untouched defaults into picks.
 const touchedDraftOptions = new Map<string, Set<string>>()
+// Monotonic write generation per (host, agent, option) so a completing send only clears
+// draft option flags that it owned and never wipes edits made on a newer draft.
+const optionWriteGen = new Map<string, number>()
+let nextOptionWriteGen = 0
 // The latest set of each option, so an earlier answer that lands late does not stand for it.
 const latestSet = new Map<string, number>()
+// 3s fallback settle callbacks deferred while a replacement prepare is opening on the same session.
+const deferredSettles = new Map<string, () => void>()
 // The options the agent refused, by agent and option, until a later set answers or a send reports it.
 const refused = new Map<string, string>()
 let nextSet = 0
@@ -110,7 +117,16 @@ function clearRefused(hostId: string | null, agentId: AgentId): void {
   }
 }
 
-function markTouchedOption(hostId: string | null, agentId: AgentId, optionId: string): void {
+function bumpOptionWriteGen(hostId: string | null, agentId: AgentId, optionId: string): void {
+  optionWriteGen.set(setKey(hostId, agentId, optionId), ++nextOptionWriteGen)
+}
+
+function markTouchedOption(
+  hostId: string | null,
+  agentId: AgentId,
+  optionId: string,
+  bumpGen = true,
+): void {
   const key = agentKey(hostId, agentId)
   let ids = touchedDraftOptions.get(key)
   if (!ids) {
@@ -118,6 +134,7 @@ function markTouchedOption(hostId: string | null, agentId: AgentId, optionId: st
     touchedDraftOptions.set(key, ids)
   }
   ids.add(optionId)
+  if (bumpGen) bumpOptionWriteGen(hostId, agentId, optionId)
 }
 
 function unmarkTouchedOption(hostId: string | null, agentId: AgentId, optionId: string): void {
@@ -130,6 +147,88 @@ function unmarkTouchedOption(hostId: string | null, agentId: AgentId, optionId: 
 
 function clearTouchedOptions(hostId: string | null, agentId: AgentId): void {
   touchedDraftOptions.delete(agentKey(hostId, agentId))
+}
+
+function clearDraftOptionFlags(hostId: string | null, agentId: AgentId): void {
+  const prefix = `${agentKey(hostId, agentId)}\0`
+  for (const map of [draftOnlyOptions, nonRememberedOptions, optionWriteGen]) {
+    for (const key of map.keys()) {
+      if (key.startsWith(prefix)) map.delete(key)
+    }
+  }
+}
+
+export type DraftOptionsSnapshot = ReadonlyMap<string, number>
+
+/** Captures current draft-option write generations for `(hostId, agentId)` at send time. */
+export function snapshotDraftOptions(
+  hostId: string | null,
+  agentId: AgentId,
+  filter?: {
+    options: OptionValues | null | undefined
+    picks?: OptionValues | null
+  },
+): DraftOptionsSnapshot {
+  const out = new Map<string, number>()
+  const key = agentKey(hostId, agentId)
+  const prefix = `${key}\0`
+  const liveConfig = filter
+    ? preparedFor(useAgentOptionsStore.getState(), hostId, agentId)?.summary?.prepared?.config
+    : undefined
+  const matchesFilter = (optionId: string): boolean => {
+    if (!filter) return true
+    if (!filter.options || !Object.prototype.hasOwnProperty.call(filter.options, optionId)) {
+      return false
+    }
+    const currentValue =
+      filter.picks?.[optionId] ?? liveConfig?.find((o) => o.id === optionId)?.value
+    return currentValue === filter.options[optionId]
+  }
+  const touched = touchedDraftOptions.get(key)
+  if (touched) {
+    for (const optionId of touched) {
+      if (!matchesFilter(optionId)) continue
+      out.set(optionId, optionWriteGen.get(setKey(hostId, agentId, optionId)) ?? 0)
+    }
+  }
+  for (const map of [draftOnlyOptions, nonRememberedOptions]) {
+    for (const fullKey of map.keys()) {
+      if (!fullKey.startsWith(prefix)) continue
+      const optionId = fullKey.slice(prefix.length)
+      if (!out.has(optionId) && matchesFilter(optionId)) {
+        out.set(optionId, optionWriteGen.get(fullKey) ?? 0)
+      }
+    }
+  }
+  return out
+}
+
+function clearOwnedDraftOptions(
+  hostId: string | null,
+  agentId: AgentId,
+  owned?: DraftOptionsSnapshot,
+): void {
+  if (owned === undefined) {
+    clearTouchedOptions(hostId, agentId)
+    clearDraftOptionFlags(hostId, agentId)
+    return
+  }
+  for (const [optionId, gen] of owned) {
+    const optKey = setKey(hostId, agentId, optionId)
+    if ((optionWriteGen.get(optKey) ?? 0) !== gen) continue
+    unmarkTouchedOption(hostId, agentId, optionId)
+    draftOnlyOptions.delete(optKey)
+    nonRememberedOptions.delete(optKey)
+    optionWriteGen.delete(optKey)
+  }
+}
+
+/** Option ids explicitly touched by the user on the current draft for `(hostId, agentId)`. */
+export function touchedOptionsOf(
+  hostId: string | null,
+  agentId: AgentId,
+): ReadonlySet<string> | undefined {
+  return touchedDraftOptions.get(agentKey(hostId, agentId))
 }
 
 function clearTouchedModeOptions(
@@ -154,12 +253,17 @@ function setPrepared(next: PreparedState | null): void {
   const nextId = next?.summary?.id ?? null
   if (prevId !== nextId) {
     preparedGen += 1
+    deferredSettles.clear()
     if (prev && prevId !== null) {
       optionQueues.delete(prevId)
       clearRefused(prev.hostId, prev.agentId)
     }
   }
   useAgentOptionsStore.setState({ prepared: next })
+}
+
+function runDeferredSettles(): void {
+  for (const fn of [...deferredSettles.values()]) fn()
 }
 
 function optionRank(config: readonly ConfigOption[] | undefined, optionId: string): number {
@@ -182,6 +286,7 @@ function cancelQueuedOption(hostId: string | null, agentId: AgentId, optionId: s
   const key = setKey(hostId, agentId, optionId)
   latestSet.set(key, ++nextSet)
   queuedValues.delete(key)
+  deferredSettles.delete(key)
   refused.delete(key)
 }
 
@@ -247,7 +352,7 @@ function flushPicks(
           settlePick(hostId, agentId, id, prev)
         }
       } else {
-        markTouchedOption(hostId, agentId, id)
+        markTouchedOption(hostId, agentId, id, false)
         pickOption(hostId, agentId, id, carried)
       }
     }
@@ -389,6 +494,7 @@ async function openPrepared(
     const sshError = hostSshFailureMessage(t.hostId, wakeResult)
     if (sshError) {
       setPrepared({ ...afterWake, opening: false, error: sshError })
+      runDeferredSettles()
       return
     }
   }
@@ -397,6 +503,10 @@ async function openPrepared(
     t.agentId,
     picksOf(useAgentOptionsStore.getState(), t.hostId, t.agentId),
   )
+  const preOpenGen = new Map<string, number>()
+  for (const optionId of Object.keys(picks ?? {})) {
+    preOpenGen.set(optionId, optionWriteGen.get(setKey(t.hostId, t.agentId, optionId)) ?? 0)
+  }
   try {
     const prepareParams = {
       agentId: t.agentId,
@@ -425,9 +535,38 @@ async function openPrepared(
       opening: false,
       error: null,
     })
+    runDeferredSettles()
+    const latestPicks = picksOf(useAgentOptionsStore.getState(), t.hostId, t.agentId)
+    const effortIds = effortOptionIdsOf(useAgentOptionsStore.getState(), t.hostId, t.agentId)
+    const liveModel = summary.prepared.config.find((o) => o.category === 'model')
+    const pendingModelChange =
+      Boolean(summary.provider) ||
+      (liveModel !== undefined &&
+        latestPicks?.[liveModel.id] !== undefined &&
+        latestPicks[liveModel.id] !== liveModel.value)
     for (const [optionId, value] of Object.entries(picks ?? {})) {
       if (isDraftOnlyPick(t.hostId, t.agentId, optionId, value)) continue
-      markTouchedOption(t.hostId, t.agentId, optionId)
+      const optKey = setKey(t.hostId, t.agentId, optionId)
+      if ((optionWriteGen.get(optKey) ?? 0) !== (preOpenGen.get(optionId) ?? 0)) continue
+      const option = summary.prepared.config.find((o) => o.id === optionId)
+      const isEffort = option?.category === 'thought_level' || (!option && effortIds.has(optionId))
+      if (isEffort && pendingModelChange) continue
+      if (isEffort && (!option || (option.value !== value && !isConfigValue(option, value)))) {
+        if (latestPicks?.[optionId] === value) {
+          unmarkTouchedOption(t.hostId, t.agentId, optionId)
+          if (nonRememberedOptions.get(optKey) === value) nonRememberedOptions.delete(optKey)
+          optionWriteGen.delete(optKey)
+        }
+        settlePick(t.hostId, t.agentId, optionId, value)
+        continue
+      }
+      if (latestPicks?.[optionId] === value) {
+        markTouchedOption(t.hostId, t.agentId, optionId, false)
+      }
+      // Let flushPicks retry a supported effort the agent did not apply during prepare.
+      if (option?.category === 'thought_level' && option.value !== value) {
+        if (isConfigValue(option, value)) continue
+      }
       settlePick(t.hostId, t.agentId, optionId, value)
     }
     // Picks made while it opened go to it now, serialized in dependency order.
@@ -437,6 +576,7 @@ async function openPrepared(
     if (token !== prepareToken || now?.key !== key) return
     const sshError = errorCode(error) === 'host_offline' ? hostSshFailureMessage(t.hostId) : null
     setPrepared({ ...now, opening: false, error: sshError ?? errorMessage(error) })
+    runDeferredSettles()
   }
 }
 
@@ -498,10 +638,17 @@ export function claimPreparedForCreate(
   agentId: AgentId,
   preparedId: string | null,
 ): void {
-  clearTouchedOptions(hostId, agentId)
   const current = preparedFor(useAgentOptionsStore.getState(), hostId, agentId)
-  if (!current) return
+  if (!current) {
+    if (preparedId === null) {
+      clearTouchedOptions(hostId, agentId)
+      clearDraftOptionFlags(hostId, agentId)
+    }
+    return
+  }
   if (preparedId !== null ? current.summary?.id !== preparedId : !current.opening) return
+  clearTouchedOptions(hostId, agentId)
+  clearDraftOptionFlags(hostId, agentId)
   prepareToken += 1
   setPrepared(null)
 }
@@ -517,18 +664,33 @@ export function sessionStarted(
   agentId: AgentId,
   sessionId: string,
   expectedPreparedId?: string | null,
+  ownedDraftOptions?: DraftOptionsSnapshot,
 ): void {
-  clearTouchedOptions(hostId, agentId)
   const current = preparedFor(useAgentOptionsStore.getState(), hostId, agentId)
-  if (!current) return
+  if (!current) {
+    clearOwnedDraftOptions(hostId, agentId, ownedDraftOptions)
+    return
+  }
   if (expectedPreparedId !== undefined) {
     const currentId = current.summary?.id ?? null
     if (
       currentId !== sessionId &&
       (expectedPreparedId === null || currentId !== expectedPreparedId)
     ) {
+      if (expectedPreparedId === null || ownedDraftOptions !== undefined) {
+        clearOwnedDraftOptions(hostId, agentId, ownedDraftOptions)
+      }
       return
     }
+  }
+  clearOwnedDraftOptions(hostId, agentId, ownedDraftOptions)
+  if (
+    ownedDraftOptions !== undefined &&
+    current.summary &&
+    current.summary.id !== sessionId &&
+    (touchedDraftOptions.get(agentKey(hostId, agentId))?.size ?? 0) > 0
+  ) {
+    keepDraftOptions(current)
   }
   prepareToken += 1
   setPrepared(null)
@@ -559,6 +721,26 @@ export function receivePrepared(summary: SessionSummary, hostId: string | null):
   setPrepared({ ...current, summary, opening, error: null })
   // 若预热会话的最新配置已不再包含先前被拒绝的选项（如切换至不支持思考等级的模型），清理残留拒绝记录。
   const liveConfig = summary.prepared?.config
+  const heldConfig = held?.prepared?.config
+  const heldModel = heldConfig?.find((o) => o.category === 'model')?.value
+  const nextModel = liveConfig?.find((o) => o.category === 'model')?.value
+  if (held && liveConfig) {
+    const state = useAgentOptionsStore.getState()
+    const picks = picksOf(state, hostId, summary.agentId)
+    const effortIds = effortOptionIdsOf(state, hostId, summary.agentId)
+    for (const option of heldConfig ?? []) {
+      if (option.category === 'thought_level') effortIds.add(option.id)
+    }
+    for (const id of effortIds) {
+      if (picks?.[id] !== undefined) continue
+      if (
+        heldModel !== nextModel ||
+        heldConfig?.find((o) => o.id === id)?.value !== liveConfig.find((o) => o.id === id)?.value
+      ) {
+        unmarkTouchedOption(hostId, summary.agentId, id)
+      }
+    }
+  }
   if (liveConfig) {
     const prefix = `${agentKey(hostId, summary.agentId)}\0`
     const liveIds = new Set(liveConfig.map((o) => o.id))
@@ -570,6 +752,26 @@ export function receivePrepared(summary: SessionSummary, hostId: string | null):
   if (!held && current.error !== null) {
     flushPicks(hostId, summary.agentId, summary.prepared?.config)
   }
+  if (!liveConfig) return
+  if (!summary.provider) {
+    const model = liveConfig.find((o) => o.category === 'model')
+    const efforts = liveConfig.filter((o) => o.category === 'thought_level')
+    for (const option of [model, ...efforts]) {
+      if (!option) continue
+      const key = setKey(hostId, summary.agentId, option.id)
+      const queued = queuedValues.get(key)
+      const picks = picksOf(useAgentOptionsStore.getState(), hostId, summary.agentId)
+      const picked = picks?.[option.id]
+      if (picked !== undefined && isDraftOnlyPick(hostId, summary.agentId, option.id, picked)) {
+        continue
+      }
+      if (queued?.sessionId === summary.id && queued.gen === preparedGen) continue
+      if (option !== model && model && picks?.[model.id] !== undefined) continue
+      settlePick(hostId, summary.agentId, option.id, option.value)
+    }
+  }
+  // A replaced session's queued writes and confirmation timers no longer own the draft.
+  if (held && held.id !== summary.id) flushPicks(hostId, summary.agentId, liveConfig)
 }
 
 /** A prepared session the window did not discard went, as with its agent's exit. */
@@ -625,16 +827,11 @@ export function dropPick(hostId: string | null, agentId: AgentId, optionId: stri
   settlePick(hostId, agentId, optionId, value)
 }
 
-/**
- * Drops stale draft `thought_level` picks for `(hostId, agentId)` when switching to another model
- * or provider so an earlier model's effort does not override the next model's preference or default.
- */
-export function dropEffortPicks(
+function effortOptionIdsOf(
+  state: ReturnType<typeof useAgentOptionsStore.getState>,
   hostId: string | null,
   agentId: AgentId,
-  keepIds?: ReadonlySet<string>,
-): void {
-  const state = useAgentOptionsStore.getState()
+): Set<string> {
   const entry = optionsOn(state, hostId)[agentId]
   const preparedConfigList = preparedFor(state, hostId, agentId)?.summary?.prepared?.config
   const ids = new Set<string>()
@@ -647,11 +844,51 @@ export function dropEffortPicks(
   ]) {
     if (option.category === 'thought_level') ids.add(option.id)
   }
+  return ids
+}
+
+function hasDraftOnlyEffort(hostId: string | null, agentId: AgentId): boolean {
+  const state = useAgentOptionsStore.getState()
+  const picks = picksOf(state, hostId, agentId)
+  if (!picks) return false
+  for (const id of effortOptionIdsOf(state, hostId, agentId)) {
+    const picked = picks[id]
+    if (picked !== undefined && isDraftOnlyPick(hostId, agentId, id, picked)) return true
+  }
+  return false
+}
+
+/**
+ * Drops stale draft `thought_level` picks for `(hostId, agentId)` when switching to another model
+ * or provider so an earlier model's effort does not override the next model's preference or default.
+ */
+export function dropEffortPicks(
+  hostId: string | null,
+  agentId: AgentId,
+  keepIds?: ReadonlySet<string>,
+): void {
+  const ids = effortOptionIdsOf(useAgentOptionsStore.getState(), hostId, agentId)
   for (const id of ids) {
     if (keepIds?.has(id)) continue
+    unmarkTouchedOption(hostId, agentId, id)
+    draftOnlyOptions.delete(setKey(hostId, agentId, id))
+    nonRememberedOptions.delete(setKey(hostId, agentId, id))
     dropPick(hostId, agentId, id)
     clearOptionRefused(hostId, agentId, id)
   }
+}
+
+function activeModel(hostId: string | null, agentId: AgentId) {
+  const state = useAgentOptionsStore.getState()
+  const entry = optionsOn(state, hostId)[agentId]
+  const live = preparedFor(state, hostId, agentId)?.summary
+  const model = (live?.prepared?.config ?? entry?.config)?.find((o) => o.category === 'model')
+  if (!model) return
+  const pick = picksOf(state, hostId, agentId)?.[model.id]
+  if (pick !== undefined) return pick
+  if (live) return live.provider ? undefined : model.value
+  const saved = entry?.remembered[model.id]
+  return saved !== undefined && isConfigValue(model, saved) ? saved : model.value
 }
 
 /**
@@ -666,6 +903,7 @@ export function dropEffortPicksForSelection(params: {
   agentId: AgentId
   selectingProvider: boolean
   sameProviderModel: boolean
+  modelId?: string
   keepIds?: ReadonlySet<string>
 }): void {
   const { hostId, agentId, selectingProvider, sameProviderModel, keepIds } = params
@@ -676,6 +914,13 @@ export function dropEffortPicksForSelection(params: {
   }
   const entry = optionsOn(useAgentOptionsStore.getState(), hostId)[agentId]
   if (entry?.rememberedEfforts === undefined) return
+  if (
+    params.modelId &&
+    params.modelId === activeModel(hostId, agentId) &&
+    !hasDraftOnlyEffort(hostId, agentId)
+  ) {
+    return
+  }
   dropEffortPicks(hostId, agentId, keepIds)
 }
 
@@ -692,35 +937,57 @@ export function setOption(
   options?: SetOptionOptions,
 ): void {
   const optKey = setKey(hostId, agentId, optionId)
-  if (options?.remember === false) nonRememberedOptions.set(optKey, value)
-  else nonRememberedOptions.delete(optKey)
   if (options?.sendToPrepared === false) {
+    if (options?.remember === false) nonRememberedOptions.set(optKey, value)
+    else nonRememberedOptions.delete(optKey)
     draftOnlyOptions.set(optKey, value)
     markTouchedOption(hostId, agentId, optionId)
     cancelQueuedOption(hostId, agentId, optionId)
     pickOption(hostId, agentId, optionId, value)
     return
   }
-  draftOnlyOptions.delete(optKey)
-  markTouchedOption(hostId, agentId, optionId)
   const state = useAgentOptionsStore.getState()
   const before = picksOf(state, hostId, agentId) ?? {}
   const entry = optionsOn(state, hostId)[agentId]
   const config = preparedFor(state, hostId, agentId)?.summary?.prepared?.config ?? entry?.config
   const isModel = config?.some((o) => o.id === optionId && o.category === 'model')
+  if (isModel && activeModel(hostId, agentId) === value && !hasDraftOnlyEffort(hostId, agentId)) {
+    refused.delete(optKey)
+    if (options?.remember !== false && nonRememberedOptions.get(optKey) === value) {
+      nonRememberedOptions.delete(optKey)
+      markTouchedOption(hostId, agentId, optionId)
+      pickOption(hostId, agentId, optionId, value)
+      sendOption(hostId, agentId, optionId, value, options?.remember)
+      return
+    }
+    if (!preparedFor(state, hostId, agentId)?.summary) {
+      if (options?.remember === false) {
+        nonRememberedOptions.set(optKey, value)
+        bumpOptionWriteGen(hostId, agentId, optionId)
+      }
+      pickOption(hostId, agentId, optionId, value)
+    }
+    return
+  }
+  if (options?.remember === false) nonRememberedOptions.set(optKey, value)
+  else nonRememberedOptions.delete(optKey)
+  draftOnlyOptions.delete(optKey)
+  markTouchedOption(hostId, agentId, optionId)
   pickOption(hostId, agentId, optionId, value)
   sendOption(hostId, agentId, optionId, value, options?.remember)
   if (!config || !isModel || typeof value !== 'string') return
   const effortAdjusted =
     entry?.rememberedEfforts !== undefined
       ? (() => {
-          const thoughtIds = new Set(
-            [...config, ...Object.values(entry.levels ?? {})]
-              .filter((o) => o.category === 'thought_level')
-              .map((o) => o.id),
-          )
+          const thoughtIds = effortOptionIdsOf(state, hostId, agentId)
           const next = { ...before }
-          for (const id of thoughtIds) delete next[id]
+          for (const id of thoughtIds) {
+            unmarkTouchedOption(hostId, agentId, id)
+            draftOnlyOptions.delete(setKey(hostId, agentId, id))
+            nonRememberedOptions.delete(setKey(hostId, agentId, id))
+            cancelQueuedOption(hostId, agentId, id)
+            delete next[id]
+          }
           return next
         })()
       : carryEffortPicks(config, entry?.levels ?? {}, before, value, entry?.noLevels)
@@ -821,13 +1088,57 @@ function sendOption(
     sets.delete(setting)
     if (optionQueues.get(sessionId) === setting) optionQueues.delete(sessionId)
     if (queuedValues.get(key)?.seq === seq) queuedValues.delete(key)
+    const state = useAgentOptionsStore.getState()
     if (
-      gen === preparedGen &&
-      latestSet.get(key) === seq &&
-      useAgentOptionsStore.getState().prepared?.summary?.id === sessionId
+      gen !== preparedGen ||
+      latestSet.get(key) !== seq ||
+      state.prepared?.summary?.id !== sessionId ||
+      picksOf(state, hostId, agentId)?.[optionId] !== value
     ) {
-      settlePick(hostId, agentId, optionId, value)
+      return
     }
+    const makeSettle = (fromFallback: boolean): (() => void) => {
+      const runner = (): void => {
+        const latest = useAgentOptionsStore.getState().prepared
+        if (
+          gen !== preparedGen ||
+          latestSet.get(key) !== seq ||
+          latest?.summary?.id !== sessionId
+        ) {
+          if (deferredSettles.get(key) === runner) deferredSettles.delete(key)
+          return
+        }
+        if (latest.opening) {
+          deferredSettles.set(key, runner)
+          return
+        }
+        if (deferredSettles.get(key) === runner) deferredSettles.delete(key)
+        if (fromFallback && latest.summary?.prepared?.config) {
+          const latestLive = latest.summary.prepared.config.find((o) => o.id === optionId)
+          if (!latestLive || latestLive.value !== value) {
+            unmarkTouchedOption(hostId, agentId, optionId)
+            if (nonRememberedOptions.get(key) === value) nonRememberedOptions.delete(key)
+            optionWriteGen.delete(key)
+          }
+        }
+        settlePick(hostId, agentId, optionId, value)
+      }
+      return runner
+    }
+    // The RPC returns void. Bound the wait for a summary if the agent silently clamps a pick.
+    const config = state.prepared?.summary?.prepared?.config
+    const model = config?.find((o) => o.category === 'model')
+    const live = config?.find((o) => o.id === optionId)
+    const target = model && picksOf(state, hostId, agentId)?.[model.id]
+    const entry = optionsOn(state, hostId)[agentId]
+    const level = typeof target === 'string' ? entry?.levels[target] : undefined
+    const effort = (live ?? offered)?.category === 'thought_level' || level?.id === optionId
+    if (
+      (live?.category === 'model' && live.value !== value) ||
+      (effort && (target !== undefined || live?.value !== value))
+    ) {
+      setTimeout(makeSettle(true), 3000)
+    } else makeSettle(false)()
   })
   optionQueues.set(sessionId, setting)
   sets.set(setting, { hostId, agentId, optionId, gen })
