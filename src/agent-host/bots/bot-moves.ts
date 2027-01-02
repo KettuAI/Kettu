@@ -6,6 +6,7 @@ import {
   BOT_MOVE_VERIFIED_SINCE,
   BOT_ROLE_CHARS,
   BOT_TERMINAL_STATUSES,
+  botChats,
   hostSupportsVerifiedBotMove,
   settleBotGrantHolds,
   type Bot,
@@ -100,6 +101,7 @@ export interface BotMovesHost {
 
 /** Exporting a Bot and moving it to another computer. */
 export class BotMoves {
+  p = new Set<{ id: string; handle: string; m?: number; s?: BotRequest[]; q?: Promise<void> }>()
   constructor(private readonly host: BotMovesHost) {}
 
   /**
@@ -427,6 +429,22 @@ export class BotMoves {
     }
   }
 
+  at = (i = '', m = 1) => [...this.p].find((x) => (x.m ?? 0) >= m && x.id === i)
+  go(id = '', h = '', l = 9, q = Promise.resolve(), g = Promise.withResolvers(), s?: BotRequest[]) {
+    if (l > 1 && this.at(id)) throw new HostError('conflict', `Bot ${id} is busy`)
+    const p = { id, handle: h, m: 0, q, g, s, [Symbol.dispose]: () => g.resolve(this.p.delete(p)) }
+    return ((l > 1 || (!l && !this.at(id) && !this.hasHandle(h, id))) && ++p.m && this.p.add(p), p)
+  }
+  w = (i = '', f = this.host.load, d?: Promise<void>, p = this.at(i), m = p?.m || !this.end(i)) =>
+    m === 1 ? f() : +m > 3 ? (+m > 4 && (p!.m = 2), (p!.q = p!.q!.then(f, f))) : d?.catch(() => {})
+  hasHandle = (h: string, id = '', c?: 1, s = [...this.host.bots.values(), ...this.p]) =>
+    s.some((b) => b.id !== id && b.handle === h) || !(!c || this.p.add({ id, handle: h }))
+  end = (i = '', c = true) => c && this.p.forEach((x) => x.m || x.id !== i || this.p.delete(x))
+  skip = (b: Bot, p = 0, s = p) => this.at(b.id) || b.homeClaimedAt! > (s > p && s < 1 / 0 ? s : p)
+  r = (d?: string[], q = this.host.requests, m = new Map(q), k = q['deleted'], s = [...this.p]) =>
+    s.map((x) => x.s?.map((y) => m.set(y.id, y))) && (d?.map((x) => m.has(x) || k.add(x)) || 1) && m
+  v = (t: object, b: Bot, d = { deps: { sessions: {} }, openChatSessions: () => [] }) =>
+    t.constructor.prototype.toView.call(Object.assign(Object.create(t), d, { requests: [] }), b)
   /**
    * Takes in a Bot another computer moved here. `fromHostId` is that computer's id here: what was
    * its own becomes that computer, and what named this one becomes this computer's own.
@@ -435,15 +453,22 @@ export class BotMoves {
     await this.host.load()
     const parsed = parseMovedBot(bundle.bot)
     if (!parsed || parsed.external) throw invalidParams('The moved Bot is not a valid Bot.')
-    if (this.host.bots.has(parsed.id)) {
+    const [h, m, { id, handle, homeClaimedAt: c }] = [this.host, this.host.bots, parsed]
+    using p = this.go(id, handle, +!!(m.get(id)?.relocatedTo ?? { leaving: m.has(id) }).leaving)
+    if (p.m) await new Promise((r) => h.writeBot(id, () => (r(++p.m), p.g.promise.then(r))))
+    const [o, s, w] = [m.get(id), h.deps.sessions, (e: unknown) => h.deps.log('warn', '' + e)]
+    if ((p.m < 2 && this.at(id)) || (o && (!o.relocatedTo || o.relocatedTo.leaving))) {
       throw new HostError('conflict', `Bot "${parsed.name}" already lives on this computer.`)
     }
-    if ([...this.host.bots.values()].some((b) => b.handle === parsed.handle)) {
+    if (p.m < 2 || this.hasHandle(handle, id)) {
       throw new HostError('conflict', `Another Bot here already uses @${parsed.handle}.`, {
         reason: 'handle_taken' satisfies BotChangeFailReason,
         handle: parsed.handle,
       })
     }
+    const k = (r: BotRequest) => r.botId === id && !BOT_TERMINAL_STATUSES.has(r.status)
+    if (o && (h.requests.values().some(k) || h.openChatSessions(o).some(s.isSessionRunning)))
+      throw new HostError('conflict', `Bot "${o.name}" still has work running or waiting.`)
     const hostOf = (hostId: string | null): string | null =>
       hostId === bundle.toHostId ? null : hostId === null ? fromHostId : hostId
     const grants = parsed.grants.map((grant) =>
@@ -511,10 +536,11 @@ export class BotMoves {
       throw error
     }
 
+    const [u] = [await h.storage.records.requestsToShow(requests.map((x) => x.id)), (p.m = 9)]
     let moveVerification: BotMoveVerification
     try {
       await this.host.writeBot(bot.id, async () => {
-        await this.host.storage.saveBotConfig(bot)
+        await ((bot = withStubChats(bot, o, s, c)), writeMoveFiles(h.storage.workspaceDir(id), []))
         movedRole.snapshot = await this.host.storage.saveRole(bot.id, movedRoleMarkdown)
       })
       await writeMoveFiles(this.host.storage.workspaceDir(bot.id), bundle.workspace, writeOpts)
@@ -558,8 +584,11 @@ export class BotMoves {
         avatars: actualAvatars,
         preservesExecutable,
       }
+      const g = requests[0] && ((p.s = requests), await h.persistRequests(), h.storage.requests)
+      await (g?.['stuck'] && g['inFile'] ? lstat('') : ++p.m && h.storage.saveBotConfig(bot))
     } catch (error) {
-      await this.host.storage.deleteBotDir(bot.id).catch(() => {})
+      await (o ? rm(botDir, { recursive: true, force: true }) : h.storage.deleteBotDir(id)).catch(w)
+      if (p.m > 2 && this.r(p.s?.map((x) => (p.s = u) && x.id))) await h.persistRequests().catch(w)
       if (memoryDir) await rm(memoryDir, { recursive: true, force: true }).catch(() => {})
       if (keptBotDir) {
         await restoreSetAsideDir(keptBotDir, botDir, renamePath, this.host.deps.log)
@@ -567,6 +596,7 @@ export class BotMoves {
       if (keptMemoryDir && memoryDir) {
         await restoreSetAsideDir(keptMemoryDir, memoryDir, renamePath, this.host.deps.log)
       }
+      if (o) await lstat(keptBotDir ?? botDir).catch(() => h.storage.saveBotConfig(o).catch(w))
       throw error
     }
     if (keptBotDir) {
@@ -581,24 +611,36 @@ export class BotMoves {
         `Kept previous memory folder for Bot ${bot.id} at ${keptMemoryDir} before moving in`,
       )
     }
+    await (o ? h.removeBotRecord(id, {} as never) : s.dropPreparedForBot?.(id))?.catch(w)
     this.host.bots.set(bot.id, bot)
     if (movedRole.snapshot) this.host.roles.set(bot.id, movedRole.snapshot)
     for (const request of requests) this.host.requests.set(request.id, request)
-    await this.host.persistRequests()
+    await ((p.m = 4), o && (await h.groups.assign(id, null).catch(w)), h.persistRequests().catch(w))
     await this.bringBack(bot.id)
     if (bundle.groupName !== undefined) {
       await this.host.groups.join(bot.id, bundle.groupName).catch((error: unknown) => {
         this.host.deps.log('warn', `Could not group Bot ${bot.id}: ${String(error)}`)
       })
     }
-    await this.host.channels.syncAll()
+    for (const x of h.openChatSessions((delete p.s, m.get(id)!))) s.markBotContextDirty?.(x)
+    s.syncBotIdentity?.(id, { botName: bot.name, botHandle: handle })
+    void (await h.channels.syncAll().catch(w), --p.m, await p.q?.catch(w), p[Symbol.dispose]())
     this.host.deps.log('info', `Bot ${bot.id} moved in from ${fromHostId}`)
     const view = await this.host.emitBotChanged(this.host.bots.get(bot.id) ?? bot)
     return { ...view, moveVerification }
   }
 }
+export function withStubChats(b: Bot, x?: Bot, s?: Partial<BotManagerDeps['sessions']>, at = 0) {
+  const h = [at, x?.homeClaimedAt, x?.relocatedTo?.at].map((n) => (Number.isFinite(n) ? n! + 1 : 1))
+  const k = (x ? botChats(x) : []).flatMap((c, _, __, q = c.channel ? '' : c.sessionId!, t = q) => {
+    const m = c.kind > 'd' && q && (t = s?.chatSessionState?.(q, x!.id) ?? 'active') !== 'missing'
+    const [d, chat] = [c.id === x!.defaultChatId, { ...c, archived: c.archived || t !== 'active' }]
+    return m ? [{ botId: x!.id, sessionId: q, isDefault: d || q === x!.mainSessionId, chat }] : []
+  })
+  return { ...withReturnedChats(b, k), homeClaimedAt: Math.max(b.homeClaimedAt ?? 0, ...h) }
+}
 
-const SAFE_AVATAR_FILE = /^[a-z0-9._-]+$/i
+const SAFE_AVATAR_FILE = /^(?!bot(?:\.moved)?\.json$|role\.md$|workspace$)[a-z0-9._-]+$/i
 
 function collectIncomingAvatars(bundle: BotMoveBundle, platform: Platform): BotMoveAvatarFile[] {
   const raw =
