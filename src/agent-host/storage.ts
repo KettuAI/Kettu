@@ -829,6 +829,7 @@ export interface SessionRecord {
    * (Antigravity / Codex), so resumed sessions stay aligned with what the agent was told at start.
    */
   suggestRoute?: 'marker' | 'tool' | 'fork' | 'off'
+  replyCardsState?: { acpSessionId: string; state: 'never' | 'on' | 'auto' | 'ask' | 'off' }
   /**
    * How its agent's own session last ran outside Kettu, as in a terminal: its first attach here
    * takes the same values, so the prompt cache that run left still matches; cleared once taken.
@@ -1814,6 +1815,14 @@ function promptPrefixRefOf(value: unknown): {
   }
 }
 
+function replyCardsStateOf(v: unknown): Pick<SessionRecord, 'replyCardsState'> {
+  if (!isRecord(v) || !isString(v.acpSessionId) || !v.acpSessionId) return {}
+  const s = v.state
+  return s === 'never' || s === 'on' || s === 'auto' || s === 'ask' || s === 'off'
+    ? { replyCardsState: { acpSessionId: v.acpSessionId, state: s } }
+    : {}
+}
+
 function promptPrefixSnapshotOf(value: unknown): {
   promptPrefixSnapshot?: PromptPrefixSnapshot
 } {
@@ -2281,6 +2290,7 @@ export function parseSessionsFile(
         : {}),
       ...promptPrefixRefOf(item.promptPrefixRef),
       ...promptPrefixSnapshotOf(item.promptPrefixSnapshot),
+      ...replyCardsStateOf(item.replyCardsState),
       ...(item.suggestRoute === 'marker' ||
       item.suggestRoute === 'tool' ||
       item.suggestRoute === 'fork' ||

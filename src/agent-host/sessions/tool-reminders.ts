@@ -4,10 +4,10 @@
 // not show it. What tools a turn had is logged, to tell an agent without them from one that did
 // not think of them.
 
-import type { ReplyCardMode } from '@shared/reply-cards'
+import { leadingGuideReplyCards, type ReplyCardMode } from '@shared/reply-cards'
+import { DEFAULT_SETTINGS } from '@shared/settings'
 import { SSH_LIST_SERVERS } from '../ssh/tools'
 import type { PromptBlock } from '../connection'
-import type { SessionRecord } from '../storage'
 import type { Live } from './live'
 import { opensWithSlash } from './prompt-queue'
 
@@ -38,15 +38,14 @@ export interface ToolRemindersHost {
   /** Null for a session whose agent was not given Kettu's tools. */
   given(sessionId: string): GivenTools | null
   log(message: string): void
+  replyCards?(): ReplyCardMode
+  persist?(live: Live): void
 }
 
 export class ToolReminders {
   /** What the next message is to be told for, and whether the one being sent tells it. */
   private readonly due = new WeakMap<Live, { reason: Reason; told: boolean }>()
-  private readonly cards = new WeakMap<
-    SessionRecord,
-    { id: string; current: 'never' | 'on' | 'off'; wanted: ReplyCardMode; told: boolean }
-  >()
+  private readonly cards = new WeakMap<Live, { id: string; next: 'never' | 'on' | ReplyCardMode }>()
 
   constructor(private readonly host: ToolRemindersHost) {}
 
@@ -55,27 +54,23 @@ export class ToolReminders {
     this.due.set(live, { reason, told: false })
   }
 
-  markReplyCards(record: SessionRecord, mode: ReplyCardMode, from?: ReplyCardMode): void {
-    if (!record.acpSessionId || record.origin === 'subagent') return
-    const prev = this.cards.get(record)
-    const was = prev?.id === record.acpSessionId ? prev.current : null
-    const current = was ?? (mode !== 'off' || from === 'off' ? 'never' : 'on')
-    this.cards.set(record, { id: record.acpSessionId, current, wanted: mode, told: false })
-  }
-
   private withCards(live: Live, wire: PromptBlock[], slash: boolean, ahead: string): PromptBlock[] {
-    const card = this.cards.get(live.record)
-    if (!card) return wire
-    card.told = false
-    if (card.id !== live.record.acpSessionId || /<(?:kettu-guide|diagram-note)>/.test(ahead)) {
-      this.cards.delete(live.record)
+    this.cards.delete(live)
+    const id = live.record.acpSessionId
+    if (!id || live.record.origin === 'subagent') return wire
+    const wanted = this.host.replyCards?.() ?? DEFAULT_SETTINGS.general.replyCards
+    const aheadCards = leadingGuideReplyCards(ahead)
+    if (aheadCards !== null) {
+      this.cards.set(live, { id, next: wanted === 'off' && !aheadCards ? 'never' : 'on' })
       return wire
     }
-    if (slash || live.record.origin === 'subagent' || card.current === 'never') return wire
-    if ((card.wanted === 'off') === (card.current === 'off')) return wire
-    card.told = true
-    const note = `<kettu-cards>\nA note from Kettu, not from the user: ${CARD_NOTES[card.wanted]} Do not reply to this note.\n</kettu-cards>\n\n`
-    return [{ type: 'text', text: note }, ...wire]
+    const current =
+      live.record.replyCardsState?.acpSessionId === id ? live.record.replyCardsState.state : 'on'
+    const due = current === 'on' ? wanted === 'off' : current !== 'never' && current !== wanted
+    if (slash || !due) return wire
+    this.cards.set(live, { id, next: wanted })
+    const text = `<kettu-cards>\nA note from Kettu, not from the user: ${CARD_NOTES[wanted]} Do not reply to this note.\n</kettu-cards>\n\n`
+    return [{ type: 'text', text }, ...wire]
   }
 
   /**
@@ -98,10 +93,11 @@ export class ToolReminders {
   /** The agent took the message `with` last made. */
   sent(live: Live): void {
     if (this.due.get(live)?.told) this.due.delete(live)
-    const card = this.cards.get(live.record)
-    if (card?.told) {
-      card.current = card.wanted === 'off' ? 'off' : 'on'
-      card.told = false
+    const card = this.cards.get(live)
+    this.cards.delete(live)
+    if (card && live.record.acpSessionId === card.id) {
+      live.record.replyCardsState = { acpSessionId: card.id, state: card.next }
+      this.host.persist?.(live)
     }
   }
 

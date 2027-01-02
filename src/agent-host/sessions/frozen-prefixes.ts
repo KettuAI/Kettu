@@ -1,6 +1,6 @@
 // The frozen start of a prompt, kept so that a resumed session still hits the cache.
 
-import { hasReplyCardsPrompt } from '@shared/reply-cards'
+import { leadingGuideReplyCards } from '@shared/reply-cards'
 import { harnessOf } from '@shared/thread'
 import type { AgentRuntime } from '../agent-manager/deps'
 import type { SessionOptions } from '../connection'
@@ -26,7 +26,6 @@ export interface FrozenPrefixesHost {
   isArchived(record: SessionRecord): boolean
   saveIndex(dirtyIds?: string | readonly string[], options?: JsonFileSaveOptions): void
   sweepPromptPrefixes(): Promise<number>
-  onStaleReplyCardsPrefix?(record: SessionRecord): void
   attachOptions(
     sessionId: string,
     record: SessionRecord,
@@ -35,21 +34,18 @@ export interface FrozenPrefixesHost {
   ): Promise<SessionOptions>
 }
 
-const LEADING_GUIDE_BLOCK = /^\s*<(kettu-guide|diagram-note)>([\s\S]*?)<\/\1>/
-
 /** Keeps, reads and clears the frozen prompt prefixes. */
 export class FrozenPrefixes {
   constructor(private readonly host: FrozenPrefixesHost) {}
 
   private isPayloadCompatible(record: SessionRecord, payload: PromptPrefixPayload): boolean {
     if (!isFrozenPromptPrefixCompatible(record, payload)) return false
-    const guide =
-      this.host.deps.settings().replyCards === 'off' && payload.systemPromptAppend
-        ? LEADING_GUIDE_BLOCK.exec(payload.systemPromptAppend)?.[2]
-        : undefined
-    if (!guide || !hasReplyCardsPrompt(guide)) return true
-    if (this.host.records.get(record.id) === record) this.host.onStaleReplyCardsPrefix?.(record)
-    return false
+    const on = leadingGuideReplyCards(payload.systemPromptAppend)
+    if (on === null) return true
+    const recorded = record.replyCardsState?.acpSessionId === record.acpSessionId
+    if (!recorded && this.host.records.get(record.id) === record)
+      record.replyCardsState = { acpSessionId: record.acpSessionId, state: on ? 'on' : 'never' }
+    return !on || this.host.deps.settings().replyCards !== 'off'
   }
 
   referencedPromptPrefixHashes(): Set<string> {
@@ -96,7 +92,7 @@ export class FrozenPrefixes {
         if (
           record.acpSessionId !== '' &&
           snapshot.acpSessionId === record.acpSessionId &&
-          isFrozenPromptPrefixCompatible(record, snapshot)
+          this.isPayloadCompatible(record, snapshot)
         ) {
           toMigrate.push({ record, snapshot })
         } else {
@@ -268,6 +264,11 @@ export class FrozenPrefixes {
     runtime?: AgentRuntime | null,
   ): void {
     if (attach.systemPromptAppend) record.systemPromptSentTo = sessionId
+    const conn = runtime?.connection
+    if (conn?.systemPromptAppend || (conn?.ownInstructions && !attach.promptAhead)) {
+      const on = leadingGuideReplyCards(attach.systemPromptAppend) ?? !!attach.replyCardsEnabled
+      record.replyCardsState = { acpSessionId: sessionId, state: on ? 'on' : 'never' }
+    }
     this.freezePromptPrefix(
       record,
       attach,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { hasReplyCardsPrompt, replyCardsPrompt } from './prompt'
+import { hasReplyCardsPrompt, leadingGuideReplyCards, replyCardsPrompt } from './prompt'
 import { BUILT_IN_REPLY_CARD_KINDS } from './types'
 
 const CORE_PROMPTED = ['chart', 'stats', 'usage', 'compare', 'choice', 'ask', 'form', 'app']
@@ -80,5 +80,21 @@ describe('replyCardsPrompt', () => {
     ).toBe(true)
     expect(hasReplyCardsPrompt(replyCardsPrompt('off'))).toBe(false)
     expect(hasReplyCardsPrompt('You are working in Kettu. Use tools carefully.')).toBe(false)
+    expect(
+      leadingGuideReplyCards(
+        `<kettu-guide>\nTools.\n\n${replyCardsPrompt('auto')}\n</kettu-guide>`,
+      ),
+    ).toBe(true)
+    expect(
+      leadingGuideReplyCards(
+        `<diagram-note>\nDiagrams.\n\n${replyCardsPrompt('ask')}\n</diagram-note>`,
+      ),
+    ).toBe(true)
+    expect(
+      leadingGuideReplyCards(
+        `<kettu-guide>\nTools.\n</kettu-guide>\n\n<kettu-memory>\n${replyCardsPrompt('auto')}\n</kettu-memory>`,
+      ),
+    ).toBe(false)
+    expect(leadingGuideReplyCards('<kettu-memory>only memory</kettu-memory>')).toBeNull()
   })
 })

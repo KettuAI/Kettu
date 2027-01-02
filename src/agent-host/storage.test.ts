@@ -1359,6 +1359,28 @@ describe('the host files', () => {
     }
   })
 
+  it('keeps valid persisted replyCardsState and drops malformed values', () => {
+    for (const state of ['never', 'on', 'auto', 'ask', 'off'] as const) {
+      const replyCardsState = { acpSessionId: 'acp-1', state }
+      expect(parseSessionsFile({ sessions: [{ ...session, replyCardsState }] })).toEqual({
+        version: 1,
+        sessions: [{ ...session, replyCardsState }],
+      })
+    }
+    for (const bad of [
+      null,
+      'on',
+      { acpSessionId: '', state: 'on' },
+      { acpSessionId: 'acp-1', state: 'bogus' },
+      { acpSessionId: 123, state: 'off' },
+    ]) {
+      expect(parseSessionsFile({ sessions: [{ ...session, replyCardsState: bad }] })).toEqual({
+        version: 1,
+        sessions: [session],
+      })
+    }
+  })
+
   it('keeps valid persisted suggestion routes and drops invalid values', () => {
     for (const suggestRoute of ['marker', 'tool', 'fork', 'off'] as const) {
       const saved = { ...session, suggestRoute }

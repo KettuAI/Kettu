@@ -12,9 +12,10 @@ import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { titleWithoutAhead, withoutAhead } from '../session-updates'
 import { SessionManager } from '../sessions'
-import { returnedFile, sessionsFile } from '../storage'
-import type { SessionEvents, SessionMcp } from './deps'
-import type { GivenTools } from './tool-reminders'
+import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
+import type { SessionEvents, SessionMcp, SessionTimings } from './deps'
+import type { Live } from './live'
+import { ToolReminders, type GivenTools } from './tool-reminders'
 
 let dir = ''
 const managers: SessionManager[] = []
@@ -39,6 +40,8 @@ async function host(tools: {
   guide?: string | (() => string)
   replyCards?: ReplyCardMode
   systemPromptAppend?: boolean
+  timings?: Partial<SessionTimings>
+  gateNewSession?: () => Promise<void>
 }) {
   let replyCards: ReplyCardMode = tools.replyCards ?? 'auto'
   const baseSettings = {
@@ -55,7 +58,10 @@ async function host(tools: {
     systemPromptAppend: tools.systemPromptAppend === true,
     register: (id: string, target: SessionTarget) => void targets.set(id, target),
     unregister: (id: string) => void targets.delete(id),
-    newSession: async () => ({ sessionId: `acp-${++nextNewId}`, config: [] }),
+    newSession: async () => {
+      await tools.gateNewSession?.()
+      return { sessionId: `acp-${++nextNewId}`, config: [] }
+    },
     resumeSession: async () => ({ config: [] }),
     closeSession: async () => {},
     prompt: (_id: string, blocks: readonly PromptBlock[]) =>
@@ -122,6 +128,7 @@ async function host(tools: {
     git: () => null,
     events: new Proxy({}, { get: () => () => {} }) as SessionEvents,
     settings: currentSettings,
+    ...(tools.timings ? { timings: tools.timings } : {}),
   })
   managers.push(sessions)
   await sessions.load()
@@ -309,6 +316,13 @@ it('notifies hot user and Bot main sessions once when replyCards switches off an
   expect(reenabled).toContain('<kettu-cards>')
   expect(reenabled).toContain('on-request')
   await h.end(userId)
+
+  // Moving from ask -> auto after re-enabling also informs the agent once that automatic mode is back.
+  h.setReplyCards('auto')
+  const backToAuto = await h.send(userId, 'Summarize numbers')
+  expect(backToAuto).toContain('<kettu-cards>')
+  expect(backToAuto).toContain('automatic')
+  await h.end(userId)
   expect(await h.send(userId, 'After re-enable')).toBe('After re-enable')
   await h.end(userId)
 })
@@ -374,4 +388,212 @@ it('skips <kettu-cards> when a post-compaction guide already goes ahead of the p
   expect(afterCompact).toContain('<kettu-guide>')
   expect(afterCompact).not.toContain('<kettu-cards>')
   await h.end(id)
+})
+
+it('preserves enabled state across auto <-> ask -> off and cancels obsolete off notes after idle release', async () => {
+  const h = await host({
+    given: null,
+    timings: { releaseHiddenMs: 15, releaseShownMs: 15, releaseUnusedMs: 15 },
+  })
+  const askThenOffId = await create(h)
+  const autoThenOffId = await create(h)
+  const releasedId = await create(h)
+  expect(await h.send(askThenOffId, 'Turn 1')).toBe('Turn 1')
+  await h.end(askThenOffId)
+  expect(await h.send(autoThenOffId, 'Turn 1')).toBe('Turn 1')
+  await h.end(autoThenOffId)
+  expect(await h.send(releasedId, 'Turn 1')).toBe('Turn 1')
+  await h.end(releasedId)
+
+  // Neither auto -> ask nor ask -> auto marks the session 'never', so subsequent -> off emits the off note.
+  h.setReplyCards('ask')
+  h.setReplyCards('off')
+  expect(await h.send(askThenOffId, 'After ask -> off')).toContain('<kettu-cards>')
+  await h.end(askThenOffId)
+
+  h.setReplyCards('ask')
+  h.setReplyCards('auto')
+  h.setReplyCards('off')
+  expect(await h.send(autoThenOffId, 'After ask -> auto -> off')).toContain('<kettu-cards>')
+  await h.end(autoThenOffId)
+
+  // Wait for releasedId to idle-release out of live memory while off, then switch back to auto:
+  // resuming releasedId must not deliver a stale off note.
+  await vi.waitFor(() => expect(h.sessions.summary(releasedId).status).toBe('closed'))
+  h.setReplyCards('auto')
+  expect(await h.send(releasedId, 'Resumed after returning to auto')).toBe(
+    'Resumed after returning to auto',
+  )
+  await h.end(releasedId)
+})
+
+it('delivers off notes to unloaded or legacy non-systemPromptAppend sessions and survives double restart after prefix clear', async () => {
+  // Seed a legacy pre-replyCardsState prompt-ahead session (memorySentTo already set) and a Bot main session.
+  const seed = sessionsFile(dir, () => {})
+  seed.save({
+    version: 1,
+    sessions: [
+      {
+        id: 'legacy-ahead-user',
+        agentId: 'codex',
+        acpSessionId: 'acp-legacy-user',
+        memorySentTo: 'acp-legacy-user',
+        projectPath: '/repo',
+        title: 'Legacy User',
+        createdAt: 1,
+        updatedAt: 2,
+        lastViewedAt: null,
+        parentId: null,
+        origin: 'user',
+        description: null,
+        branch: null,
+      },
+      {
+        id: 'legacy-ahead-bot',
+        agentId: 'codex',
+        acpSessionId: 'acp-legacy-bot',
+        memorySentTo: 'acp-legacy-bot',
+        projectPath: '/repo',
+        title: 'Legacy Bot',
+        createdAt: 1,
+        updatedAt: 2,
+        lastViewedAt: null,
+        parentId: null,
+        origin: 'bot_main',
+        bot: { botId: 'bot-ops', role: 'main', botName: 'Ops', botHandle: 'ops' },
+        description: null,
+        branch: null,
+      },
+    ],
+  })
+  await seed.flush()
+
+  // Also create a systemPromptAppend session under auto so its frozen prefix has reply cards.
+  const first = await host({ given: null, replyCards: 'auto', systemPromptAppend: true })
+  const agyId = await create(first)
+  expect(await first.send(agyId, 'Initial turn')).toBe('Initial turn')
+  await first.end(agyId)
+  await first.sessions.flush()
+  first.sessions.shutdown()
+  await first.sessions.flush()
+
+  // Restart #1 with replyCards: 'off': open agyId without sending a message (clearing & re-freezing
+  // its promptPrefixRef), then shut down again before any turn runs.
+  const second = await host({ given: null, replyCards: 'off', systemPromptAppend: true })
+  await second.sessions.open(agyId)
+  await second.sessions.flush()
+  second.sessions.shutdown()
+  await second.sessions.flush()
+
+  // Restart #2 still with replyCards: 'off': agyId and both legacy unloaded sessions all get one off note.
+  const third = await host({
+    given: null,
+    replyCards: 'off',
+    guide: () => 'Tools guide.',
+  })
+  expect(await third.send('legacy-ahead-user', 'Hello user')).toContain('<kettu-cards>')
+  await third.end('legacy-ahead-user')
+  expect(await third.send('legacy-ahead-user', 'Second user')).toBe('Second user')
+  await third.end('legacy-ahead-user')
+
+  expect(await third.send('legacy-ahead-bot', 'Hello bot')).toContain('<kettu-cards>')
+  await third.end('legacy-ahead-bot')
+  expect(await third.send('legacy-ahead-bot', 'Second bot')).toBe('Second bot')
+  await third.end('legacy-ahead-bot')
+
+  expect(await third.send(agyId, 'After double restart')).toContain('<kettu-cards>')
+  await third.end(agyId)
+  expect(await third.send(agyId, 'Next turn')).toBe('Next turn')
+  await third.end(agyId)
+})
+
+it('retains a switch to off made while session/new is awaiting completion', async () => {
+  let enteredNew!: () => void
+  const entered = new Promise<void>((resolve) => {
+    enteredNew = resolve
+  })
+  let releaseNew!: () => void
+  const gate = new Promise<void>((resolve) => {
+    releaseNew = resolve
+  })
+  const h = await host({
+    given: null,
+    replyCards: 'auto',
+    systemPromptAppend: true,
+    gateNewSession: () => {
+      enteredNew()
+      return gate
+    },
+  })
+  const creating = h.sessions.create({
+    agentId: 'codex',
+    projectPath: '/repo',
+    prompt: [{ type: 'text', text: 'First prompt' }],
+  })
+  await entered
+  // Turn replyCards off while newSession is in flight (record.acpSessionId is still '').
+  h.setReplyCards('off')
+  releaseNew()
+  const created = await creating
+  await vi.waitFor(() => expect(h.prompts).toHaveLength(1))
+  expect(h.prompts[0]!.text).toContain('<kettu-cards>')
+  expect(withoutAhead(h.prompts[0]!.text)).toBe('First prompt')
+  await h.end(created.id)
+})
+
+it('records the mode actually delivered when replyCards changes during the dispatch wait, rolls back unsent attempts, skips subagents, and strips co-occurring <kettu-tools> + <kettu-cards>', () => {
+  let mode: ReplyCardMode = 'off'
+  const reminders = new ToolReminders({
+    given: () => withServers,
+    log: () => {},
+    replyCards: () => mode,
+  })
+  const record = {
+    id: 's1',
+    agentId: 'codex',
+    acpSessionId: 'acp-1',
+    origin: 'user',
+    replyCardsState: { acpSessionId: 'acp-1', state: 'on' },
+  } as unknown as SessionRecord
+  const live = { id: 's1', record } as unknown as Live
+
+  // 1. Subagent exemption: never receives <kettu-cards>.
+  const subLive = {
+    id: 'sub-1',
+    record: { ...record, id: 'sub-1', origin: 'subagent' },
+  } as unknown as Live
+  expect(text(reminders.with(subLive, [{ type: 'text', text: 'Sub work' }]))).toBe('Sub work')
+
+  // 2. Unsent / failed prompt rollback: neither a normal reminder nor a post-compaction ahead guide
+  //    mutates replyCardsState before sent() runs.
+  reminders.with(live, [{ type: 'text', text: 'Aborted turn' }])
+  expect(record.replyCardsState).toEqual({ acpSessionId: 'acp-1', state: 'on' })
+  reminders.with(
+    live,
+    [{ type: 'text', text: 'Aborted compact turn' }],
+    false,
+    '<kettu-guide>\nPlain guide.\n</kettu-guide>',
+  )
+  expect(record.replyCardsState).toEqual({ acpSessionId: 'acp-1', state: 'on' })
+
+  // 3. Co-occurrence of <kettu-tools> and <kettu-cards> on the same turn + clean ahead stripping.
+  reminders.mark(live, 'resume')
+  const firstWire = reminders.with(live, [{ type: 'text', text: 'Turn 1' }])
+  const combined = text(firstWire)
+  expect(combined).toContain('<kettu-tools>')
+  expect(combined).toContain('<kettu-cards>')
+  expect(combined).toContain('reply cards are turned off')
+  expect(withoutAhead(combined)).toBe('Turn 1')
+  expect(titleWithoutAhead(combined)).toBe('Turn 1')
+
+  // 4. Flip setting back to 'auto' while the prompt is waiting to dispatch, then finish dispatch.
+  mode = 'auto'
+  reminders.sent(live)
+  expect(record.replyCardsState).toEqual({ acpSessionId: 'acp-1', state: 'off' })
+
+  // 5. Next turn sees tracked state 'off' vs current 'auto' and emits the recovery note.
+  const secondWire = reminders.with(live, [{ type: 'text', text: 'Turn 2' }])
+  expect(text(secondWire)).toContain('reply cards are back on')
+  reminders.sent(live)
+  expect(record.replyCardsState).toEqual({ acpSessionId: 'acp-1', state: 'auto' })
 })

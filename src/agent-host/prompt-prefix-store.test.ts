@@ -1707,6 +1707,7 @@ describe('Bot frozen prompt prefix validation on upgrade and resume (#6863)', ()
           agentId: 'antigravity',
           origin: 'user',
           acpSessionId: 'acp-user-legacy',
+          systemPromptSentTo: 'acp-user-legacy',
           promptPrefixRef: { acpSessionId: 'acp-user-legacy', hash: userLegacyHash },
         }),
         makeRecord(repoDir, {
@@ -1722,6 +1723,7 @@ describe('Bot frozen prompt prefix validation on upgrade and resume (#6863)', ()
           agentId: 'antigravity',
           origin: 'user',
           acpSessionId: 'acp-memory-quote',
+          systemPromptSentTo: 'acp-memory-quote',
           promptPrefixRef: { acpSessionId: 'acp-memory-quote', hash: quoteHash },
         }),
       ],
@@ -1829,6 +1831,21 @@ describe('Bot frozen prompt prefix validation on upgrade and resume (#6863)', ()
     expect(await internal.frozenPrefixes.loadFrozenPromptPrefix(diagramRecord, false)).toBeNull()
     expect(diagramRecord.promptPrefixRef).toBeUndefined()
 
+    const legacySnapshotRecord = makeRecord(repoDir, {
+      id: 'offline-legacy-snapshot',
+      agentId: 'antigravity',
+      origin: 'user',
+      acpSessionId: 'acp-legacy-snap',
+      promptPrefixSnapshot: {
+        acpSessionId: 'acp-legacy-snap',
+        ...userLegacyPayload,
+      },
+    })
+    expect(
+      await internal.frozenPrefixes.loadFrozenPromptPrefix(legacySnapshotRecord, false),
+    ).toBeNull()
+    expect(legacySnapshotRecord.promptPrefixSnapshot).toBeUndefined()
+
     const forkClone = makeRecord(repoDir, {
       id: 'user-legacy-cards',
       agentId: 'antigravity',
@@ -1868,5 +1885,8 @@ describe('Bot frozen prompt prefix validation on upgrade and resume (#6863)', ()
     const savedUser = saved.sessions.find((s) => s.id === 'user-legacy-cards')!
     expect(savedUser.promptPrefixRef?.hash).toBeDefined()
     expect(savedUser.promptPrefixRef?.hash).not.toBe(userLegacyHash)
+    expect(savedUser.replyCardsState).toEqual({ acpSessionId: 'acp-user-legacy', state: 'off' })
+    const savedQuote = saved.sessions.find((s) => s.id === 'user-memory-quote')!
+    expect(savedQuote.replyCardsState).toEqual({ acpSessionId: 'acp-memory-quote', state: 'never' })
   })
 })

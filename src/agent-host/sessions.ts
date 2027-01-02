@@ -1322,6 +1322,8 @@ export class SessionManager {
   private readonly toolReminders = new ToolReminders({
     given: (sessionId) => this.deps.mcp?.given?.(sessionId) ?? null,
     log: (message) => this.deps.diagnostics.log('info', message),
+    replyCards: () => this.deps.settings().replyCards ?? DEFAULT_SETTINGS.general.replyCards,
+    persist: (live) => this.persist(live),
   })
   private readonly mcpBridgeFallback = new McpBridgeFallback()
   /** Which sessions of a routine's old runs stay. */
@@ -2495,7 +2497,6 @@ export class SessionManager {
       promptPrefixes: this.promptPrefixes,
       saveIndex: (dirtyIds, options) => this.saveIndex(dirtyIds, options),
       sweepPromptPrefixes: () => this.sweepPromptPrefixes(),
-      onStaleReplyCardsPrefix: (record) => this.toolReminders.markReplyCards(record, 'off'),
       attachOptions: (sessionId, record, runtime, options) =>
         this.attachOptions(sessionId, record, runtime, options),
     })
@@ -9444,6 +9445,8 @@ export class SessionManager {
     }
     const project = await this.projectGate.projectState(sessionId, record)
     const projectHooks = this.projectGate.projectHooksGate(sessionId)
+    const cardsAtOpen =
+      (this.deps.settings().replyCards ?? DEFAULT_SETTINGS.general.replyCards) !== 'off'
     const ownRaw = this.kettuServers(sessionId, record, runtime, freshPrefix)
     if (!options?.aside) this.mcpBridgeFallback.noteHanded(sessionId, ownRaw)
     const own =
@@ -9667,6 +9670,7 @@ export class SessionManager {
       ...(this.deps.botTools?.leavesOwnOut(record) ? { leaveOwnOut: true as const } : {}),
       ...(additionalDirectories.length > 0 ? { additionalDirectories } : {}),
       ...(append ? { systemPromptAppend: append } : {}),
+      ...(!options?.aside && reached && cardsAtOpen ? { replyCardsEnabled: true } : {}),
       ...(this.suggestions.wantsPromptSuggestions(record) ? { suggestions: true } : {}),
       ...(agySuggestRoute !== undefined ? { agySuggestRoute } : {}),
       ...(codexSuggestRoute !== undefined ? { codexSuggestRoute } : {}),
@@ -21442,17 +21446,11 @@ export class SessionManager {
 
   /** Reconciles live sessions after host settings change. */
   settingsChanged(previous: HostSettings, next: HostSettings): void {
-    const prevCards = previous.replyCards ?? 'auto'
-    const nextCards = next.replyCards ?? 'auto'
-    if (prevCards !== nextCards) {
-      for (const live of [...this.live.values()]) {
-        if (live.prepared && !live.prepared.adopting) {
+    const fallbackCards = DEFAULT_SETTINGS.general.replyCards
+    if ((previous.replyCards ?? fallbackCards) !== (next.replyCards ?? fallbackCards))
+      for (const live of [...this.live.values()])
+        if (live.prepared && !live.prepared.adopting)
           void this.preparedSessions.dropPrepared(live).catch(() => {})
-        } else {
-          this.toolReminders.markReplyCards(live.record, nextCards, prevCards)
-        }
-      }
-    }
     applySessionSettingsChanged(
       previous,
       next,
