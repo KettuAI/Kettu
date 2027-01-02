@@ -13,6 +13,7 @@ import {
 } from '@shared/bots'
 import type { AgentId } from '@shared/agents'
 import type { Routine, RoutineRun } from '@shared/routines'
+import { reportGuards } from './work-notices'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { FromSession, UserContent } from '@shared/thread'
 import { BotManager } from './manager'
@@ -628,15 +629,174 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       expect(notices[0]!.text).toContain(new Date(continuesAt).toISOString())
     })
 
-    it('rejects invalid reset dates and falls back to the error for a blank window', async () => {
+    it.each([
+      'archived',
+      'superseded',
+      'missing',
+      'handoff',
+      'webhook',
+      'silent',
+      'retiring',
+      'capped',
+      'parent-ended',
+      'parent-archived',
+      'parent-superseded',
+    ])('does not write or broadcast an unchanged ineligible wait (%s)', async (reason) => {
+      const { manager, mainId, job, wait } = await start()
+      const parent = reason.startsWith('parent-')
+        ? await manager.dispatch({ ...job, projectPath: '', workspace: true })
+        : null
+      const request = await manager.dispatch({
+        ...job,
+        parentSessionId: parent?.sessionId ?? undefined,
+      })
+      const r = manager['requests'].get(request.id)!
+      r.continuesAt = wait.lastTurnContinuesAt!
+      if (reason === 'archived') r.archivedAt = clock
+      if (reason === 'superseded') r.supersededBy = 'next'
+      if (reason === 'missing') r.sessionId = null
+      if (reason === 'handoff' || reason === 'webhook')
+        Object.assign(r, { source: { kind: reason } })
+      if (reason === 'silent')
+        Object.assign(r, { source: { kind: 'routine', routineId: 'quiet', reportPolicy: 'never' } })
+      if (reason === 'retiring') manager['retiringMainSessions'].add(mainId)
+      if (reason === 'capped') manager['bots'].get(job.botId)!.limits.maxUnattendedRounds = 0
+      if (parent) {
+        const p = manager['requests'].get(parent.id)!
+        if (reason === 'parent-ended') p.status = 'delivered'
+        if (reason === 'parent-archived') p.archivedAt = clock
+        if (reason === 'parent-superseded') p.supersededBy = 'next'
+      }
+      const write = vi.spyOn(manager['requestsWriter'], 'request')
+      const events = vi.spyOn(manager['deps'], 'emit')
+      const log = vi.spyOn(manager['deps'], 'log')
+      const before = r.updatedAt
+      for (let i = 0; i < 2; i++) await manager['applySessionState'](r, wait)
+      expect(write).not.toHaveBeenCalled()
+      expect(events.mock.calls.some(([e]) => e.type === 'bot.request')).toBe(false)
+      expect(log.mock.calls.some(([, text]) => text.includes('unattended report limit'))).toBe(
+        false,
+      )
+      expect(r.updatedAt).toBe(before)
+      expect(r.limitNoticeKey).toBeUndefined()
+      expect(fake.sent.some((m) => m.from?.sessionId === request.sessionId)).toBe(false)
+      expect(fake.reports).toHaveLength(0)
+      if (reason === 'retiring') {
+        manager['retiringMainSessions'].delete(mainId)
+        await manager['applySessionState'](r, wait)
+        expect(write).toHaveBeenCalledOnce()
+        expect(events.mock.calls.some(([e]) => e.type === 'bot.request')).toBe(false)
+        expect(fake.sent.filter((m) => m.from?.sessionId === request.sessionId)).toHaveLength(1)
+      }
+    })
+
+    it.each(['paused', 'queued'] as const)('reports to a nonterminal %s parent', async (status) => {
+      const { manager, job, wait } = await start()
+      const parent = await manager.dispatch({ ...job, projectPath: '', workspace: true })
+      const child = await manager.dispatch({ ...job, parentSessionId: parent.sessionId! })
+      manager['requests'].get(parent.id)!.status = status
+      await manager.onLocalSessionUpdate({ ...wait, sessionId: child.sessionId! })
+      expect(fake.reports).toHaveLength(1)
+    })
+
+    it('leaves an interrupted send off disk and retries after restart', async () => {
+      const { manager, job, wait } = await start()
+      const { sessionId } = await manager.dispatch(job)
+      const started = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      vi.mocked(fake.bridge.sendMessage).mockImplementationOnce(async (_id, _content, options) => {
+        started.resolve()
+        await resume.promise
+        expect(reportGuards.get(options!.from!)?.()).toBe(false)
+        throw new Error('disposed')
+      })
+      const pending = manager.onLocalSessionUpdate({ ...wait, sessionId: sessionId! })
+      await started.promise
+      const saved = async () =>
+        (await new BotStorage(tmpDir, () => {}).loadRequests()).find(
+          (r) => r.sessionId === sessionId,
+        )
+      expect((await saved())?.limitNoticeKey).toBeUndefined()
+      await manager.dispose()
+      resume.resolve()
+      await pending
+      expect((await saved())?.limitNoticeKey).toBeUndefined()
+      fake.workStates.set(sessionId!, wait)
+      const restored = makeManager()
+      await restored.load()
+      await restored.workOf(job.botId)
+      await vi.waitFor(() =>
+        expect(fake.sent.filter((m) => m.from?.sessionId === sessionId)).toHaveLength(1),
+      )
+    })
+
+    it('remembers an interrupted agent switch even without a repeated turn timestamp', async () => {
+      const { manager, job, wait } = await start()
+      const { sessionId } = await manager.dispatch(job)
+      const update = { ...wait, sessionId: sessionId! }
+      const stale = {
+        ...update,
+        status: 'closed',
+        worker: { agentId: 'claude-code' as const },
+        lastTurnEndedAt: null,
+      }
+      const send = vi.mocked(fake.bridge.sendMessage).mockClear()
+      const checks: (boolean | undefined)[] = []
+      send.mockImplementationOnce(async (_id, _content, options) => {
+        await manager.onLocalSessionUpdate(stale)
+        checks.push(reportGuards.get(options!.from!)?.())
+        throw new Error('agent changed')
+      })
+      await manager.onLocalSessionUpdate(update)
+      expect(checks).toEqual([false])
+      await manager.onLocalSessionUpdate(stale)
+      await manager.onLocalSessionUpdate({ ...stale, lastTurnEndedAt: wait.lastTurnEndedAt })
+      expect(send).toHaveBeenCalledOnce()
+      const saved = await new BotStorage(tmpDir, () => {}).loadRequests()
+      expect(saved.find((r) => r.sessionId === sessionId)?.limitNoticeKey).toBe(
+        `${wait.lastTurnEndedAt}:${wait.lastTurnContinuesAt}`,
+      )
+      await manager.onLocalSessionUpdate({ ...stale, lastTurnEndedAt: clock + 200 })
+      expect(send).toHaveBeenCalledTimes(2)
+    })
+
+    it('does not retry a pending wait on an update without a schedule', async () => {
+      const { manager, job, wait } = await start()
+      const { sessionId } = await manager.dispatch(job)
+      const send = vi
+        .mocked(fake.bridge.sendMessage)
+        .mockClear()
+        .mockRejectedValueOnce(new Error('unavailable'))
+      await manager.onLocalSessionUpdate({ ...wait, sessionId: sessionId! })
+      await manager.onLocalSessionUpdate({
+        sessionId: sessionId!,
+        status: 'starting',
+        permissionCount: 0,
+      })
+      expect(send).toHaveBeenCalledOnce()
+    })
+
+    it.each([-1, 0, 8.64e15 + 1])('rejects invalid reset date %s', async (lastTurnContinuesAt) => {
+      const { manager, job, wait } = await start()
+      const request = await manager.dispatch(job)
+      await manager.onLocalSessionUpdate({
+        ...wait,
+        sessionId: request.sessionId!,
+        status: 'failed',
+        lastTurnContinuesAt,
+      })
+      const saved = manager['requests'].get(request.id)!
+      expect(saved.status).toBe('failed')
+      expect(saved.continuesAt).toBeUndefined()
+      expect(saved.limitNoticeKey).toBeUndefined()
+      expect(fake.sent.some((m) => m.text.includes('[Bot work limit notice'))).toBe(false)
+    })
+
+    it('falls back to the error for a blank window', async () => {
       const { manager, job, wait } = await start()
       const request = await manager.dispatch(job)
       const update = { ...wait, sessionId: request.sessionId!, limitWindow: '   ' }
       const notices = () => fake.sent.filter((m) => m.from?.sessionId === request.sessionId)
-      for (const lastTurnContinuesAt of [-1, 0, 8.64e15 + 1]) {
-        await manager.onLocalSessionUpdate({ ...update, lastTurnContinuesAt })
-      }
-      expect(notices()).toHaveLength(0)
       await manager.onLocalSessionUpdate(update)
       expect(notices()).toHaveLength(1)
       expect(notices()[0]!.text).toContain('5-hour usage limit')
@@ -661,6 +821,13 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
         request: expect.objectContaining(expected),
       })
       expect(fake.sent.some((m) => m.from?.sessionId === sessionId)).toBe(false)
+      await manager.onLocalSessionUpdate({
+        ...wait,
+        sessionId,
+        status: 'failed',
+        lastTurnContinuesAt: 0,
+      })
+      expect(manager['requests'].get(request.id)?.status).not.toBe('running')
     })
 
     it.each(['chat', 'worker'])(
@@ -675,11 +842,11 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
         const send = vi.mocked(fake.bridge.sendMessage)
         const checks: (boolean | undefined)[] = []
         send.mockImplementationOnce(async (_id, _content, options) => {
-          checks.push(options?.isStillValid?.())
+          checks.push(reportGuards.get(options!.from!)?.())
           reviving.resolve()
           await resume.promise
-          checks.push(options?.isStillValid?.())
-          return checks.at(-1) === false ? false : undefined
+          checks.push(reportGuards.get(options!.from!)?.())
+          if (!checks.at(-1)) throw new Error('stopped')
         })
         const pending = manager.onLocalSessionUpdate(update)
         await reviving.promise
@@ -737,12 +904,11 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       expect(fake.sent.filter((m) => m.from?.sessionId === sessionId)).toHaveLength(2)
     })
 
-    it.each(['throw', 'false'])('persists a retry after a chat send fails (%s)', async (mode) => {
+    it('persists a retry after a chat send fails', async () => {
       const { manager, job, wait } = await start()
       const { sessionId } = await manager.dispatch(job)
       const send = vi.mocked(fake.bridge.sendMessage)
-      if (mode === 'throw') send.mockRejectedValueOnce(new Error('unavailable'))
-      else send.mockResolvedValueOnce(false)
+      send.mockRejectedValueOnce(new Error('unavailable'))
       await manager.onLocalSessionUpdate({ ...wait, sessionId: sessionId! })
       await manager.dispose()
       const saved = await new BotStorage(tmpDir, () => {}).loadRequests()
@@ -763,7 +929,7 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       expect(fake.sent.filter((m) => m.from?.sessionId === sessionId)).toHaveLength(1)
     })
 
-    it('retries a failed parent revival but respects a dropped report', async () => {
+    it('retries failed revival and refused delivery without recording a false success', async () => {
       const { manager, job, wait } = await start()
       const parent = await manager.dispatch({ ...job, projectPath: '', workspace: true })
       const child = await manager.dispatch({ ...job, parentSessionId: parent.sessionId! })
@@ -773,8 +939,8 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       await manager.onLocalSessionUpdate(update)
       await manager.onLocalSessionUpdate(update)
       await manager.onLocalSessionUpdate(update)
-      expect(deliver).toHaveBeenCalledTimes(2)
-      expect(fake.reports).toEqual([])
+      expect(deliver).toHaveBeenCalledTimes(3)
+      expect(fake.reports).toHaveLength(1)
     })
 
     it('keeps the newer wait claimed when an older send fails late', async () => {
@@ -847,7 +1013,8 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       const reviving = Promise.withResolvers<void>()
       const resume = Promise.withResolvers<void>()
       const deliver = vi.mocked(fake.bridge.deliverReport!)
-      deliver.mockImplementationOnce(async (sessionId, text, from, valid) => {
+      deliver.mockImplementationOnce(async (sessionId, text, from) => {
+        const valid = reportGuards.get(from)
         reviving.resolve()
         await resume.promise
         if (valid && !valid()) {
@@ -874,7 +1041,8 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       const sessionId = child.sessionId!
       const deliver = vi.mocked(fake.bridge.deliverReport!)
       const checks: (boolean | undefined)[] = []
-      deliver.mockImplementationOnce(async (id, text, from, valid) => {
+      deliver.mockImplementationOnce(async (id, text, from) => {
+        const valid = reportGuards.get(from)
         checks.push(valid?.())
         await manager.onLocalSessionUpdate({ sessionId, status: 'running', permissionCount: 0 })
         checks.push(valid?.())
@@ -946,7 +1114,7 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       await manager.setPaused(job.botId, true)
       await manager.onLocalSessionUpdate({ ...wait, sessionId: paused.sessionId! })
       expect(fake.sent.filter((m) => m.text.includes('[Bot work limit notice'))).toEqual([])
-      expect(manager['requests'].get(silent.id)?.limitNoticeKey).toBeTruthy()
+      expect(manager['requests'].get(silent.id)?.limitNoticeKey).toBeUndefined()
       expect(manager['requests'].get(paused.id)).not.toHaveProperty('limitNoticeKey')
       await manager.setPaused(job.botId, false)
       await manager.onLocalSessionUpdate({ ...wait, sessionId: paused.sessionId! })

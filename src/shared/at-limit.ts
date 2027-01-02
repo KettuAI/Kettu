@@ -219,6 +219,8 @@ export function readSessionHome(value: unknown): { home?: SessionHome } {
 }
 
 export const limitLabel = (v: unknown) => (typeof v === 'string' && v.trim()) || undefined
+export const isValidContinueAt = (at: unknown): at is number =>
+  typeof at === 'number' && Number.isFinite(at) && at > 0 && at <= 8.64e15
 /** Whether `lastTurn` represents a quota-exhausted stop (never billing, auth, or other errors). */
 export function isQuotaLimitLastTurn<T extends Pick<LastTurn, 'reason' | 'failureReason'>>(
   lastTurn: T | null | undefined,

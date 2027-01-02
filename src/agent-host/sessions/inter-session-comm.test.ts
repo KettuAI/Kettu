@@ -32,6 +32,7 @@ import { combineReportTexts } from '../session-tools/reports'
 import type { SessionToolsDeps } from '../session-tools/types'
 import { SessionManager } from '../sessions'
 import { botSessions, type BotSessionsDeps } from '../host/bot-sessions'
+import { reportGuards } from '../bots/work-notices'
 import { shouldDisableDefaultModeRequestUserInput } from './default-mode-questions'
 import type { SessionEvents } from './deps'
 import type { Live } from './live'
@@ -1244,12 +1245,11 @@ describe('independent inter-session communication channel', () => {
       valid = false
       return live
     })
-    const sent = await bridge.sendMessage(id, [{ type: 'text', text: 'Notice' }], {
-      kettu: true,
-      from: { sessionId: 'work', title: 'Worker' },
-      isStillValid: () => valid,
-    })
-    expect(sent).toBe(false)
+    const from = { sessionId: 'work', title: 'Worker' }
+    reportGuards.set(from, () => valid)
+    await expect(
+      bridge.sendMessage(id, [{ type: 'text', text: 'Notice' }], { kettu: true, from }),
+    ).rejects.toThrow('Notice no longer valid')
     expect((await sessions.open(id)).session.queue).toEqual([])
     expect(fake.prompts).toHaveLength(busy ? 1 : 0)
     expect(autoSwitch).not.toHaveBeenCalled()
@@ -1279,13 +1279,12 @@ describe('independent inter-session communication channel', () => {
         return true
       })
       const bridge = botSessions({ sessions } as BotSessionsDeps)
-      const result = await bridge.sendMessage(id, [{ type: 'text', text: 'Notice' }], {
-        kettu: true,
-        from: { sessionId: 'work', title: 'Worker' },
-        isStillValid: () => valid,
-      })
+      const from = { sessionId: 'work', title: 'Worker' }
+      reportGuards.set(from, () => valid)
+      await expect(
+        bridge.sendMessage(id, [{ type: 'text', text: 'Notice' }], { kettu: true, from }),
+      ).rejects.toThrow('Notice no longer valid')
       expect(join).toHaveBeenCalledOnce()
-      expect(result).toBe(false)
       expect(steer).toHaveBeenCalledTimes(stage === 'fallback' ? 1 : 0)
       if (stage === 'prepare') expect(end).not.toHaveBeenCalled()
       expect((await sessions.open(id)).session.queue).toEqual([])

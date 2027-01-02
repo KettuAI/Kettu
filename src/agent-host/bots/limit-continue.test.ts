@@ -36,8 +36,45 @@ import { WorktreeManager } from '../worktrees/manager'
 import { BotManager } from './manager'
 import type { BotSessionBridge } from './manager-deps'
 import { plannedLimitContinueAt, workStateOf } from './work-state'
+import { parseRemoteRequestMatch } from './remote-request-match'
+import { reportGuards } from './work-notices'
 
-it.each([{}, { label: '   ' }, { label: null }, { label: 42 }, { label: { trim: true } }])(
+it.each([-1, 0, NaN, Infinity, 8.64e15 + 1, '123'])(
+  'rejects an invalid reset %s on every path',
+  async (continuesAt) => {
+    const summary = {
+      id: 'far',
+      status: 'failed',
+      lastTurn: { reason: 'limit', continuesAt, limit: { label: 'daily' } },
+    } as unknown as SessionSummary
+    const probe = await readRemoteBotSessionState({
+      call: { kind: 'session_state', hostId: 'far', sessionId: 'far' },
+      callHost: async () => [summary],
+    })
+    if (!probe.ok) throw new Error(probe.message)
+    const state = { lastTurnReason: 'limit' as const, lastTurnContinuesAt: continuesAt }
+    const adopted = parseRemoteRequestMatch({ sessionId: 'far', state })!
+    for (const s of [
+      workStateOf(summary),
+      botRemoteSessionUpdateEvent('far', summary),
+      probe.data as BotWorkSessionState,
+      adopted.state!,
+    ]) {
+      expect(s.lastTurnContinuesAt).toBeUndefined()
+      expect(s.limitWindow).toBeUndefined()
+    }
+    expect(plannedLimitContinueAt(state as BotWorkSessionState)).toBeNull()
+  },
+)
+
+it.each([
+  {},
+  { label: '   ' },
+  { label: null },
+  { label: 42 },
+  { label: { trim: true } },
+  { label: 'daily' },
+])(
   'ignores a scheduled non-quota failure and invalid window %j on all summary paths',
   async (limit) => {
     const summary = {
@@ -447,7 +484,9 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
     }
     // The second validity check runs after revive, just before queueing.
     const valid = vi.fn().mockReturnValueOnce(true).mockReturnValue(false)
-    expect(await h.sessions.deliverBotReport(id, 'Stopped child', from, valid)).toBe(false)
+    reportGuards.set(from, valid)
+    expect(await h.sessions.deliverBotReport(id, 'Stopped child', from)).toBe(false)
+    reportGuards.delete(from)
     expect(valid).toHaveBeenCalledTimes(2)
     expect(h.sessions.pendingInterSessionOf(id)).toEqual([])
     expect(await h.sessions.deliverBotReport(id, 'Revision done', from)).toBe(true)

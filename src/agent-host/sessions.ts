@@ -335,6 +335,7 @@ import type { RoutineAnswer, RoutineAsk } from './routines/tools'
 import type { McpAnswer, McpAsk } from './marketplace/mcp-tools'
 import type { ExtensionAnswer, ExtensionAsk } from './marketplace/extension-tools'
 import { chatTurnOf, channelDataBlocks, senderBlock, type ChatTurn } from './bots/channel-chats'
+import { checkNotice } from './bots/work-notices'
 import { isInBotWorkspace, isInBotsRoot, resolveBotWorkspaceRoots } from './bots/own-workspace'
 import {
   DeliveryGoesOnError,
@@ -18767,7 +18768,6 @@ export class SessionManager {
     device?: FromDevice,
     comments?: QueuedComments,
     options?: {
-      isStillValid?: () => boolean
       kettu?: true
       from?: FromSession
       language?: string
@@ -18801,7 +18801,6 @@ export class SessionManager {
     device?: FromDevice,
     comments?: QueuedComments,
     options?: {
-      isStillValid?: () => boolean
       kettu?: true
       from?: FromSession
       language?: string
@@ -18853,7 +18852,7 @@ export class SessionManager {
         await revived.applyingPendingSwitch.catch(() => {})
       }
       const isAutoReportPre = kettu === true && from?.ended !== undefined
-      if (options?.isStillValid?.() === false) return { itemId: null }
+      checkNotice(from)
       const preState = revived.thread.session
       if (
         (canSend(preState.status) ||
@@ -18911,7 +18910,7 @@ export class SessionManager {
       const { status, queue, queuePaused } = live.thread.session
       // A prompt queued in a session being archived, closed or deleted would be lost with it.
       this.refuseIfClosing(sessionId)
-      if (options?.isStillValid?.() === false) return { itemId: null }
+      checkNotice(from)
       if (
         canSend(status) &&
         !this.restarts.restartHoldsTurns(live) &&
@@ -18981,7 +18980,7 @@ export class SessionManager {
       // While the agent is idle waiting on background work, steer the follow-up straight in instead
       // of flashing it in the queue bar or trapping it behind a prompt held open by background tasks.
       if (!stepStop && queue.length === 0 && !queuePaused && this.canAutoSteer(live)) {
-        return await this.tryAutoSteer(live, item, portId, language, options?.isStillValid)
+        return await this.tryAutoSteer(live, item, portId, language)
       }
       return await enqueueQueuedPrompt(this.stepStopQueueHost(), live, item, {
         kettu,
@@ -19016,10 +19015,9 @@ export class SessionManager {
     item: QueuedPrompt,
     portId?: string,
     language?: string,
-    isStillValid?: () => boolean,
   ): Promise<{ itemId: string | null }> {
     const queueAtFront = (tryDrain = true): { itemId: string | null } => {
-      if (isStillValid?.() === false) return { itemId: null }
+      checkNotice(item.from)
       // Archived or deleted while the message was being steered: it is refused, not lost.
       this.refuseIfClosing(live.id)
       if (!this.has(live.id) || this.isArchived(live.record)) {
@@ -19087,7 +19085,7 @@ export class SessionManager {
           : null
       if (!live.turn || live.turn.ended || !live.connection) return queueAtFront()
       if (!(await this.outsideTurns.join(live, item))) return queueAtFront()
-      if (isStillValid?.() === false) return { itemId: null }
+      checkNotice(item.from)
       if (!live.turn || live.turn.ended || !live.connection) return queueAtFront()
       if (isAutomatic(item) && this.blocksSteer(live, item)) return queueAtFront()
       // Ensure the prior reply segment is closed before starting the new user turn.
@@ -26512,8 +26510,8 @@ export class SessionManager {
     return this.workReports.deliverWorkflowReport(sessionId, text, from)
   }
 
-  deliverBotReport(...args: Parameters<WorkReports['deliverBotReport']>): Promise<boolean> {
-    return this.workReports.deliverBotReport(...args)
+  deliverBotReport(sessionId: string, text: string, from: FromSession): Promise<boolean> {
+    return this.workReports.deliverBotReport(sessionId, text, from)
   }
 
   showBotReport(sessionId: string, text: string, from: FromSession): Promise<void> {

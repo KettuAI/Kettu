@@ -57,8 +57,6 @@ export function botSessions({
     noteWorkDelegated: (sessionId) => sessions.noteTurnDelegatedWork(sessionId),
     sendMessage: async (sessionId, content, options) => {
       const { portId, device, ...queueOptions } = options ?? {}
-      let sent = true
-      if (options?.isStillValid) queueOptions.isStillValid = () => (sent = options.isStillValid!())
       await sessions.queue(
         sessionId,
         content,
@@ -67,7 +65,6 @@ export function botSessions({
         undefined,
         Object.keys(queueOptions).length > 0 ? queueOptions : undefined,
       )
-      if (!sent) return false
     },
     sendFromTool: (sessionId, text, from, now) => sessions.sendFromTool(sessionId, text, from, now),
     markBotContextDirty: (sessionId) => sessions.markBotContextDirty(sessionId),
@@ -125,7 +122,7 @@ export function botSessions({
     stopSession: async (sessionId) => {
       await sessions.stopFromTool(sessionId)
     },
-    deliverReport: (...args) => sessions.deliverBotReport(...args),
+    deliverReport: (sessionId, text, from) => sessions.deliverBotReport(sessionId, text, from),
     showReport: (sessionId, text, from) => sessions.showBotReport(sessionId, text, from),
     dropPendingReports: (sessionId, stoppedSessionIds, hostId) =>
       sessions.dropPendingReports(sessionId, new Set(stoppedSessionIds), hostId ?? null),

@@ -205,7 +205,6 @@ export interface BotSessionBridge {
     sessionId: string,
     content: UserContent[],
     options?: {
-      isStillValid?: () => boolean
       kettu?: true
       from?: FromSession
       channel?: FromChannel
@@ -213,7 +212,7 @@ export interface BotSessionBridge {
       portId?: string
       device?: FromDevice
     },
-  ): Promise<void | false>
+  ): Promise<void>
   /** Sends an inter-session prompt via the tool channel (supports steering/interrupting with `now`). */
   sendFromTool?(
     sessionId: string,
@@ -282,7 +281,7 @@ export interface BotSessionBridge {
    * Delivers a report that wakes a local session, within the sessions' report limits.
    * Returns false when the report was dropped (e.g. session archived or at its report limit).
    */
-  deliverReport?(...args: [string, string, FromSession, (() => boolean)?]): Promise<boolean | void>
+  deliverReport?(sessionId: string, text: string, from: FromSession): Promise<boolean | void>
   /** Shows a report in a session's thread without waking its agent, as when reports are paused. */
   showReport?(sessionId: string, text: string, from: FromSession): Promise<void>
   /**

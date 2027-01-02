@@ -1466,6 +1466,7 @@ function parseErrorCause(raw: unknown): Pick<BotRequest, 'errorCause'> {
 function parseRequest(raw: unknown): BotRequest | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
   const o = raw as Record<string, unknown>
+  const limitNoticeKey = typeof o.limitNoticeKey === 'string' ? o.limitNoticeKey.slice(0, 512) : ''
   if (
     typeof o.id !== 'string' ||
     typeof o.botId !== 'string' ||
@@ -1584,7 +1585,7 @@ function parseRequest(raw: unknown): BotRequest | null {
     ...(isTime(o.releasedAt) ? { releasedAt: o.releasedAt } : {}),
     ...(isTime(o.cutAt) ? { cutAt: o.cutAt } : {}),
     ...(isTime(o.continuesAt) ? { continuesAt: o.continuesAt } : {}),
-    ...(typeof o.limitNoticeKey === 'string' && { limitNoticeKey: o.limitNoticeKey.slice(0, 512) }),
+    ...(limitNoticeKey.length > 0 && { limitNoticeKey }),
     ...(isTime(o.reconnectedAt) ? { reconnectedAt: o.reconnectedAt } : {}),
     ...(typeof o.interruptions === 'number' &&
     Number.isInteger(o.interruptions) &&

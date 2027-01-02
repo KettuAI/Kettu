@@ -12,7 +12,7 @@ import {
   type SessionSummary,
   type SessionSummaryResult,
 } from '@shared/agent-host'
-import { isQuotaLimitLastTurn, limitLabel } from '@shared/at-limit'
+import { isQuotaLimitLastTurn, isValidContinueAt, limitLabel } from '@shared/at-limit'
 import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
 import {
   botProjectBasename,
@@ -831,6 +831,7 @@ export async function stopRemoteBotSession(params: {
 function summaryContinuesAt(summary: SessionSummary): number | null {
   if (!isQuotaLimitLastTurn(summary.lastTurn)) return null
   const at = summary.lastTurn.continuesAt
+  if (!isValidContinueAt(at)) return null
   return typeof at === 'number' && Number.isFinite(at) ? at : null
 }
 
@@ -844,7 +845,7 @@ function remoteSessionState(summary: SessionSummary): BotWorkSessionState {
     lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
     lastTurnReason: summary.lastTurn?.reason ?? null,
     ...(continuesAt !== null ? { lastTurnContinuesAt: continuesAt } : {}),
-    limitWindow: limitLabel(summary.lastTurn?.limit?.label),
+    limitWindow: continuesAt ? limitLabel(summary.lastTurn?.limit?.label) : undefined,
     workPending: summary.workPending === true,
     ...workerOfSummary(summary),
     ...(summary.botOutsideOnly ? { outsideOnly: true as const } : {}),
@@ -1127,7 +1128,7 @@ export function botRemoteSessionUpdateEvent(
     lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
     lastTurnReason: summary.lastTurn?.reason ?? null,
     ...(continuesAt !== null ? { lastTurnContinuesAt: continuesAt } : {}),
-    limitWindow: limitLabel(summary.lastTurn?.limit?.label),
+    limitWindow: continuesAt ? limitLabel(summary.lastTurn?.limit?.label) : undefined,
     ...workerOfSummary(summary),
     ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
     ...(summary.botDeliveryAt !== undefined ? { deliveryAt: summary.botDeliveryAt } : {}),

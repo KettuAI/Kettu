@@ -16,6 +16,7 @@ import type { SessionRecord } from '../storage'
 import type { Live, TurnSender, Turn } from './live'
 import type { SessionManagerDeps } from './deps'
 import { PAUSED } from './constants'
+import { reportGuards } from '../bots/work-notices'
 
 /** What it needs of the session manager. */
 export interface WorkReportsHost {
@@ -221,8 +222,8 @@ export class WorkReports {
   }
 
   /** Delivers the outcome of work handed to a Bot back to the session that handed it. */
-  deliverBotReport(id: string, text: string, from: FromSession, isStillValid?: () => boolean) {
-    return this.deliverReport(id, text, from, isStillValid)
+  async deliverBotReport(sessionId: string, text: string, from: FromSession): Promise<boolean> {
+    return this.deliverReport(sessionId, text, from)
   }
 
   /**
@@ -274,6 +275,7 @@ export class WorkReports {
       releaseOwed?.()
       this.notifyDroppedRoutineReport(sessionId)
     }
+    isStillValid ??= reportGuards.get(from)
     const valid = isStillValid
     isStillValid = () => this.host.acceptsReports(sessionId) && (!valid || valid())
     if (isStillValid && !isStillValid()) {

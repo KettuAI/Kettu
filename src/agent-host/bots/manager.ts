@@ -8233,7 +8233,7 @@ export class BotManager {
     sessionId: string,
     blocks: UserContent[],
     sender?: { portId?: string; device?: FromDevice; language?: string },
-  ): Promise<void | false> {
+  ): Promise<void> {
     const { portId, device, language } = sender ?? {}
     return portId !== undefined || device !== undefined || language !== undefined
       ? this.deps.sessions.sendMessage(sessionId, blocks, sender)
@@ -11413,7 +11413,6 @@ export class BotManager {
     delete request.worktreeBase
     delete request.cutAt
     delete request.continuesAt
-    delete request.limitNoticeKey
     delete request.reconnectedAt
     delete request.releasedAt
     delete request.waitingUserSince
@@ -17116,6 +17115,7 @@ export class BotManager {
           )) ||
           update.interrupted != null ||
           update.lastTurnEndedAt === null)
+      const pausedWait = prevStatus === 'paused' && plannedContinueAt !== null
       if (!interruptedIdle) {
         if (update.status === 'awaiting_permission' || update.permissionCount > 0) {
           delete request.continuesAt
@@ -17204,7 +17204,7 @@ export class BotManager {
             request.status = 'running'
             if (prevStatus === 'waiting_user') request.error = null
           }
-        } else if (update.status === 'failed' && !(prevStatus === 'paused' && plannedContinueAt)) {
+        } else if (update.status === 'failed' && !pausedWait) {
           if (request.sessionId)
             this.clearTrackedWorkPermissionsSync(request.sessionId, 'cancelled')
           request.waitingTitle = null
@@ -17318,10 +17318,9 @@ export class BotManager {
         }
       }
     }
-
-    const n = this.workStall.limitNotice(bot, request, update, () => this.persistRequests())
+    const end = update.lastTurnEndedAt ?? this.lastWorkTurnEndedAt.get(request.id)
+    const go = () => this.workStall.limitNotice(request, update, end, () => this.persistRequests())
     if (
-      !n &&
       request.status === prevStatus &&
       request.branch === prevBranch &&
       request.archivedAt === prevArchivedAt &&
@@ -17329,6 +17328,7 @@ export class BotManager {
       request.continuesAt === prevContinuesAt &&
       !clearedStaleEscalation
     ) {
+      if (plannedContinueAt !== null) await go()
       return
     }
     request.updatedAt = this.now()
@@ -17376,7 +17376,7 @@ export class BotManager {
       (request.status !== 'running' || isBotRequestWaitingLimit(request) || newlyArchived) &&
       this.releaseStartupAutoResumeSlot(request.id)
     const hadArchivedChildOutcomes = newlyArchived && this.requestChildHandoffs.delete(request.id)
-    await (async () => this.persistRequests())().catch((e) => Promise.reject(e).finally(n?.undo))
+    await this.persistRequests()
     if (hadArchivedChildOutcomes) await this.persistHandoffs()
     this.syncMainDispatchCard(bot, request)
     this.emitRequest(request)
@@ -17394,7 +17394,7 @@ export class BotManager {
     if (releasedStartupSlot && this.hasQueuedResumeWork()) {
       void this.drainQueuedResumes()
     }
-    await n?.send()
+    if (plannedContinueAt !== null) await go()
   }
 
   private wakeAfter(request: BotRequest): void {
