@@ -187,6 +187,8 @@ export interface CommitBox {
   drafted: boolean
   /** HEAD OID whose message was auto-loaded for Amend, so switching away clears an unedited fill. */
   amendHead: string | null
+  /** The message for a new commit that Amend loaded over, back once Amend is left unedited. */
+  aside?: string | null
   /** A message is being written, which the box shows whichever page the pane is on. */
   writing: boolean
   /** Why the last draft or commit failed. */
@@ -1931,6 +1933,7 @@ export {
   editCommitBoxMessage,
   generateCommitMessage,
   getCommitAction,
+  leaveAmend,
   loadAmendMessage,
   setCommitAction,
   updateCommitBox,

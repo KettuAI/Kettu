@@ -42,6 +42,13 @@ export function editCommitBoxMessage(projectPath: string, message: string): void
   updateCommitBox(projectPath, { message, edited: message.trim() !== '', problem: null })
 }
 
+/** Takes Amend's unedited message out of the box and puts back what it was loaded over. */
+export function leaveAmend(projectPath: string, change: Partial<CommitBox> = {}): void {
+  const message = useGitStore.getState().box[projectPath]?.aside ?? ''
+  const edited = message.trim() !== ''
+  updateCommitBox(projectPath, { message, edited, amendHead: null, aside: null, ...change })
+}
+
 function loadSavedCommitActions(): Record<string, CommitAction> {
   const raw = readJson<Record<string, unknown> | null>(COMMIT_ACTION_STORAGE_KEY, null)
   if (!raw || typeof raw !== 'object') return {}
@@ -243,6 +250,7 @@ export async function loadAmendMessage(
       message: fullMessage,
       edited: false,
       amendHead: headOid,
+      ...(latestBox.amendHead === null && latestBox.message ? { aside: latestBox.message } : {}),
       writing: false,
       problem: null,
     })

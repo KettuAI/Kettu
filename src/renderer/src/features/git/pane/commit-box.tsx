@@ -27,6 +27,7 @@ import {
   generateCommitMessage,
   ghStateOf,
   glabStateOf,
+  leaveAmend,
   loadAmendMessage,
   refreshGitProject,
   setCommitAction,
@@ -168,7 +169,7 @@ export function CommitBox({
       return
     }
     if (box.amendHead !== null && !box.edited) {
-      updateCommitBox(projectPath, { message: '', amendHead: null })
+      leaveAmend(projectPath)
     }
   }, [
     actionPlan.active,
@@ -292,7 +293,10 @@ export function CommitBox({
       if (remembered === 'amend' && action === 'commit') {
         setCommitAction(projectPath, 'commit')
       }
-      updateCommitBox(projectPath, kept() ?? { ...EMPTY_BOX })
+      updateCommitBox(projectPath, {
+        ...(kept() ?? EMPTY_BOX),
+        ...(action === 'amend' ? {} : { aside: null }),
+      })
       clearPartialForFiles(projectPath, paths)
       setLeftOut(projectPath, afterCommit(now, leftOutNow(), paths))
       refreshFiles(projectPath)
@@ -339,7 +343,7 @@ export function CommitBox({
     }
     const hadUneditedAmend = box.amendHead !== null && !box.edited
     if (hadUneditedAmend) {
-      updateCommitBox(projectPath, { message: '', amendHead: null, problem: null })
+      leaveAmend(projectPath, { problem: null })
       subjectRef.current?.focus()
       return
     }

@@ -323,6 +323,8 @@ import {
   EMPTY_PULL_REQUEST_FORM,
   forgetHostGit,
   generateCommitMessage,
+  leaveAmend,
+  loadAmendMessage,
   pullRequestDraftBranch,
   pullRequestDraftTarget,
   pullRequestFormKey,
@@ -330,6 +332,7 @@ import {
   receiveGitStatus,
   requestPullRequestDraft,
   runGitOperation,
+  setCommitAction,
   setLeftOut,
   updateCommitBox,
   updatePullRequestForm,
@@ -2474,6 +2477,20 @@ describe('generateCommitMessage with existing or cleared text (#11317)', () => {
     expect(await run).toBe(false)
     expect(useGitStore.getState().box[repo]?.message).toBe('')
   })
+})
+
+it('gives the typed message back when Amend is left unedited (#14309)', async () => {
+  const repo = '/workspace/amend-repo'
+  hostMock.mockReset()
+  hostMock.mockResolvedValue({ subject: 'last commit', body: '' })
+  useGitStore.setState({ status: {}, box: {} })
+  editCommitBoxMessage(repo, 'typed')
+  setCommitAction(repo, 'amend')
+  await loadAmendMessage(repo, 'a', { force: true })
+  await loadAmendMessage(repo, 'a', { force: true })
+  expect(useGitStore.getState().box[repo]?.message).toBe('last commit')
+  leaveAmend(repo)
+  expect(useGitStore.getState().box[repo]).toMatchObject({ message: 'typed', amendHead: null })
 })
 
 describe('useBranches cross-repository isolation (#10131)', () => {
