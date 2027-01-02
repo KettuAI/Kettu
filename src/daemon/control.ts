@@ -45,7 +45,7 @@ import {
   type ReportBuildResult,
   type ReportRequest,
 } from '@shared/report'
-import { checkListen, type DirectListen } from '@shared/remote/listen'
+import { canonicalIp, checkListen, type DirectListen } from '@shared/remote/listen'
 import type { DirectAddress } from '@shared/remote/protocol'
 import type { RelayReport } from '@shared/remote/status'
 import type { OwnRelayCheck } from '@shared/remote/own-relay'
@@ -140,6 +140,11 @@ export const PORT_PROBLEM = `Use a port from ${MIN_OWN_PORT} to 65535`
 export const LISTEN_PROBLEM =
   'Name all, or interfaces and IP addresses to listen on, such as tailscale0, eth0/ipv4 or ' +
   '100.64.0.1; never 0.0.0.0 or ::'
+
+/** What the app says when an address to add is one no device can reach. */
+export const OWN_ADDRESS_PROBLEM =
+  'Not reachable from another device: never 0.0.0.0 or ::, never a loopback address ' +
+  'such as 127.0.0.1, ::1 or localhost, and no link-local address (fe80::…) without a zone'
 
 /** 运行中守护进程上报的受重启影响工作快照（供 `kettu restart` / `kettu update` 检测使用）。 */
 export interface DaemonBusyWorkReport {
@@ -437,6 +442,33 @@ function address(raw: unknown): DirectAddress {
   return parsed
 }
 
+/** Whether the host of an address to add is one no other device can reach. */
+function unreachableHost(host: string): boolean {
+  const lower = host.toLowerCase()
+  if (lower === 'localhost' || lower.endsWith('.localhost')) return true
+  if (lower.includes(':')) {
+    const ip = canonicalIp(lower) ?? lower
+    if (ip === '::' || ip === '::1') return true
+    const mapped = /^::ffff:([0-9a-f]{1,4}):[0-9a-f]{1,4}$/.exec(ip)
+    if (mapped) {
+      const hi = Number.parseInt(mapped[1]!, 16)
+      return (hi & 0xff00) === 0 || (hi & 0xff00) === 0x7f00 || hi === 0xa9fe
+    }
+    const head = ip.startsWith('::') ? 0 : Number.parseInt(ip.split(':')[0]!, 16)
+    return Number.isNaN(head) ? false : (head & 0xffc0) === 0xfe80
+  }
+  const parts = host.split('.').map(Number)
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part))) return false
+  const [a, b] = parts as [number, number, number, number]
+  return a === 0 || a === 127 || (a === 169 && b === 254)
+}
+
+function ownAddress(raw: unknown): DirectAddress {
+  const parsed = address(raw)
+  if (unreachableHost(parsed.host)) throw new ControlError('invalid_params', OWN_ADDRESS_PROBLEM)
+  return parsed
+}
+
 function newDevice(raw: unknown): NewDevice {
   const { publicKey, name, kind, platform, model } = record(raw)
   if (typeof publicKey !== 'string' || !publicKeyBytes(publicKey)) {
@@ -517,7 +549,7 @@ const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
     if (!isPort(port) || port < MIN_OWN_PORT) throw new ControlError('invalid_params', PORT_PROBLEM)
     return { port }
   },
-  'direct.add': address,
+  'direct.add': ownAddress,
   'direct.remove': address,
   'direct.listen': (raw) => {
     const listen = checkListen(record(raw).listen)
