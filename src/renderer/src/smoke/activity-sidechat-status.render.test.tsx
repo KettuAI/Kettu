@@ -197,20 +197,20 @@ describe('Activity Completed header decoupling and toolbar unread sync (#12893)'
   })
 
   it('marks the toolbar overflow button only for what waits for the user', async () => {
-    setSessions(
-      makeSummary('busy', { status: 'running', lastTurn: null }),
-      makeSummary('done', { attention: 'unread' }),
-    )
     const { container } = await mountView(<ToolbarMoreButton folded={['activity']} />)
-    const dot = () => container.querySelector('[data-activity-dot]')
-    expect(dot()).toBeNull()
+    const dotFor = async (patch: Partial<SessionSummary>) => {
+      act(() => setSessions(makeSummary('only', patch)))
+      await settle()
+      const dot = container.querySelector('[data-activity-dot]')
+      return dot?.getAttribute('data-activity-dot') ?? null
+    }
+    expect(await dotFor({ status: 'running', lastTurn: null })).toBeNull()
+    expect(await dotFor({ attention: 'permission' })).toBe('waiting')
+    expect(await dotFor({ attention: 'unread' })).toBeNull()
     fireEvent.click(container.querySelector('[data-toolbar-more]')!)
     await settle()
-    expect(screen.getByRole('menuitem', { name: /1 running.*1 unread/ })).toBeTruthy()
-
-    act(() => setSessions(makeSummary('asks', { status: 'running', attention: 'permission' })))
-    await settle()
-    expect(dot()?.getAttribute('data-activity-dot')).toBe('waiting')
+    expect(screen.getByRole('menuitem', { name: /1 unread/ })).toBeTruthy()
+    expect(await dotFor({ interrupted: { at: 1_900, reason: 'restart' } })).toBe('interrupted')
   })
 })
 
