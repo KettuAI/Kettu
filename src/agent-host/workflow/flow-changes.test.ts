@@ -2426,6 +2426,137 @@ describe("changing a finished step's outcome", () => {
       effort: null,
     })
   })
+
+  it('moves a resurrected earlier round to the end of task.rounds so findLast finds the live round (#14761)', async () => {
+    const downstream = flow({
+      plan: { arrows: [['Done', ['front1', 'back']]] },
+      front1: { arrows: [['Done', 'front2']] },
+      front2: {
+        arrows: [
+          ['Done', 'join'],
+          ['Back to the plan', 'plan', 1],
+        ],
+      },
+      back: { arrows: [['Done', 'join']] },
+      join: { arrows: [['Done', '!done']] },
+    })
+    const h = await open({ workflow: downstream })
+    await h.start()
+    await h.report('plan', 'Done')
+    await h.report('front1', 'Done')
+    const back1Id = h.record().rounds.find((r) => r.stepId === 'back')!.id
+    await h.report('front2', 'Back to the plan')
+    // Plan round 2 splits again, creating back#2 later in task.rounds than back#1.
+    await h.report('plan', 'Done')
+    const roundsBefore = h.record().rounds.filter((r) => r.stepId === 'back')
+    expect(roundsBefore.length).toBeGreaterThanOrEqual(2)
+
+    await h.change('front2', 'Done')
+    const lastBack = h.record().rounds.findLast((r) => r.stepId === 'back')
+    expect(lastBack?.id).toBe(back1Id)
+    expect(lastBack?.state).toBe('working')
+  })
+
+  it('captures and restores a sibling partial join sharing the main lane (#14761)', async () => {
+    const fourWay = flow({
+      plan: { arrows: [['Done', ['a', 'b', 'c', 'd']]] },
+      a: { arrows: [['Done', 'abjoin']] },
+      b: { arrows: [['Done', 'abjoin']] },
+      c: { arrows: [['Done', 'cdjoin']] },
+      d: { arrows: [['Done', 'cdjoin']] },
+      abjoin: {
+        arrows: [
+          ['Done', 'final'],
+          ['Back to the plan', 'plan', 1],
+        ],
+      },
+      cdjoin: { arrows: [['Done', 'final']] },
+      final: { arrows: [['Done', '!done']] },
+    })
+    const h = await open({ workflow: fourWay })
+    await h.start()
+    await h.report('plan', 'Done')
+    await h.report('a', 'Done')
+    await h.report('b', 'Done')
+    await h.report('c', 'Done')
+    await h.report('d', 'Done')
+    expect(h.round('abjoin')?.state).toBe('working')
+    expect(h.round('cdjoin')?.state).toBe('working')
+
+    await h.report('abjoin', 'Back to the plan')
+    expect(h.round('cdjoin')?.state).toBe('stopped')
+
+    await h.change('abjoin', 'Done')
+    expect(h.round('cdjoin')?.state).toBe('working')
+    expect(h.round('cdjoin')?.heldByUser).toBe('stopped')
+  })
+
+  it('does not resurrect a live round for a step still in task.skipped and preserves cut on waiting (#14761)', async () => {
+    const parallel = flow({
+      plan: { arrows: [['Done', ['front', 'back']]] },
+      front: {
+        arrows: [
+          ['Done', 'join'],
+          ['Back to the plan', 'plan', 1],
+        ],
+      },
+      back: { arrows: [['Done', 'join']] },
+      join: { arrows: [['Done', '!done']] },
+    })
+    const h = await open({ workflow: parallel })
+    await h.start()
+    await h.report('plan', 'Done')
+    const backRound = h.record().rounds.find((r) => r.stepId === 'back')!
+    await h.report('front', 'Back to the plan')
+    // Simulate back being skipped while its cut metadata remained captured on front.cutBeside.
+    const h2 = await h.again()
+    const frontRound = h2.record().rounds.find((r) => r.stepId === 'front')!
+    expect(frontRound.cutBeside?.find((e) => e.stepId === 'back')?.cut?.roundId).toBe(backRound.id)
+    h2.record().skipped = ['back']
+    const h3 = await h2.again()
+
+    await h3.change('front', 'Done')
+    expect(h3.record().rounds.find((r) => r.id === backRound.id)?.state).toBe('stopped')
+    expect(h3.record().waiting.find((w) => w.stepId === 'back')?.cut?.roundId).toBe(backRound.id)
+  })
+
+  it('refuses reopening when a lane worktree is currently being removed by BranchWorktrees (#14761)', async () => {
+    const parallel = flow({
+      plan: {
+        arrows: [
+          ['Done', ['front', 'back']],
+          ['End', '!done'],
+        ],
+      },
+      front: {
+        arrows: [
+          ['Done', 'join'],
+          ['Back to the plan', 'plan', 1],
+        ],
+      },
+      back: { arrows: [['Done', 'join']] },
+      join: { arrows: [['Done', '!done']] },
+    })
+    const h = await open({ workflow: parallel })
+    await h.start()
+    await h.report('plan', 'Done')
+    const backLaneId = h.record().rounds.find((r) => r.stepId === 'back')!.lane
+    await h.report('front', 'Back to the plan')
+    await h.report('plan', 'End')
+    const backLane = h.record().lanes.find((l) => l.id === backLaneId)!
+    const backBranch = backLane.worktree!.branch
+
+    // Mark the lane busy inside BranchWorktrees to simulate an in-flight removal.
+    const busy = (h.engine as unknown as { branches: { busy: Set<string> } }).branches.busy
+    busy.add(`${h.record().id}:${backLaneId}`)
+    try {
+      const refused = h.change('front', 'Done')
+      await expect(refused).rejects.toMatchObject({ code: 'conflict' })
+      await expect(refused).rejects.toThrow(backBranch)
+    } finally {
+      busy.delete(`${h.record().id}:${backLaneId}`)
+    }
+  })
 })
 
 describe('what is stored of the changes', () => {

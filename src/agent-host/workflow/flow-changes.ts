@@ -71,6 +71,7 @@ export interface FlowChangesHost {
   mergeLock<T>(into: WorktreeRecord, run: () => Promise<T>): Promise<T>
   log(level: 'info' | 'warn', message: string): void
   hasSession(sessionId: string): boolean
+  isCleaningLane?(taskId: string, laneId: string): boolean
   save(task: TaskRecord): void
   pump(): void
   advance(task: TaskRecord): void
@@ -157,7 +158,12 @@ export function isFinishedArrival(
   return droppedBeside.every((laneId) => {
     const fromRound = task.rounds.some((r) => {
       if (r.notRedone) return false
-      if (r.stepId === waiting.stepId && r.lane === laneId && r.merge !== null) return true
+      if (
+        r.stepId === waiting.stepId &&
+        r.lane === laneId &&
+        (r.merge !== null || (laneId === MAIN && !waiting.sentBack))
+      )
+        return true
       if (r.state !== 'done' || (r.lane !== laneId && !r.merge?.lanes.includes(laneId))) {
         return false
       }
@@ -373,13 +379,18 @@ export class FlowChanges {
 
   /** The round as it was, held by the user: nothing is sent and nothing runs until they say so. */
   private goBackTo(task: TaskRecord, cut: CutRound): boolean {
-    const round = task.rounds.find((r) => r.id === cut.roundId)
+    const index = task.rounds.findIndex((r) => r.id === cut.roundId)
+    const round = task.rounds[index]
     if (round?.state !== 'stopped') return false
     if (round.sessionId && !round.hostId && !this.host.hasSession(round.sessionId)) return false
     round.state = cut.state
     round.stuck = cut.stuck ? { ...cut.stuck } : null
     if (cut.state === 'working' || cut.state === 'picking') round.heldByUser = 'stopped'
     if (cut.state !== 'reviewing' && cut.state !== 'stuck') round.endedAt = null
+    if (task.rounds.slice(index + 1).some((r) => r.stepId === round.stepId)) {
+      task.rounds.splice(index, 1)
+      task.rounds.push(round)
+    }
     return true
   }
 
@@ -688,7 +699,12 @@ export class FlowChanges {
       seen.add(id)
       const lane = laneOf(task, id)
       if (!lane) break
-      if (lane.state === 'removed' && lane.worktree) return lane.worktree.branch
+      if (
+        (lane.state === 'removed' || this.host.isCleaningLane?.(task.id, lane.id)) &&
+        lane.worktree
+      ) {
+        return lane.worktree.branch
+      }
       id = lane.parent
     }
     return null
@@ -738,7 +754,7 @@ export class FlowChanges {
         }
         this.reopenAncestors(task, lane)
       }
-      if (entry.cut && this.goBackTo(task, entry.cut)) {
+      if (entry.cut && !isLeftOut(task, entry.stepId) && this.goBackTo(task, entry.cut)) {
         if (entry.ahead) {
           for (const [aheadStepId, held] of Object.entries(entry.ahead)) {
             if (!(aheadStepId in task.ahead)) task.ahead[aheadStepId] = structuredClone(held)
@@ -751,7 +767,7 @@ export class FlowChanges {
           this.host.activate(task, entry.stepId, laneId, {
             ...(entry.sentBack ? { sentBack: structuredClone(entry.sentBack) } : {}),
             retryNote: entry.retryNote,
-            userInput: entry.userInput ?? null,
+            userInput: entry.userInput ? structuredClone(entry.userInput) : null,
           })
         }
         if (entry.launch) {
@@ -773,6 +789,7 @@ export class FlowChanges {
           existing.userInput = structuredClone(entry.userInput)
         }
         if (entry.launch && !existing.launch) existing.launch = structuredClone(entry.launch)
+        if (entry.cut && !existing.cut) existing.cut = entry.cut
         existing.heldAtStart = true
       } else {
         task.waiting.push({
@@ -785,6 +802,7 @@ export class FlowChanges {
           blocked: null,
           heldAtStart: true,
           ...(entry.launch ? { launch: structuredClone(entry.launch) } : {}),
+          ...(entry.cut ? { cut: entry.cut } : {}),
           picker: null,
         })
       }

@@ -953,6 +953,7 @@ export class TaskEngine implements TaskSessionHooks {
       closed: () => this.closed,
       log: (level, message) => deps.log(level, message),
       hasSession: (sessionId) => deps.sessions.has(sessionId),
+      isCleaningLane: (taskId, laneId) => this.branches.isCleaning(taskId, laneId),
       save: (task) => this.save(task),
       pump: () => this.pump(),
       advance: (task) => this.advance(task),
@@ -6664,10 +6665,11 @@ export class TaskEngine implements TaskSessionHooks {
       exceptRound ? [exceptRound.lane, ...(exceptRound.merge?.lanes ?? [])] : [],
     )
     const isOwnLane = (laneId: string): boolean => ownLanes.has(laneId)
+    const exceptForward = exceptRound ? forwardReach(task.workflow, exceptRound.stepId) : null
     const beside: CutBranch[] = []
     for (const round of task.rounds) {
       if (round.id === except || !LIVE.has(round.state) || !reached.has(round.stepId)) continue
-      if (captureBeside && !isOwnLane(round.lane)) {
+      if (captureBeside && !(exceptForward?.has(round.stepId) ?? false)) {
         const cut = cutOf(round)
         const ahead: Record<string, HeldPick & { roundId: string | null }> = {}
         for (const [aheadStepId, held] of Object.entries(task.ahead)) {

@@ -206,6 +206,11 @@ export class BranchWorktrees {
 
   constructor(private readonly host: BranchWorktreesHost) {}
 
+  /** True when a lane worktree is currently being removed. */
+  isCleaning(taskId: string, laneId: string): boolean {
+    return this.busy.has(`${taskId}:${laneId}`)
+  }
+
   private target(task: TaskRecord, lane: LaneRecord, record: WorktreeRecord): BranchWorktree {
     // What only a parallel branch has is not safe there: that branch may go as well.
     if (lane.id === MAIN) return { projectPath: task.projectPath, record, into: [] }
@@ -245,7 +250,14 @@ export class BranchWorktrees {
       if (!result) continue
       await this.host.locked(() => {
         if (this.host.tasks.get(task.id) !== task) return
-        if (!result.removed && (task.status === 'running' || lane.state !== target.state)) return
+        if (
+          !result.removed &&
+          (task.status === 'running' ||
+            lane.state !== target.state ||
+            lane.worktree !== target.record)
+        ) {
+          return
+        }
         changed = this.settle(lane, result) || changed
       })
     }
