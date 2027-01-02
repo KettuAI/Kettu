@@ -1,3 +1,4 @@
+import { writeFileSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -9,6 +10,7 @@ import type { ConfigOption } from '@shared/thread'
 import { configLocations } from '../agent-details'
 import type { AgentSessionHooks } from '../agent-manager/deps'
 import {
+  droidAccountForStatus,
   droidConnectionHooks,
   droidPlanFlag,
   droidPlanState,
@@ -27,6 +29,7 @@ import {
 } from '../agent-manager/droid-config-sync'
 import { Slot } from '../agent-manager/slot'
 import { DROID } from '../agents/droid'
+import { setLocale } from '../i18n'
 import {
   buildDroidCustomModelsOptions,
   droidConfigWatchTargets,
@@ -777,7 +780,12 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
     const sync = await syncDroidLocalConfig(host, slot)
     expect(sync.hasCustomModels).toBe(true)
     expect(slot.signIn).toBe('signed-in')
-    expect(slot.account).toEqual({ kind: 'api_key', label: 'Custom models', email: null })
+    expect(slot.account).toEqual({
+      kind: 'api_key',
+      label: 'Custom models',
+      localConfig: true,
+      email: null,
+    })
     expect(cachedConfig?.find((o) => o.category === 'model')?.value).toBe('custom:m2')
     expect(cachedConfig?.find((o) => o.category === 'mode')?.value).toBe('auto-medium')
     expect(observedLevels && Object.keys(observedLevels)).toEqual(['custom:m1', 'custom:m2'])
@@ -1829,7 +1837,11 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
     expect(signOutSlot.balances).toEqual([])
     expect(signOutSlot.droidNoPlanConfirmed).toBe(true)
     expect(signOutSlot.signIn).toBe('signed-in')
-    expect(signOutSlot.account).toMatchObject({ kind: 'api_key', label: 'Custom models' })
+    expect(signOutSlot.account).toMatchObject({
+      kind: 'api_key',
+      label: 'Custom models',
+      localConfig: true,
+    })
     expect(cachedConfig?.find((o) => o.category === 'model')?.choices?.map((c) => c.value)).toEqual(
       ['custom:fallback-after-signout'],
     )
@@ -2398,11 +2410,12 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
     expect(oversized.settings.customModels).toEqual([])
 
     // Rejects custom model IDs containing unpaired UTF-16 surrogates, control characters, or
-    // prototype-polluting object keys, and falls back empty-suffix `"custom:"` to `custom:${model}`.
+    // prototype-polluting object keys, and falls back empty-suffix `"custom:"` to Factory Droid's
+    // generated `custom:<slug>-<n>` format.
     const badUnicode = parseDroidSettingsContent(
       '{"customModels":[{"id":"local-\\ud800","model":"qwen","baseUrl":"https://relay.example.com/v1"},{"id":"__proto__","model":"bad-proto","baseUrl":"https://relay.example.com/v1"},{"id":"constructor","model":"bad-ctor","baseUrl":"https://relay.example.com/v1"},{"id":"custom:","model":"gpt-4o","baseUrl":"https://relay.example.com/v1","extraHeaders":{"__proto__":"polluted","X-Safe":"ok"}},{"id":"local-ok","model":"qwen-ok","baseUrl":"https://relay.example.com/v1"}]}',
     )
-    expect(badUnicode.customModels.map((m) => m.id)).toEqual(['custom:gpt-4o', 'local-ok'])
+    expect(badUnicode.customModels.map((m) => m.id)).toEqual(['custom:gpt-4o-0', 'local-ok'])
     expect(({} as Record<string, unknown>).polluted).toBeUndefined()
 
     // Re-enriching custom models clears stale `description` when `baseUrl` is removed, and
@@ -2454,5 +2467,216 @@ describe('syncDroidLocalConfig, plan state transitions, and cache invalidation',
       'claude-opus-4-6',
     ])
     unknownPlanCfg.clear()
+  })
+
+  it('matches Factory Droid CLI omitted-id synthesis and collision avoidance', () => {
+    const parsed = parseDroidSettingsContent(
+      JSON.stringify({
+        customModels: [
+          { model: 'm1', displayName: 'Hello World / Foo_Bar.1', index: 3 },
+          { model: 'm2' },
+          { model: 'm3', displayName: '  Trim   Multi   Space!  ' },
+          { model: 'm4', displayName: 'Same Name' },
+          { model: 'm5', displayName: 'Same Name' },
+          { model: 'm6', displayName: 'Same Name' },
+          { id: 'custom:Collide-0', model: 'm7', displayName: 'Collide' },
+          { model: 'm8', displayName: 'Collide' },
+          { model: 'm9', displayName: 'AfterExplicit' },
+          { id: 'custom:AfterExplicit-0', model: 'm10', displayName: 'AfterExplicit' },
+          { id: 'plain-explicit', model: 'm11', displayName: 'Plain' },
+        ],
+      }),
+    )
+
+    expect(parsed.customModels.map((m) => m.id)).toEqual([
+      'custom:Hello-World-/-Foo_Bar.1-0',
+      'custom:m2-0',
+      'custom:Trim-Multi-Space!-0',
+      'custom:Same-Name-0',
+      'custom:Same-Name-1',
+      'custom:Same-Name-2',
+      'custom:Collide-0',
+      'custom:Collide-1',
+      'custom:AfterExplicit-1',
+      'custom:AfterExplicit-0',
+      'plain-explicit',
+    ])
+  })
+
+  it('localizes synthetic localConfig account label without breaking detection and resyncs when both reads are overtaken', async () => {
+    const root = await makeTempDir()
+    const factoryDir = path.join(root, '.factory')
+    await mkdir(factoryDir, { recursive: true })
+    const settingsFile = path.join(factoryDir, 'settings.json')
+
+    const v1Json = JSON.stringify({
+      customModels: [{ id: 'custom:v1', model: 'm1', baseUrl: 'https://v1.example.com/v1' }],
+    })
+    const v2Json = JSON.stringify({
+      customModels: [{ id: 'custom:v2-newer', model: 'm2', baseUrl: 'https://v2.example.com/v1' }],
+    })
+    const v3Json = JSON.stringify({
+      customModels: [
+        {
+          id: 'custom:v3-final-latest',
+          model: 'm3',
+          displayName: 'Latest Model v3',
+          baseUrl: 'https://v3.example.com/v1',
+        },
+      ],
+    })
+    await writeFile(settingsFile, v1Json, 'utf8')
+
+    // 1. i18n: `droidAccountForStatus` translates the `localConfig` account across locales while
+    //    `hasDroidPlan` stays false regardless of display language.
+    try {
+      setLocale('zh-CN')
+      const localized = droidAccountForStatus({
+        kind: 'api_key',
+        label: 'Custom models',
+        localConfig: true,
+        email: null,
+      })
+      expect(localized?.label).toBe('\u81ea\u5b9a\u4e49\u6a21\u578b')
+      expect(localized?.localConfig).toBe(true)
+
+      setLocale('en')
+      expect(droidAccountForStatus(localized)?.label).toBe('Custom models')
+    } finally {
+      setLocale('en')
+    }
+
+    // 2. CodeRabbit 5117610927: Overtake BOTH initial read and retry read in `importDroidCustomModels`
+    //    and `syncDroidLocalConfig`. Neither superseded op may write stale models/fingerprint;
+    //    each schedules a follow-up sync that applies the latest snapshot cleanly.
+    const makeRaceCase = async () => {
+      const slot = makeSlot(true)
+      slot.signIn = 'required'
+      slot.droidNoPlanConfirmed = true
+
+      let cachedConfig: ConfigOption[] | undefined
+      let cachedFp: string | null = null
+      const seenHistory: Array<{ models: string[]; fp: string | null }> = []
+      const sessionHooks: Partial<AgentSessionHooks> = {
+        optionsKnown: () => Boolean(cachedConfig && cachedConfig.length > 0),
+        optionsMeta: () =>
+          cachedConfig
+            ? {
+                observedAt: Date.now(),
+                configFingerprint: cachedFp,
+                program: null,
+                hasModelOption: true,
+                config: cachedConfig,
+              }
+            : null,
+        optionsSeen: (_id, cfg) => {
+          cachedConfig = cfg
+          const models = cfg.find((o) => o.category === 'model')?.choices?.map((c) => c.value) ?? []
+          seenHistory.push({ models, fp: cachedFp })
+        },
+        optionsFingerprintSeen: (_id, fp) => {
+          cachedFp = fp
+        },
+        clearCachedOptions: () => {
+          cachedConfig = undefined
+          cachedFp = null
+        },
+        liveSessions: () => 0,
+      }
+
+      let overtakeRemaining = 2
+      let writePhase = 0
+      const host: DroidConfigSyncHost = {
+        deps: { platform: HOST_PLATFORM, reportsDir: root },
+        hooks: () => sessionHooks as AgentSessionHooks,
+        openCodeEnv: () => {
+          if (overtakeRemaining > 0) {
+            overtakeRemaining--
+            writePhase++
+            const phase = writePhase
+            queueMicrotask(() => {
+              const hooks = droidConnectionHooks(host, slot)
+              const tok = hooks.beginDroidSettingsRead!()
+              const nextJson = phase === 1 ? v2Json : v3Json
+              writeFileSync(settingsFile, nextJson, 'utf8')
+              const nextSettings = parseDroidSettingsContent(nextJson)
+              hooks.noteDroidSettings!(nextSettings, `droid:overtake:${phase}`, { token: tok })
+            })
+          }
+          return { [HOST_HOME_VAR]: root }
+        },
+        openCodeHome: () => root,
+        chosenFolder: () => null,
+        isOfficialDisabled: () => false,
+        stopProcess: async () => {},
+        setAccount: (s, acct) => {
+          s.account = acct
+          s.signIn = 'signed-in'
+        },
+        signedIn: () => {
+          slot.signIn = 'signed-in'
+        },
+        signedOut: () => {
+          slot.signIn = 'required'
+          slot.account = null
+        },
+        emit: () => {},
+      }
+      return {
+        slot,
+        host,
+        seenHistory,
+        getCachedModels: () =>
+          cachedConfig?.find((o) => o.category === 'model')?.choices?.map((c) => c.value) ?? [],
+        getCachedFp: () => cachedFp,
+      }
+    }
+
+    // 2a. `importDroidCustomModels` overtaken on both reads
+    await writeFile(settingsFile, v1Json, 'utf8')
+    const importCase = await makeRaceCase()
+    const importResult = await importDroidCustomModels(importCase.host, importCase.slot, () => {})
+    expect(importResult).toBeNull()
+    expect(importCase.seenHistory).toEqual([])
+    expect(importCase.getCachedFp()).toBeNull()
+
+    // Allow the scheduled follow-up resync to finish and apply v3.
+    const latestState = await droidSettingsState({
+      env: { [HOST_HOME_VAR]: root },
+      home: root,
+      platform: HOST_PLATFORM,
+    })
+    await vi.waitFor(() => {
+      expect(importCase.getCachedModels()).toEqual(['custom:v3-final-latest'])
+    })
+    expect(importCase.getCachedFp()).toBe(formatDroidCustomFingerprint(latestState.fingerprint))
+    expect(
+      importCase.seenHistory.every(
+        (s) => !s.models.includes('custom:v1') && !s.models.includes('custom:v2-newer'),
+      ),
+    ).toBe(true)
+
+    // 2b. `syncDroidLocalConfig` overtaken on both reads
+    await writeFile(settingsFile, v1Json, 'utf8')
+    const syncCase = await makeRaceCase()
+    const syncResult = await syncDroidLocalConfig(syncCase.host, syncCase.slot)
+    expect(syncResult.changed).toBe(false)
+    expect(syncCase.seenHistory).toEqual([])
+    expect(syncCase.getCachedFp()).toBeNull()
+
+    await vi.waitFor(() => {
+      expect(syncCase.getCachedModels()).toEqual(['custom:v3-final-latest'])
+    })
+    const syncLatestState = await droidSettingsState({
+      env: { [HOST_HOME_VAR]: root },
+      home: root,
+      platform: HOST_PLATFORM,
+    })
+    expect(syncCase.getCachedFp()).toBe(formatDroidCustomFingerprint(syncLatestState.fingerprint))
+    expect(
+      syncCase.seenHistory.every(
+        (s) => !s.models.includes('custom:v1') && !s.models.includes('custom:v2-newer'),
+      ),
+    ).toBe(true)
   })
 })

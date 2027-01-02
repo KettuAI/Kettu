@@ -2208,6 +2208,7 @@
     "signInRow": "登录",
     "signInRowHint": "由 Harness 自己在终端里登录，Kettu 不经手凭据。",
     "signInAgain": "在终端中重新登录",
+    "localConfigSignInHint": "当前正在使用本地自定义模型。登录 {{name}} 后可使用官方模型。",
     "antigravity": {
       "addDescription": "每个智能体拥有专属隔离目录、登录态与额度，互不串扰。",
       "addFooterGuarantee": "文件隔离 · 0600 · 零外部 API 请求",

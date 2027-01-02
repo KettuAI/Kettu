@@ -3209,16 +3209,17 @@ describe('Factory Droid customModels discovery', () => {
     })
     expect(dupScanned).toHaveLength(2)
     expect(dupScanned.map((s) => s.discovered.id)).toEqual([
-      'droid:custom:qwen-shared',
-      'droid:custom:qwen-shared#1',
+      'droid:custom:qwen-shared-0',
+      'droid:custom:qwen-shared-1',
     ])
     expect(dupScanned.map((s) => s.discovered.baseUrl)).toEqual([
       'https://endpoint-a.example.com/v1',
       'https://endpoint-b.example.com/v1',
     ])
 
-    // Explicit `custom:m#2` colliding with generated `#suffix`, case-insensitive custom header
-    // grouping, invalid whitespace apiKey, invalid model ID, and `${UNSET}` apiKey + header token.
+    // Explicit `custom:m#2` colliding with generated `#suffix` from duplicate explicit `custom:m`,
+    // case-insensitive custom header grouping, invalid whitespace apiKey, invalid model ID, and
+    // `${UNSET}` apiKey + header token.
     await writeFile(
       path.join(factoryDir, 'settings.json'),
       JSON.stringify({
@@ -3231,12 +3232,14 @@ describe('Factory Droid customModels discovery', () => {
             provider: 'generic-chat-completion-api',
           },
           {
+            id: 'custom:m',
             model: 'm',
             baseUrl: 'https://ep-first.example.com/v1',
             apiKey: 'sk-ep-first-2222',
             provider: 'generic-chat-completion-api',
           },
           {
+            id: 'custom:m',
             model: 'm',
             baseUrl: 'https://ep-second.example.com/v1',
             apiKey: 'sk-ep-second-3333',
@@ -3317,8 +3320,8 @@ describe('Factory Droid customModels discovery', () => {
       'droid:custom:m#2',
       'droid:custom:m',
       'droid:custom:m#3',
-      'droid:custom:tenant-m1',
-      'droid:custom:valid-after-bad',
+      'droid:custom:tenant-m1-0',
+      'droid:custom:valid-after-bad-0',
     ])
     expect(collisionScanned[3]?.discovered.modelIds).toEqual(['tenant-m1', 'tenant-m2'])
     expect(collisionScanned[4]?.discovered.model).toBe('valid-after-bad')

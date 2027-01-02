@@ -595,7 +595,24 @@ function parseDroidSettingsInternal(
   const customModels: DroidCustomModel[] = []
   const entries: DroidDiscoveredModelEntry[] = []
   const seenIds = new Set<string>()
+  const usedIds = new Set<string>()
   const rawList = Array.isArray(parsed.customModels) ? parsed.customModels : []
+
+  // Collect explicit IDs first so generated `custom:<slug>-<n>` IDs never collide with them,
+  // matching Factory Droid CLI's ID assignment for entries that omit `id`.
+  for (const item of rawList) {
+    if (!isRecord(item) || item.enabled === false || item.disabled === true) continue
+    const candidateId = nonEmptyString(item.id)
+    if (
+      candidateId &&
+      !/^custom:$/i.test(candidateId) &&
+      !hasControlOrLoneSurrogate(candidateId) &&
+      !isUnsafeObjectKey(candidateId) &&
+      !isKettuManagedModelValue(candidateId)
+    ) {
+      usedIds.add(candidateId)
+    }
+  }
 
   for (let i = 0; i < rawList.length; i++) {
     const item = rawList[i]
@@ -609,15 +626,33 @@ function parseDroidSettingsInternal(
 
     const model = (rawModel ?? rawId!.replace(/^custom:/i, '')).trim()
     if (!model || hasControlOrLoneSurrogate(model) || isUnsafeObjectKey(model)) continue
-    const id = rawId ?? (model.startsWith('custom:') ? model : `custom:${model}`)
-    if (/^custom:$/i.test(id) || hasControlOrLoneSurrogate(id) || isUnsafeObjectKey(id)) continue
-    if (isKettuManagedModelValue(id) || isKettuManagedModelValue(model)) continue
 
     const displayName =
       nonEmptyString(item.displayName) ??
       nonEmptyString(item.display_name) ??
       nonEmptyString(item.name) ??
       model
+
+    let id: string
+    if (rawId) {
+      id = rawId
+    } else {
+      const displaySlug = displayName.replace(/\s+/g, '-')
+      const slugBase =
+        displaySlug && !hasControlOrLoneSurrogate(displaySlug) && !isUnsafeObjectKey(displaySlug)
+          ? displaySlug
+          : model.replace(/\s+/g, '-')
+      let suffix = 0
+      let generated = `custom:${slugBase}-${suffix}`
+      while (usedIds.has(generated)) {
+        suffix++
+        generated = `custom:${slugBase}-${suffix}`
+      }
+      usedIds.add(generated)
+      id = generated
+    }
+    if (/^custom:$/i.test(id) || hasControlOrLoneSurrogate(id) || isUnsafeObjectKey(id)) continue
+    if (isKettuManagedModelValue(id) || isKettuManagedModelValue(model)) continue
     const provider = normalizeDroidProvider(item.provider)
     const rawBaseUrl = nonEmptyString(item.baseUrl) ?? nonEmptyString(item.base_url)
     const { baseUrl, hostLabel, hasUrlCredentials } = sanitizeBaseUrl(rawBaseUrl)

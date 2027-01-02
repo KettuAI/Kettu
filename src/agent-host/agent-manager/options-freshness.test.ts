@@ -23,6 +23,7 @@ import { ZCODE } from '../agents/zcode'
 import type { AgentDefinition } from '../catalog'
 import type { AgentDriver } from '../driver'
 import { Diagnostics } from '../diagnostics'
+import { setLocale } from '../i18n'
 import { EnvironmentService } from '../shell-env'
 import type { JsonFile } from '../storage'
 import { tempFolder } from '../testing/temp'
@@ -51,6 +52,7 @@ async function setupHarness(options: {
   detected?: boolean
   version?: string
   enableAuthStatus?: boolean
+  authMethods?: Array<{ id: string; name: string; description?: string }>
   beforeDetect?: (dir: string) => Promise<void>
 }) {
   const dir = await tempFolder(`kettu-freshness-${options.def.id}-`)
@@ -137,8 +139,9 @@ async function setupHarness(options: {
           auth: { logout: {}, ...(options.enableAuthStatus ? { status: {} } : {}) },
           sessionCapabilities: { close: {}, list: {}, ...(deletes ? { delete: {} } : {}) },
         },
-        authMethods: [],
+        authMethods: options.authMethods ?? [],
       }))
+      .onRequest(methods.agent.authenticate, () => ({}))
       .onRequest(methods.agent.logout, () => ({}))
       .onRequest(methods.agent.session.new, async () => {
         if (vendor.onSessionNew) await vendor.onSessionNew()
@@ -950,7 +953,7 @@ describe('generic options freshness path', () => {
         JSON.stringify({ customModels: [] }),
         'utf8',
       )
-      slot.account = { kind: 'api_key', label: 'Custom models', email: null }
+      slot.account = { kind: 'api_key', label: 'Custom models', localConfig: true, email: null }
       expect(await h.agents.refreshOptions('droid')).toBe('read')
       expect(slot.account).toBeNull()
       expect(
@@ -1181,46 +1184,17 @@ describe('generic options freshness path', () => {
         internal.guardAuthFlip = origGuard
       }
 
-      // 6. CodeRabbit 5117369749: A hidden-options probe launched on runtime A whose `session/new`
-      //    already answered and finishes finalization AFTER runtime A is replaced by runtime B
-      //    (whose key is valid) must be discarded instead of calling `optionsSeen` with A's
-      //    obsolete models, while still cleaning up A's hidden session in `finally`.
+      // 6. CodeRabbit 5117369749 & 5117610930: Patch `runtimeA.connection` directly so
+      //    `slot.runtime === runtimeA` holds on entry:
+      //    (a) no-replacement control accepts A's options and cleans up its hidden session;
+      //    (b) replacing runtime A with runtime B AFTER `newSession` starts discards A's
+      //        obsolete result without overwriting B's catalog while still removing A's session.
       h.vendor.fail = null
       h.extraEnv.FACTORY_API_KEY = 'fk-runtime-a'
       h.counts.liveSessions = 0
       await h.agents.agentEnvChanged('droid')
       const runtimeA = await h.agents.ensureReady('droid')
-      let releaseRuntimeAFinalize!: () => void
-      const runtimeAFinalizeGate = new Promise<void>((resolve) => {
-        releaseRuntimeAFinalize = resolve
-      })
-      let removedStaleSessionId: string | null = null
-      const staleRuntimeA = {
-        ...runtimeA,
-        connection: {
-          ...runtimeA.connection,
-          newSession: async () => {
-            await runtimeAFinalizeGate
-            return {
-              sessionId: 's-stale-a',
-              config: [
-                {
-                  id: 'model',
-                  name: 'Model',
-                  category: 'model' as const,
-                  type: 'select' as const,
-                  value: 'a-only-stale-model',
-                  choices: [{ value: 'a-only-stale-model', name: 'A Stale' }],
-                },
-              ],
-            }
-          },
-          removeHidden: async (sessionId: string) => {
-            removedStaleSessionId = sessionId
-          },
-        },
-      }
-      const hiddenProbeA = (
+      const readInHiddenSession = (
         h.agents as unknown as {
           readInHiddenSession: (
             s: unknown,
@@ -1229,9 +1203,80 @@ describe('generic options freshness path', () => {
             folder: string | undefined,
           ) => Promise<unknown>
         }
-      ).readInHiddenSession(slot, staleRuntimeA, () => {}, undefined)
+      ).readInHiddenSession.bind(h.agents)
 
-      // Replace runtime A with runtime B under a fresh key B while A's setup is finalizing.
+      const origNewSession = runtimeA.connection.newSession.bind(runtimeA.connection)
+      const origRemoveHidden = runtimeA.connection.removeHidden.bind(runtimeA.connection)
+      const removedHiddenIds: string[] = []
+      const runtimeConn = runtimeA.connection as unknown as {
+        newSession: () => Promise<{
+          sessionId: string
+          config: Array<{
+            id: string
+            name: string
+            category: 'model'
+            type: 'select'
+            value: string
+            choices: Array<{ value: string; name: string }>
+          }>
+        }>
+        removeHidden: (sessionId: string) => Promise<void>
+      }
+
+      // (a) No-replacement control: runtime A stays active on `slot.runtime`, so options are accepted.
+      runtimeConn.newSession = async () => ({
+        sessionId: 's-control-a',
+        config: [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            value: 'a-control-model',
+            choices: [{ value: 'a-control-model', name: 'A Control' }],
+          },
+        ],
+      })
+      runtimeConn.removeHidden = async (sessionId: string) => {
+        removedHiddenIds.push(sessionId)
+      }
+      const controlResult = await readInHiddenSession(slot, runtimeA, () => {}, undefined)
+      expect(controlResult).not.toBeNull()
+      expect(h.models()).toEqual(['a-control-model'])
+      expect(removedHiddenIds).toEqual(['s-control-a'])
+
+      // (b) In-flight replacement: wait until `newSession` starts on active `runtimeA`, then swap
+      //     to `runtimeB` before releasing A's answer.
+      let signalNewSessionStarted!: () => void
+      const newSessionStarted = new Promise<void>((resolve) => {
+        signalNewSessionStarted = resolve
+      })
+      let releaseRuntimeAFinalize!: () => void
+      const runtimeAFinalizeGate = new Promise<void>((resolve) => {
+        releaseRuntimeAFinalize = resolve
+      })
+      runtimeConn.newSession = async () => {
+        signalNewSessionStarted()
+        await runtimeAFinalizeGate
+        return {
+          sessionId: 's-stale-a',
+          config: [
+            {
+              id: 'model',
+              name: 'Model',
+              category: 'model',
+              type: 'select',
+              value: 'a-only-stale-model',
+              choices: [{ value: 'a-only-stale-model', name: 'A Stale' }],
+            },
+          ],
+        }
+      }
+      const hiddenProbeA = readInHiddenSession(slot, runtimeA, () => {}, undefined)
+      await newSessionStarted
+      expect(slot.runtime).toBe(runtimeA)
+
+      // Replace runtime A with runtime B under a fresh key B while A's setup is in flight.
       h.extraEnv.FACTORY_API_KEY = 'fk-runtime-b'
       h.vendor.models = ['b-fresh-model']
       await h.agents.agentEnvChanged('droid')
@@ -1245,7 +1290,9 @@ describe('generic options freshness path', () => {
       const staleResult = await hiddenProbeA
       expect(staleResult).toBeNull()
       expect(h.models()).toEqual(['b-fresh-model', 'custom:fallback-safe'])
-      expect(removedStaleSessionId).toBe('s-stale-a')
+      expect(removedHiddenIds).toEqual(['s-control-a', 's-stale-a'])
+      runtimeConn.newSession = origNewSession as typeof runtimeConn.newSession
+      runtimeConn.removeHidden = origRemoveHidden as typeof runtimeConn.removeHidden
     } finally {
       h.counts.liveSessions = 0
       delete h.extraEnv.FACTORY_API_KEY
@@ -1254,6 +1301,132 @@ describe('generic options freshness path', () => {
       await new Promise((resolve) => setTimeout(resolve, 20))
       await (slot as unknown as { limitsRun: Promise<unknown> | null }).limitsRun?.catch(() => {})
       fetchSpy.mockRestore()
+    }
+  })
+
+  it('keeps Droid sign-in available after logout with customModels and restores plan access on authenticate without auth/status', async () => {
+    const h = await setupHarness({
+      def: DROID,
+      enableAuthStatus: false,
+      authMethods: [
+        { id: 'device-pairing', name: 'Login' },
+        { id: 'factory-api-key', name: 'Factory API Key' },
+      ],
+      beforeDetect: async (dir) => {
+        await mkdir(path.join(dir, '.factory'), { recursive: true })
+        await writeFile(
+          path.join(dir, '.factory', 'settings.json'),
+          JSON.stringify({
+            customModels: [
+              {
+                id: 'custom:local-only',
+                model: 'deepseek-v3',
+                displayName: 'Local Only',
+                baseUrl: 'https://relay.example.com/v1',
+                provider: 'generic-chat-completion-api',
+              },
+            ],
+          }),
+          'utf8',
+        )
+      },
+    })
+    h.vendor.models = ['claude-opus-4-6', 'gpt-5.4']
+
+    const internal = h.agents as unknown as {
+      slots: Map<
+        string,
+        {
+          droidNoPlanConfirmed: boolean
+          droidConfirmedNoPlanKey: string | null
+          optionsRun: Promise<unknown> | null
+        }
+      >
+      usageLimits: {
+        droid: {
+          planFlag: (slot: unknown) => boolean | null
+        }
+      }
+    }
+    const slot = internal.slots.get('droid')!
+
+    try {
+      // 1. Cold start with customModels and no Factory credentials: usable with `localConfig: true`,
+      //    `canLogout: false`, and fallback `device-pairing` sign-in method exposed before launch.
+      const coldStatus = h.agents.status('droid')
+      expect(coldStatus.signIn).toBe('signed-in')
+      expect(coldStatus.canLogout).toBe(false)
+      expect(coldStatus.account).toEqual({
+        kind: 'api_key',
+        label: 'Custom models',
+        localConfig: true,
+        email: null,
+      })
+      expect(coldStatus.authMethods.some((m) => m.id === 'device-pairing' && m.delegated)).toBe(
+        true,
+      )
+      expect(h.models()).toEqual(['custom:local-only'])
+
+      // Locale changes translate the synthetic account label dynamically on status reads.
+      setLocale('zh-CN')
+      expect(h.agents.status('droid').account?.label).toBe('\u81ea\u5b9a\u4e49\u6a21\u578b')
+      expect(h.agents.status('droid').canLogout).toBe(false)
+      setLocale('en')
+
+      // 2. Sign in via interactive `authenticate()` -> launches Droid (no `auth/status` support),
+      //    clears `localConfig` account, enables `canLogout`, and loads official + custom models.
+      await h.agents.authenticate('droid', 'device-pairing', {
+        device: false,
+        openLink: () => {},
+      })
+      await slot.optionsRun?.catch(() => {})
+      expect(slot.droidNoPlanConfirmed).toBe(false)
+      expect(internal.usageLimits.droid.planFlag(slot)).toBe(true)
+      const signedInStatus = h.agents.status('droid')
+      expect(signedInStatus.canLogout).toBe(true)
+      expect(signedInStatus.account?.localConfig).toBeUndefined()
+      expect(h.models()).toEqual(['claude-opus-4-6', 'gpt-5.4', 'custom:local-only'])
+
+      // 3. Must-Fix 1: Sign out while `customModels` exist and `FACTORY_API_KEY` is unset.
+      //    Droid stays usable with custom models, but `canLogout` becomes false, `account.localConfig`
+      //    is true, and `device-pairing` remains in `authMethods` so Settings can sign back in.
+      await h.agents.logout('droid')
+      expect(slot.droidNoPlanConfirmed).toBe(true)
+      expect(slot.droidConfirmedNoPlanKey).toBe('')
+      expect(internal.usageLimits.droid.planFlag(slot)).toBe(false)
+      const afterLogoutStatus = h.agents.status('droid')
+      expect(afterLogoutStatus.signIn).toBe('signed-in')
+      expect(afterLogoutStatus.canLogout).toBe(false)
+      expect(afterLogoutStatus.account).toEqual({
+        kind: 'api_key',
+        label: 'Custom models',
+        localConfig: true,
+        email: null,
+      })
+      expect(
+        afterLogoutStatus.authMethods.some(
+          (m) => m.id === 'device-pairing' && m.type === 'agent' && m.delegated === true,
+        ),
+      ).toBe(true)
+      expect(h.models()).toEqual(['custom:local-only'])
+
+      // 4. Must-Fix 2: Signing back in via `authenticate()` without `auth/status` immediately
+      //    clears `droidNoPlanConfirmed` / `droidConfirmedNoPlanKey` and restores official models.
+      await h.agents.authenticate('droid', 'device-pairing', {
+        device: false,
+        openLink: () => {},
+      })
+      await slot.optionsRun?.catch(() => {})
+      expect(slot.droidNoPlanConfirmed).toBe(false)
+      expect(slot.droidConfirmedNoPlanKey).toBeNull()
+      expect(internal.usageLimits.droid.planFlag(slot)).toBe(true)
+      const reSignedInStatus = h.agents.status('droid')
+      expect(reSignedInStatus.canLogout).toBe(true)
+      expect(reSignedInStatus.account?.localConfig).toBeUndefined()
+      expect(h.models()).toEqual(['claude-opus-4-6', 'gpt-5.4', 'custom:local-only'])
+    } finally {
+      setLocale('en')
+      await h.agents.stopAll()
     }
   })
 })

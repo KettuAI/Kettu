@@ -3,7 +3,7 @@
 
 import { createHash } from 'node:crypto'
 import os from 'node:os'
-import type { AgentAccount } from '@shared/agent-host'
+import type { AgentAccount, AgentAuthMethod } from '@shared/agent-host'
 import { isKettuManagedModelChoice } from '@shared/agent-providers'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import {
@@ -27,10 +27,39 @@ import { accountMoved } from './limits-owner'
 import { retryWait } from './model-lists'
 import type { Slot } from './slot'
 
-const CUSTOM_MODELS_ACCOUNT_LABEL = 'Custom models'
 const CUSTOM_FP_PREFIX = 'droid:custom:'
 const LIVE_FP_PREFIX = 'droid:live:'
 const READ_ERROR_FP_PREFIX = 'droid:read-error:'
+
+export function customModelsAccountLabel(): string {
+  return t('droid.account.customModels')
+}
+
+export function droidAccountForStatus(account: AgentAccount | null): AgentAccount | null {
+  if (!account?.localConfig) return account
+  const label = customModelsAccountLabel()
+  return account.label === label ? account : { ...account, label }
+}
+
+export function droidFallbackAuthMethods(): AgentAuthMethod[] {
+  return [
+    {
+      id: 'device-pairing',
+      name: t('droid.auth.login'),
+      type: 'agent',
+      delegated: true,
+    },
+  ]
+}
+
+export function appendDroidFallbackAuthMethods(
+  slot: Slot,
+  authMethods: AgentAuthMethod[],
+  runnable: boolean,
+): void {
+  if (slot.def.id !== 'droid' || authMethods.length > 0 || !runnable) return
+  authMethods.push(...droidFallbackAuthMethods())
+}
 
 function formatObservedSettingsFp(fingerprint: string, error?: boolean): string {
   return error && !fingerprint.startsWith('droid:error:')
@@ -87,7 +116,18 @@ export interface DroidConfigSyncHost {
 }
 
 function isCustomModelsAccount(account: AgentAccount | null): boolean {
-  return account?.kind === 'api_key' && account.label === CUSTOM_MODELS_ACCOUNT_LABEL
+  return account?.localConfig === true
+}
+
+function scheduleDroidSettingsResync(
+  host: DroidConfigSyncHost,
+  slot: Slot,
+  options?: { stopIdleOnChange?: boolean },
+): void {
+  const followUp = options?.stopIdleOnChange ? { stopIdleOnChange: true } : undefined
+  queueMicrotask(() => {
+    void syncDroidLocalConfig(host, slot, followUp).catch(() => {})
+  })
 }
 
 /** True when Droid is installed and runnable (or already has an active runtime connection). */
@@ -755,8 +795,11 @@ function markCustomModelsReady(host: DroidConfigSyncHost, slot: Slot): void {
     slot.limitsErrorAction = null
     clearedError = true
   }
+  const label = customModelsAccountLabel()
   if (!slot.account || slot.account.kind === 'none') {
-    host.setAccount(slot, { kind: 'api_key', label: CUSTOM_MODELS_ACCOUNT_LABEL, email: null })
+    host.setAccount(slot, { kind: 'api_key', label, localConfig: true, email: null })
+  } else if (isCustomModelsAccount(slot.account) && slot.account.label !== label) {
+    host.setAccount(slot, { ...slot.account, label })
   } else if (slot.signIn === 'required') {
     host.signedIn(slot.id)
   } else if (clearedError) {
@@ -790,13 +833,15 @@ async function runImportDroidCustomModelsSerial(
     read = await readDroidSettings(droidConfigOptions(host, slot))
     if (read.error) return null
   }
-  if (readToken >= slot.droidSettingsCommittedSeq) {
-    slot.droidSettingsCommittedSeq = readToken
-    slot.droidParsedSettings = read.settings
-    slot.droidAppliedSettingsJson = JSON.stringify(read.settings)
-    slot.droidObservedSettingsFp = read.fingerprint
-    slot.droidCustomModelsCount = read.settings.customModels.length
+  if (readToken < slot.droidSettingsCommittedSeq) {
+    scheduleDroidSettingsResync(host, slot)
+    return null
   }
+  slot.droidSettingsCommittedSeq = readToken
+  slot.droidParsedSettings = read.settings
+  slot.droidAppliedSettingsJson = JSON.stringify(read.settings)
+  slot.droidObservedSettingsFp = read.fingerprint
+  slot.droidCustomModelsCount = read.settings.customModels.length
   const planState = droidPlanState(host, slot)
   if (planState !== 'no-plan' || read.settings.customModels.length === 0) {
     if (planState === 'no-plan' && read.path && read.settings.customModels.length === 0) {
@@ -888,6 +933,10 @@ async function runSyncDroidLocalConfigSerial(
       return { hasCustomModels: slot.droidCustomModelsCount > 0, changed: false }
     }
   }
+  if (readToken < slot.droidSettingsCommittedSeq) {
+    scheduleDroidSettingsResync(host, slot, options)
+    return { hasCustomModels: slot.droidCustomModelsCount > 0, changed: false }
+  }
   const prevSettingsJson = slot.droidAppliedSettingsJson
   const nextSettingsJson = JSON.stringify(read.settings)
   const prevFp =
@@ -899,13 +948,11 @@ async function runSyncDroidLocalConfigSerial(
       : (parsedPrevLiveFp?.customIds ?? null)
   const prevCount = slot.droidCustomModelsCount
   const nextCount = read.settings.customModels.length
-  if (readToken >= slot.droidSettingsCommittedSeq) {
-    slot.droidSettingsCommittedSeq = readToken
-    slot.droidObservedSettingsFp = read.fingerprint
-    slot.droidParsedSettings = read.settings
-    slot.droidAppliedSettingsJson = nextSettingsJson
-    slot.droidCustomModelsCount = nextCount
-  }
+  slot.droidSettingsCommittedSeq = readToken
+  slot.droidObservedSettingsFp = read.fingerprint
+  slot.droidParsedSettings = read.settings
+  slot.droidAppliedSettingsJson = nextSettingsJson
+  slot.droidCustomModelsCount = nextCount
   const parsedChanged = prevSettingsJson !== null && nextSettingsJson !== prevSettingsJson
   const planState = droidPlanState(host, slot)
   const settingsChanged = prevFp !== null && !droidFpMatchesSettings(prevFp, read.fingerprint)
@@ -1052,6 +1099,39 @@ async function runSyncDroidLocalConfigSerial(
     }
   }
   return { hasCustomModels: false, changed: prevCount > 0 || hadCustomCatalog }
+}
+
+/**
+ * Clears any confirmed no-plan state and synthetic `Custom models` fallback immediately after
+ * interactive `authenticate()` succeeds, even when the runtime does not expose `auth/status` or
+ * its post-auth status read fails.
+ */
+export function noteDroidAuthenticated(host: DroidConfigSyncHost, slot: Slot): void {
+  if (slot.def.id !== 'droid') return
+  const currentToken = currentDroidFactoryKeyToken(host, slot)
+  const launchToken = (slot.runtime !== null ? slot.droidRuntimeKeyToken : null) ?? currentToken
+  slot.droidAuthEpoch++
+  slot.droidAuthenticatedKeyToken = launchToken
+  slot.droidNoPlanConfirmed = false
+  slot.droidConfirmedNoPlanKey = null
+  if (isCustomModelsAccount(slot.account)) {
+    slot.account = null
+  }
+  const prevFp =
+    slot.droidConfigFingerprint ?? host.hooks().optionsMeta?.(slot.id)?.configFingerprint ?? null
+  if (isCustomOnlyFingerprint(prevFp)) {
+    clearCustomOnlyCatalog(host, slot)
+  }
+  void enqueueDroidSlotOp(slot, async () => {
+    if (!hasDroidPlan(slot)) return
+    const fp =
+      slot.droidConfigFingerprint ?? host.hooks().optionsMeta?.(slot.id)?.configFingerprint ?? null
+    if (isCustomOnlyFingerprint(fp)) {
+      clearCustomOnlyCatalog(host, slot)
+      host.scheduleOptionsRefresh?.(slot)
+    }
+  }).catch(() => {})
+  notifyDroidReconcilers(slot)
 }
 
 /**
@@ -1379,6 +1459,10 @@ export function createDroidLimitsFacade<
       slot.def.id === 'droid' &&
       (slot.runtime !== runtime || isDroidRuntimeKeyStale(getHost(), slot)),
     noteRuntimeStarted: (slot: Slot, env: Env) => noteDroidRuntimeStarted(getHost(), slot, env),
+    noteAuthenticated: (slot: Slot) => noteDroidAuthenticated(syncHost(), slot),
+    accountForStatus: (account: AgentAccount | null) => droidAccountForStatus(account),
+    appendFallbackAuthMethods: (slot: Slot, authMethods: AgentAuthMethod[], runnable: boolean) =>
+      appendDroidFallbackAuthMethods(slot, authMethods, runnable),
     resetCredentials: (slot: Slot, options?: { logout?: boolean }) =>
       resetDroidCredentials(getHost(), slot, options),
     onLogout: (slot: Slot) => syncLocalConfig(slot),

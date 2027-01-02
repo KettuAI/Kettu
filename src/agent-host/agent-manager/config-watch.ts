@@ -461,7 +461,7 @@ export class ConfigWatch {
   shouldRefreshAfterSignIn(slot: Slot, runtime: AgentRuntime): boolean {
     if (slot.optionsRun) return false
     if (
-      (slot.def.id === 'codebuddy' || slot.def.id === 'devin') &&
+      (slot.def.id === 'codebuddy' || slot.def.id === 'devin' || slot.def.id === 'droid') &&
       runtime.connection.unpromptedSessions
     ) {
       return true

@@ -8132,6 +8132,7 @@ export class AgentManager {
     slot.signIn = 'signed-in'
     slot.credentialExpired = false
     slot.accountRefused = false
+    this.usageLimits.droid.noteAuthenticated(slot)
     await this.usageLimits.syncAntigravityIdentity(slot)
     if (slot.def.id === 'codex') {
       await this.recordCodexRuntimeAuth(slot)
@@ -9492,6 +9493,11 @@ export class AgentManager {
         })
       }
     }
+    if (this.has(agentId) && !signsInWithKeyOnly(agentId)) {
+      const runnable =
+        h.detection?.state === 'available' && (h.detection.spec !== null || this.running(slot))
+      this.usageLimits.droid.appendFallbackAuthMethods(slot, authMethods, runnable)
+    }
     const harnessSettings = this.deps.settings().agents[slot.def.id]
     const disabled = this.isDisabled(agentId)
     const uninstalled = harnessSettings?.uninstalled === true
@@ -9653,12 +9659,13 @@ export class AgentManager {
       ...(this.canClearCredentials(slot) ? { canClearCredentials: true } : {}),
       authMethods,
       canLogout:
-        (capabilities?.logout ?? false) ||
-        (agyOwnHome !== null && slot.agyTokenPresent) ||
-        (slot.def.id === 'zcode' &&
-          slot.signIn === 'signed-in' &&
-          h.detection?.state === 'available'),
-      account: slot.account,
+        !slot.account?.localConfig &&
+        ((capabilities?.logout ?? false) ||
+          (agyOwnHome !== null && slot.agyTokenPresent) ||
+          (slot.def.id === 'zcode' &&
+            slot.signIn === 'signed-in' &&
+            h.detection?.state === 'available')),
+      account: this.usageLimits.droid.accountForStatus(slot.account),
       ...(gateway ? { gateway } : {}),
       ...(slot.def.id === 'opencode'
         ? {
