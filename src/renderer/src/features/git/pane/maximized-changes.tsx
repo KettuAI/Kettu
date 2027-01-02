@@ -102,23 +102,12 @@ export function MaximizedChanges({
   }, [])
 
   const display = resolveChangesDisplay(changes)
-  const orderedFiles = useMemo(() => {
+  const activeFile = useMemo(() => {
+    if (selectedFile) return selectedFile
     const list = conflictsFirst(changes.data ?? [])
-    if (viewPrefs.flat || list.some((file) => file.status === 'conflicted')) return list
-    return flattenGitFileTree(buildGitFileTree(list))
-  }, [changes.data, viewPrefs.flat])
-
-  const activeFile = useMemo<ChangedFile | null>(() => {
-    if (orderedFiles.length === 0) return null
-    if (selectedFile) {
-      const match =
-        orderedFiles.find(
-          (file) => file.path === selectedFile.path && file.status === selectedFile.status,
-        ) ?? orderedFiles.find((file) => file.path === selectedFile.path)
-      if (match) return match
-    }
-    return orderedFiles[0] ?? null
-  }, [orderedFiles, selectedFile])
+    if (viewPrefs.flat || list.some((file) => file.status === 'conflicted')) return list[0] ?? null
+    return flattenGitFileTree(buildGitFileTree(list))[0] ?? null
+  }, [selectedFile, changes.data, viewPrefs.flat])
 
   const handleSelectFile = useCallback(
     (file: ChangedFile | null) => {
@@ -253,6 +242,7 @@ export function MaximizedChanges({
           sessionTouchedPaths={sessionTouchedPaths}
           focusCommit={focusCommit}
           showLineCounts={false}
+          revealFile={selectedFile}
           selectedFilePath={activeFile?.path ?? null}
           onSelectFile={handleSelectFile}
           onPreviewFile={handleSelectFile}
@@ -288,6 +278,7 @@ export function MaximizedChanges({
               sessionTouchedPaths={sessionTouchedPaths}
               focusCommit={focusCommit}
               showLineCounts={false}
+              revealFile={selectedFile}
               selectedFilePath={activeFile?.path ?? null}
               onSelectFile={handleSelectFile}
               onPreviewFile={handleSelectFile}

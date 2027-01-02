@@ -10,7 +10,12 @@ import {
   Search01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { changedFileCount, GIT_CHANGES_LIMIT, type ChangedFile } from '@shared/git'
+import {
+  changedFileCount,
+  GIT_CHANGES_LIMIT,
+  type ChangedFile,
+  type ChangeSelection,
+} from '@shared/git'
 import { planCommitActions } from '@shared/git-commit'
 import { HISTORY_GRAPH_MAX_SIDE_LANES } from '@shared/git-history-graph'
 import { matchesShortcutEvent, resolveShortcut } from '@shared/shortcuts'
@@ -115,21 +120,21 @@ import { GitTitleMenu } from './title-menu'
 
 const MAX_SAVED_SELECTIONS = 24
 const savedHistorySelection = new Map<string, ListSelectionState>()
+const savedChanges = new Map<string, ChangeSelection>()
 
-function readSavedHistorySelection(key: string): ListSelectionState {
-  return savedHistorySelection.get(key) ?? EMPTY_LIST_SELECTION
+/** Keep only the identity, never stale file metadata from a previous listing. */
+function changeTarget(file: ChangedFile | null): ChangeSelection | null {
+  return file && { path: file.path, status: file.status }
 }
 
-function writeSavedHistorySelection(key: string, state: ListSelectionState): void {
-  if (state.selected.size === 0) {
-    savedHistorySelection.delete(key)
-    return
-  }
-  savedHistorySelection.delete(key)
-  savedHistorySelection.set(key, state)
-  if (savedHistorySelection.size > MAX_SAVED_SELECTIONS) {
-    const oldest = savedHistorySelection.keys().next().value
-    if (oldest !== undefined) savedHistorySelection.delete(oldest)
+/** Limit each view's selections independently, keeping recently used panels. */
+function saveSelection<T>(cache: Map<string, T>, key: string, value: T | null): void {
+  cache.delete(key)
+  if (value === null) return
+  cache.set(key, value)
+  if (cache.size > MAX_SAVED_SELECTIONS) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) cache.delete(oldest)
   }
 }
 
@@ -352,14 +357,10 @@ export default function GitPane({
   const tab = useGitStore((s) => s.paneTab[panel] ?? 'changes')
   const failed = useGitStore((s) => (activeRepoRoot ? (s.failed[activeRepoRoot] ?? null) : null))
   const commitBoxRef = useRef<CommitBoxHandle>(null)
-  const selectedFileRef = useRef<ChangedFile | null>(null)
   const maxSearchInputRef = useRef<HTMLInputElement>(null)
   const historyScrollTopRef = useRef<Record<string, number>>({})
   const visitedNarrowHistoryRef = useRef(false)
   const autoOpenedMaxHistoryRef = useRef(false)
-  const [selectedChange, setSelectedChange] = useState<{ repo: string; file: ChangedFile } | null>(
-    null,
-  )
   const [historySelected, setHistorySelected] = useState<{
     key: string
     state: ListSelectionState
@@ -404,13 +405,35 @@ export default function GitPane({
   )
   const [historyScope, setHistoryScope] = useHistoryScope()
 
-  const activeSelectedChange =
-    selectedChange && selectedChange.repo === changesPath ? selectedChange.file : null
+  const changeKey = status?.repo ? `${panel}\0${status.repo.root}` : null
+  const [choice, setChoice] = useState<{ key: string; file: ChangeSelection | null } | null>(null)
+  const remembered =
+    choice?.key === changeKey ? choice.file : changeKey && savedChanges.get(changeKey)
+  const activeSelectedChange = useMemo(() => {
+    if (!remembered || !changes.data) return null
+    const { path, status } = remembered
+    return (
+      changes.data.find((file) => file.path === path && file.status === status) ??
+      changes.data.find((file) => file.path === path) ??
+      null
+    )
+  }, [changes.data, remembered])
+  // Only a successful refresh can invalidate the path or replace its status.
+  const loaded = changes.data !== null && changes.error === null
+  if (choice && choice.key !== changeKey) setChoice(null)
+  else if (choice && loaded && choice.file?.status !== activeSelectedChange?.status) {
+    setChoice({ key: choice.key, file: changeTarget(activeSelectedChange) })
+  }
+  useEffect(() => {
+    if (changeKey && loaded)
+      saveSelection(savedChanges, changeKey, changeTarget(activeSelectedChange))
+  }, [changeKey, loaded, activeSelectedChange])
+
   const historySelectionKey = `${panel}\0${changesPath}`
   const historySelection =
     historySelected.key === historySelectionKey
       ? historySelected.state
-      : readSavedHistorySelection(historySelectionKey)
+      : (savedHistorySelection.get(historySelectionKey) ?? EMPTY_LIST_SELECTION)
 
   // Default maximized History to All branches when entered fresh, while preserving narrow scope
   // and loaded pages when maximizing from an already-visited narrow History tab.
@@ -592,14 +615,17 @@ export default function GitPane({
   }, [])
   const handleSelectFile = useCallback(
     (file: ChangedFile | null) => {
-      selectedFileRef.current = file
-      setSelectedChange(file ? { repo: changesPath, file } : null)
+      if (!changeKey) return
+      // Opening a preview can unmount the pane before the next effect runs.
+      const target = changeTarget(file)
+      saveSelection(savedChanges, changeKey, target)
+      setChoice({ key: changeKey, file: target })
     },
-    [changesPath],
+    [changeKey],
   )
   const handleHistorySelectionChange = useCallback(
     (state: ListSelectionState) => {
-      writeSavedHistorySelection(historySelectionKey, state)
+      saveSelection(savedHistorySelection, historySelectionKey, state.selected.size ? state : null)
       setHistorySelected({ key: historySelectionKey, state })
     },
     [historySelectionKey],
@@ -639,11 +665,7 @@ export default function GitPane({
   }, [])
   const handleCompareAll = (): void => {
     if (!status || !files || files.length === 0) return
-    const current = selectedFileRef.current
-    const target =
-      (current &&
-        files.find((file) => file.path === current.path && file.status === current.status)) ??
-      files[0]!
+    const target = activeSelectedChange ?? files[0]!
     const isSubRepo = !sameRepoPath(status.projectPath, projectPath)
     openChangeDiff(status, target, null, {
       preview: true,
@@ -1065,7 +1087,7 @@ export default function GitPane({
                 <TabsContent value="changes" className={CHANGES_PAGE}>
                   {maximized ? (
                     <MaximizedChanges
-                      key={status.projectPath}
+                      key={changeKey}
                       panel={panel}
                       panelProjectPath={projectPath}
                       sessionId={sessionId}
@@ -1082,7 +1104,7 @@ export default function GitPane({
                     />
                   ) : (
                     <ChangesPage
-                      key={status.projectPath}
+                      key={changeKey}
                       panel={panel}
                       panelProjectPath={projectPath}
                       sessionId={sessionId}
@@ -1093,6 +1115,7 @@ export default function GitPane({
                       sessionTouchedPaths={sessionTouchedPaths}
                       focusCommit={focusCommit}
                       selectedFilePath={activeSelectedChange?.path ?? null}
+                      revealFile={activeSelectedChange}
                       onSelectFile={handleSelectFile}
                       onHandOff={handOff}
                     />

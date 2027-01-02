@@ -91,6 +91,7 @@ export function ChangesPage({
   focusCommit,
   showLineCounts = true,
   selectedFilePath,
+  revealFile,
   onSelectFile,
   onPreviewFile,
   onHandOff,
@@ -111,6 +112,8 @@ export function ChangesPage({
   showLineCounts?: boolean
   /** Controlled selected file path when paired with an embedded diff pane. */
   selectedFilePath?: string | null
+  /** Explicit choice, distinct from the maximized view's default first file. */
+  revealFile?: ChangedFile | null
   /** Reports the most recently picked file so the header's compare button or embedded diff opens it. */
   onSelectFile?: (file: ChangedFile | null) => void
   /** Overrides single-click preview opening (used by maximized split Changes view). */
@@ -290,9 +293,11 @@ export function ChangesPage({
 
   const handleSelectionStateChange = useCallback(
     (next: ListSelectionState, activeFile: ChangedFile | null) => {
+      // Only the narrow pane clears its preview on a single folder selection.
+      const clearsPreview = !onPreviewFile && !activeFile && next.selected.size <= 1
       const expectedShown =
         selectedFilePath !== undefined
-          ? (activeFile?.path ?? shownPath)
+          ? (activeFile?.path ?? (clearsPreview ? null : shownPath))
           : next.selected.size === 1 && activeFile
             ? activeFile.path
             : shownPath
@@ -306,7 +311,7 @@ export function ChangesPage({
         onSelectFile?.(activeFile)
       }
     },
-    [projectPath, selectedFilePath, shownPath, onSelectFile],
+    [projectPath, selectedFilePath, shownPath, onSelectFile, onPreviewFile],
   )
 
   const handleTick = useCallback(
@@ -742,6 +747,7 @@ export function ChangesPage({
         selectionState={treeSelectionState}
         onSelectionStateChange={handleSelectionStateChange}
         selectedFilePath={shownPath}
+        revealFile={revealFile}
         showLineCounts={showLineCounts}
         onOpenFile={handleOpenFile}
         onToggleInline={handleToggleInline}
