@@ -2,17 +2,24 @@
 
 import type { Platform } from './platform'
 
+/** The program among the helpers in `folder`. */
+export function coreFile(platform: Platform, folder: string): string {
+  return platform === 'win32' ? `${folder}\\kettu-core.exe` : `${folder}/kettu-core`
+}
+
 /**
  * Where the program is among the helpers in `folder`; null for the threads to do the work. It is
- * still being tried out, so it runs only with `KETTU_CORE=1` in the environment.
+ * still being tried out: `KETTU_CORE=1` in the environment turns it on and any other value off, and
+ * without one it runs only in `development`.
  */
 export function coreProgram(
   env: Readonly<Record<string, string | undefined>>,
   platform: Platform,
   folder: string,
+  development = false,
 ): string | null {
-  if (env.KETTU_CORE !== '1') return null
-  return platform === 'win32' ? `${folder}\\kettu-core.exe` : `${folder}/kettu-core`
+  const on = env.KETTU_CORE === undefined ? development : env.KETTU_CORE === '1'
+  return on ? coreFile(platform, folder) : null
 }
 
 /**
