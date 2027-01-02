@@ -12,7 +12,8 @@ export class ValidationError extends Error {}
 
 const MAX_ID = 256
 const MAX_SEQ = Number.MAX_SAFE_INTEGER
-const DEVICE_ID = /^(ios-sim|ios|android|avd):[\w.:\-@]+$/
+// Some Android USB firmware reports literal `?` as the serial; adb accepts `-s '?'` via argv.
+const DEVICE_ID = /^(?:(?:ios-sim|ios|avd):[\w.:\-@]+|android:[\w.:\-@?]+)$/
 const KEY_CODE = /^[A-Za-z0-9]{1,32}$/
 /** The names serve-sim gives the buttons on a frame, such as `volume-up`. */
 const FRAME_BUTTON = /^[\w .+-]{1,96}$/

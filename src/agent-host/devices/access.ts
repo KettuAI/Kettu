@@ -9,7 +9,7 @@ export interface DeviceAccessFile {
   allowed: string[]
 }
 
-const DEVICE_ID = /^(ios-sim|ios|android|avd):[\w.:\-@]+$/
+const DEVICE_ID = /^(?:(?:ios-sim|ios|avd):[\w.:\-@]+|android:[\w.:\-@?]+)$/
 const MAX_DEVICES = 500
 
 export function parseDeviceAccessFile(data: Record<string, unknown>): DeviceAccessFile | string {
