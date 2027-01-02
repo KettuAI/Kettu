@@ -136,6 +136,17 @@ export function chromiumBrowserSpecs(env: AutoConnectEnv): ChromiumBrowserSpec[]
         apps: apps('Chromium.app'),
         supportsAutoConnect: true,
       },
+      {
+        id: 'ego-lite',
+        name: 'ego lite',
+        userDataDirs: [
+          join(support, 'Citro Labs', 'ego lite'),
+          join(support, 'Citro Labs', 'ego lite', 'User Data'),
+          join(support, 'ego lite'),
+        ],
+        apps: apps('ego lite.app'),
+        supportsAutoConnect: true,
+      },
     ]
   }
   if (platform === 'win32') {
@@ -178,6 +189,16 @@ export function chromiumBrowserSpecs(env: AutoConnectEnv): ChromiumBrowserSpec[]
         name: 'Chromium',
         userDataDirs: [join(local, 'Chromium', 'User Data')],
         apps: programs('Chromium', 'Application', 'chrome.exe'),
+        supportsAutoConnect: true,
+      },
+      {
+        id: 'ego-lite',
+        name: 'ego lite',
+        userDataDirs: [join(local, 'Citro Labs', 'ego lite', 'User Data')],
+        apps: [
+          ...programs('Citro Labs', 'ego lite', 'Application', 'ego.exe'),
+          join(local, 'Programs', 'ego lite', 'ego.exe'),
+        ],
         supportsAutoConnect: true,
       },
     ]
@@ -245,6 +266,18 @@ async function firstExisting(paths: readonly string[]): Promise<string | null> {
   return null
 }
 
+async function firstWithDevToolsPort(paths: readonly string[]): Promise<string | null> {
+  for (const candidate of paths) {
+    try {
+      const raw = await readFile(join(candidate, 'DevToolsActivePort'), 'utf8')
+      if (parseDevToolsActivePort(raw)) return candidate
+    } catch {
+      // Missing or unreadable port files are skipped like absent directories.
+    }
+  }
+  return null
+}
+
 /** Scans installed Chromium browsers and checks whether each exposes `DevToolsActivePort`. */
 export async function detectDesktopBrowsers(
   env: AutoConnectEnv,
@@ -252,13 +285,13 @@ export async function detectDesktopBrowsers(
   const specs = chromiumBrowserSpecs(env)
   const results = await Promise.all(
     specs.map(async (spec): Promise<DetectedDesktopBrowser> => {
-      const [appPath, userDataDir] = await Promise.all([
+      const [appPath, existingDir, portDir] = await Promise.all([
         firstExisting(spec.apps),
         firstExisting(spec.userDataDirs),
+        firstWithDevToolsPort(spec.userDataDirs),
       ])
-      const portFound = userDataDir
-        ? await pathExists(join(userDataDir, 'DevToolsActivePort'))
-        : false
+      const userDataDir = portDir ?? existingDir
+      const portFound = portDir !== null
       return {
         id: spec.id,
         name: spec.name,

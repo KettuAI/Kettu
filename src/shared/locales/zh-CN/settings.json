@@ -1274,8 +1274,8 @@
       "defaultName": "默认浏览器",
       "defaultDescription": "新建会话默认内置浏览器，会话内可随时切至桌面浏览器。",
       "connectionName": "桌面浏览器连接",
-      "connectionDescription": "通过 Kettu 浏览器扩展或 Chrome 144+ 远程调试连接。",
-      "keywords": "浏览器 引擎 外部 chrome edge brave arc 扩展 下载 安装 官网 直连 远程调试 cdp native messaging",
+      "connectionDescription": "通过 Kettu 浏览器扩展或 Chrome 144+、Edge、Brave、Vivaldi、Chromium、ego lite 的远程调试连接。",
+      "keywords": "浏览器 引擎 外部 chrome edge brave arc ego lite 扩展 下载 安装 官网 直连 远程调试 cdp native messaging",
       "warning": "允许新会话中的智能体直接操作你的桌面浏览器，而非隔离的 Kettu 内置浏览器。",
       "modes": {
         "builtin": "Kettu 内置",
@@ -1309,27 +1309,27 @@
       "notOpen": "未连接",
       "registeredWaiting": "Native Messaging 已注册 · 扩展未连接",
       "notRegisteredWaiting": "已安装 · 尚未注册 Native Messaging",
-      "step1Title": "在 Chrome 中开启原生远程调试开关（仅需一次）",
-      "step1Body": "Chrome 144 及以上版本支持原生授权，无需重启浏览器或添加命令行参数。",
+      "step1Title": "在 Chrome 144+、Edge、Brave、Vivaldi、Chromium 或 ego lite 中开启原生远程调试开关（仅需一次）",
+      "step1Body": "Chrome 144+、Edge、Brave、Vivaldi、Chromium 与 ego lite 支持原生授权，无需重启浏览器或添加命令行参数。",
       "step2Title": "检测本机 DevToolsActivePort 并确认授权",
-      "step2Body": "点击测试后，Chrome 窗口顶部会弹出一次“允许远程调试？”系统确认框。",
+      "step2Body": "点击测试后，浏览器窗口顶部会弹出一次“允许远程调试？”系统确认框。",
       "copyUrl": "复制地址",
       "copied": "已复制",
       "testConnection": "测试连接",
-      "testing": "等待 Chrome 授权…",
+      "testing": "等待浏览器授权…",
       "disconnect": "断开连接",
       "recheck": "重新检测",
       "connectedSummary": "已连接 {{browser}}（{{version}}）· 端口 {{port}}",
       "readySummary": "已检测到远程调试端口 {{port}} · 点击“测试连接”完成授权",
-      "notReadySummary": "尚未检测到 DevToolsActivePort。请打开 Chrome 144+ 并按上方步骤启用远程调试。",
+      "notReadySummary": "尚未检测到 DevToolsActivePort。请打开 Chrome 144+、Edge、Brave、Vivaldi、Chromium 或 ego lite 并按上方步骤启用远程调试。",
       "errors": {
-        "notConnected": "未连接到桌面 Chrome。请打开 Chrome 144+，前往 chrome://inspect/#remote-debugging 开启远程调试后重试。",
-        "authTimeout": "等待 Chrome 远程调试授权超时。请在 Chrome 弹窗中点击“允许”后重试。",
-        "connectionClosed": "Chrome 已关闭或拒绝远程调试连接。请重新点击“测试连接”并在 Chrome 中点击“允许”。",
-        "connectFailed": "无法连接到 Chrome 远程调试端口。请确认 Chrome 144+ 正在运行且已开启远程调试，然后重试。",
-        "timeout": "Chrome 远程调试响应超时。请确认 Chrome 正在运行后重试。",
-        "protocolError": "Chrome 远程调试握手失败。请确认已升级至 Chrome 144+ 并重新开启远程调试。",
-        "unknown": "无法连接到 Chrome：{{detail}}"
+        "notConnected": "未连接到外部浏览器。请打开 Chrome 144+、Edge、Brave、Vivaldi、Chromium 或 ego lite，前往 chrome://inspect/#remote-debugging 开启远程调试后重试。",
+        "authTimeout": "等待远程调试授权超时。请在浏览器弹窗中点击“允许”后重试。",
+        "connectionClosed": "浏览器已关闭或拒绝远程调试连接。请重新点击“测试连接”并在浏览器中点击“允许”。",
+        "connectFailed": "无法连接到浏览器的远程调试端口。请确认 Chrome 144+、Edge、Brave、Vivaldi、Chromium 或 ego lite 正在运行且已开启远程调试，然后重试。",
+        "timeout": "远程调试响应超时。请确认浏览器正在运行后重试。",
+        "protocolError": "远程调试握手失败。请确认使用的是 Chrome 144+、Edge、Brave、Vivaldi、Chromium 或 ego lite，并重新开启远程调试。",
+        "unknown": "无法连接到浏览器：{{detail}}"
       },
       "extensionComingSoon": "官方 Chrome / Edge 扩展（Native Messaging + 橙色 Kettu 标签组）即将上线；现在可直接使用上方 Chrome 免插件直连。",
       "detectedBrowsers": "检测到的本机 Chromium 浏览器",
@@ -1340,7 +1340,7 @@
       "modeDescriptions": {
         "builtin": "Kettu 独立内置浏览器窗口，Cookie 与登录态与日常浏览器隔离。",
         "extension": "通过 Kettu 浏览器扩展直接操作你日常使用的 Chromium 浏览器标签页。",
-        "autoconnect": "通过内置远程调试通道直接连接 Chrome 144+。"
+        "autoconnect": "通过内置远程调试通道直接连接 Chrome 144+、Edge、Brave、Vivaldi、Chromium 或 ego lite。"
       }
     },
     "externalSafety": {
