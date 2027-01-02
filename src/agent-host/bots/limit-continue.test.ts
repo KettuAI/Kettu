@@ -37,7 +37,7 @@ import { BotManager } from './manager'
 import type { BotSessionBridge } from './manager-deps'
 import { plannedLimitContinueAt, workStateOf } from './work-state'
 import { parseRemoteRequestMatch } from './remote-request-match'
-import { reportGuards } from './work-notices'
+import { WorkReports } from '../sessions/work-reports'
 
 it.each([-1, 0, NaN, Infinity, 8.64e15 + 1, '123'])(
   'rejects an invalid reset %s on every path',
@@ -484,9 +484,9 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
     }
     // The second validity check runs after revive, just before queueing.
     const valid = vi.fn().mockReturnValueOnce(true).mockReturnValue(false)
-    reportGuards.set(from, valid)
+    WorkReports.guards.set(from, valid)
     expect(await h.sessions.deliverBotReport(id, 'Stopped child', from)).toBe(false)
-    reportGuards.delete(from)
+    WorkReports.guards.delete(from)
     expect(valid).toHaveBeenCalledTimes(2)
     expect(h.sessions.pendingInterSessionOf(id)).toEqual([])
     expect(await h.sessions.deliverBotReport(id, 'Revision done', from)).toBe(true)

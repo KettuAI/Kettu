@@ -12,9 +12,9 @@ import type { WatchedMap, WorkStallMonitor } from './manager-state'
 import type { TrackedWorkPermission } from './work-permissions'
 import type { BotManagerDeps } from './manager-deps'
 import { DEFAULT_WORK_STALL_NOTICE_MS } from './manager-timings'
+import { WorkReports } from '../sessions/work-reports'
 import {
   type RedirectedChatNote,
-  reportGuards,
   workStallNoticeText,
   isArchivedOrMissingChatError,
 } from './work-notices'
@@ -370,24 +370,21 @@ export class WorkStall {
   }
 
   private readonly sending = new WeakMap<BotRequest, string>()
-  async limitNotice(r: BotRequest, s: Partial<State>, end = 0, save: () => Promise<void>) {
-    const { agentId, continuesAt: at } = r
+  async notice(bot: Bot, r: BotRequest, s: Partial<State>, end = 0, save: () => Promise<void>) {
+    const [agentId, at] = [r.agentId, s.lastTurnContinuesAt] as const
     const key = `${end}:${at}`
-    const bot = this.host.bots.get(r.botId)
-    if (!bot || !at || at !== s.lastTurnContinuesAt) return
-    if (r.limitNoticeKey === key || this.sending.get(r) === key) return
+    const same = (k?: string) => k === key || k === `0:${at}` || (!end && k?.endsWith(`:${at}`))
+    if (same(r.limitNoticeKey) || same(this.sending.get(r))) return
     const replyPreview = s.limitWindow?.trim() || s.error || null
     const data = { silentMs: 0, signal: 'reply' as const, replyPreview, lingeringTasks: [] }
-    const valid = () => r.agentId === agentId && r.continuesAt === at
-    const claim = () => this.sending.set(r, key)
-    try {
-      const sent = await this.deliverWorkStallNotice(bot, r, data, { valid, claim })
-      if (this.sending.get(r) !== key || (!sent && r.agentId === agentId)) return
-      r.limitNoticeKey = key
-      if (!this.host.disposed()) await save().catch(() => {})
-    } finally {
-      if (this.sending.get(r) === key) this.sending.delete(r)
-    }
+    const valid = () => r.status === 'running' && r.agentId === agentId && r.continuesAt === at
+    const sent = await this.deliverWorkStallNotice(bot, r, data, { valid, key }).catch(() => false)
+    if (this.sending.get(r) !== key) return
+    this.sending.delete(r)
+    if (!sent && r.agentId === agentId) return
+    if (r.status !== 'running' || this.host.requests.get(r.id) !== r) return
+    r.limitNoticeKey = key
+    if (!this.host.disposed()) await save().catch(() => {})
   }
   /** Delivers a non-destructive stall notice for a still-running Bot work sub-session to its parent. */
   private async deliverWorkStallNotice(
@@ -399,12 +396,11 @@ export class WorkStall {
       replyPreview: string | null
       lingeringTasks: readonly string[]
     },
-    wait?: { valid(): boolean; claim(): void },
+    wait?: { valid(): boolean; key: string },
   ): Promise<boolean> {
     if (this.host.disposed()) return false
     const h = this.host
-    const ok = (r = request) =>
-      !r.supersededBy && r.archivedAt === null && h.requests.get(r.id) === r
+    const ok = (r = request) => !r.supersededBy && !r.archivedAt && h.requests.get(r.id) === r
     const up = (r = request) => !!r.sessionId && !h.isStoppingSession(r.targetHostId, r.sessionId)
     const due = () => !h.disposed() && (wait?.valid() ?? h.workStalls.get(request.id)?.stallNoticed)
     const live = (r = request) => ok(r) && up(r) && !!due() && h.bots.get(bot.id)?.paused === false
@@ -436,9 +432,9 @@ export class WorkStall {
       }
       const text = workStallNoticeText(request, details)
       try {
-        wait?.claim()
+        if (wait) this.sending.set(request, wait.key)
         const check = () => live() && live(parent) && !BOT_TERMINAL_STATUSES.has(parent.status)
-        reportGuards.set(from, check)
+        WorkReports.guards.set(from, check)
         return (await deliver(parent.sessionId, text, from)) !== false
       } catch (error: unknown) {
         this.host.deps.log(
@@ -446,13 +442,10 @@ export class WorkStall {
           `Could not deliver stall notice for Bot work ${request.id} to parent session ${parent.sessionId}: ${String(error)}`,
         )
         return false
-      } finally {
-        reportGuards.delete(from)
       }
     }
 
     if (request.source.kind === 'handoff') return false
-    if (request.source.kind === 'webhook') return false
     if (request.source.kind === 'routine' && this.host.routineReportPolicyOf(request) === 'never') {
       return false
     }
@@ -494,7 +487,7 @@ export class WorkStall {
     }
 
     if (h.isStoppingSession(null, targetSessionId)) return false
-    wait?.claim()
+    if (wait) this.sending.set(request, wait.key)
     const resetGen = this.host.unattendedRoundsResetGen.get(currentBot.id) ?? 0
     this.host.unattendedRounds.set(currentBot.id, rounds + 1)
 
@@ -504,7 +497,6 @@ export class WorkStall {
     ): Promise<void> => {
       const activeChat = () => h.isChatSessionActive(h.bots.get(bot.id)!, sessionId)
       const isStillValid = () => live() && !h.isStoppingSession(null, sessionId) && activeChat()
-      if (!isStillValid()) throw new Error('Notice no longer valid')
       const text = workStallNoticeText(request, {
         ...details,
         ...(redirectNote ? { redirected: redirectNote } : {}),
@@ -513,7 +505,7 @@ export class WorkStall {
       const pushedOther = isMain ? this.host.mainTurns.enqueue(sessionId, { kind: 'other' }) : false
       if (isMain) this.host.mainTurns.arm(sessionId)
       try {
-        reportGuards.set(from, isStillValid)
+        WorkReports.guards.set(from, isStillValid)
         await this.host.deps.sessions.sendMessage(sessionId, [{ type: 'text', text }], {
           kettu: true,
           from,
@@ -569,7 +561,6 @@ export class WorkStall {
       )
       return false
     } finally {
-      reportGuards.delete(from)
       const left = (this.host.flushingReports.get(currentBot.id) ?? 1) - 1
       if (left <= 0) this.host.flushingReports.delete(currentBot.id)
       else this.host.flushingReports.set(currentBot.id, left)

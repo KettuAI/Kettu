@@ -18,8 +18,7 @@ export function plannedLimitContinueAt(
 ): number | null {
   if (state?.lastTurnReason !== 'limit' && state?.lastTurnReason !== 'failed') return null
   const at = state.lastTurnContinuesAt
-  if (!isValidContinueAt(at)) return null
-  return typeof at === 'number' && Number.isFinite(at) ? at : null
+  return isValidContinueAt(at) ? at : null
 }
 
 /** Records a work request as paused waiting for a planned plan-limit automatic continuation. */
@@ -37,10 +36,7 @@ export function markRequestWaitingLimit(
 
 export function workStateOf(summary: SessionSummary) {
   const continuesAt =
-    isQuotaLimitLastTurn(summary.lastTurn) &&
-    isValidContinueAt(summary.lastTurn.continuesAt) &&
-    typeof summary.lastTurn.continuesAt === 'number' &&
-    Number.isFinite(summary.lastTurn.continuesAt)
+    isQuotaLimitLastTurn(summary.lastTurn) && isValidContinueAt(summary.lastTurn.continuesAt)
       ? summary.lastTurn.continuesAt
       : null
   return {

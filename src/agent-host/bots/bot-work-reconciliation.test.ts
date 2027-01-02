@@ -13,7 +13,7 @@ import {
 } from '@shared/bots'
 import type { AgentId } from '@shared/agents'
 import type { Routine, RoutineRun } from '@shared/routines'
-import { reportGuards } from './work-notices'
+import { WorkReports } from '../sessions/work-reports'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { FromSession, UserContent } from '@shared/thread'
 import { BotManager } from './manager'
@@ -551,6 +551,34 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       expect(notices()[1]!.text).toContain('claude-code')
     })
 
+    it.each([true, false])(
+      'deduplicates a reset across restart when the end timestamp was initially present=%s',
+      async (known) => {
+        const { manager, job, wait } = await start()
+        const request = await manager.dispatch(job)
+        const sessionId = request.sessionId!
+        const initial = { ...wait, lastTurnEndedAt: known ? wait.lastTurnEndedAt : null }
+        await manager.onLocalSessionUpdate({ ...initial, sessionId })
+        await manager.dispose()
+        const later = { ...wait, lastTurnEndedAt: known ? null : wait.lastTurnEndedAt }
+        fake.workStates.set(sessionId, later)
+        const restored = makeManager()
+        await restored.load()
+        await restored.workOf(job.botId)
+        const switched = {
+          ...later,
+          sessionId,
+          status: 'closed',
+          worker: { agentId: 'claude-code' as const },
+        }
+        await restored.onLocalSessionUpdate(switched)
+        const notices = () => fake.sent.filter((m) => m.from?.sessionId === sessionId)
+        expect(notices()).toHaveLength(1)
+        await restored.onLocalSessionUpdate({ ...switched, lastTurnContinuesAt: clock + 7200000 })
+        expect(notices()).toHaveLength(2)
+      },
+    )
+
     it('keeps completion reports but suppresses quota notices while the main chat stops', async () => {
       const { manager, mainId, job, wait } = await start()
       const waiting = await manager.dispatch({ ...job, projectPath: '', workspace: true })
@@ -707,7 +735,7 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       vi.mocked(fake.bridge.sendMessage).mockImplementationOnce(async (_id, _content, options) => {
         started.resolve()
         await resume.promise
-        expect(reportGuards.get(options!.from!)?.()).toBe(false)
+        expect(WorkReports.guards.get(options!.from!)?.()).toBe(false)
         throw new Error('disposed')
       })
       const pending = manager.onLocalSessionUpdate({ ...wait, sessionId: sessionId! })
@@ -744,7 +772,7 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       const checks: (boolean | undefined)[] = []
       send.mockImplementationOnce(async (_id, _content, options) => {
         await manager.onLocalSessionUpdate(stale)
-        checks.push(reportGuards.get(options!.from!)?.())
+        checks.push(WorkReports.guards.get(options!.from!)?.())
         throw new Error('agent changed')
       })
       await manager.onLocalSessionUpdate(update)
@@ -830,6 +858,54 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       expect(manager['requests'].get(request.id)?.status).not.toBe('running')
     })
 
+    it.each([true, false])(
+      'drops a notice when the worker stop settles during revival (cascade=%s)',
+      async (cascade) => {
+        const { manager, job, wait, mainId } = await start()
+        const parent = cascade
+          ? await manager.dispatch({ ...job, projectPath: '', workspace: true })
+          : null
+        const request = await manager.dispatch({
+          ...job,
+          parentSessionId: parent?.sessionId ?? undefined,
+        })
+        const sessionId = request.sessionId!
+        const reviving = Promise.withResolvers<void>()
+        const resume = Promise.withResolvers<void>()
+        const checks: (boolean | undefined)[] = []
+        async function revive(from: FromSession) {
+          const check = WorkReports.guards.get(from)
+          checks.push(check?.())
+          reviving.resolve()
+          await resume.promise
+          checks.push(check?.())
+          return checks.at(-1)
+        }
+        if (parent)
+          vi.mocked(fake.bridge.deliverReport!).mockImplementationOnce(async (_id, _text, from) =>
+            revive(from),
+          )
+        else
+          vi.mocked(fake.bridge.sendMessage).mockImplementationOnce(async (_id, _blocks, opts) => {
+            if (!(await revive(opts!.from!))) throw new Error('stopped')
+          })
+        const pending = manager.onLocalSessionUpdate({ ...wait, sessionId })
+        await reviving.promise
+        const stop = { callerSessionId: mainId, targetHostId: null, sessionId, cascade }
+        const stopId = manager.beginSessionStop(stop)
+        await manager.finishSessionStop({ ...stop, stopId, sessionIds: [sessionId] })
+        resume.resolve()
+        await pending
+        expect(checks).toEqual([true, false])
+        const saved = (await new BotStorage(tmpDir, () => {}).loadRequests()).find(
+          (r) => r.id === request.id,
+        )!
+        expect(saved.status).toBe(cascade ? 'cancelled' : 'paused')
+        expect(saved.continuesAt).toBeUndefined()
+        expect(saved.limitNoticeKey).toBeUndefined()
+      },
+    )
+
     it.each(['chat', 'worker'])(
       'releases the claim if the %s stops during chat revival',
       async (target) => {
@@ -842,10 +918,10 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
         const send = vi.mocked(fake.bridge.sendMessage)
         const checks: (boolean | undefined)[] = []
         send.mockImplementationOnce(async (_id, _content, options) => {
-          checks.push(reportGuards.get(options!.from!)?.())
+          checks.push(WorkReports.guards.get(options!.from!)?.())
           reviving.resolve()
           await resume.promise
-          checks.push(reportGuards.get(options!.from!)?.())
+          checks.push(WorkReports.guards.get(options!.from!)?.())
           if (!checks.at(-1)) throw new Error('stopped')
         })
         const pending = manager.onLocalSessionUpdate(update)
@@ -1014,7 +1090,7 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       const resume = Promise.withResolvers<void>()
       const deliver = vi.mocked(fake.bridge.deliverReport!)
       deliver.mockImplementationOnce(async (sessionId, text, from) => {
-        const valid = reportGuards.get(from)
+        const valid = WorkReports.guards.get(from)
         reviving.resolve()
         await resume.promise
         if (valid && !valid()) {
@@ -1042,7 +1118,7 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       const deliver = vi.mocked(fake.bridge.deliverReport!)
       const checks: (boolean | undefined)[] = []
       deliver.mockImplementationOnce(async (id, text, from) => {
-        const valid = reportGuards.get(from)
+        const valid = WorkReports.guards.get(from)
         checks.push(valid?.())
         await manager.onLocalSessionUpdate({ sessionId, status: 'running', permissionCount: 0 })
         checks.push(valid?.())

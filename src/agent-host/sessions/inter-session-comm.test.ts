@@ -32,7 +32,7 @@ import { combineReportTexts } from '../session-tools/reports'
 import type { SessionToolsDeps } from '../session-tools/types'
 import { SessionManager } from '../sessions'
 import { botSessions, type BotSessionsDeps } from '../host/bot-sessions'
-import { reportGuards } from '../bots/work-notices'
+import { WorkReports } from './work-reports'
 import { shouldDisableDefaultModeRequestUserInput } from './default-mode-questions'
 import type { SessionEvents } from './deps'
 import type { Live } from './live'
@@ -1227,6 +1227,31 @@ describe('independent inter-session communication channel', () => {
     })
   })
 
+  async function channelWorker(sessions: SessionManager) {
+    const { sessionId } = await sessions.createBotWorkSession({
+      projectPath: dir,
+      agentId: 'codex',
+      model: null,
+      prompt: 'Check',
+      title: 'Worker',
+      level: 'read',
+      worktree: false,
+      bot: {
+        botId: 'b',
+        role: 'work',
+        homeHostId: null,
+        requestId: 'request',
+        sourceKind: 'channel',
+      },
+      from: { sessionId: 'sender', title: 'Channel', outside: true },
+    })
+    const from = { sessionId, title: 'Worker' }
+    const marked = sessions['withOrigin'](from)
+    expect(marked).not.toBe(from)
+    expect(marked.outside).toBe(true)
+    return from
+  }
+
   it.each([true, false])('drops a stale Bot notice after revival (busy=%s)', async (busy) => {
     const { sessions, fake } = setup(true)
     await sessions.load()
@@ -1238,6 +1263,8 @@ describe('independent inter-session communication channel', () => {
     const bridge = botSessions({ sessions } as BotSessionsDeps)
     const host = sessions as unknown as { reviveForSend(id: string): Promise<Live> }
     const revive = host.reviveForSend.bind(host)
+    const from = await channelWorker(sessions)
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(busy ? 2 : 1))
     const autoSwitch = vi.spyOn(sessions['atLimit'], 'tryPreSendAutoSwitch')
     let valid = true
     vi.spyOn(host, 'reviveForSend').mockImplementationOnce(async (sessionId) => {
@@ -1245,13 +1272,12 @@ describe('independent inter-session communication channel', () => {
       valid = false
       return live
     })
-    const from = { sessionId: 'work', title: 'Worker' }
-    reportGuards.set(from, () => valid)
+    WorkReports.guards.set(from, () => valid)
     await expect(
       bridge.sendMessage(id, [{ type: 'text', text: 'Notice' }], { kettu: true, from }),
     ).rejects.toThrow('Notice no longer valid')
     expect((await sessions.open(id)).session.queue).toEqual([])
-    expect(fake.prompts).toHaveLength(busy ? 1 : 0)
+    expect(fake.prompts).toHaveLength(busy ? 2 : 1)
     expect(autoSwitch).not.toHaveBeenCalled()
   })
 
@@ -1267,6 +1293,8 @@ describe('independent inter-session communication channel', () => {
         patches: [],
         effects: [{ kind: 'waitingBackground', waiting: true }],
       })
+      const from = await channelWorker(sessions)
+      await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
       const live = sessions['live'].get(id)!
       let valid = true
       const steer = vi.spyOn(live.connection!, 'steer').mockImplementationOnce(async () => {
@@ -1279,8 +1307,7 @@ describe('independent inter-session communication channel', () => {
         return true
       })
       const bridge = botSessions({ sessions } as BotSessionsDeps)
-      const from = { sessionId: 'work', title: 'Worker' }
-      reportGuards.set(from, () => valid)
+      WorkReports.guards.set(from, () => valid)
       await expect(
         bridge.sendMessage(id, [{ type: 'text', text: 'Notice' }], { kettu: true, from }),
       ).rejects.toThrow('Notice no longer valid')

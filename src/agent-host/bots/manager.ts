@@ -11483,7 +11483,6 @@ export class BotManager {
           message: `Invalid request session lookup response from ${request.targetHostName}.`,
         }
   }
-
   /** Applies a reconciled remote session state, settling terminal status before applying `archivedAt`. */
   private async applyAdoptedSessionState(
     request: BotRequest,
@@ -11510,7 +11509,6 @@ export class BotManager {
     }
     await this.applySessionState(request, update)
   }
-
   /** Adopts an already-created remote session for a request whose dispatch timed out or dropped. */
   private async adoptRemoteSession(
     bot: Bot,
@@ -17319,7 +17317,7 @@ export class BotManager {
       }
     }
     const end = update.lastTurnEndedAt ?? this.lastWorkTurnEndedAt.get(request.id)
-    const go = () => this.workStall.limitNotice(request, update, end, () => this.persistRequests())
+    const go = () => this.workStall.notice(bot, request, update, end, () => this.persistRequests())
     if (
       request.status === prevStatus &&
       request.branch === prevBranch &&

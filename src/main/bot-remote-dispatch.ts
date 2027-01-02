@@ -831,8 +831,7 @@ export async function stopRemoteBotSession(params: {
 function summaryContinuesAt(summary: SessionSummary): number | null {
   if (!isQuotaLimitLastTurn(summary.lastTurn)) return null
   const at = summary.lastTurn.continuesAt
-  if (!isValidContinueAt(at)) return null
-  return typeof at === 'number' && Number.isFinite(at) ? at : null
+  return isValidContinueAt(at) ? at : null
 }
 
 function remoteSessionState(summary: SessionSummary): BotWorkSessionState {

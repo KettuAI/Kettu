@@ -4,10 +4,6 @@ import type { BotRequest } from '@shared/bots'
 import { botDeliveryStuckStep } from '@shared/bot-delivery'
 import { isHostError } from '../errors'
 import { t, tEnglish } from '../i18n'
-export const reportGuards = new WeakMap<object, () => boolean>()
-export function checkNotice(from?: object) {
-  if (from && reportGuards.get(from)?.() === false) throw new Error('Notice no longer valid')
-}
 
 /** How a report names an attempt of a task; a superseded one is never the result. */
 export function attemptNote(request: BotRequest): string {

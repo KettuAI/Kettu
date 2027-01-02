@@ -455,6 +455,7 @@ export async function finalizeStoppedWork(
         unReportedChild
 
     if (!shouldStop) continue
+    delete request.continuesAt
 
     const now = host.now()
     host.heldAnswers.delete(request.id)

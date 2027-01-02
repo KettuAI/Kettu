@@ -3063,9 +3063,7 @@ export type BotRemoteEvent =
       archivedAt?: number | null
       /** Its own turn ended but its sub-sessions, subagents or reports owed to it still run. */
       workPending?: boolean
-      /** When its last turn ended, null for none; tells a turn cut off from one that finished. */
       lastTurnEndedAt?: number | null
-      /** Terminal reason of the last turn, distinguishing stopped/cancelled turns from completed ones. */
       lastTurnReason?: StopReason | 'failed' | 'limit' | null
       limitWindow?: string
       lastTurnContinuesAt?: number | null
